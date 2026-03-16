@@ -17,12 +17,17 @@ pub mod enhanced_agent;
 pub mod gateway;
 pub mod heartbeat;
 pub mod hypergraph_client;
+pub mod integrated_agent;
 pub mod memory;
 pub mod persona;
 
 pub use enhanced_agent::{
     EnhancedPersonalAgent, EnhancedAgentConfig, AgentResponse, WorldStats,
-    JouleWorkRecord, ContributionType, AgentMetrics, MessageContext,
+    JouleWorkRecord, ContributionType, AgentMetrics, MessageContext, RuntimeServices,
+};
+pub use integrated_agent::{
+    IntegratedPersonalAgent, IntegratedAgentConfig, AgentComponents, ComponentStatus,
+    integrated_home,
 };
 pub use heartbeat::{CronJob, Heartbeat, Routine, RoutineAction, RoutineTrigger};
 pub use hypergraph_client::HypergraphClient;

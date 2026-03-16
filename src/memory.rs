@@ -20,9 +20,38 @@ const EMBEDDING_DIM: usize = 768;
 ///   - Temporal (recency-weighted filtering)
 ///
 /// Results fused via Reciprocal Rank Fusion (RRF)
+///
+/// OpenViking-inspired: L0/L1/L2 hierarchical context for token-efficient recall.
+
+/// Derive L0 (~100 tokens) and L1 (~500 tokens) from full content.
+/// Char approx: ~4 chars/token → L0=400 chars, L1=2000 chars.
+#[inline]
+pub fn derive_hierarchy(text: &str) -> (Option<String>, Option<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let l0 = if trimmed.len() > 400 {
+        let s = trimmed.char_indices().take(400).last().map(|(i, _)| i).unwrap_or(trimmed.len());
+        Some(format!("{}...", trimmed[..s].trim()))
+    } else {
+        None
+    };
+    let l1 = if trimmed.len() > 2000 {
+        let s = trimmed.char_indices().take(2000).last().map(|(i, _)| i).unwrap_or(trimmed.len());
+        Some(format!("{}...", trimmed[..s].trim()))
+    } else {
+        None
+    };
+    (l0, l1)
+}
 
 // ── Memory Entry ──────────────────────────────────────────────────────
 
+/// OpenViking-inspired hierarchical context (L0/L1/L2):
+/// - abstract_l0: ~100 tokens for cheap recall scan
+/// - overview_l1: ~500 tokens for drill-down
+/// - content: full detail (L2)
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: usize,
@@ -36,6 +65,10 @@ pub struct MemoryEntry {
     pub last_accessed: u64,
     pub importance: f64,
     pub embedding: Option<Vec<f32>>,
+    #[serde(default)]
+    pub abstract_l0: Option<String>,
+    #[serde(default)]
+    pub overview_l1: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -120,6 +153,7 @@ impl HybridMemory {
             .as_secs();
 
         let importance = Self::calculate_importance(content, &network);
+        let (abstract_l0, overview_l1) = derive_hierarchy(content);
 
         let entry = MemoryEntry {
             id,
@@ -133,6 +167,8 @@ impl HybridMemory {
             last_accessed: now,
             importance,
             embedding: Some(embedding.clone()),
+            abstract_l0,
+            overview_l1,
         };
 
         // Index in entity graph
@@ -463,6 +499,110 @@ impl HybridMemory {
             .iter()
             .filter(|e| e.network == network)
             .collect()
+    }
+
+    /// OpenViking-inspired progressive recall: L0 scan → L1 drill-down → L2 full.
+    /// Respects token budget by using cheap L0 first, expanding only top-k to L1/L2.
+    pub fn recall_progressive(
+        &mut self,
+        query: &str,
+        query_embedding: &[f32],
+        config: RecallConfig,
+        current_tick: u64,
+    ) -> Vec<ProgressiveRecallResult> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+
+        // Phase 1: Full RRF but with L0 content for scoring (cheap)
+        let raw = self.recall(query, query_embedding, config.k_initial, current_tick);
+
+        // Phase 2: Expand to requested level within token budget
+        let mut used_tokens = 0;
+        let mut results = Vec::with_capacity(raw.len().min(config.k_final));
+        for r in raw {
+            if results.len() >= config.k_final {
+                break;
+            }
+            let (content, token_est) = match config.level {
+                ContextLevel::L0 => {
+                    let c = r.entry.abstract_l0.as_ref()
+                        .or(Some(&r.entry.content))
+                        .map(|s| truncate_for_tokens(s, 100));
+                    (c.unwrap_or_default(), 100)
+                }
+                ContextLevel::L1 => {
+                    let c = r.entry.overview_l1.as_ref()
+                        .or(Some(&r.entry.content))
+                        .map(|s| truncate_for_tokens(s, 500));
+                    (c.unwrap_or_else(|| r.entry.content.clone()), 500)
+                }
+                ContextLevel::L2 => (r.entry.content.clone(), (r.entry.content.len() / 4).max(100)),
+            };
+            if config.token_budget.map_or(true, |b| used_tokens + token_est <= b) {
+                used_tokens += token_est;
+                results.push(ProgressiveRecallResult {
+                    entry: r.entry,
+                    score: r.score,
+                    strategy_scores: r.strategy_scores,
+                    rendered_content: content,
+                    level: config.level,
+                });
+            }
+        }
+        results
+    }
+}
+
+/// Token-budget-aware recall configuration (OpenViking-inspired).
+#[derive(Clone, Debug)]
+pub struct RecallConfig {
+    /// Initial candidates to fetch (before filtering by budget).
+    pub k_initial: usize,
+    /// Final count to return.
+    pub k_final: usize,
+    /// Max tokens to spend (None = no limit).
+    pub token_budget: Option<usize>,
+    /// Context level to render: L0 (abstract), L1 (overview), L2 (full).
+    pub level: ContextLevel,
+}
+
+impl Default for RecallConfig {
+    fn default() -> Self {
+        Self {
+            k_initial: 30,
+            k_final: 10,
+            token_budget: Some(4000),
+            level: ContextLevel::L1,
+        }
+    }
+}
+
+/// Hierarchical context level (OpenViking-inspired).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextLevel {
+    L0, // ~100 tokens, abstract
+    L1, // ~500 tokens, overview
+    L2, // full content
+}
+
+/// Result from progressive recall with rendered content at chosen level.
+#[derive(Clone, Debug)]
+pub struct ProgressiveRecallResult {
+    pub entry: MemoryEntry,
+    pub score: f64,
+    pub strategy_scores: StrategyScores,
+    pub rendered_content: String,
+    pub level: ContextLevel,
+}
+
+fn truncate_for_tokens(s: &str, max_tokens: usize) -> String {
+    let max_chars = (max_tokens * 4).min(s.len());
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let s2: String = s.chars().take(max_chars).collect();
+        format!("{}...", s2.trim_end())
     }
 }
 

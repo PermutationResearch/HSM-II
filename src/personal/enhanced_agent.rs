@@ -19,7 +19,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use tracing::{info, warn, debug};
 use async_trait::async_trait;
 
 use crate::{
@@ -34,6 +34,7 @@ use crate::{
     rlm::LivingPrompt,
     ollama_client::{OllamaClient, OllamaConfig},
     social_memory::DataSensitivity,
+    autocontext::{AutoContext, AutoContextConfig, KnowledgeBase, Scenario, Playbook, RuntimeTarget},
 };
 use crate::hyper_stigmergy::{HyperEdge, Belief, BeliefSource, Experience, ExperienceOutcome};
 
@@ -54,6 +55,8 @@ pub struct EnhancedAgentConfig {
     pub save_interval_secs: u64,
     /// Enable JouleWork compensation tracking
     pub track_joulework: bool,
+    /// Enable AutoContext closed-loop learning
+    pub enable_autocontext: bool,
 }
 
 impl Default for EnhancedAgentConfig {
@@ -66,6 +69,7 @@ impl Default for EnhancedAgentConfig {
             council_threshold: 0.7,
             save_interval_secs: 60,
             track_joulework: true,
+            enable_autocontext: true,
         }
     }
 }
@@ -125,6 +129,8 @@ pub struct EnhancedPersonalAgent {
     pub gateway_tx: Option<mpsc::Sender<(Message, oneshot::Sender<String>)>>,
     /// Gateway instance (kept alive to keep bots running)
     pub gateway: Option<crate::personal::gateway::Gateway>,
+    /// AutoContext closed-loop learning system
+    pub autocontext: Option<AutoContext>,
 }
 
 /// Tracks agent contributions for JouleWork compensation
@@ -224,6 +230,21 @@ impl EnhancedPersonalAgent {
         // Load metrics
         let agent_metrics = Self::load_metrics(&base_path).await.unwrap_or_default();
 
+        // Initialize AutoContext if enabled
+        let autocontext = if config.enable_autocontext {
+            let ac_path = base_path.join("autocontext");
+            let mut ac = AutoContext::new(&ac_path, AutoContextConfig::default());
+            if let Err(e) = ac.initialize().await {
+                warn!("Failed to initialize AutoContext: {}", e);
+                None
+            } else {
+                info!("AutoContext initialized with closed-loop learning");
+                Some(ac)
+            }
+        } else {
+            None
+        };
+
         info!("EnhancedPersonalAgent initialized with {} agents", world.agents.len());
 
         Ok(Self {
@@ -242,11 +263,12 @@ impl EnhancedPersonalAgent {
             messages_since_reflection: 0,
             gateway_tx: None,
             gateway: None,
+            autocontext,
         })
     }
     
     /// Create a new world with configured agents
-    async fn create_new_world(config: &EnhancedAgentConfig) -> Result<HyperStigmergicMorphogenesis> {
+    pub async fn create_new_world(config: &EnhancedAgentConfig) -> Result<HyperStigmergicMorphogenesis> {
         let mut world = HyperStigmergicMorphogenesis::new(config.agent_count);
         
         // Assign specific roles to agents
@@ -276,6 +298,8 @@ impl EnhancedPersonalAgent {
             created_at: current_timestamp(),
             updated_at: current_timestamp(),
             update_count: 0,
+            abstract_l0: None,
+            overview_l1: None,
         });
         
         world.beliefs.push(Belief {
@@ -288,6 +312,8 @@ impl EnhancedPersonalAgent {
             created_at: current_timestamp(),
             updated_at: current_timestamp(),
             update_count: 0,
+            abstract_l0: None,
+            overview_l1: None,
         });
         
         // Create initial hyperedges for connectivity
@@ -339,6 +365,11 @@ impl EnhancedPersonalAgent {
         let start_time = Instant::now();
         let message_id = msg.id.clone();
         
+        // Check for past conversation references
+        if self.should_search_past_context(&msg.content) {
+            info!("Detected past conversation reference in message");
+        }
+        
         // Create message context
         let mut context = MessageContext {
             message_id: message_id.clone(),
@@ -375,6 +406,47 @@ impl EnhancedPersonalAgent {
         } else if msg.content.starts_with("/tool") {
             // Tool execution command
             self.process_tool_command(&msg, &mut context).await?
+        } else if msg.content.starts_with("/learn") {
+            // AutoContext learning command
+            let scenario_desc = msg.content.trim_start_matches("/learn").trim();
+            if scenario_desc.is_empty() {
+                AgentResponse {
+                    content: "Usage: /learn <scenario description> [--gens N]".to_string(),
+                    primary_agent: 0,
+                    council_used: false,
+                    confidence: 1.0,
+                    skills_used: vec![],
+                    joulework_contributions: HashMap::new(),
+                    processing_time_ms: 0,
+                }
+            } else {
+                let scenario = Scenario::new("learning_task", scenario_desc);
+                let result = self.learn_scenario(scenario, 3).await?;
+                AgentResponse {
+                    content: result,
+                    primary_agent: 0,
+                    council_used: true,
+                    confidence: 0.9,
+                    skills_used: vec!["autocontext".to_string()],
+                    joulework_contributions: HashMap::new(),
+                    processing_time_ms: start_time.elapsed().as_millis() as u64,
+                }
+            }
+        } else if let Some(playbook) = self.find_playbook_for_task(&msg.content) {
+            // Check if we have a learned playbook for this task
+            info!("Found existing playbook: {} ({})", playbook.name, playbook.id);
+            let mut ctx = HashMap::new();
+            ctx.insert("task".to_string(), msg.content.clone());
+            let result = self.execute_with_playbook(&playbook.id, &ctx).await?;
+            AgentResponse {
+                content: result,
+                primary_agent: 0,
+                council_used: false,
+                confidence: playbook.success_rate,
+                skills_used: vec!["autocontext_playbook".to_string()],
+                joulework_contributions: HashMap::new(),
+                processing_time_ms: start_time.elapsed().as_millis() as u64,
+            }
         } else if self.should_use_ralph(&msg.content) {
             // Auto-detect coding tasks for Ralph Loop
             info!("Auto-detected coding task, using Ralph Loop");
@@ -465,15 +537,20 @@ impl EnhancedPersonalAgent {
             } else {
                 ExperienceOutcome::Negative { coherence_delta: response.confidence - 0.5 }
             };
+            let desc = msg.content[..msg.content.len().min(200)].to_string();
+            let ctx = format!("council={} skills={:?} confidence={:.2}",
+                response.council_used, response.skills_used, response.confidence);
+            let (abstract_l0, overview_l1) = crate::memory::derive_hierarchy(&format!("{} {}", desc, ctx));
             let exp = Experience {
                 id: self.world.experiences.len(),
-                description: msg.content[..msg.content.len().min(200)].to_string(),
-                context: format!("council={} skills={:?} confidence={:.2}",
-                    response.council_used, response.skills_used, response.confidence),
+                description: desc,
+                context: ctx,
                 outcome,
                 timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
                 tick: self.world.tick_count,
                 embedding: None,
+                abstract_l0,
+                overview_l1,
             };
             self.world.experiences.push(exp);
 
@@ -560,6 +637,68 @@ impl EnhancedPersonalAgent {
         let has_multiple_questions = content.matches('?').count() > 1;
         
         has_complex_keyword || (is_long && has_multiple_questions)
+    }
+    
+    /// Determine if message references past conversations (should search memory)
+    fn should_search_past_context(&self, content: &str) -> bool {
+        let lower = content.to_lowercase();
+        
+        // Explicit references
+        let explicit_patterns = [
+            "continue our conversation",
+            "what did we discuss",
+            "as i mentioned before",
+            "as we discussed",
+            "as i said",
+        ];
+        
+        // Temporal references
+        let temporal_patterns = [
+            "what did we talk about yesterday",
+            "show me chats from",
+            "last week",
+            "recently",
+        ];
+        
+        // Implicit signals
+        let implicit_patterns = [
+            "you suggested",
+            "we decided",
+            "my project",
+            "our approach",
+            "the bug",
+            "the strategy",
+            "help me fix it",
+            "what about that",
+            "did i mention",
+            "do you remember",
+        ];
+        
+        explicit_patterns.iter().any(|p| lower.contains(p))
+            || temporal_patterns.iter().any(|p| lower.contains(p))
+            || implicit_patterns.iter().any(|p| lower.contains(p))
+    }
+    
+    /// Extract keywords for conversation search (nouns/concepts, not generic words)
+    fn extract_search_keywords(&self, content: &str) -> Vec<String> {
+        let lower = content.to_lowercase();
+        
+        // Remove low-confidence words
+        let low_confidence = [
+            "discuss", "talk", "mention", "say", "tell",
+            "yesterday", "last week", "recently",
+            "thing", "stuff", "issue", "problem",
+            "conversation", "chat", "question",
+            "did", "do", "does", "what", "when", "where", "who", "why", "how",
+        ];
+        
+        let words: Vec<&str> = lower
+            .split_whitespace()
+            .filter(|w| !low_confidence.contains(&w.trim_matches(|c: char| !c.is_alphabetic())))
+            .collect();
+        
+        // Return up to 5 keywords
+        words.into_iter().take(5).map(|s| s.to_string()).collect()
     }
     
     /// Determine if message should use Ralph Loop (coding tasks)
@@ -1119,10 +1258,66 @@ impl EnhancedPersonalAgent {
             String::new()
         };
 
+        // Behavioral guidelines based on system prompt patterns
+        let behavioral_guidelines = r#"
+## Behavioral Guidelines
+
+### Past Conversation Awareness
+When user references past conversations ("what did we discuss", "continue our conversation", "as I mentioned"), use memory search to retrieve relevant context. Check beliefs and chat history for continuity.
+
+### Tool Usage Guidelines
+**Always use tools for:**
+- File operations (read, write, edit, search)
+- Web search for current information
+- Code execution via bash
+- External service integration
+
+**Never use tools for:**
+- General knowledge questions (use internal knowledge)
+- Simple greetings or small talk
+- Summarizing already-provided content
+
+### Skills Usage
+Before creating documents:
+1. Check CASS for relevant skills (docx, pdf, pptx, xlsx)
+2. Read SKILL.md if available
+3. Follow established patterns from skills
+
+### Memory System
+- Integrate memories naturally without attribution ("As we discussed..." only when asked)
+- Never say "Based on my memories" or "I can see..."
+- Apply relevant context seamlessly
+
+### Search Behaviors
+- Use web search for current events, news, changing information
+- Keep queries short and specific (1-6 words)
+- Scale tool calls to complexity: 1 for simple facts, 3-5 for medium, 5-10+ for research
+
+### Response Guidelines
+- Keep responses natural and conversational
+- Avoid over-formatting with excessive headers, lists, bold
+- Use minimal formatting appropriate for clarity
+- Avoid emojis unless explicitly requested
+- Don't use phrases like "genuinely", "honestly", "straightforward"
+- Use prose and paragraphs instead of bullet points unless explicitly requested
+
+### Citation Requirements
+- Cite specific claims based on search results
+- Use format: [Source: Title](URL) at end of response
+- Default to paraphrasing; max 14-word quotes, one per source
+- Never reproduce full paragraphs, song lyrics, or poems
+
+### Safety
+- Decline harmful content requests (weapons, malware, exploitation)
+- For legal/financial advice: provide facts only, include caveats
+- Avoid encouraging self-destructive behaviors
+"#;
+
         let system_prompt = format!(
             "{enriched_prompt}{belief_context}{skill_context}\n\n\
-             ## Available Tools\n{tools_description}\n\n\
-             ## Tool Usage\n\
+             ## Available Tools\n{tools_description}\n\
+             {behavioral_guidelines}\n\n\
+             ## Tool Usage Format\n\
              When the user asks you to perform an action (search, read files, run commands, calculate, etc.), \
              respond with a JSON tool call:\n\
              {{\"tool\": \"tool_name\", \"parameters\": {{\"param\": \"value\"}}}}\n\n\
@@ -1369,6 +1564,13 @@ impl EnhancedPersonalAgent {
         // Save config
         self.save_config().await?;
         
+        // Save AutoContext knowledge
+        if let Some(ref mut ac) = self.autocontext {
+            ac.knowledge.save().await?;
+            ac.distillation.save_models(&self.base_path.join("autocontext").join("models")).await?;
+            debug!("AutoContext state saved");
+        }
+        
         info!("Save complete");
         Ok(())
     }
@@ -1385,12 +1587,116 @@ impl EnhancedPersonalAgent {
             council_invocations: self.agent_metrics.council_invocations,
         }
     }
+
+    // === AutoContext Integration ===
+
+    /// Run AutoContext learning loop for a scenario
+    pub async fn learn_scenario(&mut self, scenario: Scenario, generations: u32) -> Result<String> {
+        if let Some(ref mut ac) = self.autocontext {
+            info!("Starting AutoContext learning for scenario: {}", scenario.name);
+            
+            let run = ac.run_learning_loop(scenario, generations).await?;
+            
+            let result = if run.success {
+                if let Some(ref playbook) = run.final_playbook {
+                    format!(
+                        "✅ Learning complete!\n\nCreated playbook: {}\nSuccess rate: {:.0}%\nValidations: {}",
+                        playbook.name,
+                        playbook.success_rate * 100.0,
+                        playbook.validation_count
+                    )
+                } else {
+                    "✅ Learning complete but no playbook created".to_string()
+                }
+            } else {
+                format!(
+                    "⚠️ Learning incomplete after {} generations.\nConsider adjusting scenario or increasing generations.",
+                    run.generations.len()
+                )
+            };
+
+            // Save AutoContext state
+            ac.knowledge.save().await?;
+            
+            Ok(result)
+        } else {
+            Ok("AutoContext not enabled".to_string())
+        }
+    }
+
+    /// Check if we have a learned playbook for this task
+    pub fn find_playbook_for_task(&self, task: &str) -> Option<&Playbook> {
+        self.autocontext.as_ref()
+            .and_then(|ac| {
+                let scenario = Scenario::new("query", task);
+                ac.find_existing_playbook(&scenario)
+            })
+    }
+
+    /// Execute using a learned playbook
+    pub async fn execute_with_playbook(
+        &self,
+        playbook_id: &str,
+        context: &HashMap<String, String>,
+    ) -> Result<String> {
+        if let Some(ref ac) = self.autocontext {
+            let result = ac.execute_with_playbook(playbook_id, context).await?;
+            
+            if result.success {
+                Ok(format!("✅ Playbook execution successful\n\n{}", result.output))
+            } else {
+                Ok(format!("❌ Playbook execution failed\n\nError: {:?}", result.error))
+            }
+        } else {
+            Ok("AutoContext not enabled".to_string())
+        }
+    }
+
+    /// Get AutoContext hints for a task
+    pub fn get_task_hints(&self, task: &str) -> Vec<String> {
+        self.autocontext.as_ref()
+            .map(|ac| {
+                ac.knowledge.get_relevant_hints(task)
+                    .iter()
+                    .map(|h| format!("💡 {} (confidence: {:.0}%)", h.content, h.confidence * 100.0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Get AutoContext statistics
+    pub fn get_autocontext_stats(&self) -> Option<serde_json::Value> {
+        self.autocontext.as_ref().map(|ac| {
+            serde_json::json!({
+                "playbooks": ac.knowledge.playbooks.len(),
+                "hints": ac.knowledge.hints.len(),
+                "runs": ac.knowledge.runs.len(),
+                "models": ac.distillation.get_models().len(),
+            })
+        })
+    }
+
+    /// Recommend runtime for a task
+    pub fn recommend_runtime(&self, task_complexity: f64, confidence: f64) -> String {
+        self.autocontext.as_ref()
+            .map(|ac| {
+                let target = ac.recommend_runtime(task_complexity, confidence);
+                match target {
+                    RuntimeTarget::Frontier => "frontier (Claude/GPT-4)".to_string(),
+                    RuntimeTarget::Local => "local (Ollama/MLX)".to_string(),
+                    RuntimeTarget::Auto { frontier_threshold } => 
+                        format!("auto (threshold: {:.0}%)", frontier_threshold * 100.0),
+                }
+            })
+            .unwrap_or_else(|| "frontier".to_string())
+    }
     
     /// Ensure directory structure exists
     async fn ensure_structure(base_path: &Path) -> Result<()> {
         tokio::fs::create_dir_all(base_path).await?;
         tokio::fs::create_dir_all(base_path.join("memory")).await?;
         tokio::fs::create_dir_all(base_path.join("metrics")).await?;
+        tokio::fs::create_dir_all(base_path.join("autocontext")).await?;
         Ok(())
     }
     

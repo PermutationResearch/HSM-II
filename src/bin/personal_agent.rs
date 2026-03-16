@@ -448,6 +448,7 @@ async fn cmd_memory(home: &PathBuf, action: MemoryAction) -> Result<()> {
                     BeliefSource::Observation => "👁️",
                     BeliefSource::Reflection => "💭",
                     BeliefSource::Inference => "🔗",
+                    BeliefSource::Prediction => "🔮",
                 };
                 println!("{} [{:.2}] {}", source_icon, belief.confidence, belief.content);
             }
@@ -482,6 +483,8 @@ async fn cmd_memory(home: &PathBuf, action: MemoryAction) -> Result<()> {
                 created_at: now,
                 updated_at: now,
                 update_count: 0,
+                abstract_l0: None,
+                overview_l1: None,
             });
             agent.save().await?;
             println!("✓ Added to LadybugDB beliefs");

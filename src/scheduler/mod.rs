@@ -13,8 +13,10 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+pub mod gardening;
 pub mod worker;
 
+pub use gardening::{GardeningScheduler, GardeningTask, GardeningResult, GardeningStats, setup_maintenance_schedule};
 pub use worker::JobWorker;
 
 /// Job types supported by the scheduler

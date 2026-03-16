@@ -166,9 +166,12 @@ impl WebSearchTool {
                             })
                             .unwrap_or_else(|| page.title.clone());
                         
+                        // Normalize URL
+                        let clean_url = normalize_url(&page.url);
+                        
                         results.push(SearchResult {
                             title: page.title,
-                            url: page.url,
+                            url: clean_url,
                             snippet,
                         });
                     }
@@ -225,10 +228,19 @@ impl WebSearchTool {
         
         let data: BraveResponse = response.json().await?;
         let results = data.web.results.into_iter()
-            .map(|r| SearchResult {
-                title: r.title,
-                url: r.url,
-                snippet: r.description,
+            .filter_map(|r| {
+                // Clean and validate URL
+                let clean_url = normalize_url(&r.url);
+                if is_valid_url(&clean_url) {
+                    Some(SearchResult {
+                        title: r.title,
+                        url: clean_url,
+                        snippet: r.description,
+                    })
+                } else {
+                    warn!("Skipping invalid URL from Brave: {}", r.url);
+                    None
+                }
             })
             .collect();
         
@@ -260,10 +272,19 @@ impl WebSearchTool {
         
         let data: SerperResponse = response.json().await?;
         let results = data.organic.into_iter()
-            .map(|r| SearchResult {
-                title: r.title,
-                url: r.link,
-                snippet: r.snippet.unwrap_or_default(),
+            .filter_map(|r| {
+                // Clean and validate URL
+                let clean_url = normalize_url(&r.link);
+                if is_valid_url(&clean_url) {
+                    Some(SearchResult {
+                        title: r.title,
+                        url: clean_url,
+                        snippet: r.snippet.unwrap_or_default(),
+                    })
+                } else {
+                    warn!("Skipping invalid URL from Serper: {}", r.link);
+                    None
+                }
             })
             .collect();
         
@@ -418,9 +439,11 @@ fn parse_duckduckgo_html(html: &str, max_results: usize) -> Result<Vec<SearchRes
     if let (Some(title_re), Some(snippet_re)) = (result_regex, snippet_regex) {
         let titles: Vec<(String, String)> = title_re.captures_iter(html)
             .filter_map(|cap| {
-                let url = cap.get(1)?.as_str().to_string();
+                let raw_url = cap.get(1)?.as_str().to_string();
                 let title = cap.get(2)?.as_str().to_string();
-                Some((url, title))
+                // Clean and decode the URL
+                let clean_url = clean_duckduckgo_url(&raw_url);
+                Some((clean_url, title))
             })
             .collect();
         
@@ -432,11 +455,14 @@ fn parse_duckduckgo_html(html: &str, max_results: usize) -> Result<Vec<SearchRes
         
         for (i, (url, title)) in titles.iter().enumerate().take(max_results) {
             let snippet = snippets.get(i).cloned().unwrap_or_default();
-            results.push(SearchResult {
-                title: title.clone(),
-                url: url.clone(),
-                snippet,
-            });
+            // Only add if URL is valid
+            if is_valid_url(url) {
+                results.push(SearchResult {
+                    title: clean_html_entities(title),
+                    url: url.clone(),
+                    snippet: clean_html_entities(&snippet),
+                });
+            }
         }
     }
     
@@ -452,6 +478,73 @@ fn parse_duckduckgo_html(html: &str, max_results: usize) -> Result<Vec<SearchRes
     }
     
     Ok(results)
+}
+
+/// Clean DuckDuckGo redirect URLs to get the actual target URL
+fn clean_duckduckgo_url(url: &str) -> String {
+    // DuckDuckGo uses redirect URLs like: /l/?kh=-1&uddg=ENCODED_URL
+    if url.contains("/l/?") && url.contains("uddg=") {
+        if let Some(uddg_start) = url.find("uddg=") {
+            let encoded = &url[uddg_start + 5..];
+            let encoded = encoded.split('&').next().unwrap_or(encoded);
+            if let Ok(decoded) = urlencoding::decode(encoded) {
+                return decoded.to_string();
+            }
+        }
+    }
+    
+    // Handle other redirect formats
+    if url.starts_with("//") {
+        return format!("https:{}", url);
+    }
+    
+    if url.starts_with('/') && !url.starts_with("//") {
+        return format!("https://duckduckgo.com{}", url);
+    }
+    
+    // Ensure HTTPS
+    if url.starts_with("http://") {
+        return url.replacen("http://", "https://", 1);
+    }
+    
+    url.to_string()
+}
+
+/// Check if URL is valid and complete
+fn is_valid_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// Normalize URL - fix common issues
+fn normalize_url(url: &str) -> String {
+    let url = url.trim();
+    
+    // Handle protocol-relative URLs
+    if url.starts_with("//") {
+        return format!("https:{}", url);
+    }
+    
+    // Add https:// if no protocol
+    if !url.contains("://") {
+        return format!("https://{}", url);
+    }
+    
+    // Upgrade http to https
+    if url.starts_with("http://") {
+        return url.replacen("http://", "https://", 1);
+    }
+    
+    url.to_string()
+}
+
+/// Clean HTML entities from text
+fn clean_html_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
 }
 
 // Cloudflare API Response types

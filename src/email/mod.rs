@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod classifier;
 pub mod client;
+pub mod ladybug_storage;
 pub mod memory;
 pub mod responder;
 
 pub use classifier::{Category, EmailClassifier, Priority};
 pub use client::{EmailClient, EmailProvider, ImapConfig, SmtpConfig};
+pub use ladybug_storage::{LadybugEmailStorage, StoredEmail, EmailClassification, SuggestedAction, StorageStats, VacuumResult};
 pub use memory::{ConversationThread, EmailMemory};
 pub use responder::{ResponseGenerator, ResponseTemplate, Tone};
 

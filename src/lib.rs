@@ -61,6 +61,9 @@ pub mod vault;
 // Personal Agent module (Hermes-like grounded interface)
 pub mod personal;
 
+// AutoContext closed-loop learning system
+pub mod autocontext;
+
 // Feature flags for anti-fragile agent deployment
 pub mod flags;
 
@@ -78,6 +81,9 @@ pub mod gateways;
 
 // Job scheduler for cron and background tasks
 pub mod scheduler;
+
+// Scenario simulator (MiroFish-inspired prediction engine)
+pub mod scenario_simulator;
 
 // Codex-style TUI - Dark minimalist terminal aesthetic
 pub mod tui_codex_style;
@@ -118,8 +124,9 @@ pub use kuramoto::{
 };
 pub use loop_main::{LoopConfig, LoopRuntime};
 pub use memory::{
-    default_tool_registry, AgentTool, HybridMemory, MemoryEntry, MemoryNetwork, MemoryStats,
-    RecallResult, StrategyScores, ToolContext, ToolRegistry, ToolResult, ToolSideEffect,
+    default_tool_registry, derive_hierarchy, AgentTool, ContextLevel, HybridMemory, MemoryEntry,
+    MemoryNetwork, MemoryStats, ProgressiveRecallResult, RecallConfig, RecallResult, StrategyScores,
+    ToolContext, ToolRegistry, ToolResult, ToolSideEffect,
 };
 pub use meta_graph::MetaGraph;
 pub use optimizer::{Assignment, AssignmentMetrics, TaskAssignmentOptimizer, TaskRequirements};
@@ -152,6 +159,9 @@ pub use rlm_v2::{
     Trajectory, TrajectoryStore, TrajectoryViewer, IterationSnapshot, RlmToolCall,
 };
 pub use skill::{ApplicabilityCondition, Skill, SkillBank, SkillLevel, SkillSource};
+pub use scenario_simulator::{
+    PredictionReport, ScenarioBranch, ScenarioSimulator, ScenarioSimulatorConfig,
+};
 pub use social_memory::{
     AgentReputation, CapabilityEvidence, CollaborationStats, DataSensitivity, DelegationCandidate,
     DelegationScoreComponents, PromiseRecord, PromiseStatus, SharePolicy, SocialMemory,
