@@ -146,7 +146,11 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/skills",
-            get(list_company_skills),
+            get(list_company_skills).post(create_company_skill),
+        )
+        .route(
+            "/api/company/companies/:company_id/skills/:skill_id",
+            patch(patch_company_skill).delete(delete_company_skill),
         )
         .route(
             "/api/company/companies/:company_id/yc-bench-profile",
@@ -334,6 +338,15 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agent-chat",
             post(post_agent_chat),
+        )
+        // Chat thread management — list, inspect, delete conversation threads.
+        .route(
+            "/api/company/companies/:company_id/chat-threads",
+            get(list_chat_threads),
+        )
+        .route(
+            "/api/company/companies/:company_id/chat-threads/:thread_id",
+            get(get_chat_thread).delete(delete_chat_thread),
         )
         .layer(axum::middleware::from_fn(require_company_api_auth))
 }
@@ -2505,7 +2518,8 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-dris", "summary": "Upsert Paperclip dri_registry into dri_assignments; optional JSON body { dris }" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/dri-assignments", "summary": "List / create org-level DRI assignments" },
         { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/dri-assignments/{row_id}", "summary": "Update or delete a DRI assignment row" },
-        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills", "summary": "Imported skill templates saved from pack skills/<slug>/SKILL.md files" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/skills", "summary": "List or create company skill entries (SKILL.md templates, manual or imported)" },
+        { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/skills/{skill_id}", "summary": "Update or delete a specific company skill" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/bank", "summary": "Skill bank: current company skills, agent-linked usage, and recommended skills used in other companies" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/agentskills/export", "summary": "Export company skill bank in agentskills.io-compatible bundle format with provenance" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/skills/agentskills/import", "summary": "Import agentskills.io-compatible bundle with overwrite/dry-run controls and provenance preservation" },
@@ -2563,6 +2577,12 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/org", "summary": "Org chart" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agents/{agent_id}/inventory", "summary": "Agent roster skill refs, resolved company_skills, full company skill catalog, Markdown instruction files under agents/<name>/" },
         { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/agents/{agent_id}", "summary": "Update or delete agent row (delete clears direct reports’ manager link)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "Natural-language Company OS interface: create tasks, list work, dispatch agents, search memory — all via chat. Persists thread history when thread_id provided." },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/chat-threads", "summary": "List conversation threads (newest-first) with preview of last reply and message count" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/chat-threads/{thread_id}", "summary": "Get full thread metadata and all messages in chronological order" },
+        { "scope": "company", "methods": ["DELETE"], "path": "/api/company/companies/{company_id}/chat-threads/{thread_id}", "summary": "Delete a chat thread and all its messages" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/dashboard", "summary": "Dashboard: running/stuck/overdue tasks, goal coverage, active agents" },
+        { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/events", "summary": "Full task audit event log (state_change, tool_call, stigmergic_note, assigned)" },
         { "scope": "task", "methods": ["PATCH"], "path": "/api/company/tasks/{task_id}/context", "summary": "Task specification, workspace_attachment_paths, capability_refs (skill/sop/tool/pack/agent links)" },
         { "scope": "task", "methods": ["PATCH"], "path": "/api/company/tasks/{task_id}/sla", "summary": "Task SLA fields" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/decision", "summary": "Policy decision on task" },
@@ -9688,4 +9708,435 @@ async fn post_agent_chat(
         )
             .into_response(),
     }
+}
+
+// ─── Chat Thread Management ───────────────────────────────────────────────────
+
+#[derive(sqlx::FromRow, Serialize)]
+struct ChatThreadRow {
+    id: Uuid,
+    company_id: Uuid,
+    actor: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct ChatMessageRow {
+    id: Uuid,
+    thread_id: Uuid,
+    role: String,
+    content: String,
+    created_at: String,
+}
+
+/// `GET /api/company/companies/:company_id/chat-threads`
+///
+/// Returns all threads for the company ordered newest-first. Each thread
+/// includes its id, actor, timestamps, and the first 120 chars of the last
+/// assistant reply for preview purposes.
+async fn list_chat_threads(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    // Verify company exists first.
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if !exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+
+    #[derive(sqlx::FromRow, Serialize)]
+    struct ThreadSummaryRow {
+        id: Uuid,
+        company_id: Uuid,
+        actor: String,
+        created_at: String,
+        updated_at: String,
+        last_preview: Option<String>,
+        message_count: i64,
+    }
+
+    let rows = sqlx::query_as::<_, ThreadSummaryRow>(
+        r#"SELECT
+               t.id,
+               t.company_id,
+               t.actor,
+               t.created_at::text,
+               t.updated_at::text,
+               LEFT(last_msg.content, 120) AS last_preview,
+               COALESCE(cnt.n, 0)          AS message_count
+           FROM chat_threads t
+           LEFT JOIN LATERAL (
+               SELECT content
+               FROM chat_thread_messages
+               WHERE thread_id = t.id
+               ORDER BY created_at DESC
+               LIMIT 1
+           ) last_msg ON true
+           LEFT JOIN LATERAL (
+               SELECT COUNT(*) AS n
+               FROM chat_thread_messages
+               WHERE thread_id = t.id
+           ) cnt ON true
+           WHERE t.company_id = $1
+           ORDER BY t.updated_at DESC"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    Ok(Json(json!({ "chat_threads": rows })))
+}
+
+/// `GET /api/company/companies/:company_id/chat-threads/:thread_id`
+///
+/// Returns the thread metadata and all messages in chronological order.
+async fn get_chat_thread(
+    State(st): State<ConsoleState>,
+    Path((company_id, thread_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let thread = sqlx::query_as::<_, ChatThreadRow>(
+        "SELECT id, company_id, actor, created_at::text, updated_at::text
+         FROM chat_threads WHERE id = $1 AND company_id = $2",
+    )
+    .bind(thread_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let Some(thread) = thread else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "chat_thread not found" })),
+        ));
+    };
+
+    let messages = sqlx::query_as::<_, ChatMessageRow>(
+        "SELECT id, thread_id, role, content, created_at::text
+         FROM chat_thread_messages
+         WHERE thread_id = $1
+         ORDER BY created_at ASC",
+    )
+    .bind(thread_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    Ok(Json(json!({
+        "chat_thread": thread,
+        "messages": messages,
+    })))
+}
+
+/// `DELETE /api/company/companies/:company_id/chat-threads/:thread_id`
+///
+/// Deletes the thread and all its messages (CASCADE in schema).
+async fn delete_chat_thread(
+    State(st): State<ConsoleState>,
+    Path((company_id, thread_id)): Path<(Uuid, Uuid)>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let r = sqlx::query(
+        "DELETE FROM chat_threads WHERE id = $1 AND company_id = $2",
+    )
+    .bind(thread_id)
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    if r.rows_affected() == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "chat_thread not found" })),
+        ));
+    }
+
+    Ok((StatusCode::OK, Json(json!({ "deleted": true, "id": thread_id }))))
+}
+
+// ─── Company Skills Management ────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct CreateCompanySkillBody {
+    slug: String,
+    name: String,
+    description: String,
+    body: String,
+    #[serde(default = "default_skill_path")]
+    skill_path: String,
+    #[serde(default = "default_skill_source")]
+    source: String,
+}
+
+fn default_skill_path() -> String {
+    String::new()
+}
+fn default_skill_source() -> String {
+    "manual".to_string()
+}
+
+/// `POST /api/company/companies/:company_id/skills`
+///
+/// Create a new company skill (e.g. a SKILL.md entry authored by the operator).
+async fn create_company_skill(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<CreateCompanySkillBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let slug = body.slug.trim().to_string();
+    if slug.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "slug required" })),
+        ));
+    }
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "name required" })),
+        ));
+    }
+
+    // Company must exist.
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if !exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+
+    let row = sqlx::query_as::<_, CompanySkillRow>(
+        r#"INSERT INTO company_skills
+               (company_id, slug, name, description, body, skill_path, source)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, company_id, slug, name, description, body,
+                     skill_path, source, updated_at::text"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .bind(&name)
+    .bind(body.description.trim())
+    .bind(body.body.trim())
+    .bind(body.skill_path.trim())
+    .bind(body.source.trim())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(ref d) = e {
+            if d.constraint()
+                .map(|c| c.contains("slug") || c.contains("unique"))
+                .unwrap_or(false)
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "slug already exists for this company" })),
+                );
+            }
+        }
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "skill": row }))))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchCompanySkillBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    skill_path: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// `PATCH /api/company/companies/:company_id/skills/:skill_id`
+///
+/// Partial update of a company skill's name, description, body, or metadata.
+async fn patch_company_skill(
+    State(st): State<ConsoleState>,
+    Path((company_id, skill_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<PatchCompanySkillBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let cur = sqlx::query_as::<_, CompanySkillRow>(
+        r#"SELECT id, company_id, slug, name, description, body,
+                  skill_path, source, updated_at::text
+           FROM company_skills WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(skill_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let Some(cur) = cur else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "skill not found" })),
+        ));
+    };
+
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur.name);
+    let description = body
+        .description
+        .map(|s| s.trim().to_string())
+        .unwrap_or(cur.description);
+    let skill_body = body
+        .body
+        .map(|s| s.trim().to_string())
+        .unwrap_or(cur.body);
+    let skill_path = body
+        .skill_path
+        .map(|s| s.trim().to_string())
+        .unwrap_or(cur.skill_path);
+    let source = body
+        .source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur.source);
+
+    let row = sqlx::query_as::<_, CompanySkillRow>(
+        r#"UPDATE company_skills SET
+               name = $3, description = $4, body = $5,
+               skill_path = $6, source = $7, updated_at = NOW()
+           WHERE id = $1 AND company_id = $2
+           RETURNING id, company_id, slug, name, description, body,
+                     skill_path, source, updated_at::text"#,
+    )
+    .bind(skill_id)
+    .bind(company_id)
+    .bind(&name)
+    .bind(&description)
+    .bind(&skill_body)
+    .bind(&skill_path)
+    .bind(&source)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    Ok(Json(json!({ "skill": row })))
+}
+
+/// `DELETE /api/company/companies/:company_id/skills/:skill_id`
+///
+/// Remove a company skill. Agents will no longer see this skill in their context.
+async fn delete_company_skill(
+    State(st): State<ConsoleState>,
+    Path((company_id, skill_id)): Path<(Uuid, Uuid)>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let r = sqlx::query(
+        "DELETE FROM company_skills WHERE id = $1 AND company_id = $2",
+    )
+    .bind(skill_id)
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    if r.rows_affected() == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "skill not found" })),
+        ));
+    }
+
+    Ok((StatusCode::OK, Json(json!({ "deleted": true, "id": skill_id }))))
 }
