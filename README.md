@@ -49,29 +49,54 @@ Context is rebuilt from durable storage on every entry. The system does not rely
 
 ---
 
-## Company OS
+## Company OS — Your AI Company, Managed in One Place
 
-The Company OS is a **Postgres-backed multi-tenant control plane** (~200 REST endpoints) that gives each company running on HSM-II its own isolated operating environment:
+Company OS is the control panel for every company running on HSM-II. Open the console, pick your company, and you can see exactly what your agents are doing, give them new direction, review decisions that need a human, and track results — all without touching the terminal.
 
-- **Org chart** — agents with roles, DRI assignments, reporting structure
-- **Goals and tasks** — Postgres-backed, lifecycle-tracked, linked to capability refs
-- **Heartbeats** — scheduled checks with persisted runtime state
-- **Budget controls** — per-role monthly limits with hard-stop enforcement at task checkout
-- **Governance log** — every approval, escalation, and phase failure recorded
-- **Spend ledger** — grouped by kind and agent ref
-- **Audit trail** — `memory/task_trail.jsonl` per company with full task history
+### What you can do in the console
 
-### Company Packs
+| Screen | What it's for |
+|--------|--------------|
+| **Dashboard** | See the health of your company at a glance — tasks in progress, recent completions, what needs your attention, daily spend |
+| **Tasks** | View and manage every piece of work: what's running, what's stuck, what's done. Create new tasks and assign them directly |
+| **Approvals** | Decisions your agents escalated to you — review and approve or reject with one click |
+| **Agents** | Your full team roster. See who's active, what skills they have, and their recent work history |
+| **Mission Control** | Set the guardrails: when agents can run, how much they can spend per day, how many things can run in parallel |
+| **Deliberations** | For hard decisions, multiple agents reason through the problem and surface a recommendation for your review |
+| **Playbooks** | The SOPs and procedures your agents follow. Edit them to change how your company operates |
+| **Marketplace** | Browse and install pre-built company configurations — engineering teams, research labs, creative studios, and more |
+| **Spend** | A full breakdown of what was spent, by agent and by task |
+| **Intelligence** | Your company's goals, memory, and activity summary — what's been learned, what's being tracked |
 
-HSM-II ships with **18 pre-built company configurations** from the Paperclip/companies.sh ecosystem — engineering teams, research labs, creative studios, capital groups. Each pack includes agents, skills, SOPs, and a governance structure.
+### Getting started in 3 steps
 
-Packs are **auto-updated at point of use**: every time you load a company, HSM-II pulls the latest skill and agent files from the upstream GitHub source before reading the pack.
+**Step 1 — Install a company pack**
+
+Pick a pre-built company from the Marketplace or load your own. Each pack comes with a team of agents, their skills and SOPs, and a governance structure tailored to that company type.
+
+```bash
+# 18 packs available: engineering teams, research labs, creative studios, capital groups
+# Install via Marketplace tab in the console, or:
+POST /api/company/companies/:id/import-pack
+```
+
+**Step 2 — Open the console at [localhost:4242](http://localhost:4242)**
+
+Select your company from the header. The Dashboard gives you the live view: active tasks, agents working, what needs a decision from you.
+
+**Step 3 — Give it work**
+
+Go to **Tasks**, click **New Task**, describe what you need done. Your agents pick it up, execute it, and surface the result — or ask for your input if they hit a decision that requires a human.
+
+### Company Packs — pre-built teams ready to deploy
+
+HSM-II ships with **18 pre-built company configurations** covering engineering, research, creative, security, and investment domains. Each pack includes a full agent team with roles, skill sets, SOPs, and decision heuristics.
+
+Packs **auto-update every time you load a company** — the latest agent skills and procedures are pulled from the upstream source before any work runs. No manual update step.
 
 ```
-Signal comes in → company loaded → upstream files fetched → agents read → task runs
+You give work → company loads → agents updated → team executes → results surface to you
 ```
-
-Install a pack, and the next time you run that company it's already up to date. No manual `paperclip install` step needed.
 
 ---
 

@@ -49,7 +49,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod bash_policy;
+pub mod build_scanner;
 pub mod connector_runtime;
+pub mod cred_broker;
 pub mod file_tools;
 pub mod harness_gate;
 pub mod integrated_executor;

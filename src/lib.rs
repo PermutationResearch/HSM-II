@@ -67,6 +67,12 @@ pub mod social_memory;
 pub mod stigmergic_policy;
 pub mod vault;
 
+// SQLite-backed encrypted credential vault (passphrase-derived key, Argon2id)
+pub mod credential_vault;
+
+// Forward skill contract generator (spec → SKILL.md)
+pub mod skill_forge;
+
 // Personal Agent module (Hermes-like grounded interface)
 pub mod personal;
 

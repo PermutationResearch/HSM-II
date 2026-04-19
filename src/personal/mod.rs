@@ -19,6 +19,7 @@ pub mod autodream;
 pub mod business_pack;
 pub mod enhanced_agent;
 pub mod gateway;
+pub mod harness_verification_gate;
 pub mod heartbeat;
 pub mod hsm_cron;
 pub mod hypergraph_client;
