@@ -11,7 +11,7 @@ use crate::investigation_tools::{InvestigationToolRegistry, ToolCallRecord};
 use chrono;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
@@ -261,7 +261,7 @@ impl InvestigationSession {
     }
 
     /// Load session from disk
-    pub async fn load(workspace: &PathBuf, session_id: SessionId) -> anyhow::Result<Self> {
+    pub async fn load(workspace: &Path, session_id: SessionId) -> anyhow::Result<Self> {
         let path = workspace.join(format!("session_{}.json", session_id.0));
         let json = tokio::fs::read_to_string(&path).await?;
         let session: Self = serde_json::from_str(&json)?;

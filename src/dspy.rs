@@ -124,6 +124,12 @@ pub struct SignatureStore {
     last_refresh: u64,
 }
 
+impl Default for SignatureStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SignatureStore {
     pub fn new() -> Self {
         SignatureStore {
@@ -630,13 +636,10 @@ pub async fn bootstrap_demonstrations(
     // Persist to DB
     let mut persisted = Vec::new();
     for demo in &selected {
-        match db.insert_dspy_demonstration(demo).await {
-            Ok(id) => {
-                let mut d = demo.clone();
-                d.id = id;
-                persisted.push(d);
-            }
-            Err(_) => {} // skip failures silently
+        if let Ok(id) = db.insert_dspy_demonstration(demo).await {
+            let mut d = demo.clone();
+            d.id = id;
+            persisted.push(d);
         }
     }
 
@@ -1234,9 +1237,8 @@ pub async fn optimize_all_signatures(
             continue;
         }
         if let Some(tmpl) = get_template_by_name(name) {
-            match optimize_signature(ollama, model, db, &tmpl, max_trials_per_sig, None).await {
-                Ok(result) => results.push(result),
-                Err(_) => {} // skip failures
+            if let Ok(result) = optimize_signature(ollama, model, db, &tmpl, max_trials_per_sig, None).await {
+                results.push(result);
             }
         }
     }

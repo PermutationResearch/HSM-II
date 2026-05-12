@@ -143,6 +143,12 @@ pub struct CompositeEvaluator {
     evaluators: Vec<(Box<dyn Evaluator>, f64)>,
 }
 
+impl Default for CompositeEvaluator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompositeEvaluator {
     pub fn new() -> Self {
         Self { evaluators: vec![] }

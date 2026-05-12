@@ -23,7 +23,7 @@ fn local_cors_layer() -> tower_http::cors::CorsLayer {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    if origins.iter().any(|s| *s == "*") {
+    if origins.contains(&"*") {
         return tower_http::cors::CorsLayer::new()
             .allow_origin(tower_http::cors::Any)
             .allow_methods([

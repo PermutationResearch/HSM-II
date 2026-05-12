@@ -121,7 +121,7 @@ impl CredentialVault {
         }
         let mut salt = [0u8; SALT_LEN];
         rand::thread_rng().fill_bytes(&mut salt);
-        std::fs::write(salt_path, &salt)
+        std::fs::write(salt_path, salt)
             .map_err(|e| VaultError::SaltInvalid(format!("cannot write salt: {e}")))?;
 
         #[cfg(unix)]

@@ -32,7 +32,7 @@ impl TraceKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value {
             "PromiseMade" => Self::PromiseMade,
             "PromiseResolved" => Self::PromiseResolved,

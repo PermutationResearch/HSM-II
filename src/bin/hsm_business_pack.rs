@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
             for n in STARTER_NAMES {
                 println!("  {n}");
             }
-            return Ok(());
+            Ok(())
         }
         Cmd::Init { starter, to } => {
             if !STARTER_NAMES.contains(&starter.as_str()) {
@@ -128,7 +128,7 @@ fn main() -> anyhow::Result<()> {
                     anyhow::bail!("pack validation failed after copy");
                 }
             }
-            return Ok(());
+            Ok(())
         }
         Cmd::Validate { home, pack } => {
             let report = match (home, pack) {
@@ -150,7 +150,7 @@ fn main() -> anyhow::Result<()> {
             if !report.ok() {
                 std::process::exit(1);
             }
-            return Ok(());
+            Ok(())
         }
         Cmd::ValidateOnboardingContract {
             contract,
@@ -173,7 +173,7 @@ fn main() -> anyhow::Result<()> {
                 anyhow::bail!("required onboarding gates missing: {}", missing.join(", "));
             }
             println!("OK: all required onboarding gates satisfied.");
-            return Ok(());
+            Ok(())
         }
     }
 }

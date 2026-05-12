@@ -112,6 +112,12 @@ pub struct StreamingGenerator {
     buffer: String,
 }
 
+impl Default for StreamingGenerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StreamingGenerator {
     pub fn new() -> Self {
         Self {

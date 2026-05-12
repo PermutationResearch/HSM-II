@@ -195,7 +195,7 @@ fn compute_transition_weights(motif: &DetectedMotif) -> Vec<f64> {
     let mut weights = vec![0.0; n_transitions];
     let n_members = motif.member_windows.len() as f64;
 
-    for t in 0..n_transitions {
+    for (t, weight) in weights.iter_mut().enumerate().take(n_transitions) {
         let expected_from = motif.trace_sequence[t].as_str();
         let expected_to = motif.trace_sequence[t + 1].as_str();
         let matches = motif
@@ -207,7 +207,7 @@ fn compute_transition_weights(motif: &DetectedMotif) -> Vec<f64> {
                     && w.elements[t + 1].trace_kind.as_str() == expected_to
             })
             .count();
-        weights[t] = matches as f64 / n_members.max(1.0);
+        *weight = matches as f64 / n_members.max(1.0);
     }
     weights
 }

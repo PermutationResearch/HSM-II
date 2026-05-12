@@ -41,7 +41,7 @@ impl CodeIndex {
         // Track by file
         self.file_units
             .entry(file_path)
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(unit_id);
     }
 
@@ -60,12 +60,12 @@ impl CodeIndex {
 
         // Assign topics
         for (unit_id, unit) in &mut self.units {
-            let topic = model.assign_topic(&unit.embedding.as_ref().unwrap());
+            let topic = model.assign_topic(unit.embedding.as_ref().unwrap());
             unit.topic = Some(topic);
 
             self.units_by_topic
                 .entry(topic)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(unit_id.clone());
         }
 
@@ -181,7 +181,7 @@ impl CodeIndex {
     }
 
     fn generate_embeddings(&mut self) {
-        for (_id, unit) in &mut self.units {
+        for unit in self.units.values_mut() {
             let text = format!(
                 "{} {} {} {:?}",
                 unit.name,
@@ -237,9 +237,9 @@ impl TopicModel {
             }
 
             // Update centroids
-            for i in 0..self.num_topics {
-                if !clusters[i].is_empty() {
-                    self.centroids[i] = self.compute_centroid(&clusters[i]);
+            for (i, cluster) in clusters.iter().enumerate().take(self.num_topics) {
+                if !cluster.is_empty() {
+                    self.centroids[i] = self.compute_centroid(cluster);
                 }
             }
         }
@@ -360,9 +360,9 @@ fn text_to_embedding(text: &str) -> Vec<f32> {
         word.hash(&mut hasher);
         let hash = hasher.finish();
 
-        for d in 0..dimension {
+        for (d, val) in embedding.iter_mut().enumerate().take(dimension) {
             let bit = ((hash >> (d % 64)) & 1) as f32;
-            embedding[d] += bit * (1.0 / (i + 1) as f32);
+            *val += bit * (1.0 / (i + 1) as f32);
         }
     }
 

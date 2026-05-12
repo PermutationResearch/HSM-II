@@ -191,7 +191,7 @@ impl SessionManager {
 
     /// Delete a session
     pub fn delete(&mut self, session_id: &str) -> bool {
-        if let Some(_) = self.sessions.remove(session_id) {
+        if self.sessions.remove(session_id).is_some() {
             // Delete from disk too
             let path = self.session_file_path(session_id);
             std::fs::remove_file(path).ok();

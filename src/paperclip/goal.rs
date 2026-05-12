@@ -50,18 +50,15 @@ impl GoalStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum GoalPriority {
     Low,
+    #[default]
     Medium,
     High,
     Critical,
 }
 
-impl Default for GoalPriority {
-    fn default() -> Self {
-        GoalPriority::Medium
-    }
-}
 
 // ── GoalAssignee ─────────────────────────────────────────────────────────────
 

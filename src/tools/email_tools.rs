@@ -127,6 +127,12 @@ fn collect_text_and_attachments(
 
 pub struct ReadEmlTool;
 
+impl Default for ReadEmlTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ReadEmlTool {
     pub fn new() -> Self {
         Self
@@ -175,6 +181,12 @@ impl Tool for ReadEmlTool {
 // --- maildir_list ---
 
 pub struct MaildirListTool;
+
+impl Default for MaildirListTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl MaildirListTool {
     pub fn new() -> Self {
@@ -276,6 +288,12 @@ impl Tool for MaildirListTool {
 // --- maildir_read ---
 
 pub struct MaildirReadTool;
+
+impl Default for MaildirReadTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl MaildirReadTool {
     pub fn new() -> Self {

@@ -283,9 +283,8 @@ async fn handle_telegram_message(
         Ok(response) => {
             if !response.is_empty() {
                 // Try to send with Markdown, fall back to plain text
-                if let Err(_) =
-                    RealTelegramBot::send_reply(&bot, msg.chat.id, &response, config.parse_mode)
-                        .await
+                if RealTelegramBot::send_reply(&bot, msg.chat.id, &response, config.parse_mode)
+                        .await.is_err()
                 {
                     // Fallback: try without escaping
                     let plain = response;

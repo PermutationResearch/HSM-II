@@ -281,18 +281,16 @@ async fn main() -> anyhow::Result<()> {
 fn resolve_eval_suites(cli: &SearchArgs) -> anyhow::Result<Vec<WeightedEvalSuite>> {
     let mut out = if let Some(ref spec) = cli.suites {
         parse_weighted_suites(spec).map_err(anyhow::Error::msg)?
+    } else if let Some(name) = cli.suite.as_deref() {
+        let tasks = eval_tasks_for_suite(name).map_err(anyhow::Error::msg)?;
+        vec![WeightedEvalSuite {
+            name: name.to_string(),
+            weight: 1.0,
+            tasks,
+        }]
     } else {
-        if let Some(name) = cli.suite.as_deref() {
-            let tasks = eval_tasks_for_suite(name).map_err(anyhow::Error::msg)?;
-            vec![WeightedEvalSuite {
-                name: name.to_string(),
-                weight: 1.0,
-                tasks,
-            }]
-        } else {
-            // Safer default for harness search: evaluate transfer across multiple suites.
-            parse_weighted_suites("memory:1,tool:1,council:1").map_err(anyhow::Error::msg)?
-        }
+        // Safer default for harness search: evaluate transfer across multiple suites.
+        parse_weighted_suites("memory:1,tool:1,council:1").map_err(anyhow::Error::msg)?
     };
     for s in &mut out {
         filter_tasks(&mut s.tasks, cli.tasks.as_deref(), cli.limit);

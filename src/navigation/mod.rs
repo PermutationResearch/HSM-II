@@ -20,6 +20,12 @@ pub struct CodeNavigator {
     search_engine: SemanticSearch,
 }
 
+impl Default for CodeNavigator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CodeNavigator {
     pub fn new() -> Self {
         Self {

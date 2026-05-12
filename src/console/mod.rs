@@ -183,7 +183,7 @@ http://127.0.0.1:3001,http://localhost:3001"
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
     let methods = [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS];
-    if origins.iter().any(|s| *s == "*") {
+    if origins.contains(&"*") {
         return CorsLayer::new()
             .allow_origin(Any)
             .allow_methods(methods)
@@ -251,7 +251,7 @@ async fn read_trail_rows(home: &Path, limit: usize) -> Result<Vec<Value>, std::i
             rows.push(v);
         }
     }
-    let lim = limit.max(1).min(2000);
+    let lim = limit.clamp(1, 2000);
     if rows.len() > lim {
         rows = rows[rows.len() - lim..].to_vec();
     }
@@ -332,7 +332,7 @@ async fn get_graph_trail(
     State(st): State<ConsoleState>,
     Query(q): Query<TrailQuery>,
 ) -> Result<Json<Value>, StatusCode> {
-    let rows = read_trail_rows(&st.home, q.limit.max(1).min(2000))
+    let rows = read_trail_rows(&st.home, q.limit.clamp(1, 2000))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({
@@ -498,7 +498,7 @@ async fn get_search(
             "memory_hits": [],
         })));
     }
-    let lim = q.limit.max(1).min(200);
+    let lim = q.limit.clamp(1, 200);
 
     let trail_rows = read_trail_rows(&st.home, 1500)
         .await

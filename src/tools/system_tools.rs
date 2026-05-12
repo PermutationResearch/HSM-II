@@ -177,7 +177,7 @@ impl Tool for ProcessListTool {
 
         // Try to get process list using ps command
         let output = tokio_tool_cmd("ps")
-            .args(&["aux"])
+            .args(["aux"])
             .output()
             .await;
 
@@ -264,7 +264,7 @@ impl Tool for DiskUsageTool {
 
         // Try df for filesystem info
         let output = tokio::process::Command::new("df")
-            .args(&["-h", &path])
+            .args(["-h", &path])
             .output()
             .await;
 
@@ -276,7 +276,7 @@ impl Tool for DiskUsageTool {
             _ => {
                 // Fallback: try du
                 let output = tokio_tool_cmd("du")
-                    .args(&["-sh", &path])
+                    .args(["-sh", &path])
                     .output()
                     .await;
 

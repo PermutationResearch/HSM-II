@@ -83,7 +83,7 @@ impl ContextManager {
 
         self.skill_context_history
             .entry(skill_id.to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(record);
     }
 

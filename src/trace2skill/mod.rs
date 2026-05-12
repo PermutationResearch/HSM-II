@@ -291,7 +291,7 @@ mod tests {
             tool_steps: vec![],
             response_preview: "".into(),
         };
-        let m = merge_pool(&[a.clone()]);
+        let m = merge_pool(std::slice::from_ref(&a));
         assert!(m.title.contains("hello") || m.title.contains("Trace2Skill"));
         assert!(!m.principle.is_empty());
         assert!(

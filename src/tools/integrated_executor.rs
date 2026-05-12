@@ -153,7 +153,7 @@ impl IntegratedToolExecutor {
 
             if result.output.success {
                 super::web_ingest::ingest_web_tool_success(
-                    &mut *world,
+                    &mut world,
                     &call.name,
                     &call.parameters,
                     &result.output,

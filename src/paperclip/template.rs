@@ -371,7 +371,7 @@ impl CompanyTemplate {
         let mut seed_goals: Vec<TemplateGoal> = layer
             .goals
             .values()
-            .map(|g| goal_to_template_goal(g))
+            .map(goal_to_template_goal)
             .collect();
         seed_goals.sort_by(|a, b| a.title.cmp(&b.title));
 

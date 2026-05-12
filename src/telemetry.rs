@@ -84,7 +84,7 @@ pub fn client() -> TelemetryClient {
     INSTANCE
         .lock()
         .clone()
-        .unwrap_or_else(|| TelemetryClient::disabled())
+        .unwrap_or_else(TelemetryClient::disabled)
 }
 
 impl TelemetryClient {

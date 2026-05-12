@@ -4,18 +4,15 @@ use super::Message;
 
 /// Queue mode for message handling
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Default)]
 pub enum QueueMode {
     /// Process one message at a time
+    #[default]
     OneAtATime,
     /// Process all queued messages at once
     AllAtOnce,
 }
 
-impl Default for QueueMode {
-    fn default() -> Self {
-        QueueMode::OneAtATime
-    }
-}
 
 /// Message queue
 pub struct MessageQueue {

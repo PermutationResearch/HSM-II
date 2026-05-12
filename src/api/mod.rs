@@ -55,6 +55,12 @@ pub struct SharedState {
     pub prediction_reports: Vec<PredictionReport>,
 }
 
+impl Default for SharedState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SharedState {
     pub fn new() -> Self {
         Self {
@@ -87,7 +93,7 @@ impl BeliefPostLimiter {
         while self
             .times
             .front()
-            .map_or(false, |t| now.duration_since(*t) > window)
+            .is_some_and(|t| now.duration_since(*t) > window)
         {
             self.times.pop_front();
         }

@@ -84,7 +84,9 @@ impl Candidate {
 
 /// Optimization mode
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Default)]
 pub enum OptimizationMode {
+    #[default]
     SingleTask,
     MultiTask,
     Generalization,
@@ -100,8 +102,3 @@ impl std::fmt::Display for OptimizationMode {
     }
 }
 
-impl Default for OptimizationMode {
-    fn default() -> Self {
-        OptimizationMode::SingleTask
-    }
-}

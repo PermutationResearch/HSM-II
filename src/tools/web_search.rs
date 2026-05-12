@@ -97,7 +97,7 @@ impl WebSearchTool {
 
         let body = serde_json::json!({
             "url": url,
-            "limit": _num_results.max(1).min(10),
+            "limit": _num_results.clamp(1, 10),
             "render": true,
             "output": ["markdown", "structured"],
         });

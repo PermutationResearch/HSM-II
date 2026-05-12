@@ -218,9 +218,7 @@ impl OllamaConfig {
                 score += 5600;
             } else if n.contains("mistral") {
                 score += 5200;
-            } else if n.contains("mixtral") {
-                score += 5400;
-            } else if n.contains("deepseek") {
+            } else if n.contains("mixtral") || n.contains("deepseek") {
                 score += 5400;
             } else if n.contains("gemma") {
                 score += 5000;
@@ -608,7 +606,7 @@ impl OllamaClient {
                     result.timed_out,
                     result.cached,
                 );
-                return result;
+                result
             }
             Err(e) => {
                 let err_msg = e.to_string();
@@ -636,7 +634,7 @@ impl OllamaClient {
                         return r;
                     }
                 }
-                return self.fallback_result(&err_msg);
+                self.fallback_result(&err_msg)
             }
         }
     }
@@ -784,15 +782,11 @@ impl OllamaClient {
             return true;
         }
         let ollama = self.ollama.clone();
-        match timeout(Duration::from_secs(2), async move {
+        matches!(timeout(Duration::from_secs(2), async move {
             let ollama = ollama.lock().await;
             ollama.list_local_models().await
         })
-        .await
-        {
-            Ok(Ok(_)) => true,
-            _ => false,
-        }
+        .await, Ok(Ok(_)))
     }
 
     /// Get average latency from history

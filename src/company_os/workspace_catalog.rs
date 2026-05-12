@@ -1362,7 +1362,7 @@ fn title_desc_from_body(slug: &str, body: &str) -> (String, String) {
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
             slug.split('/')
-                .last()
+                .next_back()
                 .unwrap_or("Hermes Skill")
                 .replace('-', " ")
         });
@@ -1655,7 +1655,7 @@ fn derive_skill_name(slug: &str, fm: &AgentSkillFrontmatter) -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| fm.title.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .map(|s| s.to_string())
-        .unwrap_or_else(|| slug.split('/').last().unwrap_or("skill").replace('-', " "))
+        .unwrap_or_else(|| slug.split('/').next_back().unwrap_or("skill").replace('-', " "))
 }
 
 fn derive_skill_description(body: &str, fm: &AgentSkillFrontmatter) -> String {

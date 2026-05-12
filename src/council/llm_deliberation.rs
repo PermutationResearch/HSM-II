@@ -51,6 +51,12 @@ pub struct CacheStats {
     pub avg_hit_latency_ms: f64,
 }
 
+impl Default for ArgumentCache {
+    fn default() -> Self {
+        Self::new(300, 1000)
+    }
+}
+
 impl ArgumentCache {
     /// Create a new argument cache with specified TTL and max size
     pub fn new(ttl_secs: u64, max_entries: usize) -> Self {
@@ -59,11 +65,6 @@ impl ArgumentCache {
             ttl_secs,
             max_entries,
         }
-    }
-
-    /// Create a cache with default settings (5 min TTL, 1000 entries)
-    pub fn default() -> Self {
-        Self::new(300, 1000)
     }
 
     /// Generate cache key from context

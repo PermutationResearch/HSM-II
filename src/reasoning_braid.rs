@@ -616,8 +616,8 @@ fn format_query_findings(query_name: &str, result: &QueryResult) -> Vec<String> 
             if let Some(sol) = result.solutions.first() {
                 if let Some(len) = sol.get("Length") {
                     findings.push(format!(
-                        "Coherence plateau detected ({}+ ticks without change)",
-                        format!("{:?}", len)
+                        "Coherence plateau detected ({:?}+ ticks without change)",
+                        len
                     ));
                 }
             } else if result.succeeded {

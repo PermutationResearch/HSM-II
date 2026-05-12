@@ -341,7 +341,7 @@ impl PluginManager {
                         "Require HTTPS endpoints for MCP providers",
                     );
                 }
-                if url.username().len() > 0 || url.password().is_some() {
+                if !url.username().is_empty() || url.password().is_some() {
                     Self::push_finding(
                         &mut findings,
                         VulnSeverity::Critical,

@@ -27,7 +27,7 @@
 //! | `HSM_HYGIENE_FILE_BYTES` | `3072` (3 KB) | per-file distillation threshold |
 //! | `HSM_HYGIENE_DRY_RUN` | `0` | set `1` to log without writing changes |
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -515,7 +515,7 @@ async fn run_hygiene_inner(
                 file_results.push(FileHygieneResult {
                     rel_path: rel.clone(),
                     bytes_before: content.len(),
-                    bytes_after: bytes_after,
+                    bytes_after,
                     bytes_saved,
                     action: if is_dry_run {
                         "dry_run".to_string()

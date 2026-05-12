@@ -511,7 +511,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
             .bind(new_mgr)
             .bind(&a.adapter_type)
             .bind(SqlxJson(a.adapter_config.clone()))
-            .bind(&a.budget_monthly_cents)
+            .bind(a.budget_monthly_cents)
             .bind(&a.briefing)
             .bind(&a.status)
             .bind(a.sort_order)

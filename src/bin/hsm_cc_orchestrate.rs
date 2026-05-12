@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
 
     let review_mode = match cli.review_mode.as_str() {
         "full_mesh" => CcCrossReviewMode::FullMesh,
-        "round_robin" | _ => CcCrossReviewMode::RoundRobin,
+        _ => CcCrossReviewMode::RoundRobin,
     };
 
     let mut cfg = CcOrchestratorConfig::default();

@@ -187,7 +187,7 @@ impl UsageTracker {
         for entry in std::fs::read_dir(&usage_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().map_or(false, |e| e == "json") {
+            if path.extension().is_some_and(|e| e == "json") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                     let data = std::fs::read_to_string(&path)?;
                     if let Ok(usage) = serde_json::from_str::<TenantUsage>(&data) {

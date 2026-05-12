@@ -1341,7 +1341,7 @@ impl ToolExecutor {
 
         // Use ripgrep if available, otherwise grep
         let output = Command::new("rg")
-            .args(&["-n", "--max-count", "100", pattern])
+            .args(["-n", "--max-count", "100", pattern])
             .current_dir(&full_path)
             .output();
 
@@ -1350,7 +1350,7 @@ impl ToolExecutor {
             Err(_) => {
                 // Fallback to grep
                 let output = Command::new("grep")
-                    .args(&["-rn", "--max-count=100", pattern, "."])
+                    .args(["-rn", "--max-count=100", pattern, "."])
                     .current_dir(&full_path)
                     .output()
                     .map_err(|e| ToolError::IoError(format!("grep failed: {}", e)))?;
@@ -1373,7 +1373,7 @@ impl ToolExecutor {
             .ok_or(ToolError::MissingArgument("pattern".to_string()))?;
 
         let output = Command::new("find")
-            .args(&[".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
+            .args([".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
             .current_dir(&self.context.cwd)
             .output()
             .map_err(|e| ToolError::IoError(format!("find failed: {}", e)))?;

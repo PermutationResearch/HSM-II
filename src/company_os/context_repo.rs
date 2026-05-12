@@ -149,7 +149,7 @@ async fn post_ensure(
             Json(json!({ "error": "session_key required" })),
         ));
     }
-    let _ = company_exists(pool, company_id).await?;
+    company_exists(pool, company_id).await?;
     let home_str = fetch_hsmii_home(pool, company_id).await?;
     let home = PathBuf::from(&home_str);
     let root = repo_root_for_company_home(&home, sk);

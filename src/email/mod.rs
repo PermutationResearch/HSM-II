@@ -183,7 +183,7 @@ impl EmailAgent {
 
         let thread = self.memory.get_thread(&email.thread_id);
 
-        self.responder.generate_response(&email, thread).await
+        self.responder.generate_response(email, thread).await
     }
 
     /// Search emails by semantic query

@@ -650,7 +650,7 @@ pub fn company_memory_llm_context_entry_limit() -> i64 {
     std::env::var("HSM_COMPANY_MEMORY_LLM_CONTEXT_ENTRY_LIMIT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .filter(|&n| n >= 1 && n <= 50)
+        .filter(|&n| (1..=50).contains(&n))
         .unwrap_or(1)
 }
 

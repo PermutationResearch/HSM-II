@@ -185,12 +185,9 @@ pub fn scan_file(path: &Path) -> Vec<ScanFinding> {
         }
     }
 
-    match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let label = path.to_string_lossy().into_owned();
-            out.extend(scan_string(&content, Some(&label)));
-        }
-        Err(_) => {} // binary or unreadable — skip silently
+    if let Ok(content) = std::fs::read_to_string(path) {
+        let label = path.to_string_lossy().into_owned();
+        out.extend(scan_string(&content, Some(&label)));
     }
 
     out

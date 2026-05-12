@@ -38,6 +38,10 @@ impl PairingStore {
             .map(|g| g.len())
             .unwrap_or_default()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[cfg(test)]

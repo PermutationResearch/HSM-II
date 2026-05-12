@@ -2414,9 +2414,7 @@ async fn get_company_yc_bench_profile(
         .as_deref()
         .and_then(|home| {
             home.replace('\\', "/")
-                .split('/')
-                .filter(|segment| !segment.trim().is_empty())
-                .next_back()
+                .split('/').rfind(|segment| !segment.trim().is_empty())
                 .map(|segment| segment.trim().to_string())
         })
         .filter(|segment| !segment.is_empty())
@@ -2840,7 +2838,7 @@ async fn create_goal(
            RETURNING id, company_id, parent_goal_id, title, description, status, paperclip_goal_id, paperclip_snapshot, created_at::text"#,
     )
     .bind(company_id)
-    .bind(&body.parent_goal_id)
+    .bind(body.parent_goal_id)
     .bind(&title)
     .bind(&body.description)
     .fetch_one(pool)
@@ -2926,7 +2924,7 @@ fn title_desc_from_body(slug: &str, body: &str) -> (String, String) {
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
             slug.split('/')
-                .last()
+                .next_back()
                 .unwrap_or("Hermes Skill")
                 .replace('-', " ")
         });
@@ -3587,7 +3585,7 @@ async fn build_worker_context_prefix(pool: &PgPool, task: &ExecuteTaskRow, actor
             // Only show siblings that actually have notes
             let siblings_with_notes: Vec<_> = siblings
                 .iter()
-                .filter(|s| s.context_notes.as_array().map_or(false, |a| !a.is_empty()))
+                .filter(|s| s.context_notes.as_array().is_some_and(|a| !a.is_empty()))
                 .collect();
             if !siblings_with_notes.is_empty() {
                 out.push_str("## Related task completions (same goal)\n\n");
@@ -4611,7 +4609,7 @@ async fn create_task(
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(company_id)
-    .bind(&body.primary_goal_id)
+    .bind(body.primary_goal_id)
     .bind(project_uuid)
     .bind(SqlxJson(ancestry_json))
     .bind(&title)
@@ -4620,10 +4618,10 @@ async fn create_task(
     .bind(SqlxJson(caps_json))
     .bind(&body.owner_persona)
     .bind(&checked_out_by_val)
-    .bind(&body.parent_task_id)
-    .bind(&body.spawned_by_rule_id)
-    .bind(&body.blocked_by_task_id)
-    .bind(&body.due_at)
+    .bind(body.parent_task_id)
+    .bind(body.spawned_by_rule_id)
+    .bind(body.blocked_by_task_id)
+    .bind(body.due_at)
     .bind(display_n)
     .bind(priority_val)
     .fetch_one(&mut *tx)
@@ -6023,12 +6021,10 @@ async fn spawn_subagent_tasks(
             }
         }
         if let Some(owner) = &r.owner_persona {
-            if parent
+            if !parent
                 .owner_persona
                 .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                != owner.to_ascii_lowercase()
+                .unwrap_or("").eq_ignore_ascii_case(owner)
             {
                 continue;
             }

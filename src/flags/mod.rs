@@ -152,6 +152,12 @@ impl TargetingRule {
     }
 }
 
+impl Default for FlagStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FlagStore {
     pub fn new() -> Self {
         Self {
@@ -354,7 +360,7 @@ mod tests {
 
         // Should be close to 50 (with some variance due to hashing)
         assert!(
-            enabled_count >= 40 && enabled_count <= 60,
+            (40..=60).contains(&enabled_count),
             "Expected ~50 enabled, got {}",
             enabled_count
         );

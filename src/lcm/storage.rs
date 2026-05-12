@@ -334,12 +334,10 @@ impl LcmStorage for RooStorage {
             .map(mysql_value_to_string)
             .collect();
         let mut results = Vec::new();
-        for json_opt in rows {
-            if let Some(json) = json_opt {
-                if let Ok(node) = serde_json::from_str::<DagNode>(&json) {
-                    if regex.as_ref().map_or(true, |re| re.is_match(&json)) {
-                        results.push((node.id.clone(), node));
-                    }
+        for json in rows.into_iter().flatten() {
+            if let Ok(node) = serde_json::from_str::<DagNode>(&json) {
+                if regex.as_ref().map_or(true, |re| re.is_match(&json)) {
+                    results.push((node.id.clone(), node));
                 }
             }
         }

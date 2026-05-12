@@ -35,6 +35,12 @@ const MAX_FILES: usize = 1000;
 
 pub struct PiReadTool;
 
+impl Default for PiReadTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PiReadTool {
     pub fn new() -> Self {
         Self
@@ -79,24 +85,21 @@ impl PiReadTool {
 
     fn parse_input(&self, input: &str) -> Result<(PathBuf, usize, usize), String> {
         if input.trim().starts_with('{') {
-            match serde_json::from_str::<serde_json::Value>(input) {
-                Ok(json) => {
-                    let path = json
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .ok_or("Missing 'path' parameter")?;
-                    let offset = json.get("offset").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-                    let limit =
-                        json.get("limit")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(DEFAULT_READ_LINES as u64) as usize;
-                    return Ok((PathBuf::from(path), offset, limit));
-                }
-                Err(_) => {}
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+                let path = json
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing 'path' parameter")?;
+                let offset = json.get("offset").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+                let limit =
+                    json.get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(DEFAULT_READ_LINES as u64) as usize;
+                return Ok((PathBuf::from(path), offset, limit));
             }
         }
 
-        let parts: Vec<&str> = input.trim().split_whitespace().collect();
+        let parts: Vec<&str> = input.split_whitespace().collect();
         if parts.is_empty() {
             return Err("No path provided".to_string());
         }
@@ -185,6 +188,12 @@ impl AgentTool for PiReadTool {
 
 pub struct PiWriteTool;
 
+impl Default for PiWriteTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PiWriteTool {
     pub fn new() -> Self {
         Self
@@ -192,16 +201,13 @@ impl PiWriteTool {
 
     fn parse_input(&self, input: &str) -> Result<(PathBuf, String), String> {
         if input.trim().starts_with('{') {
-            match serde_json::from_str::<serde_json::Value>(input) {
-                Ok(json) => {
-                    let path = json
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .ok_or("Missing 'path' parameter")?;
-                    let content = json.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    return Ok((PathBuf::from(path), content.to_string()));
-                }
-                Err(_) => {}
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+                let path = json
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing 'path' parameter")?;
+                let content = json.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                return Ok((PathBuf::from(path), content.to_string()));
             }
         }
 
@@ -301,6 +307,12 @@ impl AgentTool for PiWriteTool {
 
 pub struct PiEditTool;
 
+impl Default for PiEditTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PiEditTool {
     pub fn new() -> Self {
         Self
@@ -308,24 +320,21 @@ impl PiEditTool {
 
     fn parse_input(&self, input: &str) -> Result<(PathBuf, String, String), String> {
         if input.trim().starts_with('{') {
-            match serde_json::from_str::<serde_json::Value>(input) {
-                Ok(json) => {
-                    let path = json
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .ok_or("Missing 'path' parameter")?;
-                    let old_text = json
-                        .get("oldText")
-                        .and_then(|v| v.as_str())
-                        .ok_or("Missing 'oldText' parameter")?;
-                    let new_text = json.get("newText").and_then(|v| v.as_str()).unwrap_or("");
-                    return Ok((
-                        PathBuf::from(path),
-                        old_text.to_string(),
-                        new_text.to_string(),
-                    ));
-                }
-                Err(_) => {}
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+                let path = json
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing 'path' parameter")?;
+                let old_text = json
+                    .get("oldText")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing 'oldText' parameter")?;
+                let new_text = json.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+                return Ok((
+                    PathBuf::from(path),
+                    old_text.to_string(),
+                    new_text.to_string(),
+                ));
             }
         }
         Err("Use JSON: {\"path\": \"...\", \"oldText\": \"...\", \"newText\": \"...\"}".to_string())
@@ -428,6 +437,12 @@ impl AgentTool for PiEditTool {
 
 pub struct PiBashTool;
 
+impl Default for PiBashTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PiBashTool {
     pub fn new() -> Self {
         Self
@@ -435,16 +450,13 @@ impl PiBashTool {
 
     fn parse_input(&self, input: &str) -> Result<(String, Option<u64>), String> {
         if input.trim().starts_with('{') {
-            match serde_json::from_str::<serde_json::Value>(input) {
-                Ok(json) => {
-                    let command = json
-                        .get("command")
-                        .and_then(|v| v.as_str())
-                        .ok_or("Missing 'command' parameter")?;
-                    let timeout = json.get("timeout").and_then(|v| v.as_u64());
-                    return Ok((command.to_string(), timeout));
-                }
-                Err(_) => {}
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
+                let command = json
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing 'command' parameter")?;
+                let timeout = json.get("timeout").and_then(|v| v.as_u64());
+                return Ok((command.to_string(), timeout));
             }
         }
         Ok((input.trim().to_string(), None))
@@ -561,6 +573,12 @@ impl AgentTool for PiBashTool {
 // ============================================================================
 
 pub struct PiGrepTool;
+
+impl Default for PiGrepTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl PiGrepTool {
     pub fn new() -> Self {
@@ -710,6 +728,12 @@ impl AgentTool for PiGrepTool {
 
 pub struct PiFindTool;
 
+impl Default for PiFindTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PiFindTool {
     pub fn new() -> Self {
         Self
@@ -827,6 +851,12 @@ impl AgentTool for PiFindTool {
 // ============================================================================
 
 pub struct PiLsTool;
+
+impl Default for PiLsTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl PiLsTool {
     pub fn new() -> Self {

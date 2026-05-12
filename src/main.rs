@@ -898,12 +898,12 @@ impl App {
 
         let mut ranked = self.world.agents.clone();
         ranked.sort_by(|a, b| {
-            let sa = a.drives.curiosity as f64
-                + a.drives.growth as f64
-                + (1.0 - a.drives.harmony as f64) * 0.25;
-            let sb = b.drives.curiosity as f64
-                + b.drives.growth as f64
-                + (1.0 - b.drives.harmony as f64) * 0.25;
+            let sa = a.drives.curiosity
+                + a.drives.growth
+                + (1.0 - a.drives.harmony) * 0.25;
+            let sb = b.drives.curiosity
+                + b.drives.growth
+                + (1.0 - b.drives.harmony) * 0.25;
             sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
         });
 
@@ -1535,7 +1535,7 @@ impl App {
             .agents
             .iter()
             .take(3)
-            .map(|a| a.role.clone())
+            .map(|a| a.role)
             .collect();
         let recent_skills_used: Vec<String> = self
             .world
@@ -1810,7 +1810,7 @@ impl App {
     fn do_load(&mut self) {
         let bg = self.bg_tx.clone();
         tokio::spawn(async move {
-            match tokio::task::spawn_blocking(|| HyperStigmergicMorphogenesis::load_from_disk())
+            match tokio::task::spawn_blocking(HyperStigmergicMorphogenesis::load_from_disk)
                 .await
             {
                 Ok(Ok((world, _rlm))) => {
@@ -2303,12 +2303,12 @@ impl App {
             .agents
             .iter()
             .map(|a| AgentSnapshot {
-                id: a.id as u64,
+                id: a.id,
                 role: format!("{:?}", a.role),
-                curiosity: a.drives.curiosity as f64,
-                harmony: a.drives.harmony as f64,
-                growth: a.drives.growth as f64,
-                transcendence: a.drives.transcendence as f64,
+                curiosity: a.drives.curiosity,
+                harmony: a.drives.harmony,
+                growth: a.drives.growth,
+                transcendence: a.drives.transcendence,
                 learning_rate: a.learning_rate,
                 description: a.description.clone(),
                 jw: a.jw,
@@ -2320,8 +2320,8 @@ impl App {
             .edges
             .iter()
             .map(|e| EdgeSnapshot {
-                participants: e.participants.iter().map(|&x| x as u64).collect(),
-                weight: e.weight as f64,
+                participants: e.participants.to_vec(),
+                weight: e.weight,
                 emergent: e.emergent,
                 age: e.age,
             })
@@ -2338,7 +2338,7 @@ impl App {
             .take(30)
             .map(|b| BeliefSnapshot {
                 content: b.content.clone(),
-                confidence: b.confidence as f64,
+                confidence: b.confidence,
                 source: format!("{:?}", b.source),
             })
             .collect();
@@ -2827,7 +2827,7 @@ impl App {
                 "Exported viz/hyper_graph.json — browser reloading.".into()
             }
             "/tick" | "/t" => {
-                let n: usize = arg.parse().unwrap_or(1).max(1).min(100);
+                let n: usize = arg.parse().unwrap_or(1).clamp(1, 100);
                 for _ in 0..n {
                     self.world.tick();
                 }
@@ -2872,7 +2872,7 @@ impl App {
                 } else {
                     match arg.parse::<u64>() {
                         Ok(ms) => {
-                            self.tick_speed_ms = ms.max(50).min(5000);
+                            self.tick_speed_ms = ms.clamp(50, 5000);
                             format!("Tick speed set to {}ms", self.tick_speed_ms)
                         }
                         Err(_) => "Usage: /speed <milliseconds>".into(),
@@ -2999,10 +2999,10 @@ impl App {
             }
             "/federation" | "/fed" => {
                 if arg.is_empty() {
-                    let status = if self.federation_addr.is_some() {
+                    let status = if let Some(addr) = &self.federation_addr {
                         format!(
                             "Federation ACTIVE\nAddress: {}\nPeers: {}\nImported: {} | Exported: {} | Conflicts: {}",
-                            self.federation_addr.as_ref().unwrap(),
+                            addr,
                             self.federation_peers.len(),
                             self.federation_imported,
                             self.federation_exported,
@@ -3213,7 +3213,7 @@ impl App {
                     .collect();
                 top.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
 
-                for (_i, skill) in top.iter().take(10).enumerate() {
+                for skill in top.iter().take(10) {
                     let level_icon = match &skill.level {
                         SkillLevel::General => "🌐",
                         SkillLevel::RoleSpecific(_) => "👤",
@@ -4029,15 +4029,13 @@ impl App {
         max_messages: usize,
         max_edges: usize,
     ) -> (String, EvidenceIndex) {
-        let mut lines = Vec::new();
-        lines.push(
-            "SEMANTIC EXTRACTION (proximity only; derived from syntactic graph + messages):"
-                .to_string(),
-        );
-        lines.push("Semantics = topological proximity induced by hyperedges; do not add computational semantics.".to_string());
-        lines.push("Rule: cite message ids first; edge ids optional. Do not infer from traits or add external summaries.".to_string());
-        lines.push("Action bias: if recommending an addition, phrase it as a concrete action and cite a msg:ID that describes the mechanism (e.g., collaboration_module: task-router/shared-memory/handoff).".to_string());
-        lines.push("OUTPUT FORMAT: For each claim, include lines:\nClaim: ...\nEvidence: [msg:ID, edge:ID]".to_string());
+        let mut lines = vec![
+            "SEMANTIC EXTRACTION (proximity only; derived from syntactic graph + messages):".to_string(),
+            "Semantics = topological proximity induced by hyperedges; do not add computational semantics.".to_string(),
+            "Rule: cite message ids first; edge ids optional. Do not infer from traits or add external summaries.".to_string(),
+            "Action bias: if recommending an addition, phrase it as a concrete action and cite a msg:ID that describes the mechanism (e.g., collaboration_module: task-router/shared-memory/handoff).".to_string(),
+            "OUTPUT FORMAT: For each claim, include lines:\nClaim: ...\nEvidence: [msg:ID, edge:ID]".to_string(),
+        ];
         let mut evidence = EvidenceIndex::default();
 
         // Messages: prioritize task messages
@@ -4511,10 +4509,7 @@ impl App {
             Target::Broadcast => "broadcast".to_string(),
             Target::Swarm => "swarm".to_string(),
         };
-        let msg_id = match self.services.communication.send_from(sender, msg, target) {
-            Ok(id) => Some(id),
-            Err(_) => None,
-        };
+        let msg_id = self.services.communication.send_from(sender, msg, target).ok();
 
         if let (Some(id), Some(db)) = (msg_id.clone(), self.roodb.clone()) {
             let row = MessageRow {
@@ -4772,7 +4767,7 @@ impl App {
         }
     }
 
-    fn enrich_plan_steps(&mut self, steps: &mut Vec<PlanStep>) {
+    fn enrich_plan_steps(&mut self, steps: &mut [PlanStep]) {
         for step in steps.iter_mut() {
             // Extract domain hints from claim text for scoped retrieval
             let domains: Vec<String> = step
@@ -5201,79 +5196,76 @@ impl App {
                         traces_to_persist.push(t);
                     }
                 }
-                match final_resp {
-                    Some(resp) => {
-                        let mut verification =
-                            App::verify_semantic_contract_static(&resp, &evidence_index);
-                        let mut repaired = resp.clone();
-                        let mut repair_count = 0i32;
-                        if !verification.ok {
-                            for _ in 0..2 {
-                                if let Ok(fixed) = attempt_semantic_repair(
-                                    &ollama,
-                                    &model_name,
-                                    &text,
-                                    "",
-                                    &semantic_context,
+                if let Some(resp) = final_resp {
+                    let mut verification =
+                        App::verify_semantic_contract_static(&resp, &evidence_index);
+                    let mut repaired = resp.clone();
+                    let mut repair_count = 0i32;
+                    if !verification.ok {
+                        for _ in 0..2 {
+                            if let Ok(fixed) = attempt_semantic_repair(
+                                &ollama,
+                                &model_name,
+                                &text,
+                                "",
+                                &semantic_context,
+                                &repaired,
+                                roodb.clone(),
+                            )
+                            .await
+                            {
+                                repaired = fixed;
+                                repair_count += 1;
+                                verification = App::verify_semantic_contract_static(
                                     &repaired,
-                                    roodb.clone(),
-                                )
-                                .await
-                                {
-                                    repaired = fixed;
-                                    repair_count += 1;
-                                    verification = App::verify_semantic_contract_static(
-                                        &repaired,
-                                        &evidence_index,
-                                    );
-                                    if verification.ok {
-                                        break;
-                                    }
+                                    &evidence_index,
+                                );
+                                if verification.ok {
+                                    break;
                                 }
                             }
                         }
-                        // Update last trace with verification results
-                        if let Some(last) = traces_to_persist.last_mut() {
-                            last.semantic_ok = verification.ok;
-                            last.repair_count = repair_count;
-                            last.score = if verification.ok { 0.9 } else { 0.4 };
-                        }
-                        // Fire-and-forget trace persistence
-                        if let Some(ref db) = roodb {
-                            let db = db.clone();
-                            let bg = bg_tx.clone();
-                            tokio::spawn(async move {
-                                for trace in &traces_to_persist {
-                                    persist_trace(&db, trace).await;
-                                    let _ = bg.send(BgEvent::DspyTraceLogged {
-                                        signature_name: trace.signature_name.clone(),
-                                        score: trace.score,
-                                    });
-                                }
-                            });
-                        }
-                        let user_facing = if repaired.trim().is_empty() {
-                            resp
-                        } else {
-                            repaired
-                        };
-                        let (session_id, example_len) = {
-                            let mut session = chat_session.lock().await;
-                            session.add_turn(TurnRole::Assistant, user_facing.clone());
-                            (session.id(), session.to_optimization_examples().len())
-                        };
-                        if example_len > 0 {
-                            let _ = bg_tx.send(BgEvent::Log(format!(
-                                "Dspy chat session {} has {} optimization examples",
-                                session_id, example_len
-                            )));
-                        }
-                        let display_text = strip_claim_evidence_format(&user_facing);
-                        let _ = tx.send(ChatEvent::Token(display_text));
-                        let _ = tx.send(ChatEvent::Done);
-                        return;
                     }
-                    None => {}
+                    // Update last trace with verification results
+                    if let Some(last) = traces_to_persist.last_mut() {
+                        last.semantic_ok = verification.ok;
+                        last.repair_count = repair_count;
+                        last.score = if verification.ok { 0.9 } else { 0.4 };
+                    }
+                    // Fire-and-forget trace persistence
+                    if let Some(ref db) = roodb {
+                        let db = db.clone();
+                        let bg = bg_tx.clone();
+                        tokio::spawn(async move {
+                            for trace in &traces_to_persist {
+                                persist_trace(&db, trace).await;
+                                let _ = bg.send(BgEvent::DspyTraceLogged {
+                                    signature_name: trace.signature_name.clone(),
+                                    score: trace.score,
+                                });
+                            }
+                        });
+                    }
+                    let user_facing = if repaired.trim().is_empty() {
+                        resp
+                    } else {
+                        repaired
+                    };
+                    let (session_id, example_len) = {
+                        let mut session = chat_session.lock().await;
+                        session.add_turn(TurnRole::Assistant, user_facing.clone());
+                        (session.id(), session.to_optimization_examples().len())
+                    };
+                    if example_len > 0 {
+                        let _ = bg_tx.send(BgEvent::Log(format!(
+                            "Dspy chat session {} has {} optimization examples",
+                            session_id, example_len
+                        )));
+                    }
+                    let display_text = strip_claim_evidence_format(&user_facing);
+                    let _ = tx.send(ChatEvent::Token(display_text));
+                    let _ = tx.send(ChatEvent::Done);
+                    return;
                 }
             }
 
@@ -5395,9 +5387,6 @@ impl App {
 
     /// Run the Code Agent with pi-agent-core style tool execution.
     ///
-    /// The agent loop handles:
-    /// 1. User query processing
-    /// 2. LLM generates response with potential tool calls
     /// Launch an optimize_anything session in a background task.
     /// Events are streamed over `web_optimize_broadcast`.
     fn do_optimize(&mut self, body: serde_json::Value) {
@@ -6144,7 +6133,7 @@ impl App {
                 let mut turn_count: i32 = 0;
 
                 for turn in 1..=max_turns {
-                    turn_count = turn as i32;
+                    turn_count = turn;
                     let _ = code_tx.send(json!({
                         "type": "round",
                         "content": format!("\n━━━ Turn {} ━━━\n", turn)
@@ -6182,7 +6171,7 @@ impl App {
                             let has_tool_calls = !parse_tool_calls(&response_buffer).is_empty();
                             let _ = bg_tx.send(BgEvent::CodeAgentSessionMessage {
                                 session_id: session_id.clone(),
-                                turn: turn as i32,
+                                turn,
                                 role: "assistant".to_string(),
                                 content: response_buffer.clone(),
                                 has_tool_calls,
@@ -6252,7 +6241,7 @@ impl App {
                                     Ok(ref output) => {
                                         let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
                                             session_id: session_id.clone(),
-                                            turn: turn as i32,
+                                            turn,
                                             tool_name: tool_name.clone(),
                                             args: args.clone(),
                                             result: Some(output.clone()),
@@ -6264,7 +6253,7 @@ impl App {
                                     Err(ref e) => {
                                         let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
                                             session_id: session_id.clone(),
-                                            turn: turn as i32,
+                                            turn,
                                             tool_name: tool_name.clone(),
                                             args: args.clone(),
                                             result: None,
@@ -6439,7 +6428,7 @@ impl App {
             .iter()
             .map(|a| CouncilMember {
                 agent_id: a.id,
-                role: a.role.clone(),
+                role: a.role,
                 expertise_score: (a.learning_rate + a.jw).clamp(0.0, 1.0),
                 participation_weight: 1.0,
             })
@@ -6766,7 +6755,7 @@ impl App {
                                         content.clone()
                                     };
 
-                                    match generate_visual_explanation(
+                                    if let Ok(filepath) = generate_visual_explanation(
                                         &diagram_type,
                                         &title,
                                         &viz_content,
@@ -6774,22 +6763,18 @@ impl App {
                                         &output_dir,
                                         false,
                                     )
-                                    .await
-                                    {
-                                        Ok(filepath) => {
-                                            // Notify user about the visual
-                                            let filename = filepath
-                                                .file_name()
-                                                .map(|f| f.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| "visual.html".to_string());
-                                            let _ = chat_broadcast.send(json!({
-                                                "type": "visual_suggestion",
-                                                "message": format!("A {} visualization was generated for this response", diagram_type),
-                                                "filepath": filename,
-                                                "diagram_type": diagram_type,
-                                            }).to_string());
-                                        }
-                                        Err(_) => {}
+                                    .await {
+                                        // Notify user about the visual
+                                        let filename = filepath
+                                            .file_name()
+                                            .map(|f| f.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "visual.html".to_string());
+                                        let _ = chat_broadcast.send(json!({
+                                            "type": "visual_suggestion",
+                                            "message": format!("A {} visualization was generated for this response", diagram_type),
+                                            "filepath": filename,
+                                            "diagram_type": diagram_type,
+                                        }).to_string());
                                     }
                                 }
                             });
@@ -7402,7 +7387,7 @@ impl App {
                                     }
                                 );
 
-                                match generate_visual_explanation(
+                                if let Ok(filepath) = generate_visual_explanation(
                                     &diagram_type,
                                     &title,
                                     &viz_content,
@@ -7410,21 +7395,17 @@ impl App {
                                     &output_dir,
                                     false,
                                 )
-                                .await
-                                {
-                                    Ok(filepath) => {
-                                        let filename = filepath
-                                            .file_name()
-                                            .map(|f| f.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| "visual.html".to_string());
-                                        let _ = council_broadcast.send(json!({
-                                            "type": "visual_suggestion",
-                                            "message": format!("A {} visualization was generated for this synthesis", diagram_type),
-                                            "filepath": filename,
-                                            "diagram_type": diagram_type,
-                                        }).to_string());
-                                    }
-                                    Err(_) => {}
+                                .await {
+                                    let filename = filepath
+                                        .file_name()
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "visual.html".to_string());
+                                    let _ = council_broadcast.send(json!({
+                                        "type": "visual_suggestion",
+                                        "message": format!("A {} visualization was generated for this synthesis", diagram_type),
+                                        "filepath": filename,
+                                        "diagram_type": diagram_type,
+                                    }).to_string());
                                 }
                             }
                         });
@@ -8310,7 +8291,7 @@ async fn repl_optimize_command(app: &App, args: &str) -> AnswerDict {
 }
 
 async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
-    let mut parts = args.trim().split_whitespace();
+    let mut parts = args.split_whitespace();
     match parts.next() {
         Some("list") => {
             let mut lines = Vec::new();
@@ -8334,7 +8315,7 @@ async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
             let metadata = json!({
                 "total_trees": app.world.skill_bank.hire_trees.len(),
             });
-            return AnswerDict::with_content(
+            AnswerDict::with_content(
                 format!(
                     "Active hire trees: {}\n{}",
                     app.world.skill_bank.hire_trees.len(),
@@ -8346,7 +8327,7 @@ async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
                 ),
                 metadata,
                 Some("hire".into()),
-            );
+            )
         }
         Some("complete") => {
             let hire_id = match parts.next() {
@@ -8518,10 +8499,7 @@ async fn repl_vault_search(app: &App, query: &str) -> AnswerDict {
                 Ok(e) => e,
                 Err(err) => return AnswerDict::error(&format!("vault search failed: {}", err)),
             };
-        let qmd_hits = match run_qmd_query(query, 8).await {
-            Ok(hits) => hits,
-            Err(_) => Vec::new(),
-        };
+        let qmd_hits = run_qmd_query(query, 8).await.unwrap_or_default();
         let qmd_map: HashMap<String, QmdHit> = qmd_hits
             .into_iter()
             .map(|hit| (hit.note_id.clone(), hit))
@@ -8603,7 +8581,7 @@ async fn gather_status_answer(app: &App) -> AnswerDict {
     let jw_avg = if app.world.agents.is_empty() {
         0.0
     } else {
-        let total: f64 = app.world.agents.iter().map(|a| a.jw as f64).sum();
+        let total: f64 = app.world.agents.iter().map(|a| a.jw).sum();
         total / app.world.agents.len() as f64
     };
     let active_hires: usize = app
@@ -8760,7 +8738,7 @@ fn spawn_repl_input_thread(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut editor = Reedline::create();
-        let prompt = DefaultPrompt::default();
+        let prompt = DefaultPrompt;
         while running.load(Ordering::SeqCst) {
             match editor.read_line(&prompt) {
                 Ok(Signal::Success(line)) => {
@@ -9236,9 +9214,7 @@ async fn generate_mermaid_er(title: &str, content: &str) -> String {
 
     match call_llm_for_mermaid(&prompt).await {
         Ok(mermaid) => sanitize_mermaid_code(&mermaid),
-        Err(_) => format!(
-            "erDiagram\n    ENTITY1 {{\n        string id\n    }}\n    ENTITY2 {{\n        string id\n    }}\n    ENTITY1 ||--o{{ ENTITY2 : relates",
-        ),
+        Err(_) => "erDiagram\n    ENTITY1 {\n        string id\n    }\n    ENTITY2 {\n        string id\n    }\n    ENTITY1 ||--o{ ENTITY2 : relates".to_string(),
     }
 }
 
@@ -9256,9 +9232,7 @@ async fn generate_mermaid_state(title: &str, content: &str) -> String {
 
     match call_llm_for_mermaid(&prompt).await {
         Ok(mermaid) => sanitize_mermaid_code(&mermaid),
-        Err(_) => format!(
-            "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Active: trigger\n    Active --> [*]",
-        ),
+        Err(_) => "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Active: trigger\n    Active --> [*]".to_string(),
     }
 }
 
@@ -9509,7 +9483,7 @@ fn extract_title(content: &str, default: &str) -> String {
     }
 
     // Try first sentence
-    if let Some(sentence_end) = content.find(|c: char| c == '.' || c == '!' || c == '?') {
+    if let Some(sentence_end) = content.find(['.', '!', '?']) {
         let sentence = &content[..sentence_end];
         if sentence.len() > 10 && sentence.len() < 80 {
             return sentence.to_string();
@@ -10487,7 +10461,7 @@ async fn council_run_orchestrate(
         .collect();
 
     if sub_tasks.is_empty() {
-        let _ = council_tx.send(format!("{{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed, executing as single task\"}}"));
+        let _ = council_tx.send("{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed, executing as single task\"}".to_string());
     }
 
     let mut worker_handles = vec![];
@@ -12653,7 +12627,7 @@ async fn web_api_server(state: WebApiState) {
         };
         let query = req.query.trim().to_string();
         let wildcard_query = query.is_empty() || query == "*";
-        let top_k = req.top_k.unwrap_or(8).max(1).min(50);
+        let top_k = req.top_k.unwrap_or(8).clamp(1, 50);
 
         let rows = match db.fetch_vault_embeddings().await {
             Ok(r) => r,
@@ -14406,7 +14380,7 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect) {
             model_line.push(Span::styled(" / ", Style::default().fg(Color::DarkGray)));
         }
         model_line.push(Span::styled(
-            format!("{}", name),
+            name.to_string(),
             if i == app.selected_model {
                 Style::default()
                     .fg(Color::Cyan)

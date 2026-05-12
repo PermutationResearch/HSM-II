@@ -21,7 +21,9 @@ pub struct Agent {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Default)]
 pub enum Role {
+    #[default]
     Architect,
     Catalyst,
     Chronicler,
@@ -38,11 +40,6 @@ impl Role {
     pub const COUNT: usize = 6;
 }
 
-impl Default for Role {
-    fn default() -> Self {
-        Role::Architect
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Drives {
@@ -89,7 +86,7 @@ impl Agent {
 
         // JW = E × η × W (normalized to [0, 1])
         let raw_jw = e * eta * w;
-        raw_jw.min(1.0).max(0.0)
+        raw_jw.clamp(0.0, 1.0)
     }
 
     pub fn calculate_bid(&self, context: &str, temperature: f64) -> f64 {

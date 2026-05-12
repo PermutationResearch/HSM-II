@@ -330,7 +330,7 @@ fn append_event(persistence: &Persistence, line: &str) {
             "ts": now_ts(),
             "line": line,
         });
-        let _ = writeln!(file, "{}", payload.to_string());
+        let _ = writeln!(file, "{}", payload);
     }
 }
 

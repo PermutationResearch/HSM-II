@@ -158,8 +158,7 @@ pub async fn load_recent_session_events(
                         }
                     }
                     out.push(v);
-                } else
-                if let Some(obf) = v.get("obf").and_then(|x| x.as_str()) {
+                } else if let Some(obf) = v.get("obf").and_then(|x| x.as_str()) {
                     if !secret.trim().is_empty() {
                         if let Ok(s) = decrypt_event_json(obf, secret.trim()) {
                             if let Ok(parsed) = serde_json::from_str::<Value>(&s) {

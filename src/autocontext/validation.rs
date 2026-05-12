@@ -15,8 +15,10 @@ use super::Playbook;
 
 /// Validation stages in order of strictness.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum ValidationStage {
     /// Quick check: format, score threshold, well-formed steps
+    #[default]
     Unit,
     /// Run against one test scenario
     Integration,
@@ -34,11 +36,6 @@ impl std::fmt::Display for ValidationStage {
     }
 }
 
-impl Default for ValidationStage {
-    fn default() -> Self {
-        ValidationStage::Unit
-    }
-}
 
 /// Result of running a single validation stage.
 #[derive(Clone, Debug)]

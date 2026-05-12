@@ -177,7 +177,7 @@ impl MetaGraph {
 
             // Conflict detection against existing edges
             let conflicts = ConflictMediator::detect_conflicts(
-                &[&self.shared_edges[..], &[shared_edge.clone()]].concat(),
+                &[&self.shared_edges[..], std::slice::from_ref(&shared_edge)].concat(),
             );
 
             if !conflicts.is_empty() {
@@ -345,7 +345,7 @@ impl MetaGraph {
                 .push((i, edge.contributing_systems.clone()));
         }
 
-        for (_vertices, entries) in &vertex_system_map {
+        for entries in vertex_system_map.values() {
             if entries.len() < 2 {
                 continue;
             }

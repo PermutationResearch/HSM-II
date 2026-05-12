@@ -313,8 +313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     let mut config = BatchConfig::default();
-    config.num_runs = positional_args
-        .get(0)
+    config.num_runs = positional_args.first()
         .and_then(|s| s.parse().ok())
         .unwrap_or(20);
     config.ticks_per_run = positional_args

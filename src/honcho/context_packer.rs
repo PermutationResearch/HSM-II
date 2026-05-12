@@ -17,7 +17,7 @@ use crate::memory::RecallResult;
 
 /// Estimate token count from byte length (4 chars ≈ 1 token).
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 // ── ContextBudget ─────────────────────────────────────────────────────────────

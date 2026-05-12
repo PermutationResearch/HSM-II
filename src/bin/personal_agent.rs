@@ -41,7 +41,7 @@ fn local_cors_layer() -> tower_http::cors::CorsLayer {
         axum::http::Method::DELETE,
         axum::http::Method::OPTIONS,
     ];
-    if origins.iter().any(|s| *s == "*") {
+    if origins.contains(&"*") {
         return tower_http::cors::CorsLayer::new()
             .allow_origin(tower_http::cors::Any)
             .allow_methods(methods);
@@ -206,14 +206,10 @@ fn load_repo_dotenv() {
 /// When true (default), `personal_agent start` binds `HSM_CONSOLE_PORT` (default 3847) with the same
 /// `/api/company/*` + `/api/console/*` stack as `hsm_console`, sharing the in-process Paperclip layer.
 fn embed_company_console_api_enabled() -> bool {
-    match std::env::var("HSM_EMBED_CONSOLE_API")
+    !matches!(std::env::var("HSM_EMBED_CONSOLE_API")
         .map(|s| s.to_lowercase())
         .unwrap_or_default()
-        .as_str()
-    {
-        "0" | "false" | "no" | "off" => false,
-        _ => true,
-    }
+        .as_str(), "0" | "false" | "no" | "off")
 }
 
 #[tokio::main]
@@ -552,7 +548,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                         use hyper_stigmergy::paperclip::intelligence::CompanyOsSnapshot;
 
                         // 1. Build a Company OS snapshot (Postgres → Paperclip inbound)
-                        let snapshot = if let (Some(ref pool), Some(cid)) =
+                        let snapshot = if let (Some(pool), Some(cid)) =
                             (heartbeat_pool.as_ref(), heartbeat_company_id)
                         {
                             match hyper_stigmergy::company_os::intelligence_signals::build_snapshot(
@@ -587,7 +583,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                             }
                             // 3a. Policy check: if composition created a goal, evaluate policy rules
                             if r.success {
-                                if let (Some(ref pool), Some(cid)) =
+                                if let (Some(pool), Some(cid)) =
                                     (heartbeat_pool.as_ref(), heartbeat_company_id)
                                 {
                                         use hyper_stigmergy::company_os::intelligence_signals::{evaluate_policy, check_direction_alignment, query_dri_memory_context};
@@ -648,7 +644,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                         }
 
                         // 4. Persist signals + sync goals/DRIs to Postgres
-                        if let (Some(ref pool), Some(cid)) =
+                        if let (Some(pool), Some(cid)) =
                             (heartbeat_pool.as_ref(), heartbeat_company_id)
                         {
                                 // 4a. Persist signals
@@ -718,7 +714,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                 loop {
                     interval.tick().await;
                     let mut ag = agent_k.lock().await;
-                    hyper_stigmergy::personal::kairos::run_idle_maintenance(&mut *ag).await;
+                    hyper_stigmergy::personal::kairos::run_idle_maintenance(&mut ag).await;
                     sync_k(ag.world.clone());
                     let _ = ag.save().await;
                 }
@@ -1920,7 +1916,7 @@ fn get_model_info(name: &str) -> Option<&'static ModelInfo> {
 
 fn format_current_model_info(current_model: &str) -> String {
     // Extract short name from long model path (e.g., hf.co/mradermacher/Llama-3.3-8B... -> Llama-3.3-8B...)
-    let short_name = current_model.split('/').last().unwrap_or(current_model);
+    let short_name = current_model.split('/').next_back().unwrap_or(current_model);
 
     if let Some(info) = get_model_info(current_model) {
         format!("## Current Model\n\n**Name:** {}\n**Provider:** {}\n**Description:** {}\n\n**Specifications:**\n  • Context window: {}\n  • Input cost: {}/1M tokens\n  • Output cost: {}/1M tokens\n  • Reasoning: {}\n\nUse `/model list` to see all available models or `/model <name>` to switch.",
@@ -1941,12 +1937,12 @@ fn format_model_list(current_model: &str) -> String {
     let mut output = String::from("## Available Models\n\n");
 
     // Extract short name from current model path for comparison
-    let current_short = current_model.split('/').last().unwrap_or(current_model);
+    let current_short = current_model.split('/').next_back().unwrap_or(current_model);
 
     for info in AVAILABLE_MODELS {
         let is_current = info.name == current_model
             || info.name == current_short
-            || current_model.contains(&info.name);
+            || current_model.contains(info.name);
         let marker = if is_current { "▶ " } else { "  " };
         output.push_str(&format!(
             "{}**{}** ({})\n",
@@ -1983,8 +1979,8 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 /// Handle slash commands in TUI
 async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
-    let command = parts.get(0).map(|s| *s).unwrap_or("");
-    let subcommand = parts.get(1).map(|s| *s).unwrap_or("");
+    let command = parts.first().copied().unwrap_or("");
+    let subcommand = parts.get(1).copied().unwrap_or("");
 
     match command {
         "/help" => {

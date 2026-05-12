@@ -246,14 +246,14 @@ fn make_grant_id(agent_id: &str) -> String {
 mod tests {
     use super::*;
     use crate::credential_vault::CredentialVault;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn tmp(name: &str) -> PathBuf {
         std::env::temp_dir()
             .join(format!("hsm_broker_{name}_{}", std::process::id()))
     }
 
-    fn setup_vault(db: &PathBuf, salt: &PathBuf) {
+    fn setup_vault(db: &Path, salt: &Path) {
         let v = CredentialVault::create(db, salt, "broker-test-pass").unwrap();
         v.put(
             "stripe",

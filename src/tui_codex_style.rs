@@ -467,7 +467,7 @@ pub fn draw_autocomplete_popup<'a>(
     let popup_height = (visible_count + 2) as u16; // +2 for borders
 
     // Position popup above the input area, use full width
-    let popup_width = area.width.min(60).max(40);
+    let popup_width = area.width.clamp(40, 60);
     let popup_area = Rect {
         x: area.x,
         y: area.y.saturating_sub(popup_height),

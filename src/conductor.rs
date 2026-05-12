@@ -41,7 +41,7 @@ impl Conductor {
             correlation_monitor: CorrelationMonitor::default(),
             meta_graph: None,
             federation_client: None,
-            task_evaluator: Arc::new(DefaultTaskEvaluator::default()),
+            task_evaluator: Arc::new(DefaultTaskEvaluator),
             pending_eval_report: None,
             reward_report_path: None,
             reward_report_offset: 0,

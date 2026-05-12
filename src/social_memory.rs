@@ -4,18 +4,15 @@ use std::collections::HashMap;
 use crate::agent::AgentId;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Default)]
 pub enum DataSensitivity {
     Public,
+    #[default]
     Internal,
     Confidential,
     Secret,
 }
 
-impl Default for DataSensitivity {
-    fn default() -> Self {
-        Self::Internal
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PromiseStatus {

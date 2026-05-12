@@ -116,8 +116,8 @@ impl Persona {
 
         // Extract name from first header
         for line in content.lines() {
-            if line.starts_with("# ") {
-                name = line[2..].trim().to_string();
+            if let Some(rest) = line.strip_prefix("# ") {
+                name = rest.trim().to_string();
                 break;
             }
         }

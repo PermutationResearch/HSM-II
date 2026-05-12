@@ -278,7 +278,7 @@ impl RecursiveRelationKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value {
             "CONTAINS" => Self::Contains,
             "CLARIFIES" => Self::Clarifies,
@@ -931,7 +931,7 @@ impl HyperStigmergicMorphogenesis {
                         agent_id: get_int(&node.properties, "agent_id").unwrap_or(0) as u64,
                         model_id: get_string(&node.properties, "model_id").unwrap_or_default(),
                         task_key: get_string(&node.properties, "task_key"),
-                        kind: TraceKind::from_str(
+                        kind: TraceKind::parse(
                             get_string(&node.properties, "kind")
                                 .unwrap_or_else(|| "Observation".into())
                                 .as_str(),
@@ -1090,7 +1090,7 @@ impl HyperStigmergicMorphogenesis {
                         .unwrap_or_else(|| rel.id.clone()),
                     from_fact_id: rel.start_node.trim_start_matches("fact:").to_string(),
                     to_fact_id: rel.end_node.trim_start_matches("fact:").to_string(),
-                    kind: RecursiveRelationKind::from_str(&rel.rel_type),
+                    kind: RecursiveRelationKind::parse(&rel.rel_type),
                     confidence: get_float(&rel.properties, "confidence").unwrap_or(0.5),
                     rationale: get_string(&rel.properties, "rationale").unwrap_or_default(),
                     created_at: get_int(&rel.properties, "created_at").unwrap_or(0) as u64,
@@ -1540,7 +1540,7 @@ impl HyperStigmergicMorphogenesis {
                 agent_id: get_int(&node.properties, "agent_id")? as u64,
                 model_id: get_string(&node.properties, "model_id").unwrap_or_default(),
                 task_key: get_string(&node.properties, "task_key"),
-                kind: TraceKind::from_str(
+                kind: TraceKind::parse(
                     get_string(&node.properties, "kind")
                         .unwrap_or_else(|| "Observation".to_string())
                         .as_str(),
@@ -1660,44 +1660,41 @@ impl HyperStigmergicMorphogenesis {
     }
 
     fn apply_action_inner(&mut self, action: &Action, creator: Option<AgentId>) {
-        match action {
-            Action::LinkAgents { vertices, weight } => {
-                let mut participants: Vec<u64> =
-                    vertices.iter().copied().map(|v| v as u64).collect();
-                if participants.len() >= 2 {
-                    // Merge-like normalization: binary merge is the canonical syntactic operation.
-                    if participants.len() == 2 {
-                        participants.sort_unstable();
-                    }
-                    let mut tags = HashMap::new();
-                    tags.insert(
-                        "merge".to_string(),
-                        if participants.len() == 2 {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        },
-                    );
-                    tags.insert("merge_arity".to_string(), participants.len().to_string());
-                    self.edges.push(HyperEdge {
-                        participants,
-                        weight: *weight as f64,
-                        emergent: false,
-                        age: 0,
-                        tags,
-                        created_at: self.tick_count,
-                        embedding: None,
-                        creator,
-                        scope: None,
-                        provenance: None,
-                        trust_tags: None,
-                        origin_system: None,
-                        knowledge_layer: None,
-                    });
-                    self.rebuild_adjacency();
+        if let Action::LinkAgents { vertices, weight } = action {
+            let mut participants: Vec<u64> =
+                vertices.iter().copied().map(|v| v as u64).collect();
+            if participants.len() >= 2 {
+                // Merge-like normalization: binary merge is the canonical syntactic operation.
+                if participants.len() == 2 {
+                    participants.sort_unstable();
                 }
+                let mut tags = HashMap::new();
+                tags.insert(
+                    "merge".to_string(),
+                    if participants.len() == 2 {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    },
+                );
+                tags.insert("merge_arity".to_string(), participants.len().to_string());
+                self.edges.push(HyperEdge {
+                    participants,
+                    weight: *weight as f64,
+                    emergent: false,
+                    age: 0,
+                    tags,
+                    created_at: self.tick_count,
+                    embedding: None,
+                    creator,
+                    scope: None,
+                    provenance: None,
+                    trust_tags: None,
+                    origin_system: None,
+                    knowledge_layer: None,
+                });
+                self.rebuild_adjacency();
             }
-            _ => {}
         }
     }
 
@@ -2498,7 +2495,7 @@ impl HyperStigmergicMorphogenesis {
         let proposal_emb = self.get_or_create_embedding(proposal);
 
         let mut max_sim = 0.0f32;
-        for (_idx, meta) in self.vertex_meta.iter().enumerate() {
+        for meta in self.vertex_meta.iter() {
             if let Some(existing_emb) = &meta.embedding {
                 let sim = cosine_similarity(&proposal_emb, existing_emb);
                 max_sim = max_sim.max(sim);
@@ -2763,7 +2760,7 @@ impl HyperStigmergicMorphogenesis {
         let weights = crate::world_guardrails::GuardrailWeights::from_env();
         let mut scored: Vec<(MutationType, f32, f32)> = Vec::with_capacity(candidates.len());
         for mutation in candidates {
-            let sim = self.simulate_mutation(&mutation) as f32;
+            let sim = self.simulate_mutation(&mutation);
             let nov = self.compute_novelty(&format!("{:?}", mutation));
             scored.push((mutation, sim, nov));
         }

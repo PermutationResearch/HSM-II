@@ -34,7 +34,9 @@ pub struct Tenant {
 
 /// Billing plan tiers. Limits enforced at the API layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum TenantPlan {
+    #[default]
     Free,
     Starter,
     Pro,
@@ -52,11 +54,6 @@ impl TenantPlan {
     }
 }
 
-impl Default for TenantPlan {
-    fn default() -> Self {
-        Self::Free
-    }
-}
 
 /// Per-tenant limits and overrides.
 #[derive(Clone, Debug, Serialize, Deserialize)]

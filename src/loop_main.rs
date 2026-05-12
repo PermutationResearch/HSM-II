@@ -31,6 +31,12 @@ pub struct LoopRuntime {
     config: LoopConfig,
 }
 
+impl Default for LoopRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LoopRuntime {
     pub fn new() -> Self {
         Self {

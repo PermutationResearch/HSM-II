@@ -113,10 +113,7 @@ async fn manager_chain_reaches(
         .bind(company_id)
         .fetch_optional(pool)
         .await?;
-        cur = match row {
-            None => None,
-            Some(r) => r,
-        };
+        cur = row.unwrap_or_default();
     }
     Ok(false)
 }
@@ -644,10 +641,10 @@ async fn create_agent(
     .bind(&role)
     .bind(&body.title)
     .bind(&body.capabilities)
-    .bind(&body.reports_to)
+    .bind(body.reports_to)
     .bind(&body.adapter_type)
     .bind(SqlxJson(cfg))
-    .bind(&body.budget_monthly_cents)
+    .bind(body.budget_monthly_cents)
     .bind(&body.briefing)
     .bind(sort_order)
     .fetch_one(pool)
@@ -901,10 +898,10 @@ async fn patch_agent(
     .bind(&role)
     .bind(&title)
     .bind(&capabilities)
-    .bind(&reports_to)
+    .bind(reports_to)
     .bind(&adapter_type)
     .bind(adapter_config)
-    .bind(&budget_monthly_cents)
+    .bind(budget_monthly_cents)
     .bind(&briefing)
     .bind(&status)
     .bind(sort_order)

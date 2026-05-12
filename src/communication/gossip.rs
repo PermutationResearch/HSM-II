@@ -163,7 +163,7 @@ impl GossipProtocol {
         // Check all rumors for messages addressed to this agent
         let now = current_timestamp();
 
-        for (_id, state) in &mut self.rumors {
+        for state in self.rumors.values_mut() {
             if messages.len() >= limit {
                 break;
             }
@@ -214,7 +214,7 @@ impl GossipProtocol {
         for id in to_process {
             if let Some(state) = self.rumors.get_mut(&id) {
                 // Check if should demote to cold
-                if state.forward_count >= self.config.hot_process_interval as u32 {
+                if state.forward_count >= self.config.hot_process_interval {
                     state.status = RumorStatus::Cold;
                     self.cold_rumors.push(id.clone());
                 } else {

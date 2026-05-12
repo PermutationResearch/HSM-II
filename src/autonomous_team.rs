@@ -507,11 +507,10 @@ impl TeamMember {
                 }
                 // Check if any exclusion rule cancels this keyword
                 for (excl_kw, anti_ctx) in exclusions {
-                    if *excl_kw == **kw {
-                        if anti_ctx.iter().any(|ctx| lower.contains(ctx)) {
+                    if *excl_kw == **kw
+                        && anti_ctx.iter().any(|ctx| lower.contains(ctx)) {
                             return false; // Keyword suppressed by context
                         }
-                    }
                 }
                 true
             })

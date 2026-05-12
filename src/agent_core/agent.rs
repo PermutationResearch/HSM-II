@@ -233,7 +233,6 @@ mod tests {
             .model(&model)
             .build();
 
-        // Just verify it builds
-        assert!(true);
+        let _ = &_agent;
     }
 }

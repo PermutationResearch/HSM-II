@@ -76,18 +76,15 @@ impl MessageEnvelope {
 
 /// Message priority levels
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[derive(Default)]
 pub enum MessagePriority {
     Critical = 0,
     High = 1,
+    #[default]
     Normal = 2,
     Low = 3,
 }
 
-impl Default for MessagePriority {
-    fn default() -> Self {
-        MessagePriority::Normal
-    }
-}
 
 /// Routing strategy for message delivery
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

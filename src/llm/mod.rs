@@ -155,7 +155,7 @@ impl FrankenTorch {
         // Parse response into structured skill
         let lines: Vec<&str> = response.lines().collect();
         Ok(DistilledSkill {
-            title: lines.get(0).unwrap_or(&"").to_string(),
+            title: lines.first().unwrap_or(&"").to_string(),
             principle: lines.get(1).unwrap_or(&"").to_string(),
             when_to_apply: lines.get(2).unwrap_or(&"").to_string(),
         })
@@ -210,6 +210,12 @@ pub enum RequestPriority {
     High = 1,
     Normal = 2,
     Low = 3,
+}
+
+impl Default for ModelServer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ModelServer {

@@ -1222,17 +1222,17 @@ impl EnhancedPersonalAgent {
         let mut world = HyperStigmergicMorphogenesis::new(config.agent_count);
 
         // Assign specific roles to agents
-        let roles = vec![
-            Role::Architect,  // Structure and coherence
-            Role::Catalyst,   // Innovation and novelty
-            Role::Chronicler, // Memory and documentation
-            Role::Critic,     // Risk assessment
-            Role::Explorer,   // Diversity and exploration
+        let roles = [
+            Role::Architect,
+            Role::Catalyst,
+            Role::Chronicler,
+            Role::Critic,
+            Role::Explorer,
         ];
 
         for (i, agent) in world.agents.iter_mut().enumerate() {
             if i < roles.len() {
-                agent.role = roles[i].clone();
+                agent.role = roles[i];
                 agent.description = format!("{:?} specializing in personal assistance", roles[i]);
             }
         }
@@ -2478,9 +2478,7 @@ impl EnhancedPersonalAgent {
                         )
                     }
                     RalphVerdict::MaxIterationsReached => {
-                        format!(
-                            "⚠️ **Ralph Loop Incomplete**\n\nMaximum iterations reached without achieving consensus.\n\nThe task may need refinement or manual intervention."
-                        )
+                        "⚠️ **Ralph Loop Incomplete**\n\nMaximum iterations reached without achieving consensus.\n\nThe task may need refinement or manual intervention.".to_string()
                     }
                     RalphVerdict::Blocked { reason } => {
                         format!(
@@ -2799,7 +2797,7 @@ impl EnhancedPersonalAgent {
             .take(5)
             .map(|a| CouncilMember {
                 agent_id: a.id,
-                role: a.role.clone(),
+                role: a.role,
                 expertise_score: a.calculate_jw(self.world.global_coherence(), 3),
                 participation_weight: 1.0,
             })
@@ -2943,7 +2941,7 @@ impl EnhancedPersonalAgent {
                 .agents
                 .iter()
                 .take(3)
-                .map(|a| a.role.clone())
+                .map(|a| a.role)
                 .collect(),
             current_goals: vec![msg.content.clone()],
             recent_skills_used: vec![],
@@ -3363,7 +3361,7 @@ impl EnhancedPersonalAgent {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
             return Some(v);
         }
-        if let Some(re) = regex::Regex::new(r"(?is)```(?:json)?\s*(\{[^`]*\})\s*```").ok() {
+        if let Ok(re) = regex::Regex::new(r"(?is)```(?:json)?\s*(\{[^`]*\})\s*```") {
             if let Some(cap) = re.captures(trimmed) {
                 if let Some(m) = cap.get(1) {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(m.as_str().trim()) {
@@ -3372,7 +3370,7 @@ impl EnhancedPersonalAgent {
                 }
             }
         }
-        if let Some(re) = regex::Regex::new(r"(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})").ok() {
+        if let Ok(re) = regex::Regex::new(r"(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})") {
             for cap in re.captures_iter(trimmed) {
                 if let Some(m) = cap.get(1) {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(m.as_str()) {
@@ -3515,8 +3513,7 @@ impl EnhancedPersonalAgent {
                 let belief_words: Vec<&str> = belief_lower.split_whitespace().collect();
                 words.iter().any(|w| belief_words.contains(&w.as_str()))
             })
-            .cloned()
-            .take(5)
+            .take(5).cloned()
             .collect();
 
         Ok(relevant)
@@ -3712,7 +3709,7 @@ impl EnhancedPersonalAgent {
         let content = serde_json::to_string_pretty(&self.config)?;
         let path = config_path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::write_atomic(&path, content.as_bytes()).map_err(|e| anyhow::Error::from(e))
+            crate::write_atomic(&path, content.as_bytes()).map_err(anyhow::Error::from)
         })
         .await
         .map_err(|e| anyhow::anyhow!(e))??;
@@ -3742,7 +3739,7 @@ impl EnhancedPersonalAgent {
         let content = serde_json::to_string_pretty(&self.agent_metrics.joulework_history)?;
         let path = metrics_path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::write_atomic(&path, content.as_bytes()).map_err(|e| anyhow::Error::from(e))
+            crate::write_atomic(&path, content.as_bytes()).map_err(anyhow::Error::from)
         })
         .await
         .map_err(|e| anyhow::anyhow!(e))??;

@@ -238,8 +238,8 @@ impl PrologEmbeddingBridge {
         }
 
         // Generate embedding
-        let embedding = self.text_to_embedding(&text);
-        embedding
+        
+        self.text_to_embedding(&text)
     }
 
     /// Embed a query for semantic search
@@ -350,9 +350,9 @@ impl PrologEmbeddingBridge {
     }
 
     fn add_hash_to_embedding(&self, embedding: &mut [f32], hash: u64, weight: f32) {
-        for d in 0..self.embedding_dim {
+        for (d, val) in embedding.iter_mut().enumerate().take(self.embedding_dim) {
             let bit = ((hash >> (d % 64)) & 1) as f32;
-            embedding[d] += bit * (1.0 / weight);
+            *val += bit * (1.0 / weight);
         }
     }
 

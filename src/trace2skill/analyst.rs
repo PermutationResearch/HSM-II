@@ -140,7 +140,7 @@ pub fn parallel_lessons(records: &[TrajectoryRecord]) -> Vec<String> {
         .map(|x| x.get())
         .unwrap_or(2)
         .clamp(2, 8);
-    let chunk = (records.len() + n - 1) / n;
+    let chunk = records.len().div_ceil(n);
     std::thread::scope(|s| {
         let mut handles = Vec::new();
         for sl in records.chunks(chunk.max(1)) {

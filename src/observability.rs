@@ -143,6 +143,12 @@ pub struct HealthChecker {
     checks: Vec<Box<dyn HealthCheck + Send + Sync>>,
 }
 
+impl Default for HealthChecker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HealthChecker {
     pub fn new() -> Self {
         Self {
@@ -266,7 +272,7 @@ impl HealthCheck for DiskHealthCheck {
     async fn check(&self) -> anyhow::Result<()> {
         // Check disk space using df command
         let output = tokio::process::Command::new("df")
-            .args(&["-h", "."])
+            .args(["-h", "."])
             .output()
             .await?;
 
@@ -281,6 +287,12 @@ impl HealthCheck for DiskHealthCheck {
 /// Alert manager for critical events
 pub struct AlertManager {
     webhooks: Vec<String>,
+}
+
+impl Default for AlertManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AlertManager {

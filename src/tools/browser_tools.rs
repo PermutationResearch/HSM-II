@@ -277,7 +277,7 @@ impl BrowserNavigateTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -383,7 +383,7 @@ impl Tool for BrowserNavigateTool {
                 let title = title_result
                     .ok()
                     .as_ref()
-                    .and_then(|r| bb_eval_return_value(r))
+                    .and_then(bb_eval_return_value)
                     .and_then(|v| v.as_str().map(|s| s.to_string()))
                     .unwrap_or_else(|| "Unknown".to_string());
 
@@ -429,7 +429,7 @@ impl BrowserClickTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -575,7 +575,7 @@ impl BrowserTypeTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -716,7 +716,7 @@ impl BrowserScreenshotTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -818,7 +818,7 @@ impl Tool for BrowserScreenshotTool {
                 let clip = clip_resp
                     .ok()
                     .as_ref()
-                    .and_then(|r| bb_eval_return_value(r))
+                    .and_then(bb_eval_return_value)
                     .filter(|v| !v.is_null());
                 let mut cap = capture_params.clone();
                 if let Some(c) = clip {
@@ -880,7 +880,7 @@ impl BrowserGetTextTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -1010,7 +1010,7 @@ impl BrowserWaitTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }
@@ -1176,7 +1176,7 @@ impl BrowserCloseTool {
     pub fn new() -> Self {
         let client = std::env::var("BROWSERBASE_API_KEY")
             .ok()
-            .map(|key| BrowserbaseClient::new(key));
+            .map(BrowserbaseClient::new);
         Self { client }
     }
 }

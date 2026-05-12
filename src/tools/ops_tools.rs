@@ -52,15 +52,12 @@ impl Tool for ReadOperationsTool {
             ),
         ]);
         if let Value::Object(ref mut m) = s {
-            m.get_mut("properties")
+            if let Some(v) = m.get_mut("properties")
                 .and_then(|p| p.as_object_mut())
-                .and_then(|p| p.get_mut("include_tickets"))
-                .map(|v| {
-                    *v = json!({
+                .and_then(|p| p.get_mut("include_tickets")) { *v = json!({
                         "type": "boolean",
                         "description": "If true (default), include tickets in output."
-                    });
-                });
+                    }); }
         }
         s
     }

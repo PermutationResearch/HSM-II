@@ -419,16 +419,15 @@ impl PrologEngine {
                     let b2 = &world.beliefs[j];
                     // Simple heuristic: if one has high and one has low confidence
                     // and they share keywords, consider them potentially contradicting
-                    if (b1.confidence - b2.confidence).abs() > 0.5 {
-                        if !b1.contradicting_evidence.is_empty()
-                            || !b2.contradicting_evidence.is_empty()
+                    if (b1.confidence - b2.confidence).abs() > 0.5
+                        && (!b1.contradicting_evidence.is_empty()
+                            || !b2.contradicting_evidence.is_empty())
                         {
                             self.facts.push(Atom::new(
                                 "belief_contradiction",
                                 vec![Term::Int(b1.id as i64), Term::Int(b2.id as i64)],
                             ));
                         }
-                    }
                 }
             }
             let has_contradictions = self

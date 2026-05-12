@@ -483,9 +483,7 @@ pub struct MetricsSnapshot {
 impl LlmClient {
     fn infer_context_window(model: &str) -> &'static str {
         let m = model.to_ascii_lowercase();
-        if m.contains("gemini-2.5-pro") {
-            "1M"
-        } else if m.contains("gemini-2.5-flash") || m.contains("gemini-1.5") {
+        if m.contains("gemini-2.5-pro") || m.contains("gemini-2.5-flash") || m.contains("gemini-1.5") {
             "1M"
         } else if m.contains("gpt-4o") || m.contains("gpt-4") {
             "128k"

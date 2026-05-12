@@ -2367,13 +2367,7 @@ impl BatchRunner {
             .get("skill_distillation")
             .copied()
             .unwrap_or(0.0);
-        let mut skill_bias = skill_delta * 2.0;
-        if skill_bias > 0.2 {
-            skill_bias = 0.2;
-        }
-        if skill_bias < -0.2 {
-            skill_bias = -0.2;
-        }
+        let skill_bias = (skill_delta * 2.0).clamp(-0.2, 0.2);
         feedback.skill_promotion_bias = skill_bias;
 
         let path = output_path.join("credit_feedback.json");

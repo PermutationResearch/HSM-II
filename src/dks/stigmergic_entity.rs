@@ -107,8 +107,10 @@ pub struct StigmergicPattern {
 
 /// Cognitive state influencing stigmergic behavior
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Default)]
 pub enum CognitiveState {
     /// Exploring, seeking opportunities
+    #[default]
     Exploring,
     /// Exploiting known good strategies
     Exploiting,
@@ -120,11 +122,6 @@ pub enum CognitiveState {
     Signaling,
 }
 
-impl Default for CognitiveState {
-    fn default() -> Self {
-        CognitiveState::Exploring
-    }
-}
 
 impl StigmergicEntity {
     /// Create a new stigmergic entity from a replicator
@@ -147,7 +144,7 @@ impl StigmergicEntity {
 
         for &pos in &self.positions {
             // Sense edges within sensor range
-            for (_idx, edge) in world.edges.iter().enumerate() {
+            for edge in world.edges.iter() {
                 if edge.participants.contains(&(pos as u64)) {
                     // Direct connection
                     let reading = FieldReading {
@@ -458,9 +455,9 @@ impl StigmergicEntity {
         // State transitions
         if danger_count > 0 {
             self.cognitive_state = CognitiveState::Avoiding;
-        } else if resource_count > 2 && self.replicator.energy() > 50.0 {
-            self.cognitive_state = CognitiveState::Exploiting;
-        } else if trail_count > 1 && self.cognitive_state == CognitiveState::Exploring {
+        } else if (resource_count > 2 && self.replicator.energy() > 50.0)
+            || (trail_count > 1 && self.cognitive_state == CognitiveState::Exploring)
+        {
             self.cognitive_state = CognitiveState::Exploiting;
         } else if self.replicator.energy() < 30.0 {
             self.cognitive_state = CognitiveState::Exploring;
@@ -602,16 +599,13 @@ impl StigmergicPopulation {
 
             // Update statistics
             for action in &actions {
-                match action {
-                    StigmergicAction::CreatedEdge { edge_type, .. } => {
-                        self.stats.total_edges_created += 1;
-                        *self
-                            .stats
-                            .edges_by_type
-                            .entry(format!("{:?}", edge_type))
-                            .or_insert(0) += 1;
-                    }
-                    _ => {}
+                if let StigmergicAction::CreatedEdge { edge_type, .. } = action {
+                    self.stats.total_edges_created += 1;
+                    *self
+                        .stats
+                        .edges_by_type
+                        .entry(format!("{:?}", edge_type))
+                        .or_insert(0) += 1;
                 }
             }
 

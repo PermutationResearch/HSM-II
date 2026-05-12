@@ -695,7 +695,7 @@ async fn main() -> anyhow::Result<()> {
         for (i, (role, stance)) in roles.iter().zip(stances.iter()).enumerate() {
             let arg = LLMArgument {
                 agent_id: i as AgentId,
-                role: role.clone(),
+                role: *role,
                 stance: stance.clone(),
                 content: format!("{:?} argues {:?} on federation sync", role, stance),
                 confidence: 0.7,
@@ -706,7 +706,7 @@ async fn main() -> anyhow::Result<()> {
                 tokens_generated: 100,
                 generation_time_ms: 500,
             };
-            cache.put(role.clone(), "o1", "opening", arg);
+            cache.put(*role, "o1", "opening", arg);
         }
         t.pass(&format!(
             "Debate cache prepared: {} arguments",

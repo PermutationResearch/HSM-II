@@ -1695,7 +1695,7 @@ fn truncate_entrypoint_content(raw: &str, max_lines: usize, max_bytes: usize) ->
     }
     let content_lines: Vec<&str> = trimmed.lines().collect();
     let line_count = content_lines.len();
-    let byte_count = trimmed.as_bytes().len();
+    let byte_count = trimmed.len();
 
     let was_line_truncated = line_count > max_lines;
     let was_byte_truncated = byte_count > max_bytes;
@@ -1710,7 +1710,7 @@ fn truncate_entrypoint_content(raw: &str, max_lines: usize, max_bytes: usize) ->
         trimmed.to_string()
     };
 
-    if truncated.as_bytes().len() > max_bytes {
+    if truncated.len() > max_bytes {
         let mut cut = max_bytes.min(truncated.len());
         while cut > 0 && !truncated.is_char_boundary(cut) {
             cut -= 1;

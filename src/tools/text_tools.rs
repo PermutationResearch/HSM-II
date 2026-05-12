@@ -57,12 +57,10 @@ impl Tool for TextReplaceTool {
             } else {
                 text.replacen(search, replace, 1)
             }
+        } else if replace_all {
+            text.replace(search, replace)
         } else {
-            if replace_all {
-                text.replace(search, replace)
-            } else {
-                text.replacen(search, replace, 1)
-            }
+            text.replacen(search, replace, 1)
         };
 
         let count = text.matches(search).count();
@@ -402,12 +400,10 @@ impl Tool for TextTruncateTool {
             } else {
                 text[..length].to_string()
             }
+        } else if ellipsis && length > 3 {
+            format!("...{}", &text[text.len() - length + 3..])
         } else {
-            if ellipsis && length > 3 {
-                format!("...{}", &text[text.len() - length + 3..])
-            } else {
-                text[text.len() - length..].to_string()
-            }
+            text[text.len() - length..].to_string()
         };
 
         ToolOutput::success(result).with_metadata(serde_json::json!({
@@ -639,7 +635,7 @@ impl Tool for RegexExtractTool {
                             // Match any sequence
                             if let Some(next_pat) = pat_chars.peek() {
                                 // Find next required char
-                                while let Some(word_ch) = word_chars.next() {
+                                for word_ch in word_chars.by_ref() {
                                     if word_ch == *next_pat {
                                         break;
                                     }

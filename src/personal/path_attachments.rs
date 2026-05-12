@@ -28,9 +28,9 @@ fn looks_like_path_token(token: &str) -> bool {
 
 fn resolve_against(token: &str, base: &Path) -> PathBuf {
     let t = token.trim();
-    if t.starts_with("~/") {
+    if let Some(rest) = t.strip_prefix("~/") {
         if let Some(h) = dirs::home_dir() {
-            return h.join(&t[2..]);
+            return h.join(rest);
         }
     }
     let p = Path::new(t);

@@ -119,7 +119,7 @@ impl SkillMdCatalog {
             return Ok(());
         }
         let mut paths = Vec::new();
-        collect_skill_md_paths(root, root, &mut paths)?;
+        collect_skill_md_paths(root, &mut paths)?;
         for p in paths {
             if let Ok(summary) = summarize_skill_file(root, &p) {
                 // First root in `from_roots` wins (e.g. `<home>/skills` beats `HSM_SKILL_EXTERNAL_DIRS`).
@@ -171,7 +171,7 @@ impl SkillMdCatalog {
         let mut v: Vec<_> = self.entries.values().cloned().collect();
         v.sort_by(|a, b| a.slug.cmp(&b.slug));
         if let Some(n) = limit {
-            v.truncate(n.max(1).min(500));
+            v.truncate(n.clamp(1, 500));
         }
         let rows: Vec<serde_json::Value> = v
             .iter()
@@ -209,7 +209,7 @@ impl SkillMdCatalog {
         }
         let mut v: Vec<_> = self.entries.values().cloned().collect();
         v.sort_by(|a, b| a.slug.cmp(&b.slug));
-        v.truncate(max_entries.max(1).min(200));
+        v.truncate(max_entries.clamp(1, 200));
         let mut lines: Vec<String> = vec![
             "## Markdown skills (index only)".to_string(),
             "Full instructions are **not** loaded here. Use `skills_list`, `skill_md_read`, `skill_resource_read` (or `/skills`, `/skill <slug>`). Format: [Agent Skills](https://agentskills.io/specification).".to_string(),
@@ -283,7 +283,7 @@ pub fn enumerate_skill_md_under_root(root: &Path) -> std::io::Result<Vec<(String
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    collect_skill_md_paths(root, root, &mut paths)?;
+    collect_skill_md_paths(root, &mut paths)?;
     let mut out = Vec::new();
     for p in paths {
         if let Some(slug) = slug_for_skill_path(root, &p) {
@@ -309,7 +309,7 @@ fn expand_tilde_path(s: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn collect_skill_md_paths(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect_skill_md_paths(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let name = e.file_name();
@@ -319,7 +319,7 @@ fn collect_skill_md_paths(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> st
         }
         let p = e.path();
         if p.is_dir() {
-            collect_skill_md_paths(root, &p, out)?;
+            collect_skill_md_paths(&p, out)?;
         } else if name_s.eq_ignore_ascii_case("skill.md") {
             out.push(p);
         }
@@ -482,7 +482,7 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
                         .as_ref()
                         .map(|t| t.trim().to_string())
                         .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| String::new()),
+                        .unwrap_or_else(String::new),
                 };
                 let metadata_json = fm
                     .metadata

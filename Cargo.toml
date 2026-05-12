@@ -240,3 +240,10 @@ path = "src/bin/hsm_native_eval.rs"
 [[bin]]
 name = "kb_builder"
 path = "src/bin/kb_builder.rs"
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+field_reassign_with_default = "allow"
+incompatible_msrv = "allow"

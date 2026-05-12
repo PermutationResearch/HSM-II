@@ -85,10 +85,10 @@ Apply principle: {}
             .tags
             .iter()
             .find_map(|tag| {
-                if tag.starts_with("role:") {
-                    Some(SkillLevel::RoleSpecific(tag[5..].to_string()))
-                } else if tag.starts_with("task:") {
-                    Some(SkillLevel::TaskSpecific(tag[5..].to_string()))
+                if let Some(rest) = tag.strip_prefix("role:") {
+                    Some(SkillLevel::RoleSpecific(rest.to_string()))
+                } else if let Some(rest) = tag.strip_prefix("task:") {
+                    Some(SkillLevel::TaskSpecific(rest.to_string()))
                 } else if tag == "general" {
                     Some(SkillLevel::General)
                 } else {
@@ -105,8 +105,8 @@ Apply principle: {}
             .and_then(|c| c.as_f64())
             .or_else(|| {
                 skill.tags.iter().find_map(|tag| {
-                    if tag.starts_with("confidence:") {
-                        tag[11..].parse::<f64>().ok().map(|c| c / 100.0)
+                    if let Some(rest) = tag.strip_prefix("confidence:") {
+                        rest.parse::<f64>().ok().map(|c| c / 100.0)
                     } else {
                         None
                     }

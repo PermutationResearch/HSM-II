@@ -385,7 +385,7 @@ mod tests {
         struct AgentProfile {
             id: AgentId,
             name: &'static str,
-            skill: &'static str,
+            _skill: &'static str,
             experience: u32,
             reliability: f64,
             critical_success_rate: f64,
@@ -395,7 +395,7 @@ mod tests {
             AgentProfile {
                 id: 1,
                 name: "SeniorDev",
-                skill: "security",
+                _skill: "security",
                 experience: 50,
                 reliability: 0.92,
                 critical_success_rate: 0.95,
@@ -403,7 +403,7 @@ mod tests {
             AgentProfile {
                 id: 2,
                 name: "FastCoder",
-                skill: "general",
+                _skill: "general",
                 experience: 30,
                 reliability: 0.88,
                 critical_success_rate: 0.75,
@@ -411,7 +411,7 @@ mod tests {
             AgentProfile {
                 id: 3,
                 name: "NewSecExpert",
-                skill: "security",
+                _skill: "security",
                 experience: 0,
                 reliability: 0.0,
                 critical_success_rate: 0.0,
@@ -419,7 +419,7 @@ mod tests {
             AgentProfile {
                 id: 4,
                 name: "SteadyEddie",
-                skill: "backend",
+                _skill: "backend",
                 experience: 40,
                 reliability: 0.90,
                 critical_success_rate: 0.92,
