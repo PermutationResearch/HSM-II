@@ -429,6 +429,14 @@ Five living layers over one shared world model:
 Machine-readable blueprint: [`architecture/hsm-ii-blueprint.ron`](architecture/hsm-ii-blueprint.ron)  
 Generated reference: [`ARCHITECTURE.generated.md`](ARCHITECTURE.generated.md) (verified by `cargo test --lib`)
 
+## Fresh Clone
+
+This repository tracks `company-os-sdk/` and `services/statica/` as submodules. After cloning, initialize them with:
+
+```bash
+git submodule update --init --recursive
+```
+
 ---
 
 ## Security

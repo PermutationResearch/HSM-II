@@ -1,0 +1,31 @@
+name: Company OS SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/company-os-sdk.yml"
+      - ".gitmodules"
+      - "company-os-sdk"
+  pull_request:
+    paths:
+      - ".github/workflows/company-os-sdk.yml"
+      - ".gitmodules"
+      - "company-os-sdk"
+  workflow_dispatch:
+
+jobs:
+  sdk-contract-and-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run SDK contract and example smoke
+        run: bash company-os-sdk/scripts/run_example_smoke.sh
