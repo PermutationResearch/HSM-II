@@ -2,9 +2,7 @@
 //!
 //! This example shows how CASS skills from HSM-II can be executed via Hermes.
 
-use hermes_bridge::{
-    CASSSkill, HermesClientBuilder, SkillConverter, SkillLevel,
-};
+use hermes_bridge::{CASSSkill, HermesClientBuilder, SkillConverter, SkillLevel};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -40,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
         CASSSkill {
             id: "skill_003".to_string(),
             title: "Controlled Disruption".to_string(),
-            principle: "Introduce novelty by rewiring weakest edges rather than random mutations".to_string(),
+            principle: "Introduce novelty by rewiring weakest edges rather than random mutations"
+                .to_string(),
             level: SkillLevel::RoleSpecific("Catalyst".to_string()),
             confidence: 0.75,
             embedding: Some(vec![0.2, 0.4, 0.6, 0.8]),
@@ -49,13 +48,19 @@ async fn main() -> anyhow::Result<()> {
 
     println!("--- Converting CASS Skills to Hermes Format ---");
     let converter = SkillConverter::new();
-    
+
     for skill in &cass_skills {
         let hermes_skill = converter.cass_to_hermes(skill);
-        println!("CASS: [{}] {} (confidence: {:.0}%)", 
-            skill.id, skill.title, skill.confidence * 100.0);
-        println!("Hermes: [{}] {}", 
-            hermes_skill.name, hermes_skill.description);
+        println!(
+            "CASS: [{}] {} (confidence: {:.0}%)",
+            skill.id,
+            skill.title,
+            skill.confidence * 100.0
+        );
+        println!(
+            "Hermes: [{}] {}",
+            hermes_skill.name, hermes_skill.description
+        );
         println!("Tags: {:?}\n", hermes_skill.tags);
     }
 
@@ -73,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Imported: {} skills", result.imported.len());
             println!("Exported: {} skills", result.exported.len());
             println!("Conflicts: {}\n", result.conflicts.len());
-            
+
             for skill in &result.imported {
                 println!("  ✓ {}", skill.name);
             }

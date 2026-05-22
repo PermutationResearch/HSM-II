@@ -1,0 +1,377 @@
+/**
+ * Company OS agent-chat harness runner — parallel role to `services/claude-harness/src/runner.ts`:
+ * one "task" = one POST to **`/api/agent-chat-reply/stream`**, persist NDJSON lines for replay/debug.
+ *
+ * Does **not** spawn Claude Code; streams whatever the Console emits (worker + OpenRouter/Ollama).
+ * See `docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`.
+ */
+import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import type {
+  AgentChatRunRequest,
+  AgentChatSessionRecord,
+  AgentChatTurnSummary,
+  ConsoleNdjsonLine,
+  StigNote,
+} from './types.js';
+
+const SESSION_DIR = resolve(
+  process.env['HSM_AGENT_CHAT_HARNESS_SESSION_DIR']?.trim() || '.hsmii/agent-chat-harness-sessions',
+);
+
+const DEFAULT_WEB = (
+  process.env['HSM_COMPANY_CONSOLE_URL'] ?? process.env['HSM_AGENT_CHAT_WEB_BASE'] ?? 'http://127.0.0.1:3050'
+).replace(/\/+$/, '');
+
+const DEFAULT_TIMEOUT_MS = Math.min(
+  Math.max(Number.parseInt(process.env['HSM_AGENT_CHAT_HARNESS_TIMEOUT_MS'] ?? '600000', 10) || 600000, 30_000),
+  3_600_000,
+);
+
+function sanitizeRunKey(runId: string): string {
+  return runId
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 160) || 'run';
+}
+
+export function sessionPath(runId: string): string {
+  return resolve(SESSION_DIR, `${sanitizeRunKey(runId)}.json`);
+}
+
+function buildNotes(req: AgentChatRunRequest): StigNote[] {
+  const text = (req.message ?? '').trim();
+  const base = req.notes?.length ? [...req.notes] : [];
+  if (!text) {
+    return base;
+  }
+  const lastOp = [...base].reverse().find((n) => n.actor === 'operator');
+  if (!lastOp || lastOp.text !== text) {
+    base.push({
+      at: new Date().toISOString(),
+      actor: 'operator',
+      text,
+    });
+  }
+  return base;
+}
+
+// ─── Console NDJSON parsing ───────────────────────────────────────────────────
+
+/**
+ * Parse an array of raw NDJSON line strings into typed `ConsoleNdjsonLine` objects.
+ * Lines that are not valid JSON, or have no `type`, fall through to `{ type: "raw", text }`.
+ */
+export function parseNdjsonLines(rawLines: string[]): ConsoleNdjsonLine[] {
+  return rawLines.map((line) => {
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      if (parsed && typeof parsed.type === 'string') {
+        return parsed as ConsoleNdjsonLine;
+      }
+      return { type: 'raw' as const, text: line };
+    } catch {
+      return { type: 'raw' as const, text: line };
+    }
+  });
+}
+
+// ─── Turn summarizer (TypeScript port of evaluate_turn.py:score_turn) ────────
+
+/**
+ * Derive turn quality metrics from parsed Console NDJSON lines.
+ * Mirrors `evaluate_turn.py:score_turn()` — keep scoring logic in sync.
+ */
+export function summarizeTurn(lines: ConsoleNdjsonLine[], elapsedMs: number): AgentChatTurnSummary {
+  let finalized = false;
+  let error = false;
+  let toolCount = 0;
+  let loopIters = 0;
+  const phaseSequence: string[] = [];
+  let streamedText = '';
+  const toolStartCallIds = new Set<string>();
+  let toolStartsWithoutCallId = 0;
+
+  for (const line of lines) {
+    switch (line.type) {
+      case 'error': {
+        error = true;
+        break;
+      }
+
+      case 'phase': {
+        const ph = line.phase;
+        if (ph) phaseSequence.push(ph);
+        break;
+      }
+
+      case 'runtime':
+      case 'runtime_raw': {
+        const payload = line.type === 'runtime' ? (line.payload ?? {}) : {};
+        const evType = (typeof payload['event_type'] === 'string' ? payload['event_type'] : '').trim();
+        const callIdRaw = payload['call_id'] ?? payload['callId'] ?? '';
+        const callId = callIdRaw != null ? String(callIdRaw) : '';
+
+        if (evType === 'tool_start') {
+          toolCount++;
+          if (callId) {
+            toolStartCallIds.add(callId);
+          } else {
+            toolStartsWithoutCallId++;
+          }
+        } else if (evType === 'tool_complete' || evType === 'tool_error' || evType === 'tool_end') {
+          if (callId) {
+            if (!toolStartCallIds.has(callId)) toolCount++;
+          } else {
+            if (toolStartsWithoutCallId > 0) {
+              toolStartsWithoutCallId--;
+            } else {
+              toolCount++;
+            }
+          }
+        }
+
+        if (typeof payload['tool_name'] === 'string' && payload['tool_name'] === 'finalize_response') {
+          finalized = true;
+        }
+        if (evType === 'loop_iteration') {
+          loopIters++;
+        }
+        break;
+      }
+
+      case 'sub_agent_spawned': {
+        toolCount++;
+        break;
+      }
+
+      case 'stream_event': {
+        const ev = line.event ?? {};
+        if (ev['type'] === 'content_block_delta') {
+          const delta = ev['delta'] as Record<string, unknown> | undefined;
+          if (delta?.['type'] === 'text_delta' && typeof delta['text'] === 'string') {
+            streamedText += delta['text'];
+          }
+        }
+        break;
+      }
+
+      case 'done': {
+        const reply = line.reply;
+        if (line.finalized) {
+          finalized = true;
+        } else if (line.ok === true && typeof reply === 'string' && reply.trim()) {
+          finalized = true;
+        }
+        if (typeof reply === 'string' && reply) {
+          streamedText += reply;
+        }
+        break;
+      }
+
+      case 'final_answer': {
+        const msg = line.payload?.message;
+        if (typeof msg === 'string' && msg) {
+          streamedText += msg;
+          finalized = true;
+        } else if (typeof msg === 'boolean') {
+          finalized = finalized || msg;
+        }
+        break;
+      }
+    }
+  }
+
+  // Composite score — mirrors evaluate_turn.py weights exactly.
+  let score = 0.0;
+  if (finalized) score += 0.5;
+  if (!error) score += 0.15;
+  if (toolCount <= 24) score += 0.1;
+  if (toolCount > 0) score += 0.1;
+  if (streamedText.length >= 50) score += 0.15;
+
+  void elapsedMs; // available for future latency-weighted scoring
+
+  return {
+    finalized,
+    error,
+    tool_count: toolCount,
+    loop_iters: loopIters,
+    phase_sequence: phaseSequence,
+    last_text: streamedText,
+    score: Math.round(score * 1000) / 1000,
+  };
+}
+
+// ─── Core runner ──────────────────────────────────────────────────────────────
+
+export async function streamAgentChatRun(
+  req: AgentChatRunRequest,
+  onLine: (line: string) => void | Promise<void>,
+): Promise<AgentChatSessionRecord> {
+  const webBase = (req.web_base_url ?? DEFAULT_WEB).replace(/\/+$/, '');
+  const url = `${webBase}/api/agent-chat-reply/stream`;
+  const notes = buildNotes(req);
+  const body = {
+    taskId: req.task_id,
+    persona: req.persona,
+    companyId: req.company_id,
+    title: req.title,
+    role: req.role,
+    notes,
+    forceWorkerDispatch: req.force_worker_dispatch === true,
+  };
+
+  const timeoutMs = req.timeout_ms ?? DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), timeoutMs);
+
+  const rawLines: string[] = [];
+  let fetchError: string | undefined;
+  const t0 = Date.now();
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson, application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      fetchError = `HTTP ${res.status} ${errText.slice(0, 2000)}`;
+      const line = JSON.stringify({ type: 'error', message: fetchError }) + '\n';
+      rawLines.push(line.trimEnd());
+      await onLine(line);
+    } else if (!res.body) {
+      fetchError = 'empty response body';
+      const line = JSON.stringify({ type: 'error', message: fetchError }) + '\n';
+      rawLines.push(line.trimEnd());
+      await onLine(line);
+    } else {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n');
+        buf = parts.pop() ?? '';
+        for (const part of parts) {
+          const line = part.trimEnd();
+          if (!line) continue;
+          rawLines.push(line);
+          await onLine(line + '\n');
+        }
+      }
+      if (buf.trim()) {
+        const line = buf.trimEnd();
+        rawLines.push(line);
+        await onLine(line + '\n');
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    fetchError = msg;
+    const line = JSON.stringify({ type: 'error', message: msg }) + '\n';
+    rawLines.push(line.trimEnd());
+    await onLine(line);
+  } finally {
+    clearTimeout(t);
+  }
+
+  const elapsedMs = Date.now() - t0;
+  const parsed = parseNdjsonLines(rawLines);
+  const summary = summarizeTurn(parsed, elapsedMs);
+
+  const record: AgentChatSessionRecord = {
+    run_id: req.run_id,
+    web_base_url: webBase,
+    company_id: req.company_id,
+    task_id: req.task_id,
+    persona: req.persona,
+    updated_at: new Date().toISOString(),
+    elapsed_ms: elapsedMs,
+    raw_lines: rawLines,
+    summary,
+    ...(fetchError ? { fetch_error: fetchError } : {}),
+  };
+
+  await mkdir(SESSION_DIR, { recursive: true });
+  await writeFile(sessionPath(req.run_id), JSON.stringify(record, null, 2), 'utf8');
+
+  return record;
+}
+
+// ─── Session storage helpers ──────────────────────────────────────────────────
+
+export async function loadSession(runId: string): Promise<AgentChatSessionRecord | null> {
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(sessionPath(runId), 'utf8');
+    return JSON.parse(raw) as AgentChatSessionRecord;
+  } catch {
+    return null;
+  }
+}
+
+/** Claude-harness-compatible name: load persisted session JSON. */
+export const getSessionHistory = loadSession;
+
+/**
+ * List all stored session run_ids (filenames without `.json`), sorted newest-first by mtime.
+ * Returns an empty array if the session directory does not exist.
+ */
+export async function listSessions(): Promise<string[]> {
+  try {
+    const entries = await readdir(SESSION_DIR, { withFileTypes: true });
+    const jsonFiles = entries.filter((e) => e.isFile() && e.name.endsWith('.json'));
+
+    // Read mtimes in parallel for newest-first ordering.
+    const withMtime = await Promise.all(
+      jsonFiles.map(async (e) => {
+        try {
+          const { stat } = await import('node:fs/promises');
+          const s = await stat(resolve(SESSION_DIR, e.name));
+          return { name: e.name, mtimeMs: s.mtimeMs };
+        } catch {
+          return { name: e.name, mtimeMs: 0 };
+        }
+      }),
+    );
+
+    return withMtime
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .map((e) => e.name.slice(0, -5)); // strip .json
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Delete a persisted session file. Returns true if deleted, false if not found.
+ */
+export async function deleteSession(runId: string): Promise<boolean> {
+  try {
+    await unlink(sessionPath(runId));
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
+  }
+}
+
+/**
+ * Single entrypoint matching claude-harness **`runTask`** naming (this returns when the stream ends).
+ * Use **`streamAgentChatRun`** if you need incremental line callbacks without wrapping.
+ */
+export async function runTask(
+  req: AgentChatRunRequest,
+  onLine?: (line: string) => void | Promise<void>,
+): Promise<AgentChatSessionRecord> {
+  const sink = onLine ?? (() => {});
+  return streamAgentChatRun(req, sink);
+}

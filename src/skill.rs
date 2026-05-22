@@ -147,7 +147,7 @@ pub enum TrajectoryType {
 /// How a skill was sourced — distinguishes curated expertise from auto-generated proposals.
 /// Only HumanCurated and Promoted skills should be injected into active delegation briefings.
 /// Proposed skills await human review before they enter the active pool.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub enum SkillCuration {
     /// Extracted from real domain expertise by a human curator.
     /// These are the high-value skills that fill training distribution gaps.
@@ -169,13 +169,8 @@ pub enum SkillCuration {
         promoted_at: u64,
     },
     /// Legacy: pre-existing skills before curation system. Treated as Proposed.
+    #[default]
     Legacy,
-}
-
-impl Default for SkillCuration {
-    fn default() -> Self {
-        SkillCuration::Legacy
-    }
 }
 
 /// Scoping constraints for a skill — determines WHEN and WHERE this skill
@@ -1574,25 +1569,24 @@ impl SkillBank {
             skill.confidence = (skill.confidence + conf_delta).clamp(0.01, 0.99);
 
             // Gating rules
-            if skill.credit_count > 10 && skill.credit_ema < -0.02 {
-                if !matches!(
+            if skill.credit_count > 10
+                && skill.credit_ema < -0.02
+                && !matches!(
                     skill.status,
                     SkillStatus::Suspended { .. } | SkillStatus::Deprecated
-                ) {
-                    skill.status = SkillStatus::Suspended {
-                        suspended_at_tick: tick,
-                        revival_attempts: 0,
-                    };
-                    suspended += 1;
-                }
+                )
+            {
+                skill.status = SkillStatus::Suspended {
+                    suspended_at_tick: tick,
+                    revival_attempts: 0,
+                };
+                suspended += 1;
             }
 
-            if skill.credit_ema > 0.05 {
-                if matches!(skill.status, SkillStatus::Suspended { .. }) {
-                    skill.status = SkillStatus::Active;
-                    skill.confidence = (skill.confidence + 0.05).min(0.95);
-                    revived += 1;
-                }
+            if skill.credit_ema > 0.05 && matches!(skill.status, SkillStatus::Suspended { .. }) {
+                skill.status = SkillStatus::Active;
+                skill.confidence = (skill.confidence + 0.05).min(0.95);
+                revived += 1;
             }
 
             records.push(SkillCreditRecord {

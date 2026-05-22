@@ -1,7 +1,8 @@
 import { promises as fs } from "fs";
 import path from "path";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -171,7 +172,8 @@ function upsertAgg(
   aggregate.set(companyPack, current);
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   try {
     const runsRoot = repoRunsRoot();
     const files = await walkJsonFiles(runsRoot, 2);

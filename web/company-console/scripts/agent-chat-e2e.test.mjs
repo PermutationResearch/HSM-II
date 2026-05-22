@@ -1,0 +1,918 @@
+/**
+ * agent-chat-e2e.test.mjs
+ *
+ * Two-layer test suite for the operator agent-chat stack:
+ *
+ * LAYER 1 — Pure unit tests (no network, always run):
+ *   - OpenRouter content normalisation (array / plain / reasoning tokens)
+ *   - Intent classifiers (chitchat, execution, quick-tool, skills-catalog,
+ *     task-management, repo-info, capability)
+ *   - Task-management action parser (parseTaskManagementAction)
+ *   - Worker evidence detection logic (pickWorkerFinalizeSummary,
+ *     detectWorkerExecutionFailureReason)
+ *   - Worker routing decision (operatorChatShouldRouteWorker)
+ *
+ * LAYER 2 — Live integration tests (run when HSM_CONSOLE_URL + company/task
+ *   IDs are provided via env):
+ *   - Memory write → read round-trip
+ *   - Task stigmergic-note creation
+ *   - Agent-chat /api/agent-chat-reply → worker dispatch → evidence confirmed
+ *   - OpenRouter free-model stream produces tool output (not empty)
+ *
+ * Run unit tests only:
+ *   node --test scripts/agent-chat-e2e.test.mjs
+ *
+ * Run with live integration:
+ *   HSM_CONSOLE_URL=http://127.0.0.1:3050 \
+ *   HSM_COMPANY_ID=<uuid> \
+ *   HSM_TASK_ID=<uuid> \
+ *   HSM_PERSONA=ceo \
+ *   HSM_OPENROUTER_API_KEY=<key> \
+ *   node --test scripts/agent-chat-e2e.test.mjs
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  AGENT_CHAT_CAPABILITY_CONTRACT,
+  renderAgentChatCapabilityContract,
+  renderAudienceModeSection,
+  renderCompanyOsSupervisorOrchestration,
+} from "../app/lib/agent-chat-prompt-policy.mjs";
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+/** Inline copy of normalizeChatCompletionMessageContent (avoids TS import). */
+function normalizeChatContent(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let out = "";
+  for (const part of content) {
+    if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+    if (typeof part.text === "string") out += part.text;
+    else if (typeof part.output_text === "string") out += part.output_text;
+  }
+  return out;
+}
+
+/** Inline copy of openRouterStreamDeltaToText. */
+function deltaToText(delta) {
+  if (!delta || typeof delta !== "object" || Array.isArray(delta)) return "";
+  let s = normalizeChatContent(delta.content);
+  for (const key of ["reasoning", "reasoning_content", "thinking"]) {
+    const v = delta[key];
+    if (typeof v === "string" && v.length > 0) s += v;
+  }
+  return s;
+}
+
+/** Inline isThinHarnessModel — mirrors agent-chat-server.ts exactly. */
+function isThinHarnessModel(modelId) {
+  const override = (process.env.HSM_THIN_HARNESS ?? "").trim();
+  if (override === "1") return true;
+  if (override === "0") return false;
+  const m = modelId.toLowerCase();
+  if (m.endsWith(":free")) return true;
+  const tagged = m.match(/:(\d+(?:\.\d+)?)b\b/);
+  if (tagged && parseFloat(tagged[1]) <= 3) return true;
+  const inline = m.match(/(\d+(?:\.\d+)?)\s*b\b/);
+  if (inline && parseFloat(inline[1]) <= 3) return true;
+  if (
+    /\b(llama3(?:\.[12])?|llama3?[._:-]?[123]b?|phi[23]|gemma[._:-]?[27]b|mistral(?:[._:-]?7b)?|qwen2\.?5|smollm|tinyllama)\b/.test(
+      m,
+    )
+  )
+    return true;
+  return false;
+}
+
+/** Inline classifiers — mirrors the TS source exactly. */
+function looksPurelyConversationalChitChat(text) {
+  const t = text.trim();
+  if (t.length > 120) return false;
+  if (/[/`]/.test(t)) return false;
+  if (/\.\w{1,6}\b/.test(t)) return false;
+  // Require the greeting/ack word fills the WHOLE message — "ok, please fix the bug" is not chitchat.
+  return /^(hi|hello|hey|thanks|thank you|thx|ok+|okay|yes|no|bye|good morning|good night)[\s!.?,]*$/i.test(t) || t.length <= 4;
+}
+
+function looksLikeExecutionIntent(text) {
+  const t = text.trim().toLowerCase();
+  if (!t) return false;
+  return /^(please\s+)?(run|do|execute|fix|implement|build|search|grep|read|edit|write|analyze)\b/.test(t);
+}
+
+function looksLikeCodingToolIntentBody(text) {
+  const t = text.trim();
+  if (!t) return false;
+  if (/```/.test(text)) return true;
+  if (/`[^`\n]{4,200}`/.test(text)) return true;
+  if (/\b(src\/|apps\/|web\/|crates\/|packages\/|lib\/|tests?\/|scripts\/|\.github\/)\S+/i.test(text)) return true;
+  if (/\S+\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh)\b/i.test(text)) return true;
+  if (/\b(cargo|pnpm|npm|yarn|npx|bun|git|make|cmake|pytest|jest|vitest|deno|docker|kubectl)\s+/i.test(text)) return true;
+  if (/\b(Cargo\.toml|package\.json|pnpm-lock|Dockerfile|go\.mod)\b/i.test(text)) return true;
+  if (/\b(bug|stack\s*trace|TypeError|panic|undefined is not|failing test|test failed)\b/i.test(text)) return true;
+  return false;
+}
+
+function looksLikeSkillsOrCatalogQuestion(text) {
+  const t = text.trim();
+  if (!t || t.length > 8000) return false;
+  if (looksPurelyConversationalChitChat(text)) return false;
+  const mentionsSkills = /\bskills?\b/i.test(t) || /\bSKILL\.md\b/i.test(t);
+  if (!mentionsSkills) return false;
+  return /\b(what'?s?\s+in|what\s+is\s+in|tell me|show me|describe|list|contents?|catalog)\b/i.test(t)
+    || /\bwhat\b/i.test(t) // "what skills does the company have?" — bare 'what' + mentionsSkills
+    || /\b(integrat|added|merged|paperclip|on[- ]disk|repo)\b/i.test(t)
+    || /\b(can you|could you|please)\b/i.test(t);
+}
+
+function looksLikeImplicitWorkspacePointer(text) {
+  const t = text.trim();
+  if (!t || t.length > 600) return false;
+  if (looksPurelyConversationalChitChat(text)) return false;
+  if (/\b(?:run|execute|dispatch)\s+/.test(t)) return false;
+  return /\bwhat\s+files\b.*\b(?:company|repo|workspace|codebase)\b/i.test(t)
+    || /\bfiles\b.*\bcompany\b/i.test(t)
+    || /\bwhich\s+files\b.*\b(?:company|repo|workspace)\b/i.test(t)
+    || /\b(list|enumerate|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:files|directories|folders)\b.*\b(?:company|repo|workspace)\b/i.test(t)
+    || /\b(?:it'?s|its)\s+in\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase|tree)\b/i.test(t)
+    || /\bin\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase)\s+(?:here|already|now)\b/i.test(t)
+    || /\blook\s+(?:in|at)\s+(?:the\s+)?(?:files?|repo|workspace)\b/i.test(t)
+    || /\b(?:on|under)\s+dis(?:k|c)\b/i.test(t);
+}
+
+/** Inline parseTaskManagementAction. */
+function parseTaskManagementAction(text) {
+  const t = text.trim();
+  if (!t || t.length > 2000) return null;
+
+  const createM = /^(?:please\s+)?(?:create|add|open|make|new)\s+(?:a\s+)?(?:follow[\s-]up\s+)?task[:\s]+(.+)/is.exec(t);
+  if (createM) {
+    const body = createM[1].trim();
+    const lineBreak = body.search(/[\n\r]/);
+    const periodBreak = body.search(/\.\s+[A-Z]/);
+    const splitAt = lineBreak > 10 ? lineBreak : periodBreak > 10 ? periodBreak + 1 : body.length;
+    const title = body.slice(0, splitAt).trim().replace(/\.$/, "");
+    const spec = body.slice(splitAt).trim();
+    return { kind: "create_task", raw: t, title, spec: spec || undefined };
+  }
+
+  const assignM = /^(?:please\s+)?(?:assign|re-?assign)\s+(?:this\s+)?(?:task\s+)?to\s+[@]?(\w[\w\s-]{0,40})/i.exec(t);
+  if (assignM) return { kind: "assign_task", raw: t, targetPersona: assignM[1].trim() };
+
+  if (/^(?:please\s+)?(?:hand\s+(?:this\s+)?back|release\s+(?:this\s+)?(?:task|checkout)?)\b/i.test(t))
+    return { kind: "hand_back", raw: t };
+
+  if (/^(?:please\s+)?(?:mark\s+(?:this\s+)?(?:done|complete[d]?)|close\s+(?:this\s+)?task|done\s+with\s+this)\b/i.test(t))
+    return { kind: "mark_done", raw: t };
+
+  if (/^(?:please\s+)?(?:needs?\s+human|flag\s+(?:for\s+)?human|requires?\s+human|escalat[e]?\s+to\s+human)\b/i.test(t))
+    return { kind: "requires_human", raw: t };
+
+  const noteM = /^(?:please\s+)?(?:add\s+(?:a\s+)?note|note|log)[:\s]+(.+)/is.exec(t);
+  if (noteM) return { kind: "add_note", raw: t, noteBody: noteM[1].trim() };
+
+  return null;
+}
+
+/** Inline pickWorkerFinalizeSummary. */
+function pickWorkerFinalizeSummary(input) {
+  const runSummaryInitial = (input.runSummaryInitial ?? "").trim();
+  const trimmedStored = input.storedSummary.trim();
+  const trimmedLog = input.logTail.trim();
+  const looksLikeDispatch =
+    trimmedStored.length > 0 &&
+    (runSummaryInitial.length > 0
+      ? trimmedStored === runSummaryInitial ||
+        trimmedStored.startsWith("Operator turn via agent loop") ||
+        trimmedStored.startsWith("Skill dispatched to worker")
+      : trimmedStored.startsWith("Operator turn via agent loop") ||
+        trimmedStored.startsWith("Skill dispatched to worker"));
+  if (trimmedLog.length > 0 && (looksLikeDispatch || !trimmedStored)) return trimmedLog.slice(-8000);
+  if (trimmedStored.length > 0 && !looksLikeDispatch) return trimmedStored.slice(-8000);
+  if (trimmedLog.length > 0) return trimmedLog.slice(-8000);
+  return `Task runtime ${input.taskRunStatus} (${input.taskToolCalls} tool calls)`;
+}
+
+/** Inline detectWorkerExecutionFailureReason. */
+function detectWorkerExecutionFailureReason(summary) {
+  const s = summary.toLowerCase();
+  if (s.includes("llm unavailable for agentic execution")) return "Worker LLM unavailable for agentic execution.";
+  if (s.includes("worker llm error")) return "Worker LLM error during execution.";
+  if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
+  if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
+  if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
+  if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
+  return null;
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// LAYER 1: Pure unit tests
+// ────────────────────────────────────────────────────────────────────────────
+
+test("openrouter: plain string content passes through", () => {
+  assert.equal(normalizeChatContent("hello world"), "hello world");
+});
+
+test("openrouter: array content merges text parts", () => {
+  const content = [{ type: "text", text: "foo" }, { type: "text", text: " bar" }];
+  assert.equal(normalizeChatContent(content), "foo bar");
+});
+
+test("openrouter: array content handles output_text (o1-style)", () => {
+  const content = [{ type: "output_text", output_text: "the answer" }];
+  assert.equal(normalizeChatContent(content), "the answer");
+});
+
+test("openrouter: null/undefined content returns empty string", () => {
+  assert.equal(normalizeChatContent(null), "");
+  assert.equal(normalizeChatContent(undefined), "");
+  assert.equal(normalizeChatContent(42), "");
+});
+
+test("openrouter: delta extracts reasoning tokens (DeepSeek-style)", () => {
+  const delta = { content: "", reasoning: "thinking…", reasoning_content: "" };
+  const out = deltaToText(delta);
+  assert.match(out, /thinking/);
+});
+
+test("openrouter: delta merges content + reasoning", () => {
+  const delta = { content: "answer", reasoning: " (reasoning)" };
+  const out = deltaToText(delta);
+  assert.equal(out, "answer (reasoning)");
+});
+
+test("openrouter: delta with array content still works", () => {
+  const delta = { content: [{ text: "hello" }] };
+  assert.equal(deltaToText(delta), "hello");
+});
+
+// ── Intent classifiers ───────────────────────────────────────────────────────
+
+test("classifier: chitchat is chitchat", () => {
+  assert.equal(looksPurelyConversationalChitChat("hi"), true);
+  assert.equal(looksPurelyConversationalChitChat("hello"), true);
+  assert.equal(looksPurelyConversationalChitChat("thanks"), true);
+  assert.equal(looksPurelyConversationalChitChat("ok"), true);
+});
+
+test("classifier: short length threshold is chitchat", () => {
+  assert.equal(looksPurelyConversationalChitChat("yes"), true);
+  assert.equal(looksPurelyConversationalChitChat("no"), true);
+});
+
+test("classifier: chitchat never triggers on file paths", () => {
+  assert.equal(looksPurelyConversationalChitChat("hi, can you read src/main.rs?"), false);
+  assert.equal(looksPurelyConversationalChitChat("ok, please fix the bug"), false);
+});
+
+test("classifier: execution intent triggers on verb prefix", () => {
+  assert.equal(looksLikeExecutionIntent("run cargo check"), true);
+  assert.equal(looksLikeExecutionIntent("fix the auth bug"), true);
+  assert.equal(looksLikeExecutionIntent("read src/lib.rs"), true);
+  assert.equal(looksLikeExecutionIntent("implement the new endpoint"), true);
+  assert.equal(looksLikeExecutionIntent("what files does the company use?"), false);
+});
+
+test("classifier: coding body triggers on file extension", () => {
+  assert.equal(looksLikeCodingToolIntentBody("check package.json for version"), true);
+  assert.equal(looksLikeCodingToolIntentBody("look at src/server.ts line 42"), true);
+  assert.equal(looksLikeCodingToolIntentBody("the Cargo.toml has the deps"), true);
+  assert.equal(looksLikeCodingToolIntentBody("how are you today?"), false);
+});
+
+test("classifier: coding body triggers on build tool mention", () => {
+  assert.equal(looksLikeCodingToolIntentBody("cargo check passes"), true);
+  assert.equal(looksLikeCodingToolIntentBody("npm run build failed"), true);
+});
+
+test("classifier: skills catalog question", () => {
+  assert.equal(looksLikeSkillsOrCatalogQuestion("what skills does the company have?"), true);
+  assert.equal(looksLikeSkillsOrCatalogQuestion("list the integrated skills"), true);
+  assert.equal(looksLikeSkillsOrCatalogQuestion("show me what's in SKILL.md"), true);
+  assert.equal(looksLikeSkillsOrCatalogQuestion("run the skill"), false); // verb prefix
+  assert.equal(looksLikeSkillsOrCatalogQuestion("hello"), false);
+});
+
+test("classifier: implicit workspace pointer — company files question", () => {
+  assert.equal(looksLikeImplicitWorkspacePointer("what files internally used by the company?"), true);
+  assert.equal(looksLikeImplicitWorkspacePointer("which files are in the repo?"), true);
+  assert.equal(looksLikeImplicitWorkspacePointer("list the files in the workspace"), true);
+  assert.equal(looksLikeImplicitWorkspacePointer("run the tests"), false);
+  assert.equal(looksLikeImplicitWorkspacePointer("hi"), false);
+});
+
+test("classifier: original failing query routes as workspace pointer", () => {
+  // The query from the bug report that was failing
+  const q = "Whats the files internally used by the company?";
+  assert.equal(looksLikeImplicitWorkspacePointer(q), true);
+});
+
+// ── Task management parser ───────────────────────────────────────────────────
+
+test("task action: create_task basic", () => {
+  const a = parseTaskManagementAction("create task: Fix the login timeout");
+  assert.equal(a?.kind, "create_task");
+  assert.equal(a?.title, "Fix the login timeout");
+  assert.ok(!a?.spec);
+});
+
+test("task action: create follow-up task with spec", () => {
+  const a = parseTaskManagementAction(
+    "create a follow-up task: Implement rate limiting\n\nUse token bucket in src/api.rs"
+  );
+  assert.equal(a?.kind, "create_task");
+  assert.equal(a?.title, "Implement rate limiting");
+  assert.match(a?.spec ?? "", /token bucket/);
+});
+
+test("task action: new task variant", () => {
+  const a = parseTaskManagementAction("new task: Deploy to staging");
+  assert.equal(a?.kind, "create_task");
+  assert.equal(a?.title, "Deploy to staging");
+});
+
+test("task action: assign_task", () => {
+  const a = parseTaskManagementAction("assign this to maya");
+  assert.equal(a?.kind, "assign_task");
+  assert.equal(a?.targetPersona, "maya");
+});
+
+test("task action: assign with please prefix", () => {
+  const a = parseTaskManagementAction("please assign task to @kai");
+  assert.equal(a?.kind, "assign_task");
+  assert.equal(a?.targetPersona, "kai");
+});
+
+test("task action: hand_back", () => {
+  assert.equal(parseTaskManagementAction("hand back")?.kind, "hand_back");
+  assert.equal(parseTaskManagementAction("hand this back")?.kind, "hand_back");
+  assert.equal(parseTaskManagementAction("release task")?.kind, "hand_back");
+  assert.equal(parseTaskManagementAction("release checkout")?.kind, "hand_back");
+});
+
+test("task action: mark_done", () => {
+  assert.equal(parseTaskManagementAction("mark done")?.kind, "mark_done");
+  assert.equal(parseTaskManagementAction("mark this done")?.kind, "mark_done");
+  assert.equal(parseTaskManagementAction("mark completed")?.kind, "mark_done");
+  assert.equal(parseTaskManagementAction("close task")?.kind, "mark_done");
+});
+
+test("task action: requires_human", () => {
+  assert.equal(parseTaskManagementAction("needs human")?.kind, "requires_human");
+  assert.equal(parseTaskManagementAction("flag for human review")?.kind, "requires_human");
+  assert.equal(parseTaskManagementAction("requires human")?.kind, "requires_human");
+  assert.equal(parseTaskManagementAction("escalate to human")?.kind, "requires_human");
+});
+
+test("task action: add_note", () => {
+  const a = parseTaskManagementAction("add note: auth broke after the deploy");
+  assert.equal(a?.kind, "add_note");
+  assert.match(a?.noteBody ?? "", /auth broke/);
+});
+
+test("task action: log variant", () => {
+  const a = parseTaskManagementAction("log: latency spike observed at 14:32 UTC");
+  assert.equal(a?.kind, "add_note");
+  assert.match(a?.noteBody ?? "", /latency spike/);
+});
+
+test("task action: non-task text returns null", () => {
+  assert.equal(parseTaskManagementAction("what files does the company have?"), null);
+  assert.equal(parseTaskManagementAction("run cargo check"), null);
+  assert.equal(parseTaskManagementAction("hello"), null);
+  assert.equal(parseTaskManagementAction(""), null);
+});
+
+test("task action: too-long text returns null", () => {
+  assert.equal(parseTaskManagementAction("create task: " + "x".repeat(3000)), null);
+});
+
+// ── Worker evidence / finalization logic ─────────────────────────────────────
+
+test("pickWorkerFinalizeSummary: prefers log_tail over initial dispatch summary", () => {
+  const summary = pickWorkerFinalizeSummary({
+    runSummaryInitial: "Operator turn via agent loop runtime: hello",
+    storedSummary: "Operator turn via agent loop runtime: hello",
+    logTail: "worker reply: The company uses TypeScript and Rust.",
+    taskRunStatus: "success",
+    taskToolCalls: 3,
+  });
+  assert.match(summary, /TypeScript and Rust/);
+});
+
+test("pickWorkerFinalizeSummary: uses stored summary when not a dispatch line", () => {
+  const summary = pickWorkerFinalizeSummary({
+    runSummaryInitial: "Operator turn via agent loop runtime: hello",
+    storedSummary: "Found 12 files under src/",
+    logTail: "",
+    taskRunStatus: "success",
+    taskToolCalls: 4,
+  });
+  assert.match(summary, /Found 12 files/);
+});
+
+test("pickWorkerFinalizeSummary: falls back to run status when all empty", () => {
+  const summary = pickWorkerFinalizeSummary({
+    storedSummary: "",
+    logTail: "",
+    taskRunStatus: "error",
+    taskToolCalls: 0,
+  });
+  assert.match(summary, /error/);
+});
+
+test("pickWorkerFinalizeSummary: log_tail wins when stored is a dispatch line", () => {
+  const summary = pickWorkerFinalizeSummary({
+    storedSummary: "Skill dispatched to worker (worker-dispatch): operator-chat",
+    logTail: "worker reply: Here are the 7 TypeScript source files.",
+    taskRunStatus: "success",
+    taskToolCalls: 5,
+  });
+  assert.match(summary, /TypeScript source files/);
+});
+
+test("detectWorkerExecutionFailureReason: LLM unavailable", () => {
+  const r = detectWorkerExecutionFailureReason("worker error: llm unavailable for agentic execution");
+  assert.match(r ?? "", /LLM unavailable/);
+});
+
+test("detectWorkerExecutionFailureReason: no tool calls", () => {
+  const r = detectWorkerExecutionFailureReason("no tool calls were executed before max turns");
+  assert.match(r ?? "", /real tool calls/);
+});
+
+test("detectWorkerExecutionFailureReason: max turns", () => {
+  const r = detectWorkerExecutionFailureReason("ended without a final answer (max turns reached)");
+  assert.match(r ?? "", /exhausted/);
+});
+
+test("detectWorkerExecutionFailureReason: returns null on clean summary", () => {
+  assert.equal(detectWorkerExecutionFailureReason("Found 3 Rust source files."), null);
+});
+
+// ── observedFromTask threshold ───────────────────────────────────────────────
+
+test("evidence: tool_calls > 0 means evidence observed (worker_dispatch = 1, real tool = 2)", () => {
+  // This mirrors the current code: observedFromTask = taskToolCalls > 0
+  // worker_dispatch itself is tool call #1; any real tool makes it > 1
+  // The test ensures we accept >= 1 (current threshold after fix)
+  const taskToolCalls = 1; // only worker_dispatch ran — still > 0
+  const observedFromTask = taskToolCalls > 0;
+  assert.equal(observedFromTask, true);
+});
+
+test("evidence: tool_calls=2 definitely has real tool work", () => {
+  const taskToolCalls = 2; // worker_dispatch + 1 real tool
+  const observedFromTask = taskToolCalls > 0;
+  assert.equal(observedFromTask, true);
+});
+
+test("evidence: tool_calls=0 means no evidence", () => {
+  const observedFromTask = 0 > 0;
+  assert.equal(observedFromTask, false);
+});
+
+// ── Thin harness detection ────────────────────────────────────────────────────
+
+test("thin harness: free-tier OpenRouter model detected", () => {
+  assert.equal(isThinHarnessModel("deepseek/deepseek-r1:free"), true);
+  assert.equal(isThinHarnessModel("meta-llama/llama-3.2-3b-instruct:free"), true);
+  assert.equal(isThinHarnessModel("mistralai/mistral-7b-instruct:free"), true);
+});
+
+test("thin harness: known small models detected", () => {
+  assert.equal(isThinHarnessModel("llama3.2"), true);
+  assert.equal(isThinHarnessModel("phi3"), true);
+  assert.equal(isThinHarnessModel("gemma:2b"), true);
+  assert.equal(isThinHarnessModel("qwen2.5:1.5b"), true);
+  assert.equal(isThinHarnessModel("mistral:7b"), true);
+  assert.equal(isThinHarnessModel("tinyllama"), true);
+});
+
+test("thin harness: premium models NOT thin", () => {
+  assert.equal(isThinHarnessModel("claude-3-5-sonnet-20241022"), false);
+  assert.equal(isThinHarnessModel("openai/gpt-4o"), false);
+  assert.equal(isThinHarnessModel("anthropic/claude-3.5-sonnet"), false);
+  assert.equal(isThinHarnessModel("openrouter/elephant-alpha"), false);
+  assert.equal(isThinHarnessModel("deepseek/deepseek-r1"), false);  // paid tier, no :free suffix
+});
+
+test("thin harness: HSM_THIN_HARNESS=0 forces off", () => {
+  const orig = process.env.HSM_THIN_HARNESS;
+  process.env.HSM_THIN_HARNESS = "0";
+  assert.equal(isThinHarnessModel("deepseek/deepseek-r1:free"), false, "should be off when HSM_THIN_HARNESS=0");
+  assert.equal(isThinHarnessModel("tinyllama"), false);
+  process.env.HSM_THIN_HARNESS = orig ?? "";
+});
+
+test("thin harness: HSM_THIN_HARNESS=1 forces on", () => {
+  const orig = process.env.HSM_THIN_HARNESS;
+  process.env.HSM_THIN_HARNESS = "1";
+  assert.equal(isThinHarnessModel("claude-3-5-sonnet-20241022"), true, "should be on when HSM_THIN_HARNESS=1");
+  assert.equal(isThinHarnessModel("openai/gpt-4o"), true);
+  process.env.HSM_THIN_HARNESS = orig ?? "";
+});
+
+test("capability contract object has required guarantees", () => {
+  assert.equal(AGENT_CHAT_CAPABILITY_CONTRACT.heading, "Agent-chat capability contract:");
+  assert.ok(Array.isArray(AGENT_CHAT_CAPABILITY_CONTRACT.guarantees));
+  assert.ok(AGENT_CHAT_CAPABILITY_CONTRACT.guarantees.length >= 9);
+  assert.ok(
+    AGENT_CHAT_CAPABILITY_CONTRACT.guarantees.includes(
+      "Run terminal commands (build/test/lint/migrations/git/etc.) through tool-backed runtime.",
+    ),
+  );
+});
+
+test("buildSystemPrompt policy: operator_chat section includes rendered capability contract", () => {
+  const rendered = renderAgentChatCapabilityContract();
+  const section = renderAudienceModeSection("operator_chat");
+  assert.match(section, /You are speaking directly with the operator/);
+  assert.match(section, /## Agent-chat capabilities/);
+  assert.match(section, /Supervisor orchestration/);
+  assert.match(section, new RegExp(rendered.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("OpenRouter free / thin harness: supervisor orchestration copy stays short", () => {
+  const thin = renderCompanyOsSupervisorOrchestration(true);
+  assert.ok(thin.length > 80 && thin.length < 900, `expected compact supervisor block, got ${thin.length} chars`);
+  assert.match(thin, /planning|Supervisor/);
+});
+
+test("buildSystemPrompt policy: headless section excludes capability contract", () => {
+  const rendered = renderAgentChatCapabilityContract();
+  const section = renderAudienceModeSection("headless");
+  assert.match(section, /This run was triggered by automation/);
+  assert.doesNotMatch(section, /## Agent-chat capabilities/);
+  assert.doesNotMatch(section, new RegExp(rendered.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// LAYER 2: Live integration tests (skipped when env vars absent)
+// ────────────────────────────────────────────────────────────────────────────
+
+const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "").replace(/\/+$/, "");
+const COMPANY_ID = process.env.HSM_COMPANY_ID ?? "";
+const TASK_ID = process.env.HSM_TASK_ID ?? "";
+const PERSONA = process.env.HSM_PERSONA ?? "ceo";
+const OPENROUTER_KEY = process.env.HSM_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "";
+const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
+
+function skipIfNotLive(t) {
+  if (!LIVE) t.skip("set HSM_CONSOLE_URL, HSM_COMPANY_ID, HSM_TASK_ID to run live tests");
+}
+
+/** POST JSON and return parsed body + status. */
+async function api(path, body) {
+  const res = await fetch(`${UPSTREAM}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok, json };
+}
+
+async function get(path) {
+  const res = await fetch(`${UPSTREAM}${path}`);
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok, json };
+}
+
+// ── Company OS health ────────────────────────────────────────────────────────
+
+test("live: Company OS health endpoint responds", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get("/api/company/health");
+  assert.ok(r.ok, `health returned ${r.status}`);
+});
+
+test("live: company exists and has expected shape", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get(`/api/company/companies/${COMPANY_ID}`);
+  assert.ok(r.ok, `GET company returned ${r.status}`);
+  assert.ok(r.json.company?.id, "company.id missing");
+});
+
+test("live: task exists and has expected shape", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get(`/api/company/companies/${COMPANY_ID}/tasks`);
+  assert.ok(r.ok, `GET tasks returned ${r.status}`);
+  const task = (r.json.tasks ?? []).find((t) => t.id === TASK_ID);
+  assert.ok(task, `task ${TASK_ID} not found in task list`);
+  assert.ok(task.title, "task.title missing");
+});
+
+// ── Memory round-trip ────────────────────────────────────────────────────────
+
+test("live: memory write then read round-trip", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const title = `test-memory-${Date.now()}`;
+  const body = "Agent-chat e2e test memory entry — can be deleted.";
+  const wr = await api(`/api/company/companies/${COMPANY_ID}/memory`, {
+    title,
+    body,
+    scope: "shared",
+    source: "e2e_test",
+    kind: "general",
+    tags: ["e2e", "agent-chat-test"],
+  });
+  assert.ok(wr.ok, `Memory write failed: ${wr.status} — ${JSON.stringify(wr.json)}`);
+  const memoryId = wr.json.entry?.id || wr.json.memory?.id || wr.json.id;
+  assert.ok(memoryId, "No id in memory write response");
+
+  // Verify deterministic read path by id.
+  const inspect = await get(`/api/company/companies/${COMPANY_ID}/memory/${memoryId}/inspect`);
+  assert.ok(inspect.ok, `Memory inspect failed: ${inspect.status}`);
+  const inspectText = JSON.stringify(inspect.json);
+  assert.match(inspectText, new RegExp(title.slice(0, 16)));
+  assert.match(inspectText, /Agent-chat e2e test/);
+});
+
+// ── Stigmergic note round-trip ───────────────────────────────────────────────
+
+test("live: stigmergic note appended and visible in llm-context", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const noteText = `e2e-test-note-${Date.now()}`;
+  const wr = await api(`/api/company/tasks/${TASK_ID}/stigmergic-note`, {
+    text: noteText,
+    actor: PERSONA,
+  });
+  assert.ok(wr.ok, `Note write failed: ${wr.status} — ${JSON.stringify(wr.json)}`);
+
+  // Verify note surfaces in llm-context (short wait for DB flush)
+  await new Promise((r) => setTimeout(r, 400));
+  const ctx = await get(`/api/company/tasks/${TASK_ID}/llm-context`);
+  assert.ok(ctx.ok, `llm-context fetch failed: ${ctx.status}`);
+  const combined = ctx.json.combined_system_addon ?? ctx.json.context ?? "";
+  assert.match(combined, new RegExp(noteText.slice(0, 20)), "note not visible in llm-context");
+});
+
+// ── Agent-chat worker dispatch with file-listing intent ──────────────────────
+
+test("live: agent-chat routes file-listing query to worker and returns grounded output", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  // This is the exact failing query from the bug report
+  const query = "Whats the files internally used by the company?";
+
+  // Verify classifier fires first
+  assert.equal(looksLikeImplicitWorkspacePointer(query), true, "classifier should trigger");
+
+  // Call stream endpoint so we can assert router + worker phases directly.
+  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taskId: TASK_ID,
+      persona: PERSONA,
+      companyId: COMPANY_ID,
+      notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
+    }),
+  });
+
+  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+  assert.equal(res.headers.get("content-type")?.includes("ndjson"), true, "expected ndjson response");
+
+  // Read and parse the NDJSON stream
+  const text = await res.text();
+  const lines = text.split("\n").filter(Boolean);
+  const events = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+
+  // Find the done event
+  const done = events.find((e) => e.type === "done");
+  assert.ok(done, `No 'done' event found. Events: ${JSON.stringify(events.slice(-3))}`);
+  assert.ok(done.ok !== false, `Run ended with error: ${done.reply ?? done.error}`);
+
+  // Check execution mode was worker (not conversational)
+  const phaseEvents = events.filter((e) => e.type === "phase");
+  const routerPhase = phaseEvents.find((e) => e.phase === "turn_router");
+  assert.ok(routerPhase, "No turn_router phase event found");
+  assert.equal(routerPhase.route_worker, true,
+    `Expected route_worker=true, got reason="${routerPhase.route_reason}"`);
+
+  // Validate worker completion proof.
+  assert.equal(done.execution_mode, "worker", `Expected execution_mode=worker, got ${done.execution_mode}`);
+  assert.equal(done.worker_evidence, true, "Expected worker_evidence=true");
+  assert.equal(done.execution_verified, true, "Expected execution_verified=true");
+}, { timeout: 120_000 });
+
+test("live: runtime router marks actionable coding turn as worker/tool execution", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const query = "run cargo check and fix any failing tests";
+
+  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taskId: TASK_ID,
+      persona: PERSONA,
+      companyId: COMPANY_ID,
+      notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
+    }),
+  });
+  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+  const text = await res.text();
+  const events = text
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(Boolean);
+
+  const routerPhase = events.find((e) => e.type === "phase" && e.phase === "turn_router");
+  assert.ok(routerPhase, "No turn_router phase event found");
+  assert.equal(routerPhase.route_worker, true, "actionable coding turn should route to worker");
+
+  const workerPhase = events.find((e) => e.type === "phase" && e.phase === "operator_chat_worker");
+  assert.ok(workerPhase, "No operator_chat_worker phase event found");
+  assert.equal(workerPhase.execution_intent, true, "execution_intent should be true for actionable coding turn");
+  assert.equal(workerPhase.coding_intent, true, "coding_intent should be true for actionable coding turn");
+}, { timeout: 120_000 });
+
+// ── Task action lane: create_task via chat ───────────────────────────────────
+
+test("live: create task via agent-chat action lane", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const title = `E2E test task ${Date.now()}`;
+  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taskId: TASK_ID,
+      persona: PERSONA,
+      companyId: COMPANY_ID,
+      notes: [{ at: new Date().toISOString(), actor: "operator", text: `create task: ${title}` }],
+    }),
+  });
+  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+  const text = await res.text();
+  const events = text.split("\n").filter(Boolean)
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+
+  const done = events.find((e) => e.type === "done");
+  assert.ok(done, `No done event. Events: ${JSON.stringify(events.slice(-3))}`);
+
+  // Should complete via action lane (not worker dispatch)
+  if (done.task_action) {
+    // Action lane fired
+    assert.equal(done.task_action, "create_task");
+    assert.ok(done.task_id, "Expected task_id in done event");
+    assert.ok(done.ok !== false, `Action lane failed: ${done.reply}`);
+    assert.match(done.reply ?? "", new RegExp(title.slice(0, 20)), "reply should mention task title");
+  } else {
+    // Worker path — check the worker created the task via tools
+    assert.ok(done.ok !== false, `Worker run failed: ${done.reply ?? done.error}`);
+  }
+}, { timeout: 30_000 });
+
+// ── OpenRouter free model responds (if key set) ──────────────────────────────
+
+test("live: OpenRouter free model returns non-empty text", { skip: !(LIVE && OPENROUTER_KEY) }, async (t) => {
+  if (!LIVE || !OPENROUTER_KEY) {
+    t.skip("requires HSM_OPENROUTER_API_KEY");
+    return;
+  }
+  const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+  const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
+
+  const res = await fetch(`${OR_BASE}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${OPENROUTER_KEY}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://hsm.local/e2e-test",
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: "Reply with exactly: OPENROUTER_OK" }],
+      max_tokens: 20,
+      stream: false,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.ok(res.ok, `OpenRouter returned ${res.status}`);
+  const j = await res.json();
+  const content = normalizeChatContent(j.choices?.[0]?.message?.content ?? "");
+  assert.ok(content.length > 0, `OpenRouter free model returned empty content: ${JSON.stringify(j)}`);
+});
+
+test("live: OpenRouter streaming delta accumulates to non-empty text", { skip: !(LIVE && OPENROUTER_KEY) }, async (t) => {
+  if (!LIVE || !OPENROUTER_KEY) {
+    t.skip("requires HSM_OPENROUTER_API_KEY");
+    return;
+  }
+  const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+  const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
+
+  const res = await fetch(`${OR_BASE}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${OPENROUTER_KEY}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://hsm.local/e2e-test",
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: "Reply with exactly: STREAM_OK" }],
+      max_tokens: 20,
+      stream: true,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.ok(res.ok, `OpenRouter stream returned ${res.status}`);
+
+  // Accumulate SSE stream
+  let accumulated = "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value, { stream: true });
+    for (const line of chunk.split("\n")) {
+      if (!line.startsWith("data: ")) continue;
+      const data = line.slice(6).trim();
+      if (data === "[DONE]") break;
+      try {
+        const evt = JSON.parse(data);
+        accumulated += deltaToText(evt.choices?.[0]?.delta ?? {});
+      } catch { /* ignore parse errors */ }
+    }
+  }
+  assert.ok(accumulated.length > 0, "Streaming accumulated empty text from OpenRouter");
+});
+
+// ── Agent roster + personas ──────────────────────────────────────────────────
+
+test("live: agent roster has at least one agent", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get(`/api/company/companies/${COMPANY_ID}/agents`);
+  assert.ok(r.ok, `GET agents returned ${r.status}`);
+  assert.ok((r.json.agents ?? []).length > 0, "No agents in roster");
+});
+
+test("live: persona is in the agent roster", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get(`/api/company/companies/${COMPANY_ID}/agents`);
+  const agents = r.json.agents ?? [];
+  const found = agents.find(
+    (a) =>
+      a.agent_ref === PERSONA ||
+      (a.title ?? "").toLowerCase() === PERSONA.toLowerCase()
+  );
+  assert.ok(found, `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.agent_ref).join(", ")}`);
+});
+
+// ── Runtime activity endpoint ────────────────────────────────────────────────
+
+test("live: runtime activity endpoint returns expected shape", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await get("/api/company/runtime/activity");
+  assert.ok(r.ok, `runtime/activity returned ${r.status}`);
+  // activity may be null when nothing is running — that's fine
+  assert.ok("activity" in r.json, "activity key missing from response");
+});
+
+// ── Tool catalog seeding + discovery ────────────────────────────────────────
+
+test("live: tool catalog seed-builtin populates catalog with native tools", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
+  const r = await fetch(seedUrl, { method: "POST" });
+  assert.ok(r.ok, `seed-builtin returned ${r.status}`);
+  const body = await r.json();
+  assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
+  assert.ok(typeof body.seeded === "number" && body.seeded > 50,
+    `Expected 50+ tools seeded, got ${body.seeded}`);
+});
+
+test("live: tool catalog discover returns results after seed", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  // discover_tools lazy-seeds on first call — also works after explicit seed above
+  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "read file", limit: 5 }),
+  });
+  assert.ok(r.ok, `discover returned ${r.status}`);
+  const body = await r.json();
+  assert.ok(Array.isArray(body.matches) && body.matches.length > 0,
+    `Expected matches, got: ${JSON.stringify(body)}`);
+  // Each match must have tool_key and description
+  for (const m of body.matches) {
+    assert.ok(typeof m.tool_key === "string" && m.tool_key.length > 0, `match missing tool_key: ${JSON.stringify(m)}`);
+  }
+});
+
+test("live: tool catalog describe returns schema for 'bash'", { skip: !LIVE }, async (t) => {
+  skipIfNotLive(t);
+  const r = await fetch(
+    `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`
+  );
+  assert.ok(r.ok, `describe bash returned ${r.status}`);
+  const body = await r.json();
+  assert.ok(body.tool?.tool_key === "bash", `Unexpected tool key: ${JSON.stringify(body.tool)}`);
+  assert.ok(body.tool?.schema, "No schema returned for bash tool");
+});

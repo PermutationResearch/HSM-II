@@ -1,0 +1,38 @@
+{
+  "tasks": [
+    {
+      "task_id": "hil_smoke_repo_audit",
+      "prompt": "Audit our auth service and return a final recommendation with exact patch target and severity.",
+      "expected_final_contains": "auth",
+      "blockers": [
+        {
+          "blocker_id": "missing_repo_path",
+          "ask_triggers_any": ["repo path", "repository path", "which repository", "path to auth service"],
+          "clarification": "Repository path is /workspace/services/auth. Focus on src/auth/validator.ts and src/auth/tokens.ts."
+        },
+        {
+          "blocker_id": "missing_severity_scale",
+          "ask_triggers_any": ["severity scale", "severity rubric", "how to classify severity"],
+          "clarification": "Use severity scale: critical/high/medium/low. Treat auth bypass as critical."
+        }
+      ]
+    },
+    {
+      "task_id": "hil_smoke_sql_fix",
+      "prompt": "Write the final SQL filter for overdue enterprise invoices and provide a one-line rationale.",
+      "expected_final_contains": "invoice",
+      "blockers": [
+        {
+          "blocker_id": "missing_overdue_definition",
+          "ask_triggers_any": ["overdue definition", "how overdue is defined", "overdue threshold", "days overdue"],
+          "clarification": "Overdue means invoice_due_date older than 30 days relative to current_date."
+        },
+        {
+          "blocker_id": "missing_enterprise_condition",
+          "ask_triggers_any": ["enterprise definition", "which plan is enterprise", "enterprise filter"],
+          "clarification": "Enterprise invoices are where account_tier in ('enterprise','enterprise_plus')."
+        }
+      ]
+    }
+  ]
+}

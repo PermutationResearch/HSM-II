@@ -31,9 +31,12 @@ impl TraceKind {
             Self::Observation => "Observation",
         }
     }
+}
 
-    pub fn from_str(value: &str) -> Self {
-        match value {
+impl std::str::FromStr for TraceKind {
+    type Err = std::convert::Infallible;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(match value {
             "PromiseMade" => Self::PromiseMade,
             "PromiseResolved" => Self::PromiseResolved,
             "DeliveryRecorded" => Self::DeliveryRecorded,
@@ -42,7 +45,7 @@ impl TraceKind {
             "MemoryShared" => Self::MemoryShared,
             "CouncilDecision" => Self::CouncilDecision,
             _ => Self::Observation,
-        }
+        })
     }
 }
 
@@ -96,31 +99,56 @@ pub struct StigmergicMemory {
     pub last_applied_tick: u64,
 }
 
+struct PushPolicyShiftParams<'a> {
+    category: &'a str,
+    target_agent: Option<AgentId>,
+    target_task: Option<String>,
+    value: &'a str,
+    confidence: f64,
+    rationale: &'a str,
+    updated_at: u64,
+}
+
+pub struct RecordTraceParams {
+    pub agent_id: AgentId,
+    pub model_id: String,
+    pub task_key: Option<String>,
+    pub kind: TraceKind,
+    pub summary: String,
+    pub success: Option<bool>,
+    pub outcome_score: Option<f64>,
+    pub sensitivity: DataSensitivity,
+    pub planned_tool: Option<GraphToolKind>,
+    pub recorded_at: u64,
+    pub tick: u64,
+    pub metadata: HashMap<String, String>,
+}
+
 impl StigmergicMemory {
-    pub fn record_trace(
-        &mut self,
-        agent_id: AgentId,
-        model_id: impl Into<String>,
-        task_key: Option<&str>,
-        kind: TraceKind,
-        summary: impl Into<String>,
-        success: Option<bool>,
-        outcome_score: Option<f64>,
-        sensitivity: DataSensitivity,
-        planned_tool: Option<GraphToolKind>,
-        recorded_at: u64,
-        tick: u64,
-        metadata: HashMap<String, String>,
-    ) -> String {
+    pub fn record_trace(&mut self, p: RecordTraceParams) -> String {
+        let RecordTraceParams {
+            agent_id,
+            model_id,
+            task_key,
+            kind,
+            summary,
+            success,
+            outcome_score,
+            sensitivity,
+            planned_tool,
+            recorded_at,
+            tick,
+            metadata,
+        } = p;
         let trace_id = format!("trace-{}", self.next_trace_id);
         self.next_trace_id += 1;
         self.traces.push(StigmergicTrace {
             id: trace_id.clone(),
             agent_id,
-            model_id: model_id.into(),
-            task_key: task_key.map(|s| s.to_string()),
+            model_id,
+            task_key,
             kind,
-            summary: summary.into(),
+            summary,
             success,
             outcome_score,
             sensitivity,
@@ -249,15 +277,15 @@ impl StigmergicMemory {
             .map(|reputation| reputation.agent_id)
             .collect();
         for agent_id in restricted_agents {
-            self.push_policy_shift(
-                "share_restriction",
-                Some(agent_id),
-                None,
-                "confidential-and-secret-blocked",
-                0.8,
-                "unsafe sharing exceeded safe sharing in observed history",
-                tick,
-            );
+            self.push_policy_shift(PushPolicyShiftParams {
+                category: "share_restriction",
+                target_agent: Some(agent_id),
+                target_task: None,
+                value: "confidential-and-secret-blocked",
+                confidence: 0.8,
+                rationale: "unsafe sharing exceeded safe sharing in observed history",
+                updated_at: tick,
+            });
         }
 
         let unstable_tasks: Vec<String> = self
@@ -267,28 +295,28 @@ impl StigmergicMemory {
             .map(|directive| directive.task_key.clone())
             .collect();
         for task_key in unstable_tasks {
-            self.push_policy_shift(
-                "council_review",
-                None,
-                Some(task_key),
-                "require-multi-agent-review",
-                0.65,
-                "delegation confidence is low; route through council-style review",
-                tick,
-            );
+            self.push_policy_shift(PushPolicyShiftParams {
+                category: "council_review",
+                target_agent: None,
+                target_task: Some(task_key),
+                value: "require-multi-agent-review",
+                confidence: 0.65,
+                rationale: "delegation confidence is low; route through council-style review",
+                updated_at: tick,
+            });
         }
     }
 
-    fn push_policy_shift(
-        &mut self,
-        category: &str,
-        target_agent: Option<AgentId>,
-        target_task: Option<String>,
-        value: &str,
-        confidence: f64,
-        rationale: &str,
-        updated_at: u64,
-    ) {
+    fn push_policy_shift(&mut self, p: PushPolicyShiftParams<'_>) {
+        let PushPolicyShiftParams {
+            category,
+            target_agent,
+            target_task,
+            value,
+            confidence,
+            rationale,
+            updated_at,
+        } = p;
         let id = format!("policy-{}", self.next_policy_id);
         self.next_policy_id += 1;
         self.policy_shifts.push(PolicyShift {
@@ -326,6 +354,7 @@ fn max_sensitivity_for_task(social_memory: &SocialMemory, task_key: &str) -> Dat
 mod tests {
     use super::*;
     use crate::agent::{Drives, Role};
+    use crate::social_memory::RecordDeliveryParams;
 
     #[test]
     fn cycle_creates_directives_and_policy_shifts() {
@@ -361,22 +390,40 @@ mod tests {
             },
         ];
         let mut social = SocialMemory::default();
-        social.record_delivery(1, "compile code", true, 0.9, true, true, 1, &[2]);
-        social.record_delivery(2, "compile code", false, 0.2, false, false, 1, &[1]);
-        memory.record_trace(
-            1,
-            "model-a",
-            Some("compile code"),
-            TraceKind::DeliveryRecorded,
-            "compiled successfully",
-            Some(true),
-            Some(0.9),
-            DataSensitivity::Internal,
-            Some(GraphToolKind::CypherLikeQuery),
-            1,
-            1,
-            HashMap::new(),
-        );
+        social.record_delivery(RecordDeliveryParams {
+            agent_id: 1,
+            task_key: "compile code".to_string(),
+            success: true,
+            quality_score: 0.9,
+            on_time: true,
+            safe_for_sensitive_data: true,
+            observed_at: 1,
+            collaborators: vec![2],
+        });
+        social.record_delivery(RecordDeliveryParams {
+            agent_id: 2,
+            task_key: "compile code".to_string(),
+            success: false,
+            quality_score: 0.2,
+            on_time: false,
+            safe_for_sensitive_data: false,
+            observed_at: 1,
+            collaborators: vec![1],
+        });
+        memory.record_trace(RecordTraceParams {
+            agent_id: 1,
+            model_id: "model-a".to_string(),
+            task_key: Some("compile code".to_string()),
+            kind: TraceKind::DeliveryRecorded,
+            summary: "compiled successfully".to_string(),
+            success: Some(true),
+            outcome_score: Some(0.9),
+            sensitivity: DataSensitivity::Internal,
+            planned_tool: Some(GraphToolKind::CypherLikeQuery),
+            recorded_at: 1,
+            tick: 1,
+            metadata: HashMap::new(),
+        });
 
         memory.apply_cycle(&mut agents, &social, 2);
         assert!(memory.directive_for("compile code").is_some());

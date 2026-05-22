@@ -48,6 +48,15 @@
 //!          └─────────────────┘
 //! ```
 
+/// Load `.env` from the repo root (or CWD) if present.
+///
+/// Call this as the first line of every eval `main()` so that `cargo run`
+/// picks up API keys without requiring the caller to `source .env` first.
+/// Already-set env vars are never overwritten (dotenvy semantics).
+pub fn init_eval_env() {
+    let _ = dotenvy::dotenv();
+}
+
 /// Model id for eval binaries when no env is set.
 ///
 /// Resolution order: **`DEFAULT_LLM_MODEL`** (e.g. `openrouter/...` / `openai/...`) → **`OLLAMA_MODEL`**
@@ -67,10 +76,12 @@ pub fn eval_llm_model_from_env() -> String {
 pub mod artifacts;
 pub mod autoreason;
 pub mod calibration;
+pub mod compounding;
 pub mod external;
 pub mod hsm_native_metrics;
 pub mod hsm_native_tasks;
 pub mod judges;
+pub mod longmemeval_quick_match;
 pub mod memory_graph;
 pub mod memory_graph_sqlite;
 pub mod metrics;
@@ -83,7 +94,7 @@ pub mod trace;
 
 pub use artifacts::{
     append_runs_index, default_runs_index, try_git_head, write_jsonl, write_manifest,
-    write_turn_metrics_jsonl, ArtifactPaths, RunManifest,
+    write_turn_metrics_jsonl, ArtifactPaths, RunManifest, RunManifestParams,
 };
 pub use autoreason::{
     borda_points_from_slot_order, parse_judge_ranking_1based, run_autoreason, AutoreasonConfig,
@@ -91,6 +102,10 @@ pub use autoreason::{
 };
 pub use calibration::{
     calibration_report, load_gold_labels, CalibrationReport, GoldFile, GoldTurnLabel,
+};
+pub use compounding::{
+    run_compounding, run_compounding_agent, CompoundingEpoch, CompoundingReport, CompoundingTrend,
+    MetricTrend,
 };
 pub use external::{
     run_external_batch_sync, run_external_sync, ExternalBenchmarkBatch,

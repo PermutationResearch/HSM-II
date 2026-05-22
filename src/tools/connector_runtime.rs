@@ -35,11 +35,7 @@ pub fn policy_for(connector_ref: &str) -> Option<ConnectorPolicy> {
     policy_map().get(&key).cloned()
 }
 
-pub fn enforce_policy(
-    connector_ref: &str,
-    method: &str,
-    host: &str,
-) -> Result<(), String> {
+pub fn enforce_policy(connector_ref: &str, method: &str, host: &str) -> Result<(), String> {
     let Some(policy) = policy_for(connector_ref) else {
         return Ok(());
     };

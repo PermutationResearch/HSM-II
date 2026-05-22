@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use super::schemas::{ToolProviderKind, ToolProviderMetadata, ToolRegistry, ToolSchema, ValidationError};
+use super::schemas::{
+    ToolProviderKind, ToolProviderMetadata, ToolRegistry, ToolSchema, ValidationError,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -311,7 +313,10 @@ impl PluginManager {
             };
             self.write_report(&report);
             if report.blocked {
-                return Err(anyhow!("MCP provider `{}` blocked: endpoint missing", manifest.id));
+                return Err(anyhow!(
+                    "MCP provider `{}` blocked: endpoint missing",
+                    manifest.id
+                ));
             }
             warn!(target: "hsm.mcp.scan", plugin = %manifest.id, "MCP endpoint missing (audit-only mode)");
             return Ok(());
@@ -341,7 +346,7 @@ impl PluginManager {
                         "Require HTTPS endpoints for MCP providers",
                     );
                 }
-                if url.username().len() > 0 || url.password().is_some() {
+                if !url.username().is_empty() || url.password().is_some() {
                     Self::push_finding(
                         &mut findings,
                         VulnSeverity::Critical,

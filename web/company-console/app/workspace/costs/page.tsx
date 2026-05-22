@@ -25,6 +25,9 @@ export default function WorkspaceCostsPage() {
     .reduce((s, a) => s + Math.max(0, a.budget_monthly_cents ?? 0), 0);
   const budgetUsd = budgetCents / 100;
   const total = spend?.total_usd ?? 0;
+  const last7d = typeof spend?.last_7d_usd === "number" ? spend.last_7d_usd : null;
+  const projected = typeof spend?.projected_monthly_usd === "number" ? spend.projected_monthly_usd : null;
+  const costPerTask = typeof spend?.cost_per_task_usd === "number" ? spend.cost_per_task_usd : null;
   const utilPct = budgetUsd > 0 ? Math.min(100, Math.round((total / budgetUsd) * 100)) : null;
 
   return (
@@ -33,18 +36,14 @@ export default function WorkspaceCostsPage() {
         <p className="pc-page-eyebrow">Finance</p>
         <h1 className="pc-page-title">Costs</h1>
         <p className="pc-page-desc">
-          Rollup from <span className="font-mono text-xs">GET …/spend/summary</span>
-          {company ? (
+          Spending summary{company ? (
             <>
-              {" "}
-              · <span className="text-foreground">{company.display_name}</span>
+              {" "}for <span className="text-foreground">{company.display_name}</span>
             </>
-          ) : null}
-          . Compare to workforce monthly budgets on{" "}
+          ) : null}. Compare with agent budgets on{" "}
           <Link href="/workspace/agents" className="text-primary underline-offset-4 hover:underline">
             Agents
-          </Link>
-          .
+          </Link>.
         </p>
       </div>
 
@@ -75,13 +74,22 @@ export default function WorkspaceCostsPage() {
             ) : !agentsLoading && budgetUsd <= 0 ? (
               <p className="mt-2 text-sm text-muted-foreground">No monthly budgets on agents — set budgets to see utilization.</p>
             ) : null}
+            {last7d != null ? (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Last 7 days: {usd.format(last7d)}
+                {projected != null ? ` · projected monthly ~${usd.format(projected)}` : ""}
+                {costPerTask != null && costPerTask > 0
+                  ? ` · ~${usd.format(costPerTask)} per task with spend`
+                  : ""}
+              </p>
+            ) : null}
           </CardContent>
         </Card>
 
         <Card className="pc-panel border-admin-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Paperclip-shaped view</CardTitle>
-            <CardDescription>Optional camelCase adapter for downstream charts</CardDescription>
+            <CardTitle className="text-base">Raw data</CardTitle>
+            <CardDescription>Machine-readable format for charts and exports</CardDescription>
           </CardHeader>
           <CardContent className="font-mono text-xs text-muted-foreground">
             {spend ? (
@@ -99,8 +107,8 @@ export default function WorkspaceCostsPage() {
 
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">By kind</CardTitle>
-          <CardDescription>Grouped spend kinds from Company OS</CardDescription>
+          <CardTitle className="text-base">By category</CardTitle>
+          <CardDescription>Spending broken down by type</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <ScrollArea className="h-[min(50vh,400px)]">

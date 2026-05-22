@@ -84,7 +84,7 @@ pub fn client() -> TelemetryClient {
     INSTANCE
         .lock()
         .clone()
-        .unwrap_or_else(|| TelemetryClient::disabled())
+        .unwrap_or_else(TelemetryClient::disabled)
 }
 
 impl TelemetryClient {
@@ -455,7 +455,10 @@ fn telemetry_state_path() -> Option<PathBuf> {
         }
     }
     let home = std::env::var("HOME").ok()?;
-    let p = PathBuf::from(home).join(".hsmii").join("state").join("telemetry_state.json");
+    let p = PathBuf::from(home)
+        .join(".hsmii")
+        .join("state")
+        .join("telemetry_state.json");
     Some(p)
 }
 

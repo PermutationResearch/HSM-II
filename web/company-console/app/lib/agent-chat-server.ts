@@ -3,6 +3,8 @@
  */
 
 import { execFile } from "node:child_process";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
 import { canTransitionRunLoopState, type RunLoopState } from "@/app/lib/runtime-contract";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import {
@@ -12,6 +14,13 @@ import {
   strictSecurityEnabled,
   strictUntrustedContentInstruction,
 } from "@/app/lib/strict-security";
+import { renderAudienceModeSection } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import {
+  buildExecuteWorkerPayload,
+  loadActiveHarnessConfig,
+  resolveContinualPromptAddendum,
+  resolveExecuteWorkerBackendForPrompt,
+} from "@/app/lib/agent-chat-continual-stack";
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 export const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
@@ -33,6 +42,21 @@ export function normalizeModel(m: string): string {
   return rest.includes("/") ? rest : t;
 }
 
+function logBestEffortFailure(context: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.warn(`[agent-chat-server] ${context}: ${detail}`);
+}
+
+async function fetchOptionalJson(url: string, context: string): Promise<unknown | null> {
+  try {
+    const res = await fetch(url);
+    return await res.json();
+  } catch (error) {
+    logBestEffortFailure(context, error);
+    return null;
+  }
+}
+
 const DEFAULT_MODEL = "openrouter/elephant-alpha";
 
 export const CHAT_MODEL = normalizeModel(
@@ -46,6 +70,7 @@ export const CHAT_MODEL = normalizeModel(
 export function companyOsHarnessAddendum(mode: "default" | "companion" = "default"): string {
   const core = [
     "You are operating inside the Company OS harness.",
+    "Act as the Supervisor: plan → route structured vs memory/RAG vs analytics tools → merge → reflect → answer; use human gates when stakes require.",
     "Use tools for actionable repo/workspace requests.",
     "Keep responses concise and grounded in tool output.",
   ];
@@ -68,7 +93,7 @@ const OLLAMA_BASE = (process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST ?? "http:
   /\/+$/,
   "",
 );
-const DEFAULT_OLLAMA_MODEL = "llama3.2";
+const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
 
 export type AgentChatBackend =
   | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string }
@@ -249,9 +274,43 @@ export function looksLikeImplicitWorkspacePointer(text: string): boolean {
   );
 }
 
+/** Operator wants a collaborative weekly plan — worker fast-path; no bulk task filing. */
+export function looksLikeOperatorCollaborativePlanning(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (!t || t.length > 800) return false;
+  if (/\b(create a task|file a task|open a ticket|file these)\b/i.test(t)) return false;
+  return (
+    /\bplan\b.*\bweek\b/i.test(t) ||
+    /\bweekly plan\b/i.test(t) ||
+    /\bplan with me\b/i.test(t) ||
+    /\bhelp me plan\b/i.test(t) ||
+    /\banything else we can plan\b/i.test(t) ||
+    /\bwhat should we focus on\b/i.test(t) ||
+    /\bpriorities (?:for|this) week\b/i.test(t)
+  );
+}
+
+/** Operator asks who you are / what you can do / whether you run the company (not a file read). */
+export function looksLikeOperatorMetaQuestion(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 600) return false;
+  if (looksPurelyConversationalChitChat(text)) return false;
+  if (looksLikeOperatorCollaborativePlanning(text)) return false;
+  return (
+    /\bwhat\s+are\s+you\s+capable\b/i.test(t) ||
+    /\bwhat\s+can\s+you\s+do\b/i.test(t) ||
+    /\bwhat\s+do\s+you\s+do\b/i.test(t) ||
+    /\bwho\s+are\s+you\b/i.test(t) ||
+    /\bmanage\s+(?:the\s+)?company\b/i.test(t) ||
+    /\b(can|could)\s+you\s+manage\b/i.test(t) ||
+    (/\bcompany\s+os\b/i.test(t) && /\bwhat\b/i.test(t))
+  );
+}
+
 export function looksLikeCapabilityQuestion(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 500) return false;
+  if (looksLikeOperatorMetaQuestion(text)) return true;
   const asksCapability =
     /\b(can you|could you|you can|are you able to|do you have access to|are you allowed to)\b/i.test(t) ||
     /\bdo you (?:read|access|see|open|modify|edit|write)\b/i.test(t);
@@ -320,6 +379,8 @@ export function looksLikeActionableWorkTurn(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
   if (looksPurelyConversationalChitChat(text)) return false;
+  if (looksLikeOperatorMetaQuestion(text)) return true;
+  if (looksLikeOperatorCollaborativePlanning(text)) return true;
   if (looksLikeCapabilityQuestion(text)) return false;
   if (looksLikeRepoInfoQuestion(text)) return true;
   if (looksLikeCodingToolIntent(text)) return true;
@@ -338,9 +399,20 @@ export function looksLikeActionableWorkTurn(text: string): boolean {
   return hasActionVerb && hasWorkObject;
 }
 
+/**
+ * Decide whether this operator turn runs on **`execute-worker`** (Rust company worker: multi-turn
+ * agentic loop — tools, workspace search, optional MCP/executor) vs **conversational LLM** (single
+ * streaming completion; optional temporal two-pass for date questions).
+ *
+ * Product default via **`scripts/company-os-up.sh`**: `HSM_OPERATOR_CHAT_WORKER_FIRST=1` so
+ * stream routes **work-like** turns through the worker first (with optional semantic classifier).
+ * Opt out: `HSM_OPERATOR_CHAT_WORKER_FIRST=0` for chat-first heuristics only.
+ */
 export function operatorChatShouldRouteWorker(params: {
   lastOperatorText: string;
   hasChatBackend: boolean;
+  /** Per-request override (e.g. meta-harness): route like `HSM_FORCE_OPERATOR_WORKER_DISPATCH=1`. */
+  forceWorkerDispatch?: boolean;
 }): {
   routeWorker: boolean;
   executionIntent: boolean;
@@ -348,7 +420,7 @@ export function operatorChatShouldRouteWorker(params: {
   quickToolIntent: boolean;
   reason: string;
 } {
-  const { lastOperatorText, hasChatBackend } = params;
+  const { lastOperatorText, hasChatBackend, forceWorkerDispatch } = params;
   const quickToolIntent = looksLikeQuickToolIntent(lastOperatorText);
   const skillsCatalogQuestion = looksLikeSkillsOrCatalogQuestion(lastOperatorText);
   const implicitWorkspace = looksLikeImplicitWorkspacePointer(lastOperatorText);
@@ -358,13 +430,13 @@ export function operatorChatShouldRouteWorker(params: {
   const codingIntent = codingFromSignals || quickToolIntent;
   const executionIntent = looksLikeExecutionIntent(lastOperatorText) || codingIntent;
 
-  if (process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1") {
+  if (process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1" || forceWorkerDispatch === true) {
     return {
       routeWorker: true,
       executionIntent: looksLikeExecutionIntent(lastOperatorText) || codingIntent,
       codingIntent,
       quickToolIntent,
-      reason: "forced_worker_dispatch",
+      reason: forceWorkerDispatch === true ? "request_force_worker_dispatch" : "forced_worker_dispatch",
     };
   }
   const workerFirst =
@@ -378,6 +450,21 @@ export function operatorChatShouldRouteWorker(params: {
       quickToolIntent,
       reason: actionableWork ? "no_chat_backend_actionable" : "no_chat_backend_conversational",
     };
+  }
+  const ollamaChat =
+    (process.env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase() === "ollama";
+  // Ollama chat completions have no in-loop tools — only execute-worker (Rust agent loop) can run bash/MCP.
+  if (workerFirst && hasChatBackend && ollamaChat) {
+    const chitchat = looksPurelyConversationalChitChat(lastOperatorText);
+    if (!chitchat) {
+      return {
+        routeWorker: true,
+        executionIntent: executionIntent || actionableWork || codingIntent,
+        codingIntent,
+        quickToolIntent,
+        reason: "ollama_worker_only_no_chat_tools",
+      };
+    }
   }
   if (workerFirst && actionableWork) {
     return {
@@ -446,7 +533,8 @@ export function operatorChatQuickToolPromptMode(params: {
   if (!params.quickToolIntent) return false;
   if (
     params.routeReason === "worker_first_claude_code_mode" ||
-    params.routeReason === "forced_worker_dispatch"
+    params.routeReason === "forced_worker_dispatch" ||
+    params.routeReason === "request_force_worker_dispatch"
   ) {
     return false;
   }
@@ -465,7 +553,8 @@ export type TaskActionKind =
   | "hand_back"
   | "mark_done"
   | "add_note"
-  | "requires_human";
+  | "requires_human"
+  | "invite_specialist";
 
 export interface TaskAction {
   kind: TaskActionKind;
@@ -475,11 +564,17 @@ export interface TaskAction {
   title?: string;
   /** For create_task: optional specification paragraph following the title. */
   spec?: string;
-  /** For assign_task: persona/agent name the operator named. */
+  /** For assign_task / invite_specialist: persona/agent name the operator named. */
   targetPersona?: string;
   /** For add_note: body of the note. */
   noteBody?: string;
+  /** For invite_specialist: why the operator wants to bring in a specialist. */
+  reason?: string;
 }
+
+// ─── Credential-error detection ───────────────────────────────────────────────
+// Re-export from the shared client-safe module so server code can use the same functions.
+export { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 
 export interface TaskActionResult {
   ok: boolean;
@@ -544,6 +639,24 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
     return { kind: "requires_human", raw: t };
   }
 
+  // ── invite specialist ─────────────────────────────────────────────────────
+  // "invite maya" | "bring in kai" | "call in dex" | "@invite:nova"
+  const inviteM =
+    /^(?:please\s+)?(?:invite|bring\s+in|call\s+in|add|pull\s+in)\s+[@]?(\w[\w\s-]{0,40})(?:[:\s]+(.+))?/i.exec(t) ??
+    /^@(?:invite|specialist):(\w[\w-]{0,40})(?:[:\s]+(.+))?/i.exec(t);
+  if (inviteM) {
+    const raw_persona = inviteM[1].trim();
+    // Don't misfire on "invite human" / "invite operator" — those are escalations
+    if (!/^(human|operator|user|owner)$/i.test(raw_persona)) {
+      return {
+        kind: "invite_specialist",
+        raw: t,
+        targetPersona: raw_persona,
+        reason: inviteM[2]?.trim() || undefined,
+      };
+    }
+  }
+
   // ── add note ─────────────────────────────────────────────────────────────
   // "add note: ..." | "note: ..." | "add a note: ..." | "log: ..."
   const noteM =
@@ -574,7 +687,7 @@ export async function executeTaskAction(params: {
       };
       if (action.spec) body["specification"] = action.spec;
       const res = await fetch(
-        `${UPSTREAM}/api/company/companies/${companyId}/tasks`,
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -588,14 +701,14 @@ export async function executeTaskAction(params: {
       const newId = j.task?.id;
       const num = j.task?.display_number;
       // Post a stigmergic note on the source task linking to the new one
-      await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: `Created follow-up task${num ? ` #${num}` : ""}${newId ? ` (${newId})` : ""}: **${title}**`,
           actor: persona,
         }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("link follow-up task note", error));
       return {
         ok: true,
         kind: "create_task",
@@ -608,14 +721,14 @@ export async function executeTaskAction(params: {
     case "assign_task": {
       const target = action.targetPersona ?? persona;
       const res = await fetch(
-        `${UPSTREAM}/api/company/companies/${companyId}/tasks`,
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
       );
       if (!res.ok) {
         return { ok: false, kind: "assign_task", message: `Could not load task list (${res.status})` };
       }
       // PATCH the current task's owner_persona
       const patchRes = await fetch(
-        `${UPSTREAM}/api/company/companies/${companyId}/tasks/${taskId}`,
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -624,11 +737,11 @@ export async function executeTaskAction(params: {
       );
       if (!patchRes.ok) {
         // Fallback: post a stigmergic handoff note
-        await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+        await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: `Assign to **${target}**: ${action.raw}`, actor: persona }),
-        }).catch(() => {});
+        }).catch((error) => logBestEffortFailure("fallback assignment handoff note", error));
         return {
           ok: true,
           kind: "assign_task",
@@ -636,20 +749,20 @@ export async function executeTaskAction(params: {
           message: `Logged assignment handoff to **${target}** as a task note (PATCH not available).`,
         };
       }
-      await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: `Task reassigned to **${target}** by ${persona}.`,
           actor: persona,
         }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("assignment note", error));
       return { ok: true, kind: "assign_task", taskId, message: `Task assigned to **${target}**.`, data: { target } };
     }
 
     case "hand_back": {
       const releaseRes = await fetch(
-        `${UPSTREAM}/api/company/tasks/${taskId}/release`,
+        `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/release`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -659,17 +772,17 @@ export async function executeTaskAction(params: {
       const note = releaseRes.ok
         ? `Task checkout released by ${persona}.`
         : `Release request noted (release endpoint returned ${releaseRes.status}).`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: note, actor: persona }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("hand-back note", error));
       return { ok: true, kind: "hand_back", taskId, message: note };
     }
 
     case "mark_done": {
       const patchRes = await fetch(
-        `${UPSTREAM}/api/company/companies/${companyId}/tasks/${taskId}`,
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -679,17 +792,17 @@ export async function executeTaskAction(params: {
       const msg = patchRes.ok
         ? "Task marked as done."
         : `State update noted (PATCH returned ${patchRes.status}); adding completion note.`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: `Marked done by ${persona}. ${action.raw}`, actor: persona }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("mark-done note", error));
       return { ok: true, kind: "mark_done", taskId, message: msg };
     }
 
     case "requires_human": {
       const rhRes = await fetch(
-        `${UPSTREAM}/api/company/tasks/${taskId}/requires-human`,
+        `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/requires-human`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -699,20 +812,20 @@ export async function executeTaskAction(params: {
       const msg = rhRes.ok
         ? "Task flagged for human review."
         : `Human-review flag noted (API returned ${rhRes.status}); added task note.`;
-      await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: `Flagged for human review by ${persona}: ${action.raw}`,
           actor: persona,
         }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("requires-human note", error));
       return { ok: true, kind: "requires_human", taskId, message: msg };
     }
 
     case "add_note": {
       const body = action.noteBody ?? action.raw;
-      const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: body, actor: persona }),
@@ -722,6 +835,27 @@ export async function executeTaskAction(params: {
         kind: "add_note",
         taskId,
         message: noteRes.ok ? `Note added to task.` : `Failed to add note (${noteRes.status}).`,
+      };
+    }
+
+    case "invite_specialist": {
+      // Post a context note to the task so the invited agent has thread context.
+      const target = action.targetPersona ?? persona;
+      const introText = action.reason
+        ? `**${persona}** invited **${target}** to this thread: ${action.reason}`
+        : `**${persona}** invited **${target}** to this thread.`;
+      await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: introText, actor: persona }),
+      }).catch((error) => logBestEffortFailure("invite specialist note", error));
+      // Return with data so the client can open the second stream
+      return {
+        ok: true,
+        kind: "invite_specialist",
+        taskId,
+        message: `Inviting **${target}** to the thread…`,
+        data: { target, reason: action.reason ?? null },
       };
     }
 
@@ -862,7 +996,7 @@ export async function patchRunLoopState(params: {
   const { companyId, runId, currentMeta, from, to, extraMeta } = params;
   if (!canTransitionRunLoopState(from, to)) return false;
   try {
-    await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -893,7 +1027,7 @@ export async function buildStrictToolFlowTrace(
   const q = query.trim();
   if (!q) return null;
   try {
-    const discoverRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/tools/discover`, {
+    const discoverRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/discover`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: q, limit: 5 }),
@@ -910,12 +1044,12 @@ export async function buildStrictToolFlowTrace(
     }
     const describedTool = discovered[0];
     const describeRes = await fetch(
-      `${UPSTREAM}/api/company/companies/${companyId}/tools/${encodeURIComponent(describedTool)}/describe`,
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/${encodeURIComponent(describedTool)}/describe`,
     );
     if (!describeRes.ok) return { query: q, discovered_tool_keys: discovered, described_tool_key: null, dry_run_execution_id: null };
 
     const callRes = await fetch(
-      `${UPSTREAM}/api/company/companies/${companyId}/tools/${encodeURIComponent(describedTool)}/call`,
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/${encodeURIComponent(describedTool)}/call`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -944,7 +1078,7 @@ export async function buildStrictToolFlowTrace(
 /** Fetch raw text file from workspace; returns null if missing or too slow. */
 export async function fetchWorkspaceFile(companyId: string, path: string): Promise<string | null> {
   const data = await safeFetch(
-    `${UPSTREAM}/api/company/companies/${companyId}/workspace/file?path=${encodeURIComponent(path)}`,
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file?path=${encodeURIComponent(path)}`,
     4000,
   );
   if (!data || typeof data !== "object") return null;
@@ -954,7 +1088,7 @@ export async function fetchWorkspaceFile(companyId: string, path: string): Promi
 
 async function writeWorkspaceFile(companyId: string, path: string, content: string): Promise<boolean> {
   try {
-    const res = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/workspace/file`, {
+    const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path, content }),
@@ -1081,6 +1215,16 @@ _Record automated checks and outcomes._
   return { recursiveRunPath: runPath, recursiveReqPath: reqPath };
 }
 
+/** Normalize skill hints and slug segments for dash/underscore/space equivalence. */
+function normalizeSkillToken(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+}
+
 /** Map free-text / bracket hint to a canonical slug from the allow-list. */
 export function resolveSkillSlugHint(hint: string, slugs: string[]): string | null {
   const h = hint.trim().toLowerCase().replace(/\s+/g, " ");
@@ -1092,10 +1236,12 @@ export function resolveSkillSlugHint(hint: string, slugs: string[]): string | nu
   for (const slug of slugs) {
     if (slug.toLowerCase() === hDash) return slug;
   }
+  const hintNorm = normalizeSkillToken(hDash);
   for (const slug of slugs) {
     const sl = slug.toLowerCase();
     const base = sl.split("/").pop() ?? sl;
     if (base === hDash || base === h.replace(/-/g, " ")) return slug;
+    if (normalizeSkillToken(base) === hintNorm) return slug;
   }
   return null;
 }
@@ -1129,6 +1275,7 @@ export function detectSkillDispatchFromText(text: string, mySkillSlugs: string[]
 
   for (const slug of mySkillSlugs) {
     const s = slug.toLowerCase();
+    const base = (slug.split("/").pop() ?? slug).toLowerCase();
     const patterns = [
       `run ${s}`,
       `/run ${s}`,
@@ -1136,8 +1283,14 @@ export function detectSkillDispatchFromText(text: string, mySkillSlugs: string[]
       `trigger ${s}`,
       `run the ${s}`,
       `start ${s}`,
+      `run ${base}`,
+      `/run ${base}`,
+      `execute ${base}`,
+      `trigger ${base}`,
+      `run the ${base}`,
+      `start ${base}`,
     ];
-    if (patterns.some((p) => lower.includes(p) || lower === s)) return slug;
+    if (patterns.some((p) => lower.includes(p) || lower === s || lower === base)) return slug;
   }
   return null;
 }
@@ -1176,7 +1329,7 @@ export async function createAgentRun(
     if (computedExternalRunId) {
       body.external_run_id = computedExternalRunId;
     }
-    const res = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs`, {
+    const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -1197,7 +1350,7 @@ export async function finalizeAgentRun(
   status: "success" | "error",
 ): Promise<void> {
   try {
-    await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status, summary, finished_at: true }),
@@ -1228,9 +1381,44 @@ export function isThinHarnessModel(modelId: string): boolean {
   const m = modelId.toLowerCase();
   // OpenRouter free-tier suffix
   if (m.endsWith(":free")) return true;
-  // Known small Ollama / generic models
-  if (/\b(llama3(?:\.[12])?|llama3?[._:-]?[123]b?|phi[23]|gemma[._:-]?[27]b|mistral(?:[._:-]?7b)?|qwen[._:-]?[0-9]+b|smollm|tinyllama)\b/.test(m)) return true;
+  const tagged = m.match(/:(\d+(?:\.\d+)?)b\b/);
+  if (tagged && parseFloat(tagged[1]) <= 3) return true;
+  const inline = m.match(/(\d+(?:\.\d+)?)\s*b\b/);
+  if (inline && parseFloat(inline[1]) <= 3) return true;
+  if (
+    /\b(llama3(?:\.[12])?|llama3?[._:-]?[123]b?|phi[23]|gemma[._:-]?[27]b|mistral(?:[._:-]?7b)?|qwen2\.?5|smollm|tinyllama)\b/.test(
+      m,
+    )
+  )
+    return true;
   return false;
+}
+
+type CompanyOsHarnessPolicyV1 = {
+  schema?: string;
+  prompt_addendum?: string;
+};
+
+let harnessPolicyCache: { path: string; mtimeMs: number; policy: CompanyOsHarnessPolicyV1 | null } | null = null;
+
+/** Optional versioned policy from HSM_COMPANY_OS_HARNESS_POLICY_PATH (see continual-harness plan). */
+export async function loadCompanyOsHarnessPolicy(): Promise<CompanyOsHarnessPolicyV1 | null> {
+  const rawPath = (process.env.HSM_COMPANY_OS_HARNESS_POLICY_PATH ?? "").trim();
+  if (!rawPath) return null;
+  const resolved = path.isAbsolute(rawPath) ? rawPath : path.resolve(process.cwd(), rawPath);
+  try {
+    const st = await stat(resolved);
+    if (harnessPolicyCache?.path === resolved && harnessPolicyCache.mtimeMs === st.mtimeMs) {
+      return harnessPolicyCache.policy;
+    }
+    const fileText = await readFile(resolved, "utf8");
+    const policy = JSON.parse(fileText) as CompanyOsHarnessPolicyV1;
+    harnessPolicyCache = { path: resolved, mtimeMs: st.mtimeMs, policy };
+    return policy;
+  } catch {
+    harnessPolicyCache = { path: resolved, mtimeMs: 0, policy: null };
+    return null;
+  }
 }
 
 export async function buildSystemPrompt(
@@ -1254,9 +1442,9 @@ export async function buildSystemPrompt(
 
   if (!companyId) {
     const base = [
-      `You are ${persona}, an AI agent. Today is ${now}.`,
+      `You are ${persona}, a Company OS agent. Today is ${now}.`,
       audience === "operator_chat"
-        ? `You are in a direct operator chat. Be concise and in-character.`
+        ? renderAudienceModeSection("operator_chat", thin)
         : `Execute the requested skill and report results clearly.`,
     ];
     if (strictSecurityEnabled()) base.push(strictUntrustedContentInstruction());
@@ -1264,13 +1452,13 @@ export async function buildSystemPrompt(
   }
 
   const fetchTaskCtx = skillSlug
-    ? safeFetch(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`, 5000)
+    ? safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000)
     : Promise.resolve(null);
 
   const [agentsData, skillsData, memoryData, visionContent, taskCtx] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/agents`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/skills`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/memory`),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`),
     fetchWorkspaceFile(companyId, "VISION.md"),
     fetchTaskCtx,
   ]);
@@ -1327,7 +1515,12 @@ export async function buildSystemPrompt(
   }
 
   if (audience === "operator_chat") {
-    parts.push(`\nYou are speaking directly with the operator — your human principal — in the operator chat.`);
+    parts.push(`\n${renderAudienceModeSection("operator_chat", thin)}`);
+    const harnessPolicy = await loadCompanyOsHarnessPolicy();
+    const addendum = await resolveContinualPromptAddendum(harnessPolicy?.prompt_addendum);
+    if (addendum) {
+      parts.push(`\n## Company OS harness policy (versioned)\n${addendum}`);
+    }
   } else {
     parts.push(
       `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
@@ -1399,8 +1592,8 @@ export async function resolveAgentForPersona(
   agentAdapterConfig: Record<string, unknown> | null;
 }> {
   const [agentsData, skillsData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/agents`, 2000),
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/skills`, 2000),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 2000),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
   const agents: AgentRecord[] = (agentsData as { agents?: AgentRecord[] })?.agents ?? [];
   const me =
@@ -1511,11 +1704,11 @@ export async function buildCompactedContextBundle(params: {
 }): Promise<CompactedContextBundle> {
   const { companyId, taskId, agentRegistryId, budgetBytes = 5200 } = params;
   const [taskCtxData, threadData, memoryData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`, 5000),
+    safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000),
     agentRegistryId
-      ? safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/agents/${agentRegistryId}/operator-thread`, 5000)
+      ? safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents/${encodeURIComponent(agentRegistryId)}/operator-thread`, 5000)
       : Promise.resolve(null),
-    safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/memory`, 5000),
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, 5000),
   ]);
 
   const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest?.trim() ?? "";
@@ -1560,7 +1753,7 @@ export async function upsertThreadSessionState(params: {
 }): Promise<void> {
   const { companyId, persona, taskId, runId, state } = params;
   const sessionKey = `${persona}:${taskId}`.toLowerCase();
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/thread-sessions`, {
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1571,12 +1764,12 @@ export async function upsertThreadSessionState(params: {
       is_active: true,
       created_by: "operator_chat",
     }),
-  }).catch(() => {});
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/thread-sessions/${encodeURIComponent(sessionKey)}/join`, {
+  }).catch((error) => logBestEffortFailure("thread session upsert", error));
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions/${encodeURIComponent(sessionKey)}/join`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ participant: persona }),
-  }).catch(() => {});
+  }).catch((error) => logBestEffortFailure("thread session join", error));
 }
 
 async function patchRunMetaExecutionMode(
@@ -1586,7 +1779,7 @@ async function patchRunMetaExecutionMode(
   executionMode: "pending" | "worker" | "llm_simulated",
   executionVerified?: boolean,
 ): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1600,7 +1793,7 @@ async function patchRunMetaExecutionMode(
 }
 
 async function checkoutTaskForWorker(taskId: string, persona: string): Promise<{ ok: boolean; error?: string; status: number }> {
-  const checkoutRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/checkout`, {
+  const checkoutRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/checkout`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ agent_ref: persona, ttl_sec: 3600 }),
@@ -1631,7 +1824,7 @@ async function createFallbackDispatchTask(params: {
   ]
     .filter(Boolean)
     .join("\n");
-  const res = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/tasks`, {
+  const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1678,14 +1871,14 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   companyId: string;
   taskId: string;
 }): Promise<{ patched: boolean; root?: string }> {
-  const tasksJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${params.companyId}/tasks`, 8000)) as {
+  const tasksJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, 8000)) as {
     tasks?: Array<{ id: string; workspace_attachment_paths?: unknown }>;
   } | null;
   const task = tasksJson?.tasks?.find((x) => x.id === params.taskId);
   if (!task) return { patched: false };
   const paths = normalizeTaskWorkspacePaths(task.workspace_attachment_paths);
   if (paths.length > 0) return { patched: false };
-  const companyJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${params.companyId}`, 5000)) as {
+  const companyJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`, 5000)) as {
     company?: { default_workspace_root?: string | null; hsmii_home?: string | null };
   } | null;
   const autoRepoOff = process.env.HSM_OPERATOR_CHAT_AUTO_REPO_WORKSPACE === "0";
@@ -1698,7 +1891,7 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   }
   if (!root) return { patched: false };
   try {
-    const res = await fetch(`${UPSTREAM}/api/company/tasks/${params.taskId}/context`, {
+    const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/context`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspace_attachment_paths: [root] }),
@@ -1756,6 +1949,25 @@ const HIGH_VALUE_WORKER_TOOLS = new Set([
   "find",
   "search_files",
   "list_directory",
+  // Claude Code / claude-harness (MCP): real work is often one `execute` that runs TS calling
+  // `tools.call("list_directory", …)` — same registry as the Rust worker; count it as evidence.
+  "execute",
+  "resume",
+  "webfetch",
+  "multiedit",
+  "notebookedit",
+  // Company Hermes tools (operator-chat / task-intel turns) — must count for execution_verified.
+  "company_list_tasks",
+  "company_get_task",
+  "company_create_task",
+  "company_update_task",
+  "company_task_requires_human",
+  "company_tool_discover",
+  "company_memory_search",
+  "finalize_response",
+  "glob_file_search",
+  "skill_md_read",
+  "skills_list",
 ]);
 
 function extractHighValueToolSignalsFromSummary(summary: string): Set<string> {
@@ -1803,6 +2015,8 @@ function detectWorkerExecutionFailureReason(summary: string): string | null {
   if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
   if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
   if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("company_id required") || s.includes("hsm_company_id"))
+    return "Company OS tool failed: missing company_id (worker should inject from task context — restart hsm_console after upgrade).";
   if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
   if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
   return null;
@@ -1892,7 +2106,9 @@ export async function dispatchSkillToWorker(params: {
   } = params;
 
   const { agentRegistryId } = await resolveAgentForPersona(companyId, persona);
-  await ensureTaskWorkspaceFromCompanyDefaults({ companyId, taskId }).catch(() => {});
+  await ensureTaskWorkspaceFromCompanyDefaults({ companyId, taskId }).catch((error) =>
+    logBestEffortFailure("ensure task workspace defaults", error),
+  );
 
   let activeTaskId = taskId;
   let checkout = await checkoutTaskForWorker(activeTaskId, persona);
@@ -1940,7 +2156,7 @@ export async function dispatchSkillToWorker(params: {
   }
 
   if (extraMeta && Object.keys(extraMeta).length > 0) {
-    await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1953,7 +2169,7 @@ export async function dispatchSkillToWorker(params: {
           ...extraMeta,
         },
       }),
-    }).catch(() => {});
+    }).catch((error) => logBestEffortFailure("initial agent-run metadata patch", error));
   }
 
   const recursiveScaffold = await ensureRecursiveDocsForRun({
@@ -1969,13 +2185,13 @@ export async function dispatchSkillToWorker(params: {
   if (recursiveScaffold) {
     let currentMeta: Record<string, unknown> = {};
     try {
-      const runRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`);
+      const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
       const runJson = (await runRes.json().catch(() => ({}))) as { run?: { meta?: Record<string, unknown> } };
       currentMeta = toObject(runJson.run?.meta) ?? {};
     } catch {
       currentMeta = {};
     }
-    await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1985,13 +2201,13 @@ export async function dispatchSkillToWorker(params: {
           recursive_requirements_path: recursiveScaffold.recursiveReqPath,
         },
       }),
-    }).catch(() => {});
+    }).catch((error) => logBestEffortFailure("recursive scaffold metadata patch", error));
   }
 
   const shouldPersistDispatchNote =
     persistAgentNote && externalSystem !== "worker-dispatch-chat" && externalSystem !== "worker-dispatch";
   if (shouldPersistDispatchNote) {
-    await fetch(`${UPSTREAM}/api/company/tasks/${activeTaskId}/stigmergic-note`, {
+    await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2001,14 +2217,14 @@ export async function dispatchSkillToWorker(params: {
         // Use "system" so the UI poll does not treat this dispatch line as the persona's reply.
         actor: "system",
       }),
-    }).catch(() => {});
+    }).catch((error) => logBestEffortFailure("dispatch stigmergic note", error));
   }
   // Integrate existing coordinator path: allow spawn-rules to fan out background subtasks.
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/tasks/${activeTaskId}/spawn-subagents`, {
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(activeTaskId)}/spawn-subagents`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor: persona, reason: "operator-chat-dispatch" }),
-  }).catch(() => {});
+  }).catch((error) => logBestEffortFailure("spawn subagents hint", error));
 
   const opMsg =
     (typeof extraMeta?.operator_message === "string" && extraMeta.operator_message.trim().length > 0
@@ -2024,8 +2240,9 @@ export async function dispatchSkillToWorker(params: {
         "Do NOT ask questions or wait for confirmation. Run all three steps now:",
         "",
         "Step 1 (orient): run `git log --oneline -10`, `git status --short`, list_directory on `.`",
-        "Step 2 (evidence): run `cargo check --message-format short 2>&1 | tail -30` if Rust,",
-        "  or `npm run build 2>&1 | tail -30` if Node/TS, or inspect test/build artifacts.",
+        "Step 2 (evidence): check build artifacts first — `ls -la target/debug/hsm_console 2>/dev/null` or `ls -la .next/`.",
+        "  If artifacts are stale or missing, run `timeout 25 cargo check --message-format short 2>&1 | tail -20`",
+        "  (or `timeout 25 npm run build 2>&1 | tail -20` for Node/TS).",
         "Step 3 (verdict): end your response with exactly one of:",
         "  PASS — <reason>",
         "  FAIL — <specific failure>",
@@ -2043,14 +2260,26 @@ export async function dispatchSkillToWorker(params: {
         "- Return concrete file paths and a short evidence-based summary; do not answer from assumptions.",
       ].join("\n")
     : opMsg;
-  const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${activeTaskId}/execute-worker`, {
+  const [activeHarness, harnessPolicy] = await Promise.all([
+    loadActiveHarnessConfig(),
+    loadCompanyOsHarnessPolicy(),
+  ]);
+  const continualAddendum = await resolveContinualPromptAddendum(harnessPolicy?.prompt_addendum);
+  const finalExecutePrompt = continualAddendum
+    ? `${executePrompt}\n\n## Harness policy (Continual / meta-harness)\n${continualAddendum}`
+    : executePrompt;
+  const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/execute-worker`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      actor: persona,
-      skill_slug: skillSlug,
-      prompt: executePrompt,
-    }),
+    body: JSON.stringify(
+      buildExecuteWorkerPayload({
+        actor: persona,
+        skillSlug,
+        prompt: finalExecutePrompt,
+        activeConfig: activeHarness,
+        backend: resolveExecuteWorkerBackendForPrompt(opMsg),
+      }),
+    ),
   });
   if (!executeRes.ok) {
     const errText = await executeRes.text().catch(() => executeRes.statusText);
@@ -2063,6 +2292,17 @@ export async function dispatchSkillToWorker(params: {
   }
 
   const endAt = Date.now() + Math.max(0, waitForTelemetryMs);
+  // Evidence-budget short-circuit: if a worker run is dispatched but never
+  // emits *any* tool evidence, fail fast (default 30s) rather than burning the
+  // full waitForTelemetryMs window. Fixes the coord_priorities-style
+  // 332-second thrash where a small model talked but never tool-called.
+  // Override via HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS=0 to disable.
+  const noEvidenceTimeoutMs = Math.max(
+    0,
+    Number(process.env.HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS ?? 30_000) || 0,
+  );
+  const noEvidenceDeadline =
+    noEvidenceTimeoutMs > 0 ? Date.now() + noEvidenceTimeoutMs : Number.MAX_SAFE_INTEGER;
   let latestSummary: string | null = null;
   let latestMode: "pending" | "worker" | "llm_simulated" = "pending";
   let sawWorkerEvidence = false;
@@ -2085,10 +2325,43 @@ export async function dispatchSkillToWorker(params: {
   }
 
   while (Date.now() < endAt) {
+    // Evidence-budget short-circuit: fail fast when a worker run produced no
+    // tool evidence within the budget. This catches the small-model "talks but
+    // never tool-calls" failure mode in ~30s instead of the full telemetry
+    // window. The terminal-branch 409 below still wins when the worker reaches
+    // success/error first; this only fires when the run hangs in pending.
+    if (
+      requireWorkerEvidence &&
+      !sawWorkerEvidence &&
+      Date.now() >= noEvidenceDeadline
+    ) {
+      const elapsedMs = Date.now() - dispatchStartedAt;
+      const summary =
+        `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; ` +
+        "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "error",
+          summary,
+          finished_at: true,
+          meta: {
+            execution_mode: "pending",
+            execution_verified: false,
+            needs_human: true,
+            no_evidence_short_circuit: true,
+            no_evidence_timeout_ms: noEvidenceTimeoutMs,
+          },
+        }),
+      }).catch((error) => logBestEffortFailure("worker no-evidence short-circuit patch", error));
+      return { ok: false, error: summary, httpStatus: 409, runId };
+    }
+
     const [runRes, tasksRes, activityRes] = await Promise.all([
-      fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`),
-      fetch(`${UPSTREAM}/api/company/companies/${companyId}/tasks`),
-      fetch(`${UPSTREAM}/api/company/runtime/activity`).catch(() => null),
+      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`),
+      fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
+      fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "runtime activity fetch"),
     ]);
     if (!runRes.ok || !tasksRes.ok) {
       await new Promise((r) => setTimeout(r, 2000));
@@ -2109,8 +2382,8 @@ export async function dispatchSkillToWorker(params: {
     const observedFromTask = taskToolCalls > 0;
     let observedFromRuntime = false;
     let runtimeToolName = "";
-    if (activityRes && "ok" in activityRes && activityRes.ok) {
-      const activityJson = (await activityRes.json().catch(() => ({}))) as {
+    if (activityRes) {
+      const activityJson = activityRes as {
         activity?: {
           last_activity_ms?: number;
           phase?: string;
@@ -2158,9 +2431,48 @@ export async function dispatchSkillToWorker(params: {
     }
 
     if (taskRunStatus === "success" || taskRunStatus === "error") {
+      // Terminal transition often lands on the same poll as the first snapshot with tool_counts /
+      // log_tail populated — re-fetch once before rejecting so we do not 409 a run that did tools.
+      if (requireWorkerEvidence) {
+        const [lateRunRes, lateTasksRes, lateActivityRes] = await Promise.all([
+          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`),
+          fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`),
+          fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, "late runtime activity fetch"),
+        ]);
+        if (lateRunRes.ok && lateTasksRes.ok) {
+          const lateRunJson = (await lateRunRes.json()) as {
+            run?: { summary?: string | null; meta?: Record<string, unknown> };
+          };
+          const lateTasksJson = (await lateTasksRes.json()) as {
+            tasks?: Array<{ id: string; run?: { tool_calls?: number; log_tail?: string } | null }>;
+          };
+          const lateTask = (lateTasksJson.tasks ?? []).find((t) => t.id === activeTaskId);
+          if ((lateTask?.run?.tool_calls ?? 0) > 0) {
+            sawWorkerEvidence = true;
+          }
+          const lateText = [lateRunJson.run?.summary ?? "", lateTask?.run?.log_tail ?? "", runSummary ?? ""].join("\n");
+          const hvSummary = extractHighValueToolSignalsFromSummary(lateText);
+          const hvMeta = extractHighValueToolSignalsFromRunMeta(lateRunJson.run?.meta ?? null);
+          if (hvSummary.size > 0 || hvMeta.size > 0) {
+            sawHighValueToolEvidence = true;
+            sawWorkerEvidence = true;
+          }
+          if (lateActivityRes) {
+            const aj = lateActivityRes as {
+              activity?: { tool_name?: string | null };
+            };
+            const tn =
+              typeof aj.activity?.tool_name === "string" ? aj.activity.tool_name.trim().toLowerCase() : "";
+            if (tn.length > 0 && tn !== "worker_dispatch" && tn !== "claude_harness") {
+              sawWorkerEvidence = true;
+              if (HIGH_VALUE_WORKER_TOOLS.has(tn)) sawHighValueToolEvidence = true;
+            }
+          }
+        }
+      }
       if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
         const summary = "Worker run finished without tool evidence; refusing optimistic completion.";
-        await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+        await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2174,7 +2486,7 @@ export async function dispatchSkillToWorker(params: {
               needs_human: true,
             },
           }),
-        }).catch(() => {});
+        }).catch((error) => logBestEffortFailure("worker evidence rejection patch", error));
         return {
           ok: false,
           error: !sawWorkerEvidence
@@ -2201,7 +2513,7 @@ export async function dispatchSkillToWorker(params: {
           : !sawWorkerEvidence
             ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
             : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
-        await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+        await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2215,7 +2527,7 @@ export async function dispatchSkillToWorker(params: {
               needs_human: true,
             },
           }),
-        }).catch(() => {});
+        }).catch((error) => logBestEffortFailure("worker optimistic-completion rejection patch", error));
         return {
           ok: false,
           error: summary,
@@ -2231,7 +2543,7 @@ export async function dispatchSkillToWorker(params: {
           const summary =
             "validate-delivery finished without a PASS/FAIL/BLOCKED verdict; run rejected. " +
             "The worker must inspect build/test/requirements evidence and state an explicit verdict.";
-          await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+          await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2245,11 +2557,11 @@ export async function dispatchSkillToWorker(params: {
                 needs_human: true,
               },
             }),
-          }).catch(() => {});
+          }).catch((error) => logBestEffortFailure("validate-delivery rejection patch", error));
           return { ok: false, error: summary, httpStatus: 409, runId };
         }
       }
-      await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2273,11 +2585,11 @@ export async function dispatchSkillToWorker(params: {
       ) {
         const mirrorText = sanitizeWorkerMirrorText(latestSummary);
         if (mirrorText) {
-          await fetch(`${UPSTREAM}/api/company/tasks/${activeTaskId}/stigmergic-note`, {
+          await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ text: mirrorText, actor: persona }),
-          }).catch(() => {});
+          }).catch((error) => logBestEffortFailure("worker mirror note", error));
         }
       }
       return {
@@ -2292,7 +2604,13 @@ export async function dispatchSkillToWorker(params: {
       };
     }
 
-    await new Promise((r) => setTimeout(r, 2500));
+    // Fast polls while evidence is still missing — worker runs often finish in under 5s and the
+    // previous 2.5s cadence missed tool_snapshots before task_run flipped to success (false 409).
+    const pollMs =
+      requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)
+        ? 400
+        : 2500;
+    await new Promise((r) => setTimeout(r, pollMs));
   }
 
   // Soft-timeout behavior: keep the run alive if no evidence was observed yet.
@@ -2301,7 +2619,7 @@ export async function dispatchSkillToWorker(params: {
     const pendingSummary =
       latestSummary ??
       "No worker tool activity observed within telemetry window yet; run remains pending until evidence arrives.";
-    await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2315,7 +2633,7 @@ export async function dispatchSkillToWorker(params: {
           evidence_timeout_ms: waitForTelemetryMs,
         },
       }),
-    }).catch(() => {});
+    }).catch((error) => logBestEffortFailure("worker pending-state patch", error));
     return {
       ok: true,
       runId,
@@ -2334,7 +2652,8 @@ export async function dispatchSkillToWorker(params: {
     status: "running",
     executionMode: latestMode,
     workerEvidence: sawWorkerEvidence,
-    executionVerified: sawWorkerEvidence && sawHighValueToolEvidence,
+    // Never mark verified while still running — meta-harness must poll until terminal status.
+    executionVerified: false,
     summary: latestSummary,
     finalized: false,
   };
@@ -2430,7 +2749,7 @@ export async function executeSkillLlmFlow(params: {
   }
 
   if (persistAgentNote) {
-    const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+    const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: reply, actor: persona }),
@@ -2467,6 +2786,15 @@ const COMPACT_CHAR_THRESHOLD = 7_000;
 /** How many recent notes to keep verbatim as LLM messages after compaction. */
 const COMPACT_KEEP_RECENT = 8;
 
+export type ArchivedNote = {
+  /** 1-based index in the original thread (stable across compactions). */
+  index: number;
+  actor: string;
+  at: string;
+  /** Full text — never truncated.  This is the "lossless" half of LCM. */
+  text: string;
+};
+
 export type CompactionResult = {
   /** Whether compaction was applied. */
   compacted: boolean;
@@ -2476,6 +2804,12 @@ export type CompactionResult = {
   compactedCount: number;
   /** LLM message history ready to be sent (recent notes only after compaction). */
   messageHistory: Array<{ role: "user" | "assistant"; content: string }>;
+  /**
+   * Full text of every archived note, keyed by 1-based index.
+   * Present only when `compacted === true`.  The model can retrieve any of
+   * these via the `recall_archived_notes` tool during the chat turn.
+   */
+  archivedNotes: ArchivedNote[];
 };
 
 /**
@@ -2495,6 +2829,7 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
       compacted: false,
       compactionSummary: null,
       compactedCount: 0,
+      archivedNotes: [],
       messageHistory: filtered.map((n) => ({
         role: (n.actor === "operator" ? "user" : "assistant") as "user" | "assistant",
         content: n.text,
@@ -2505,13 +2840,23 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
   const olderNotes = filtered.slice(0, -COMPACT_KEEP_RECENT);
   const recentNotes = filtered.slice(-COMPACT_KEEP_RECENT);
 
-  // Build a compact prose summary of the older notes.
-  const summaryLines = olderNotes.map((n) => {
+  // ── LCM: preserve full archived notes for on-demand retrieval ─────────
+  const archivedNotes: ArchivedNote[] = olderNotes.map((n, i) => ({
+    index: i + 1,
+    actor: n.actor,
+    at: n.at ?? "",
+    text: n.text,
+  }));
+
+  // Build a compact prose summary with indexed references so the model can
+  // request any specific archived note via the recall_archived_notes tool.
+  const summaryLines = olderNotes.map((n, i) => {
+    const idx = i + 1;
     const actor = n.actor === "operator" ? "Operator" : n.actor;
     const ts = n.at ? n.at.slice(0, 16).replace("T", " ") : "";
     const snippet = n.text.trim().replace(/\n+/g, " ").slice(0, 240);
     const ellipsis = n.text.length > 240 ? "…" : "";
-    return `- [${actor}${ts ? ` @ ${ts}` : ""}]: ${snippet}${ellipsis}`;
+    return `- [#${idx} ${actor}${ts ? ` @ ${ts}` : ""}]: ${snippet}${ellipsis}`;
   });
 
   const compactionSummary = [
@@ -2519,6 +2864,7 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
     "",
     "The following is a condensed record of the thread before the current exchange.",
     "Treat it as authoritative context but do not repeat or re-summarize it in your reply.",
+    `If you need the exact wording of any archived message, call the **recall_archived_notes** tool with the note indices (e.g. [1, 3, 7]).`,
     "",
     summaryLines.join("\n"),
   ].join("\n");
@@ -2527,6 +2873,7 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
     compacted: true,
     compactionSummary,
     compactedCount: olderNotes.length,
+    archivedNotes,
     messageHistory: recentNotes.map((n) => ({
       role: (n.actor === "operator" ? "user" : "assistant") as "user" | "assistant",
       content: n.text,
@@ -2534,11 +2881,109 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
   };
 }
 
+// ---------------------------------------------------------------------------
+// LCM: Deterministic recall — engine-driven retrieval of archived notes.
+//
+// After compaction, the engine (not the model) scans the latest user message
+// for references to archived content.  Matching notes are injected into the
+// system prompt so the model has exact wording without needing to call a tool.
+//
+// Matching strategies (applied in order, deduplicated):
+//   1. Explicit index references:  #1, #3, "note 5", "message 12"
+//   2. Keyword overlap:  BM25-lite scoring between user query and each note
+// ---------------------------------------------------------------------------
+
+const LCM_MAX_RECALL_NOTES = 4;
+const LCM_MAX_RECALL_CHARS = 3_000;
+const LCM_KEYWORD_MIN_SCORE = 2;
+
+function extractReferencedIndices(query: string): number[] {
+  const indices: number[] = [];
+  // #1, #3, note 5, message 12, turn 7
+  const patterns = [
+    /#(\d{1,3})\b/g,
+    /\b(?:note|message|turn|msg)\s*(\d{1,3})\b/gi,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(query)) !== null) {
+      const idx = parseInt(m[1], 10);
+      if (idx > 0) indices.push(idx);
+    }
+  }
+  return [...new Set(indices)];
+}
+
+function keywordOverlapScore(query: string, text: string): number {
+  const queryWords = new Set(
+    query
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length > 2),
+  );
+  const textLower = text.toLowerCase();
+  let score = 0;
+  for (const word of queryWords) {
+    if (textLower.includes(word)) score++;
+  }
+  return score;
+}
+
+export function recallRelevantArchivedNotes(
+  query: string,
+  archived: ArchivedNote[],
+): string | null {
+  if (!archived.length || !query.trim()) return null;
+
+  const recalled = new Map<number, ArchivedNote>();
+
+  // Strategy 1: explicit index references
+  for (const idx of extractReferencedIndices(query)) {
+    const note = archived.find((n) => n.index === idx);
+    if (note) recalled.set(note.index, note);
+  }
+
+  // Strategy 2: keyword overlap (fill up to LCM_MAX_RECALL_NOTES)
+  if (recalled.size < LCM_MAX_RECALL_NOTES) {
+    const scored = archived
+      .filter((n) => !recalled.has(n.index))
+      .map((n) => ({ note: n, score: keywordOverlapScore(query, n.text) }))
+      .filter((s) => s.score >= LCM_KEYWORD_MIN_SCORE)
+      .sort((a, b) => b.score - a.score);
+
+    for (const { note } of scored) {
+      if (recalled.size >= LCM_MAX_RECALL_NOTES) break;
+      recalled.set(note.index, note);
+    }
+  }
+
+  if (recalled.size === 0) return null;
+
+  // Build recall block, respecting char budget
+  const sorted = [...recalled.values()].sort((a, b) => a.index - b.index);
+  const lines: string[] = [];
+  let chars = 0;
+  for (const n of sorted) {
+    const line = `[#${n.index} ${n.actor}${n.at ? ` @ ${n.at.slice(0, 16).replace("T", " ")}` : ""}]:\n${n.text}`;
+    if (chars + line.length > LCM_MAX_RECALL_CHARS && lines.length > 0) break;
+    lines.push(line);
+    chars += line.length;
+  }
+
+  return [
+    `## LCM Recall — ${lines.length} archived note(s) retrieved`,
+    "Full text of notes matching your current query (retrieved from the compacted history).",
+    "",
+    lines.join("\n\n"),
+  ].join("\n");
+}
+
 /**
  * Persist a compaction summary to company shared memory (supermemory) so it
  * remains searchable after the active task thread is long gone.
  *
- * Fire-and-forget — callers should `.catch(() => {})` the returned promise.
+ * Persist asynchronously; callers should log any failure they choose not to await.
  */
 export async function saveCompactionToMemory(
   companyId: string,
@@ -2546,7 +2991,7 @@ export async function saveCompactionToMemory(
   persona: string,
   summary: string,
 ): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/memory`, {
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

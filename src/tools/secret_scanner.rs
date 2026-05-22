@@ -121,9 +121,8 @@ static PATTERNS: &[Pattern] = &[
         name: "database_url_with_credentials",
         matcher: |s| {
             let l = s.to_ascii_lowercase();
-            let is_db_url = l.contains("postgres://")
-                || l.contains("mysql://")
-                || l.contains("mongodb://");
+            let is_db_url =
+                l.contains("postgres://") || l.contains("mysql://") || l.contains("mongodb://");
             // Must have a non-empty password (user:pass@host vs user:@host)
             is_db_url && l.contains('@') && !l.contains(":@")
         },
@@ -185,13 +184,10 @@ pub fn scan_file(path: &Path) -> Vec<ScanFinding> {
         }
     }
 
-    match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let label = path.to_string_lossy().into_owned();
-            out.extend(scan_string(&content, Some(&label)));
-        }
-        Err(_) => {} // binary or unreadable — skip silently
-    }
+    if let Ok(content) = std::fs::read_to_string(path) {
+        let label = path.to_string_lossy().into_owned();
+        out.extend(scan_string(&content, Some(&label)));
+    } // else: binary or unreadable — skip silently
 
     out
 }
@@ -279,30 +275,41 @@ mod tests {
     #[test]
     fn detects_github_pat() {
         let f = scan_string("TOKEN=ghp_abcdefghijklmnopqrstuvwxyz123456", None);
-        assert!(f.iter().any(|x| x.kind == FindingKind::SecretPattern("github_pat")));
+        assert!(f
+            .iter()
+            .any(|x| x.kind == FindingKind::SecretPattern("github_pat")));
     }
 
     #[test]
     fn detects_openai_key() {
         let f = scan_string("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstu", None);
-        assert!(f.iter().any(|x| x.kind == FindingKind::SecretPattern("openai_api_key")));
+        assert!(f
+            .iter()
+            .any(|x| x.kind == FindingKind::SecretPattern("openai_api_key")));
     }
 
     #[test]
     fn detects_aws_key() {
         let f = scan_string("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLEABCD", None);
-        assert!(f.iter().any(|x| x.kind == FindingKind::SecretPattern("aws_access_key")));
+        assert!(f
+            .iter()
+            .any(|x| x.kind == FindingKind::SecretPattern("aws_access_key")));
     }
 
     #[test]
     fn detects_private_key_pem() {
         let f = scan_string("-----BEGIN RSA PRIVATE KEY-----\nMIIEow...", None);
-        assert!(f.iter().any(|x| x.kind == FindingKind::SecretPattern("private_key_pem")));
+        assert!(f
+            .iter()
+            .any(|x| x.kind == FindingKind::SecretPattern("private_key_pem")));
     }
 
     #[test]
     fn detects_db_url() {
-        let f = scan_string("DATABASE_URL=postgres://user:hunter2@db.example.com/mydb", None);
+        let f = scan_string(
+            "DATABASE_URL=postgres://user:hunter2@db.example.com/mydb",
+            None,
+        );
         assert!(f
             .iter()
             .any(|x| x.kind == FindingKind::SecretPattern("database_url_with_credentials")));

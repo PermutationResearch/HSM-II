@@ -157,7 +157,7 @@ impl std::error::Error for RlmError {}
 
 /// Helper to generate a unique query ID
 pub fn generate_query_id() -> String {
-    format!("rq_{}", uuid::Uuid::new_v4().to_string()[..8].to_string())
+    format!("rq_{}", &uuid::Uuid::new_v4().to_string()[..8])
 }
 
 /// Helper to truncate output for LLM consumption

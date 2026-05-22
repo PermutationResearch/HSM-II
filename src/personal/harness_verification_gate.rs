@@ -88,10 +88,7 @@ mod tests {
     #[test]
     fn gate_accepts_grep_instead_of_read() {
         let long = "x".repeat(130);
-        let steps = vec![
-            step("grep", true, "matches"),
-            step("bash", true, &long),
-        ];
+        let steps = vec![step("grep", true, "matches"), step("bash", true, &long)];
         assert!(passes_hard_verification_gate(&steps));
     }
 }

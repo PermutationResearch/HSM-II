@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -165,7 +166,8 @@ async function materializeGitHubPack(input: {
  * Materializes a GitHub-backed companies.sh pack into a local filesystem root so
  * Company OS can import agent and skill markdown files from disk.
  */
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   try {
     const body = (await req.json()) as {
       repo?: string;

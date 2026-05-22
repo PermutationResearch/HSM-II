@@ -143,6 +143,9 @@ type = "template"
 "#;
     write_file(&kb_root.join("manifest.toml"), manifest)?;
 
-    println!("OK knowledge-base assets generated under {}", kb_root.display());
+    println!(
+        "OK knowledge-base assets generated under {}",
+        kb_root.display()
+    );
     Ok(())
 }

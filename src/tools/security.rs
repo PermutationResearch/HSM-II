@@ -162,7 +162,10 @@ pub fn validate_archive_member_path(entry: &str) -> Result<(), String> {
         return Err(format!("archive entry is absolute path: {e}"));
     }
     for c in p.components() {
-        if matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+        if matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
             return Err(format!("archive entry escapes destination: {e}"));
         }
     }

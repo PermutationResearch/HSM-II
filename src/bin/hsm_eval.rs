@@ -15,10 +15,10 @@ use rusqlite::Connection;
 
 use hyper_stigmergy::eval::{
     self, append_runs_index, calibration_report, compare, default_runs_index, eval_tasks_for_suite,
-    filter_tasks, ingest_json_file, load_gold_labels, parse_weighted_suites,
+    filter_tasks, ingest_json_file, init_eval_env, load_gold_labels, parse_weighted_suites,
     sync_index_line_to_sqlite, write_jsonl, write_manifest, write_turn_metrics_jsonl,
     ArtifactPaths, BaselineRunner, BipartiteMemoryGraph, ComparisonReport, EvalTask, HsmRunner,
-    HsmRunnerConfig, RunManifest, RunnerMetrics, WeightedEvalSuite,
+    HsmRunnerConfig, RunManifest, RunManifestParams, RunnerMetrics, WeightedEvalSuite,
 };
 use hyper_stigmergy::eval::{init_memory_graph_sqlite_schema, upsert_memory_graph_sqlite};
 use hyper_stigmergy::llm::client::LlmClient;
@@ -99,6 +99,36 @@ struct Cli {
 
     #[arg(long)]
     limit: Option<usize>,
+
+    /// Compounding benchmark: run the full task set this many times in sequence on
+    /// ONE persistent HSM-II runner (epoch 1 = cold, later epochs warm). Skips the
+    /// baseline A/B path; writes `compounding.json` + `compounding.csv`.
+    #[arg(long)]
+    compounding: Option<usize>,
+
+    /// With `--compounding N`: drive a real `EnhancedPersonalAgent` (the path that
+    /// calls SkillBank::distill_from_experiences) instead of the frozen-skill eval
+    /// runner. This is the only mode where `skill_count` can grow across epochs.
+    #[arg(long, default_value_t = false)]
+    compounding_agent: bool,
+
+    /// HSMII home for `--compounding-agent` (default: standard resolved home).
+    #[arg(long)]
+    hsmii_home: Option<PathBuf>,
+
+    /// Ablation: with `--compounding-agent`, disable the DKS theory layer
+    /// (`config.enable_dks = false`). Dream/autodream is already off unless
+    /// `HSM_AUTODREAM=1`. Compare a `--ablate-theory` run against a default run
+    /// to measure whether DKS is load-bearing for skill growth, or inert.
+    #[arg(long, default_value_t = false)]
+    ablate_theory: bool,
+
+    /// Ablation: with `--compounding-agent`, disable Council deliberation
+    /// (`config.enable_council = false`). Compare an `--ablate-council` run
+    /// against a default run to measure whether multi-agent coordination is
+    /// load-bearing for outcomes, or inert (same method as `--ablate-theory`).
+    #[arg(long, default_value_t = false)]
+    ablate_council: bool,
 
     #[arg(short, long)]
     verbose: bool,
@@ -199,6 +229,7 @@ fn hsm_runner_config(cli: &Cli) -> anyhow::Result<HsmRunnerConfig> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_eval_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -247,6 +278,106 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("ERROR: Failed to initialize LLM client");
         eprintln!("Set oneof: OPENAI_API_KEY, ANTHROPIC_API_KEY, or OLLAMA_URL");
         std::process::exit(1);
+    }
+
+    if let Some(epochs) = cli.compounding {
+        if epochs == 0 {
+            anyhow::bail!("--compounding must be >= 1");
+        }
+        let mut tasks: Vec<EvalTask> = Vec::new();
+        for ws in &suites {
+            tasks.extend(ws.tasks.iter().cloned());
+        }
+        let model = hyper_stigmergy::eval::eval_llm_model_from_env();
+        println!(
+            "━━━ Compounding benchmark: {} epochs × {} tasks (persistent runner) ━━━",
+            epochs,
+            tasks.len()
+        );
+        let report = if cli.compounding_agent {
+            let home = hyper_stigmergy::personal::resolve_hsmii_home(
+                cli.hsmii_home.clone(),
+                None,
+            );
+            println!("  driving EnhancedPersonalAgent (real distillation, cold-start + ephemeral) — home {}", home.display());
+            let mut agent =
+                hyper_stigmergy::personal::EnhancedPersonalAgent::initialize_fresh(home).await?;
+            if cli.ablate_theory {
+                agent.config.enable_dks = false;
+                println!("  ABLATION: DKS disabled (enable_dks=false); dream off unless HSM_AUTODREAM=1");
+            } else {
+                println!(
+                    "  theory layer: DKS={}, autodream={}",
+                    agent.config.enable_dks,
+                    std::env::var("HSM_AUTODREAM").unwrap_or_else(|_| "0".into())
+                );
+            }
+            if cli.ablate_council {
+                agent.config.enable_council = false;
+                println!("  ABLATION: Council disabled (enable_council=false)");
+            } else {
+                println!("  coordination: Council={}", agent.config.enable_council);
+            }
+            hyper_stigmergy::eval::run_compounding_agent(&mut agent, &tasks, epochs, model)
+                .await
+        } else {
+            let mut runner = HsmRunner::with_config(LlmClient::new()?, hsm_cfg.clone());
+            hyper_stigmergy::eval::run_compounding(&mut runner, &tasks, epochs, model).await
+        };
+        print!("{}", report.render_table());
+
+        let json_path = cli
+            .json
+            .clone()
+            .map(|p| p.with_file_name("compounding.json"))
+            .unwrap_or_else(|| PathBuf::from("compounding.json"));
+        let csv_path = json_path.with_file_name("compounding.csv");
+        std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
+        std::fs::write(&csv_path, report.to_csv())?;
+        println!(
+            "\nWrote {} and {}",
+            json_path.display(),
+            csv_path.display()
+        );
+        if let Some(ref root) = cli.artifacts {
+            std::fs::create_dir_all(root)?;
+            std::fs::write(
+                root.join("compounding.json"),
+                serde_json::to_string_pretty(&report)?,
+            )?;
+            std::fs::write(root.join("compounding.csv"), report.to_csv())?;
+            // Persist the proof into the SAME runs index the workspace
+            // eval-runs surface reads, so a compounding curve is a
+            // first-class queryable artifact, not a loose file.
+            let summary = serde_json::json!({
+                "harness": if cli.compounding_agent {
+                    "hsm-eval-compounding-agent"
+                } else {
+                    "hsm-eval-compounding"
+                },
+                "run_dir": root.display().to_string(),
+                "created_unix": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                "git_commit": hyper_stigmergy::eval::try_git_head(),
+                "model": report.model,
+                "epochs": report.epochs,
+                "ablate_theory": cli.ablate_theory,
+                "ablate_council": cli.ablate_council,
+                "keyword_first": report.trend.quality_keyword.first,
+                "keyword_last": report.trend.quality_keyword.last,
+                "keyword_delta_pct": report.trend.quality_keyword.pct,
+                "recall_delta_pct": report.trend.quality_recall.pct,
+                "tokens_delta_pct": report.trend.cost_tokens.pct,
+                "skill_first": report.trend.skill_growth.first,
+                "skill_last": report.trend.skill_growth.last,
+            });
+            let idx = hyper_stigmergy::eval::default_runs_index(root);
+            hyper_stigmergy::eval::append_runs_index(&idx, &summary)?;
+            println!("Artifacts: {} (indexed → {})", root.display(), idx.display());
+        }
+        return Ok(());
     }
 
     let gold = if let Some(ref p) = cli.gold {
@@ -446,16 +577,16 @@ async fn main() -> anyhow::Result<()> {
     }
 
     if let Some(ref root) = art_dir {
-        let manifest = RunManifest::new(
-            "hsm-eval",
-            root,
-            suite_names.clone(),
-            Some(suite_weights.clone()),
-            cli.tasks.clone(),
-            total_tasks,
-            total_turns,
-            std::env::var("HSM_PARENT_RUN_ID").ok(),
-            ArtifactPaths {
+        let manifest = RunManifest::new(RunManifestParams {
+            harness: "hsm-eval".to_string(),
+            run_dir: root.clone(),
+            suites: suite_names.clone(),
+            suite_weights: Some(suite_weights.clone()),
+            tasks_filter: cli.tasks.clone(),
+            task_count: total_tasks,
+            turn_count: total_turns,
+            parent_run_id: std::env::var("HSM_PARENT_RUN_ID").ok(),
+            rel_paths: ArtifactPaths {
                 manifest: "manifest.json".into(),
                 turns_baseline_jsonl: Some("<suite>/turns_baseline.jsonl".into()),
                 turns_hsm_jsonl: Some("<suite>/turns_hsm.jsonl".into()),
@@ -467,7 +598,7 @@ async fn main() -> anyhow::Result<()> {
                 comparison_json: Some("<suite>/comparison_report.json".into()),
                 per_suite_json: None,
             },
-        );
+        });
         write_manifest(root, &manifest)?;
         if cli.write_runs_index {
             if let Some((name, rep)) = per_suite_reports.first() {

@@ -1,14 +1,14 @@
 //! Workspace-level credentials and skill-bank APIs for the company console.
 
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
-};
-use aes_gcm::{
-    aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
 };
 use base64::Engine as _;
 use rand::RngCore;
@@ -92,7 +92,10 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/connectors/:connector_id",
             axum::routing::patch(patch_connector),
         )
-        .route("/api/company/connectors/templates", get(list_connector_templates))
+        .route(
+            "/api/company/connectors/templates",
+            get(list_connector_templates),
+        )
         .route(
             "/api/company/connectors/openapi/import",
             axum::routing::post(import_openapi_template),
@@ -139,7 +142,10 @@ async fn verify_company(
     if exists {
         Ok(())
     } else {
-        Err((StatusCode::NOT_FOUND, Json(json!({ "error": "company not found" }))))
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ))
     }
 }
 
@@ -499,7 +505,9 @@ fn credential_key_bytes() -> Option<[u8; 32]> {
         return None;
     }
     let candidate = if let Some(rest) = trimmed.strip_prefix("base64:") {
-        base64::engine::general_purpose::STANDARD.decode(rest.trim()).ok()?
+        base64::engine::general_purpose::STANDARD
+            .decode(rest.trim())
+            .ok()?
     } else if let Ok(v) = base64::engine::general_purpose::STANDARD.decode(trimmed) {
         v
     } else {
@@ -529,6 +537,41 @@ fn encrypt_credential_secret(secret: &str) -> Result<String, String> {
     let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce);
     let ct_b64 = base64::engine::general_purpose::STANDARD.encode(ct);
     Ok(format!("enc:v1:{nonce_b64}:{ct_b64}"))
+}
+
+/// Decrypt a value produced by [`encrypt_credential_secret`], or return plaintext when not `enc:v1:`.
+pub(crate) fn decrypt_company_secret_stored(stored: &str) -> Result<String, String> {
+    let t = stored.trim();
+    if !t.starts_with("enc:v1:") {
+        return Ok(t.to_string());
+    }
+    let Some(key) = credential_key_bytes() else {
+        return Err(
+            "cannot decrypt credential: HSM_COMPANY_CREDENTIALS_KEY is missing/invalid".to_string(),
+        );
+    };
+    let mut parts = t.splitn(4, ':');
+    let _enc = parts.next();
+    let ver = parts.next().unwrap_or("");
+    let nonce_b64 = parts.next().unwrap_or("");
+    let ct_b64 = parts.next().unwrap_or("");
+    if ver != "v1" {
+        return Err("unsupported credential ciphertext version".to_string());
+    }
+    let nonce_bytes = base64::engine::general_purpose::STANDARD
+        .decode(nonce_b64)
+        .map_err(|_| "credential nonce decode failed".to_string())?;
+    let ct = base64::engine::general_purpose::STANDARD
+        .decode(ct_b64)
+        .map_err(|_| "credential ciphertext decode failed".to_string())?;
+    if nonce_bytes.len() != 12 {
+        return Err("credential nonce length invalid".to_string());
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher init failed: {e}"))?;
+    let pt = cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_slice())
+        .map_err(|_| "credential decryption failed".to_string())?;
+    String::from_utf8(pt).map_err(|_| "credential decrypted to non-utf8".to_string())
 }
 
 async fn audit_high_risk_action(
@@ -600,12 +643,8 @@ async fn put_credential(
             Json(json!({ "error": "secret_value required" })),
         ));
     }
-    let encrypted_secret = encrypt_credential_secret(secret_value).map_err(|e| {
-        (
-            StatusCode::FAILED_DEPENDENCY,
-            Json(json!({ "error": e })),
-        )
-    })?;
+    let encrypted_secret = encrypt_credential_secret(secret_value)
+        .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({ "error": e }))))?;
     let row = sqlx::query_as::<_, CredentialRow>(
         r#"INSERT INTO company_credentials (
                company_id, provider_key, label, env_var, secret_value, masked_preview, notes, status, metadata
@@ -693,12 +732,13 @@ async fn delete_credential(
             Json(json!({ "error": "provider_key required" })),
         ));
     }
-    let result = sqlx::query("DELETE FROM company_credentials WHERE company_id = $1 AND provider_key = $2")
-        .bind(company_id)
-        .bind(&provider_key)
-        .execute(pool)
-        .await
-        .map_err(|e| db_err("delete_credential", &e))?;
+    let result =
+        sqlx::query("DELETE FROM company_credentials WHERE company_id = $1 AND provider_key = $2")
+            .bind(company_id)
+            .bind(&provider_key)
+            .execute(pool)
+            .await
+            .map_err(|e| db_err("delete_credential", &e))?;
     if result.rows_affected() == 0 {
         return Err((
             StatusCode::NOT_FOUND,
@@ -784,9 +824,15 @@ fn normalize_skill_ref(raw: &str) -> String {
         return String::new();
     }
     if let Some(rest) = value.strip_prefix("skills/") {
-        return rest.trim_end_matches("/skill.md").trim_matches('/').to_string();
+        return rest
+            .trim_end_matches("/skill.md")
+            .trim_matches('/')
+            .to_string();
     }
-    value.trim_end_matches("/skill.md").trim_matches('/').to_string()
+    value
+        .trim_end_matches("/skill.md")
+        .trim_matches('/')
+        .to_string()
 }
 
 fn capability_csv_refs(capabilities: &Option<String>) -> Vec<String> {
@@ -866,7 +912,10 @@ async fn get_skill_bank(
             .into_iter()
             .chain(adapter_skill_refs(&agent.adapter_config.0).into_iter());
         for rf in refs {
-            refs_to_agents.entry(rf).or_default().push(agent.name.clone());
+            refs_to_agents
+                .entry(rf)
+                .or_default()
+                .push(agent.name.clone());
         }
     }
 
@@ -983,7 +1032,10 @@ async fn get_skill_bank_entry(
     verify_company(pool, company_id).await?;
     let slug = normalize_skill_ref(&q.slug);
     if slug.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "slug required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "slug required" })),
+        ));
     }
     let row = sqlx::query_as::<_, CompanySkillBankRow>(
         r#"SELECT id, company_id, slug, name, description, body, skill_path, source, updated_at::text
@@ -997,7 +1049,10 @@ async fn get_skill_bank_entry(
     .await
     .map_err(|e| db_err("get_skill_bank_entry", &e))?;
     let Some(skill) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "skill not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "skill not found" })),
+        ));
     };
     Ok(Json(json!({
         "skill": {
@@ -1057,7 +1112,10 @@ async fn promote_skill_proposal_governed(
     verify_company(pool, company_id).await?;
     let slug = clamp_slug(&body.slug);
     if slug.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "slug required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "slug required" })),
+        ));
     }
     let actor = body
         .actor
@@ -1099,7 +1157,12 @@ async fn promote_skill_proposal_governed(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| slug.split('/').next_back().unwrap_or("skill").replace('-', " "));
+        .unwrap_or_else(|| {
+            slug.split('/')
+                .next_back()
+                .unwrap_or("skill")
+                .replace('-', " ")
+        });
     let description = body
         .description
         .as_deref()
@@ -1217,15 +1280,16 @@ async fn promote_skill_proposal_governed(
     .fetch_optional(pool)
     .await
     .map_err(|e| db_err("promote_skill_proposal_existing", &e))?;
-    let company_home = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT hsmii_home FROM companies WHERE id = $1",
-    )
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| db_err("promote_skill_proposal_company_home", &e))?;
+    let company_home =
+        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| db_err("promote_skill_proposal_company_home", &e))?;
     let mut rollback_path: Option<String> = None;
-    if let (Some((Some(old_body), _old_path)), Some(home)) = (existing.clone(), company_home.clone()) {
+    if let (Some((Some(old_body), _old_path)), Some(home)) =
+        (existing.clone(), company_home.clone())
+    {
         let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let backup_dir = PathBuf::from(home)
             .join("skills")
@@ -1358,11 +1422,15 @@ fn skill_slug_from_path(path: &StdPath) -> String {
 fn title_desc_from_body(slug: &str, body: &str) -> (String, String) {
     let title = body
         .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim).filter(|s| !s.is_empty()))
+        .find_map(|line| {
+            line.strip_prefix("# ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
             slug.split('/')
-                .last()
+                .next_back()
                 .unwrap_or("Hermes Skill")
                 .replace('-', " ")
         });
@@ -1390,7 +1458,9 @@ async fn import_hermes_skills(
     if files.is_empty() {
         return Err((
             StatusCode::FAILED_DEPENDENCY,
-            Json(json!({"error":"No Hermes skills found under .claude/skills/hermes-main or hermes-optional"})),
+            Json(
+                json!({"error":"No Hermes skills found under .claude/skills/hermes-main or hermes-optional"}),
+            ),
         ));
     }
     let mut imported = 0usize;
@@ -1496,13 +1566,17 @@ async fn export_agentskills_bundle(
     let skills = rows
         .into_iter()
         .map(|r| {
-            let (prov_source, prov_pack) = if let Some(pack) = r.source.strip_prefix("hermes_bootstrap:") {
-                ("hermes_bootstrap".to_string(), Some(pack.to_string()))
-            } else if let Some(pack) = r.source.strip_prefix("hermes_bootstrap_disabled:") {
-                ("hermes_bootstrap_disabled".to_string(), Some(pack.to_string()))
-            } else {
-                (r.source.clone(), None)
-            };
+            let (prov_source, prov_pack) =
+                if let Some(pack) = r.source.strip_prefix("hermes_bootstrap:") {
+                    ("hermes_bootstrap".to_string(), Some(pack.to_string()))
+                } else if let Some(pack) = r.source.strip_prefix("hermes_bootstrap_disabled:") {
+                    (
+                        "hermes_bootstrap_disabled".to_string(),
+                        Some(pack.to_string()),
+                    )
+                } else {
+                    (r.source.clone(), None)
+                };
             json!({
                 "slug": r.slug,
                 "name": r.name,
@@ -1655,7 +1729,7 @@ fn derive_skill_name(slug: &str, fm: &AgentSkillFrontmatter) -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| fm.title.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .map(|s| s.to_string())
-        .unwrap_or_else(|| slug.split('/').last().unwrap_or("skill").replace('-', " "))
+        .unwrap_or_else(|| slug.rsplit('/').next().unwrap_or("skill").replace('-', " "))
 }
 
 fn derive_skill_description(body: &str, fm: &AgentSkillFrontmatter) -> String {
@@ -1663,7 +1737,12 @@ fn derive_skill_description(body: &str, fm: &AgentSkillFrontmatter) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| fm.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            fm.summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
             body.lines()
@@ -1704,11 +1783,7 @@ fn build_agentskill_body_with_meta(fm: &AgentSkillFrontmatter, body: &str) -> St
         })
         .unwrap_or(false);
     if has_meta {
-        format!(
-            "<!-- hsm-agentskills-meta {} -->\n\n{}",
-            meta,
-            body.trim()
-        )
+        format!("<!-- hsm-agentskills-meta {} -->\n\n{}", meta, body.trim())
     } else {
         body.trim().to_string()
     }
@@ -1765,7 +1840,9 @@ async fn import_agentskills_from_fs(
     if roots.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"roots required (or set include_env_roots=true with HSM_SKILL_EXTERNAL_DIRS)"})),
+            Json(
+                json!({"error":"roots required (or set include_env_roots=true with HSM_SKILL_EXTERNAL_DIRS)"}),
+            ),
         ));
     }
 
@@ -1812,7 +1889,9 @@ async fn import_agentskills_from_fs(
         let name = derive_skill_name(slug, &fm);
         let description = derive_skill_description(&body_md, &fm);
         attempted += 1;
-        *categories.entry(skill_category_from_slug(slug)).or_insert(0) += 1;
+        *categories
+            .entry(skill_category_from_slug(slug))
+            .or_insert(0) += 1;
         if dry_run {
             continue;
         }
@@ -2191,14 +2270,16 @@ async fn inferred_profile_row(
     pool: &sqlx::PgPool,
     company_id: Uuid,
 ) -> Result<CompanyProfileRow, (StatusCode, Json<Value>)> {
-    let row: (String, String) = sqlx::query_as(
-        r#"SELECT slug, display_name FROM companies WHERE id = $1"#,
-    )
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| db_err("inferred_profile_company", &e))?
-    .ok_or((StatusCode::NOT_FOUND, Json(json!({"error":"company not found"}))))?;
+    let row: (String, String) =
+        sqlx::query_as(r#"SELECT slug, display_name FROM companies WHERE id = $1"#)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err("inferred_profile_company", &e))?
+            .ok_or((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"company not found"})),
+            ))?;
     let (slug, display_name) = row;
     let model = infer_business_model(&slug, &display_name);
     let agents_total: i64 = sqlx::query_scalar(
@@ -2364,9 +2445,7 @@ async fn get_workflow_packs(
     .await
     .map_err(|e| db_err("get_workflow_packs_profile", &e))?
     .unwrap_or(inferred_profile_row(pool, company_id).await?);
-    let model = profile
-        .business_model
-        .as_str();
+    let model = profile.business_model.as_str();
     let size = profile.size_tier.as_str();
     let automation = match size {
         "org" => "semi_auto",
@@ -2573,7 +2652,10 @@ async fn patch_connector(
     .await
     .map_err(|e| db_err("patch_connector", &e))?;
     let Some(connector) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "connector not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "connector not found" })),
+        ));
     };
     Ok(Json(json!({ "connector": connector })))
 }
@@ -2621,21 +2703,85 @@ async fn list_connector_templates(
         "optional"
     };
     let mut rows = vec![
-        json!({"key":"github","label":"GitHub","category":"dev","provider_key":"github","auth_mode":"bearer", "recommendation": recommend("dev","github")}),
-        json!({"key":"slack","label":"Slack","category":"comms","provider_key":"slack","auth_mode":"bearer", "recommendation": recommend("comms","slack")}),
-        json!({"key":"notion","label":"Notion","category":"knowledge","provider_key":"notion","auth_mode":"bearer", "recommendation": recommend("knowledge","notion")}),
-        json!({"key":"stripe","label":"Stripe","category":"finance","provider_key":"stripe","auth_mode":"bearer", "recommendation": recommend("finance","stripe")}),
-        json!({"key":"gmail_business","label":"Gmail Business","category":"email","provider_key":"gmail","auth_mode":"oauth2", "recommendation": recommend("email","gmail_business")}),
-        json!({"key":"microsoft_365_mail","label":"Microsoft 365 Mail","category":"email","provider_key":"microsoft_graph","auth_mode":"oauth2", "recommendation": recommend("email","microsoft_365_mail")}),
-        json!({"key":"imap_smtp","label":"IMAP/SMTP","category":"email","provider_key":"imap_smtp","auth_mode":"password", "recommendation": recommend("email","imap_smtp")}),
-        json!({"key":"meta_ads","label":"Meta Ads","category":"growth","provider_key":"meta_ads","auth_mode":"bearer", "recommendation": recommend("growth","meta_ads")}),
-        json!({"key":"google_ads","label":"Google Ads","category":"growth","provider_key":"google_ads","auth_mode":"oauth2", "recommendation": recommend("growth","google_ads")}),
-        json!({"key":"youtube","label":"YouTube","category":"video","provider_key":"youtube","auth_mode":"oauth2", "recommendation": recommend("video","youtube")}),
-        json!({"key":"tiktok_ads","label":"TikTok Ads","category":"growth","provider_key":"tiktok_ads","auth_mode":"oauth2", "recommendation": recommend("growth","tiktok_ads")}),
-        json!({"key":"vimeo","label":"Vimeo","category":"video","provider_key":"vimeo","auth_mode":"bearer", "recommendation": recommend("video","vimeo")}),
-        json!({"key":"openapi","label":"Generic OpenAPI","category":"generic","provider_key":"openapi","auth_mode":"api_key", "recommendation": recommend("generic","openapi")}),
+        // ── API-key / bearer connectors ──────────────────────────────────────
+        json!({"key":"github","label":"GitHub","category":"dev","provider_key":"github","auth_mode":"bearer","native_runtime":"http", "recommendation": recommend("dev","github")}),
+        json!({"key":"slack","label":"Slack","category":"comms","provider_key":"slack","auth_mode":"bearer","native_runtime":"mcp_or_http", "recommendation": recommend("comms","slack")}),
+        json!({"key":"notion","label":"Notion","category":"knowledge","provider_key":"notion","auth_mode":"bearer","native_runtime":"mcp_or_http", "recommendation": recommend("knowledge","notion")}),
+        json!({"key":"stripe","label":"Stripe","category":"finance","provider_key":"stripe","auth_mode":"bearer","native_runtime":"http", "recommendation": recommend("finance","stripe")}),
+        json!({"key":"meta_ads","label":"Meta Ads","category":"growth","provider_key":"meta_ads","auth_mode":"bearer","native_runtime":"http", "recommendation": recommend("growth","meta_ads")}),
+        json!({"key":"vimeo","label":"Vimeo","category":"video","provider_key":"vimeo","auth_mode":"bearer","native_runtime":"http", "recommendation": recommend("video","vimeo")}),
+        // ── Email connectors ─────────────────────────────────────────────────
+        json!({"key":"gmail_business","label":"Gmail","category":"email","provider_key":"gmail","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"gmail_api","discovery_url":"https://www.googleapis.com/discovery/v1/apis/gmail/v1/rest",
+               "recommendation": recommend("email","gmail_business")}),
+        json!({"key":"microsoft_365_mail","label":"Microsoft 365 Mail","category":"email","provider_key":"microsoft_graph","auth_mode":"oauth2","native_runtime":"mcp_or_http", "recommendation": recommend("email","microsoft_365_mail")}),
+        json!({"key":"imap_smtp","label":"IMAP/SMTP","category":"email","provider_key":"imap_smtp","auth_mode":"password","native_runtime":"http", "recommendation": recommend("email","imap_smtp")}),
+        // ── Google Workspace (Executor + Google Discovery) ───────────────────
+        json!({"key":"google_drive","label":"Google Drive","category":"storage","provider_key":"google_drive","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_drive","discovery_url":"https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
+               "recommendation": recommend("storage","google_drive")}),
+        json!({"key":"google_calendar","label":"Google Calendar","category":"productivity","provider_key":"google_calendar","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_calendar","discovery_url":"https://www.googleapis.com/discovery/v1/apis/calendar/v3/rest",
+               "recommendation": recommend("productivity","google_calendar")}),
+        json!({"key":"google_sheets","label":"Google Sheets","category":"productivity","provider_key":"google_sheets","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_sheets","discovery_url":"https://sheets.googleapis.com/$discovery/rest?version=v4",
+               "recommendation": recommend("productivity","google_sheets")}),
+        json!({"key":"google_docs","label":"Google Docs","category":"productivity","provider_key":"google_docs","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_docs","discovery_url":"https://docs.googleapis.com/$discovery/rest?version=v1",
+               "recommendation": recommend("productivity","google_docs")}),
+        json!({"key":"google_slides","label":"Google Slides","category":"productivity","provider_key":"google_slides","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_slides","discovery_url":"https://slides.googleapis.com/$discovery/rest?version=v1",
+               "recommendation": recommend("productivity","google_slides")}),
+        // ── Growth & video (OAuth, Executor-routed) ──────────────────────────
+        json!({"key":"google_ads","label":"Google Ads","category":"growth","provider_key":"google_ads","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_ads","discovery_url":"https://www.googleapis.com/discovery/v1/apis/adwords/v201809/rest",
+               "recommendation": recommend("growth","google_ads")}),
+        json!({"key":"google_analytics","label":"Google Analytics","category":"growth","provider_key":"google_analytics","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"google_analytics","discovery_url":"https://www.googleapis.com/discovery/v1/apis/analytics/v3/rest",
+               "recommendation": recommend("growth","google_analytics")}),
+        json!({"key":"youtube","label":"YouTube","category":"video","provider_key":"youtube","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"youtube","discovery_url":"https://www.googleapis.com/discovery/v1/apis/youtube/v3/rest",
+               "recommendation": recommend("video","youtube")}),
+        json!({"key":"tiktok_ads","label":"TikTok Ads","category":"growth","provider_key":"tiktok_ads","auth_mode":"oauth2","native_runtime":"http", "recommendation": recommend("growth","tiktok_ads")}),
+        // ── Generic / custom ─────────────────────────────────────────────────
+        json!({"key":"openapi","label":"Generic OpenAPI","category":"generic","provider_key":"openapi","auth_mode":"api_key","native_runtime":"tool_source", "recommendation": recommend("generic","openapi")}),
     ];
-    if let Some(cat) = q.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+
+    // Append Google Discovery templates from executor_bridge (deduplication by key)
+    {
+        let existing_keys: std::collections::HashSet<String> = rows
+            .iter()
+            .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        for mut t in super::executor_bridge::google_discovery_templates() {
+            let key = t
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if existing_keys.contains(&key) {
+                continue;
+            }
+            // Inject recommendation
+            let cat = t
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("generic")
+                .to_string();
+            let rec = recommend(&cat, &key);
+            t.as_object_mut()
+                .unwrap()
+                .insert("recommendation".to_string(), json!(rec));
+            rows.push(t);
+        }
+    }
+
+    if let Some(cat) = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         rows.retain(|r| {
             r.get("category")
                 .and_then(|v| v.as_str())
@@ -2669,26 +2815,36 @@ async fn import_openapi_template(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"http client init failed"}))))?;
-    let resp = client
-        .get(spec_url)
-        .send()
-        .await
-        .map_err(|_| (StatusCode::BAD_GATEWAY, Json(json!({"error":"failed to fetch OpenAPI spec"}))))?;
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"http client init failed"})),
+            )
+        })?;
+    let resp = client.get(spec_url).send().await.map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error":"failed to fetch OpenAPI spec"})),
+        )
+    })?;
     if !resp.status().is_success() {
         return Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": format!("OpenAPI fetch failed: {}", resp.status())})),
         ));
     }
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|_| (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid OpenAPI JSON"}))))?;
+    let val: Value = resp.json().await.map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid OpenAPI JSON"})),
+        )
+    })?;
     let mut generated = Vec::new();
     if let Some(paths) = val.get("paths").and_then(|v| v.as_object()) {
         for (p, item) in paths {
-            let Some(obj) = item.as_object() else { continue };
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
             for method in ["get", "post", "put", "patch", "delete"] {
                 if generated.len() >= max_ops {
                     break;
@@ -2804,7 +2960,10 @@ async fn propose_email_reply(
         return Err(no_db());
     };
     if body.suggested_reply.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"suggested_reply required"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"suggested_reply required"})),
+        ));
     }
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"UPDATE company_email_operator_queue
@@ -2830,7 +2989,10 @@ async fn propose_email_reply(
     .await
     .map_err(|e| db_err("propose_email_reply", &e))?;
     let Some(item) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"email queue item not found"}))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"email queue item not found"})),
+        ));
     };
     Ok(Json(json!({ "item": item })))
 }
@@ -2854,6 +3016,33 @@ async fn decide_email_reply(
             ));
         }
     };
+
+    if matches!(next_status, "sent") {
+        let existing = sqlx::query_as::<_, EmailOperatorQueueRow>(
+            r#"SELECT id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
+                      suggested_reply, suggested_by_agent, status, owner_decision, decided_by, decided_at, sent_at, metadata,
+                      created_at::text, updated_at::text
+               FROM company_email_operator_queue WHERE id = $1"#,
+        )
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| db_err("decide_email_reply_prefetch", &e))?;
+        let Some(item) = existing else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"email queue item not found"})),
+            ));
+        };
+        if let Some(agent) = item.suggested_by_agent.as_deref() {
+            super::separate_verifier::require_distinct_verifier(
+                body.actor.trim(),
+                agent,
+                "email_operator_approve",
+            )?;
+        }
+    }
+
     let row = sqlx::query_as::<_, EmailOperatorQueueRow>(
         r#"UPDATE company_email_operator_queue
            SET owner_decision = $2,
@@ -2877,7 +3066,10 @@ async fn decide_email_reply(
     .await
     .map_err(|e| db_err("decide_email_reply", &e))?;
     let Some(item) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"email queue item not found"}))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"email queue item not found"})),
+        ));
     };
     Ok(Json(json!({ "item": item })))
 }
@@ -2954,7 +3146,9 @@ async fn get_operator_inbox(
             json!({"id":"support","label":"Customer responses","item_kinds":["email"],"sla":"today"}),
             json!({"id":"reliability","label":"Reliability follow-ups","item_kinds":["failure"],"sla":"this week"}),
         ],
-        _ => vec![json!({"id":"today","label":"Today","item_kinds":["task","email","failure"],"sla":"today"})],
+        _ => vec![
+            json!({"id":"today","label":"Today","item_kinds":["task","email","failure"],"sla":"today"}),
+        ],
     };
 
     let mut merged = Vec::new();
@@ -3045,7 +3239,10 @@ async fn put_thread_session(
     verify_company(pool, company_id).await?;
     let session_key = body.session_key.trim().to_ascii_lowercase();
     if session_key.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "session_key required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "session_key required" })),
+        ));
     }
     let participants = body.participants.unwrap_or_else(|| json!([]));
     let state = body.state.unwrap_or_else(|| json!({}));
@@ -3087,7 +3284,10 @@ async fn post_join_thread_session(
     verify_company(pool, company_id).await?;
     let participant = body.participant.trim();
     if participant.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "participant required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "participant required" })),
+        ));
     }
     let mut tx = pool
         .begin()
@@ -3106,7 +3306,10 @@ async fn post_join_thread_session(
     .await
     .map_err(|e| db_err("join_thread_session_select", &e))?;
     let Some(mut row) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "session not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "session not found" })),
+        ));
     };
     let mut participants = row
         .participants
@@ -3117,7 +3320,10 @@ async fn post_join_thread_session(
         .into_iter()
         .filter_map(|v| v.as_str().map(|s| s.to_string()))
         .collect::<Vec<_>>();
-    if !participants.iter().any(|p| p.eq_ignore_ascii_case(participant)) {
+    if !participants
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(participant))
+    {
         participants.push(participant.to_string());
     }
     row = sqlx::query_as::<_, SharedThreadSessionRow>(

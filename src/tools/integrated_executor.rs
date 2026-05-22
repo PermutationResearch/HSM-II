@@ -8,7 +8,10 @@ use std::sync::Arc;
 use tracing::debug;
 
 use crate::agent::AgentId;
-use crate::social_memory::DataSensitivity;
+use crate::hyper_stigmergy::{
+    RecordAgentDeliveryParams, RecordAgentTraceParams, ResolveAgentPromiseParams,
+};
+use crate::social_memory::{DataSensitivity, PromiseStatus};
 use crate::TraceKind;
 
 use super::{ToolCall, ToolCallResult, ToolRegistry};
@@ -71,16 +74,16 @@ impl IntegratedToolExecutor {
         // 2. Record stigmergic trace (tool execution starting)
         if let Some(world_arc) = &self.world {
             let mut world = world_arc.lock().await;
-            world.record_agent_trace(
-                self.agent_id,
-                "local-agent",
-                Some(task_key),
-                TraceKind::QueryPlanned,
-                &format!("Tool {} invoked", call.name),
-                None,
-                Some(0.5), // initial confidence
-                sensitivity.clone(),
-            );
+            world.record_agent_trace(RecordAgentTraceParams {
+                agent_id: self.agent_id,
+                model_id: "local-agent",
+                task_key: Some(task_key),
+                kind: TraceKind::QueryPlanned,
+                summary: &format!("Tool {} invoked", call.name),
+                success: None,
+                outcome_score: Some(0.5),
+                sensitivity: sensitivity.clone(),
+            });
         }
 
         // 3. Execute the tool
@@ -105,26 +108,28 @@ impl IntegratedToolExecutor {
 
                 world.resolve_agent_promise(
                     &pid,
-                    if success {
-                        crate::social_memory::PromiseStatus::Kept
-                    } else {
-                        crate::social_memory::PromiseStatus::Broken
+                    ResolveAgentPromiseParams {
+                        status: if success {
+                            PromiseStatus::Kept
+                        } else {
+                            PromiseStatus::Broken
+                        },
+                        delivered_by: Some(self.agent_id),
+                        quality_score: Some(quality),
+                        met_deadline: Some(on_time),
+                        safe_for_sensitive_data: Some(safe),
+                        collaborators: vec![],
                     },
-                    Some(self.agent_id),
-                    Some(quality),
-                    Some(on_time),
-                    Some(safe),
-                    &[], // no collaborators
                 );
-                world.record_agent_delivery(
-                    self.agent_id,
-                    &format!("tool:{}", call.name),
+                world.record_agent_delivery(RecordAgentDeliveryParams {
+                    agent_id: self.agent_id,
+                    task_key: format!("tool:{}", call.name),
                     success,
-                    quality,
+                    quality_score: quality,
                     on_time,
-                    safe,
-                    &[], // no collaborators
-                );
+                    safe_for_sensitive_data: safe,
+                    collaborators: vec![],
+                });
             }
         }
 
@@ -137,23 +142,23 @@ impl IntegratedToolExecutor {
                 TraceKind::Observation
             };
 
-            world.record_agent_trace(
-                self.agent_id,
-                "local-agent",
-                Some(task_key),
-                trace_kind,
-                &format!(
+            world.record_agent_trace(RecordAgentTraceParams {
+                agent_id: self.agent_id,
+                model_id: "local-agent",
+                task_key: Some(task_key),
+                kind: trace_kind,
+                summary: &format!(
                     "Tool {} completed: success={}",
                     call.name, result.output.success
                 ),
-                Some(result.output.success),
-                Some(if result.output.success { 0.9 } else { 0.3 }),
-                sensitivity.clone(),
-            );
+                success: Some(result.output.success),
+                outcome_score: Some(if result.output.success { 0.9 } else { 0.3 }),
+                sensitivity: sensitivity.clone(),
+            });
 
             if result.output.success {
                 super::web_ingest::ingest_web_tool_success(
-                    &mut *world,
+                    &mut world,
                     &call.name,
                     &call.parameters,
                     &result.output,
@@ -170,11 +175,7 @@ impl IntegratedToolExecutor {
                 } else {
                     format!(
                         "task {task_key} failed: {}",
-                        result
-                            .output
-                            .error
-                            .as_deref()
-                            .unwrap_or("unknown error")
+                        result.output.error.as_deref().unwrap_or("unknown error")
                     )
                 },
             ),

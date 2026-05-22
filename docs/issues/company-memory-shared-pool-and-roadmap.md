@@ -76,7 +76,7 @@ The core library’s vector/BM25/graph **recall** stack is a **separate** subsys
 ### 3.1 Tiered “read path” (keep prompts small, knowledge deep)
 
 - **L0/L1 already exist** on rows (`summary_l0`, `summary_l1`). Use them in injection: e.g. inject **only L0 lines** for N shared entries, full body on **search hit** or explicit “open memory id.”
-- **Semantic / hybrid retrieval** for `company_memory_search` (embed summaries, rerank) so `q=` is not only FTS/substring.
+- **Semantic / hybrid retrieval** for `company_memory_search` (embed summaries, rerank) so `q=` is not only FTS/substring. **Shipped (2026-05):** default retrieval surface is **L0/L1** (`HSM_MEMORY_RETRIEVAL_SURFACE=l0_l1`), **fast vs deep** path split (`path=auto|fast|deep`), **context_key** partition filter, **artifact_type** taxonomy (`playbook`, `kpi`, `policy_snippet`, …). Use `surface=full` or `path=deep` for exhaustive hybrid.
 - **Pinned memories**: operator flag “always include in injection” with a **hard byte budget** to avoid prompt blow-up.
 
 ### 3.2 Write path governance (trust without spam)

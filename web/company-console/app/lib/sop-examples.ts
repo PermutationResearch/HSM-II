@@ -14,19 +14,19 @@ export const sopReferenceExamples: SopExampleDocument[] = [
     jsonFilename: "customer-complaint-sop-example.json",
     tab_label: "Complaint",
     department: "customer_success",
-    title: "Customer complaint — AI SOP + human escalation",
+    title: "Customer complaint — automated intake with human escalation",
     summary:
-      "Intake and triage run as algorithmic steps (tasks + governance log); resolution closes the loop; escalation raises decision_mode and queue views.",
+      "Complaints are received, triaged, and drafted automatically. A human reviews before sending. Escalation and resolution are tracked end-to-end.",
     phases: [
       {
         id: "intake",
         name: "Intake",
         actor: "ai",
         sop_logic:
-          "Parse channel (email/chat/ticket). Classify: product area, severity (1=low, 2=medium, 3=high/legal/safety). Detect PII; redact in stored spec.",
+          "Read the incoming message (email, chat, or ticket). Classify by product area and severity (low, medium, or high). Redact any personal data before storing.",
         actions: [
-          "Create task: title Complaint · {source_id}, state open, owner_persona complaint_router_ai",
-          "Append specification: raw summary + classification JSON",
+          "Create a task for the complaint and assign it to the intake agent",
+          "Attach a summary and classification to the task",
         ],
         company_os: [
           "POST /api/company/companies/{company_id}/tasks",
@@ -35,50 +35,50 @@ export const sopReferenceExamples: SopExampleDocument[] = [
       },
       {
         id: "triage",
-        name: "Triage & policy gate",
+        name: "Triage & policy check",
         actor: "both",
         sop_logic:
-          "Evaluate policy_rules for action_type (e.g. refund_message, account_change). decision_mode auto → draft reply; admin_required → waiting_admin; blocked → stop automation.",
+          "Check company policies for the action needed (e.g. refund, account change). If low risk, auto-draft a reply. If approval is required, pause for a human. If blocked, stop.",
         actions: [
-          "POST /policies/evaluate with risk_level + amount if applicable",
-          "PATCH task decision or POST /tasks/{id}/decision to set decision_mode",
-          "If auto: attach SOP snippet to task spec for the drafting agent",
+          "Evaluate the risk level against company policies",
+          "Set the task to auto-draft, needs-approval, or blocked",
+          "If auto: prepare a draft reply for the next step",
         ],
         company_os: [
           "POST /api/company/companies/{company_id}/policies/evaluate",
           "POST /api/company/tasks/{task_id}/decision",
         ],
-        resolution: "If auto and low risk: proceed to respond.",
-        escalation: "If admin_required or blocked: task state waiting_admin or blocked; appears in Inbox queue tabs.",
+        resolution: "If low risk: proceed to draft a response.",
+        escalation: "If approval needed or blocked: the task appears in your Inbox for review.",
       },
       {
         id: "respond",
-        name: "AI draft + human send (SOP)",
+        name: "Draft reply & human review",
         actor: "both",
         sop_logic:
-          "AI generates reply from task spec + MEMORY/business pack; human approves send OR edits. Anti-sycophancy optional on customer-facing text.",
+          "AI drafts a reply using the complaint details and company knowledge. A human reviews, edits if needed, and approves before sending.",
         actions: [
-          "checkout_task for drafting agent",
-          "Human review → release_task; log governance response_approved or response_edited",
-          "POST governance customer_outbound_logged with channel + template id",
+          "AI agent drafts the response",
+          "Human reviews and approves (or edits) the draft",
+          "Send the reply and log the outbound message",
         ],
         company_os: [
           "POST /api/company/tasks/{task_id}/checkout",
           "POST /api/company/tasks/{task_id}/release",
           "POST /api/company/companies/{company_id}/governance/events",
         ],
-        resolution: "After send: task state in_progress → done (or closed) per your state machine.",
-        escalation: "If customer replies with escalation cues → bump severity; re-run triage.",
+        resolution: "After sending, the task moves to done.",
+        escalation: "If the customer escalates, severity is bumped and triage re-runs.",
       },
       {
         id: "close",
         name: "Resolution",
         actor: "human",
         sop_logic:
-          "Confirm customer satisfied or ticket timed out. Record outcome code (resolved, partial, churn_risk).",
+          "Confirm the customer is satisfied or the ticket has timed out. Record the outcome (resolved, partial, or churn risk).",
         actions: [
-          "Update task state to done/closed",
-          "Governance: complaint_resolved with payload { outcome, minutes_to_resolve }",
+          "Mark the task as done or closed",
+          "Log the resolution outcome and time to resolve",
         ],
         company_os: [
           "Task update via console or future PATCH task state API",
@@ -91,23 +91,23 @@ export const sopReferenceExamples: SopExampleDocument[] = [
         name: "Escalation path",
         actor: "human",
         sop_logic:
-          "Parallel to respond: severity 3, legal threat, fraud, or policy blocked → senior owner, SLA shorten, optional spawn subtask for legal_review.",
+          "For high-severity cases (legal threats, fraud, policy blocks): assign to a senior owner, shorten response deadlines, and optionally create a subtask for legal review.",
         actions: [
-          "Set priority + SLA fields (PATCH .../tasks/{id}/sla)",
-          "spawn-subagents or handoff to legal_ops persona per spawn-rules",
-          "Queue view pending_approvals / waiting_admin for board",
+          "Set higher priority and tighter response deadline",
+          "Hand off to a senior team member or legal reviewer",
+          "Task appears in the approval queue for the board",
         ],
         company_os: [
           "PATCH /api/company/tasks/{task_id}/sla",
           "POST .../tasks/{task_id}/spawn-subagents",
           "GET .../tasks/queue?view=waiting_admin",
         ],
-        escalation: "Human must clear decision_mode or reassign owner_persona.",
+        escalation: "A human must clear the block or reassign the task owner.",
       },
     ],
     interaction_log: {
       description:
-        "Every material step should emit governance_events (and optionally run-telemetry on the active task) so leadership sees the algorithm, not only the final email.",
+        "Each step logs an event so leadership can see the full process, not just the final email.",
       suggested_events: [
         {
           action: "complaint_intake",
@@ -148,19 +148,19 @@ export const sopReferenceExamples: SopExampleDocument[] = [
     jsonFilename: "vendor-po-approval-sop-example.json",
     tab_label: "Vendor / PO",
     department: "procurement",
-    title: "Vendor / PO approval — procurement + finance bridge",
+    title: "Vendor / PO approval — procurement with finance review",
     summary:
-      "Requisition flows through classification, policy bands (catalog vs non-catalog, amount), and finance/budget checks; dual approval over threshold; PO and vendor state logged for audit.",
+      "Purchase requests are classified, checked against budget and policies, and routed for approval. Large orders need dual sign-off. Everything is logged for audit.",
     phases: [
       {
         id: "intake",
         name: "Intake",
         actor: "both",
         sop_logic:
-          "Capture requester, cost_center, category (MRO, services, SaaS, …), estimated_amount, vendor_id or new_vendor flag, contract_reference if any. Attach quotes or SOW excerpt to task spec.",
+          "Capture who is requesting, which budget, category (supplies, services, software, etc.), estimated amount, and whether the vendor is new or existing. Attach any quotes or scope documents.",
         actions: [
-          "Create task: Vendor/PO · {req_id}, owner_persona procurement_intake_ai or human queue",
-          "Specification JSON: { category, amount_band, urgency, existing_vendor }",
+          "Create a task for the purchase request and assign to procurement",
+          "Attach the request details: category, amount range, urgency, vendor info",
         ],
         company_os: [
           "POST /api/company/companies/{company_id}/tasks",
@@ -172,10 +172,10 @@ export const sopReferenceExamples: SopExampleDocument[] = [
         name: "Classify & route",
         actor: "ai",
         sop_logic:
-          "Determine catalog match vs non-catalog; map to action_type (e.g. po_small, po_medium, vendor_onboard_new). Compute effective risk_level from amount and category.",
+          "Check if the item is in your approved catalog or needs special handling. Determine the approval path based on amount and category.",
         actions: [
-          "Update spec with routing decision and required approver roles",
-          "If new vendor: spawn linked subtask onboarding_checklist",
+          "Tag the request with the approval path and required reviewers",
+          "If new vendor: create a linked onboarding checklist",
         ],
         company_os: [
           "GET /api/company/companies/{company_id}/agents (for approver role hints)",
@@ -187,51 +187,51 @@ export const sopReferenceExamples: SopExampleDocument[] = [
         name: "Finance bridge",
         actor: "both",
         sop_logic:
-          "Confirm budget envelope or cost center authority; if overrun or unmapped, decision_mode admin_required. Log finance signoff or rejection reason.",
+          "Verify there is budget available for this purchase. If over budget or not mapped to a cost center, pause for admin approval. Log the finance decision.",
         actions: [
-          "Optional integration: read budget snapshot; else human attestation in governance payload",
-          "POST policy evaluate for spend_commit if amount present",
+          "Check the budget (automated if connected, or manual confirmation)",
+          "Run the spending policy check for the committed amount",
         ],
         company_os: [
           "POST /api/company/companies/{company_id}/policies/evaluate",
           "POST .../governance/events — finance_budget_checked",
         ],
         resolution: "Budget OK: proceed to approval gate.",
-        escalation: "Budget blocked: task blocked or waiting_admin with finance owner.",
+        escalation: "Budget issue: task is paused for finance review.",
       },
       {
         id: "approval_gate",
         name: "Approval gate",
         actor: "human",
         sop_logic:
-          "policy_rules set decision_mode: auto under floor; admin_required if amount > threshold or non-catalog or new vendor; dual_approver when SOC2 / policy requires separating buyer and payer.",
+          "Small purchases auto-approve. Larger amounts, non-catalog items, or new vendors need manual approval. Compliance rules may require two separate approvers.",
         actions: [
-          "Approvals console / queue: POST .../tasks/{id}/decision with decision_mode cleared after signoff",
-          "Log each approver as governance vendor_approval_recorded",
+          "Approver reviews and signs off in the approval queue",
+          "Each approval is logged for audit",
         ],
         company_os: [
           "GET .../tasks/queue?view=pending_approvals",
           "POST /api/company/tasks/{task_id}/decision",
           "POST .../governance/events",
         ],
-        resolution: "All required approvers cleared → issue PO or mark ready_for_erp.",
-        escalation: "SLA breach → escalate_after on task; optional spawn executive_review subtask.",
+        resolution: "All approvals done: issue the purchase order.",
+        escalation: "If the deadline passes without approval, escalate to an executive reviewer.",
       },
       {
         id: "execute_close",
         name: "Execute & close",
         actor: "both",
         sop_logic:
-          "Record PO number, ERP id, vendor status active, effective dates. Telemetry for LLM spend if contract includes AI usage line items.",
+          "Record the PO number, vendor status, and effective dates. If the contract includes AI usage, track those costs too.",
         actions: [
-          "Update task state done; payload includes po_number, vendor_id, amount_final",
-          "POST .../governance/events — po_issued or vendor_activated",
+          "Mark the task as done with the final PO details",
+          "Log the PO issuance or vendor activation",
         ],
         company_os: [
           "POST .../governance/events",
           "POST .../spend/summary consumption indirect via spend_events elsewhere",
         ],
-        resolution: "Terminal: master data and audit trail consistent.",
+        resolution: "Purchase complete — records and audit trail are up to date.",
       },
     ],
     interaction_log: {

@@ -7,6 +7,45 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+type GoalRow = (Uuid, Option<Uuid>, String, Option<String>, String, i32);
+type ProjectRow = (Uuid, String, Option<String>, String, i32);
+type TaskRow = (
+    String,
+    Option<String>,
+    Option<Uuid>,
+    Option<Uuid>,
+    SqlxJson<Value>,
+    SqlxJson<Value>,
+    String,
+    Option<String>,
+    i32,
+);
+type MemoryRow = (
+    String,
+    Option<Uuid>,
+    String,
+    String,
+    Vec<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+);
+type AgentRow = (
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    Option<String>,
+    SqlxJson<Value>,
+    Option<i32>,
+    Option<String>,
+    String,
+    i32,
+);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CompanyExport {
     pub id: Uuid,
@@ -137,7 +176,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     .await?
     .ok_or_else(|| anyhow!("company not found"))?;
 
-    let goals: Vec<(Uuid, Option<Uuid>, String, Option<String>, String, i32)> = sqlx::query_as(
+    let goals: Vec<GoalRow> = sqlx::query_as(
         r#"SELECT id, parent_goal_id, title, description, status, sort_order
            FROM goals WHERE company_id = $1 ORDER BY sort_order, created_at"#,
     )
@@ -145,7 +184,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     .fetch_all(pool)
     .await?;
 
-    let projects: Vec<(Uuid, String, Option<String>, String, i32)> = sqlx::query_as(
+    let projects: Vec<ProjectRow> = sqlx::query_as(
         r#"SELECT id, title, description, status, sort_order
            FROM projects WHERE company_id = $1 ORDER BY sort_order, created_at"#,
     )
@@ -153,17 +192,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     .fetch_all(pool)
     .await?;
 
-    let tasks: Vec<(
-        String,
-        Option<String>,
-        Option<Uuid>,
-        Option<Uuid>,
-        SqlxJson<Value>,
-        SqlxJson<Value>,
-        String,
-        Option<String>,
-        i32,
-    )> = sqlx::query_as(
+    let tasks: Vec<TaskRow> = sqlx::query_as(
         r#"SELECT title, specification, primary_goal_id, project_id, workspace_attachment_paths, capability_refs, state, owner_persona, priority
                FROM tasks WHERE company_id = $1 ORDER BY created_at"#,
     )
@@ -171,17 +200,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     .fetch_all(pool)
     .await?;
 
-    let memory_rows: Vec<(
-        String,
-        Option<Uuid>,
-        String,
-        String,
-        Vec<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
+    let memory_rows: Vec<MemoryRow> = sqlx::query_as(
         r#"SELECT scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind
            FROM company_memory_entries WHERE company_id = $1 ORDER BY created_at"#,
     )
@@ -189,20 +208,7 @@ pub async fn export_bundle(pool: &PgPool, company_id: Uuid) -> Result<CompanyBun
     .fetch_all(pool)
     .await?;
 
-    let agents_rows: Vec<(
-        Uuid,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<Uuid>,
-        Option<String>,
-        SqlxJson<Value>,
-        Option<i32>,
-        Option<String>,
-        String,
-        i32,
-    )> = sqlx::query_as(
+    let agents_rows: Vec<AgentRow> = sqlx::query_as(
         r#"SELECT id, name, role, title, capabilities, reports_to, adapter_type, adapter_config,
                   budget_monthly_cents, briefing, status, sort_order
            FROM company_agents WHERE company_id = $1 ORDER BY sort_order, name"#,
@@ -511,7 +517,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
             .bind(new_mgr)
             .bind(&a.adapter_type)
             .bind(SqlxJson(a.adapter_config.clone()))
-            .bind(&a.budget_monthly_cents)
+            .bind(a.budget_monthly_cents)
             .bind(&a.briefing)
             .bind(&a.status)
             .bind(a.sort_order)

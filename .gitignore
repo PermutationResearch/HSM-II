@@ -27,6 +27,7 @@ secrets/
 # =============================================================================
 # Company OS Python meta-harness (fallback when ~/.hsm/meta-harness is not writable)
 .meta-harness/
+.venv-meta-harness/
 
 *.bincode
 *.db
@@ -46,6 +47,13 @@ hyper_graph.json
 # Generated outputs
 # =============================================================================
 visual-explainer/output/
+
+# Local browser/session dumps
+/5000
+
+# Nested package build artifacts
+company-os-sdk/typescript/dist/
+services/*/dist/
 
 # =============================================================================
 # Optional components (not needed for core system)
@@ -161,8 +169,12 @@ agent_tools/visual-explainer/output/
 
 # Local eval / benchmark outputs (regenerate locally)
 /runs/
+/jobs/
 /meta_harness_runs/
 eval_results*.json
+/eval/*run*.jsonl
+**/trial.log
+**/agent/sessions/
 
 # Next.js build output (any app under web/)
 web/.next/

@@ -13,6 +13,8 @@
     "seed:tools:all": "HSM_ALL_COMPANIES=1 node scripts/seed-tool-catalog.mjs"
   },
   "dependencies": {
+    "@fontsource/instrument-serif": "^5.2.8",
+    "@fontsource/inter": "^5.2.8",
     "@radix-ui/react-avatar": "^1.1.11",
     "@radix-ui/react-checkbox": "^1.3.3",
     "@radix-ui/react-collapsible": "^1.1.12",
@@ -32,6 +34,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "geist": "^1.7.0",
     "lucide-react": "0.460.0",
     "next": "^16.2.2",
     "react": "18.3.1",

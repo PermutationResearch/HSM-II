@@ -45,6 +45,7 @@ import { WorkspaceSidebar, type WorkspaceConsoleView } from "../ui/src/component
 import { Dashboard, type DashboardDrillDown, type DashboardDrillQueueView } from "../ui/src/pages/Dashboard";
 import { getConsoleApiBase } from "./lib/console-api-base";
 import { createFromCatalogItem } from "./lib/create-from-catalog";
+import { OPERATOR_ETHOS } from "./lib/operator-ethos-copy";
 import { cn } from "./lib/utils";
 
 type CoWorkspaceTab = "inbox" | "tasks" | "packs" | "sops" | "team" | "advanced";
@@ -1102,7 +1103,8 @@ export default function ConsolePage() {
                 <Paperclip className="h-4 w-4 text-[#58a6ff]/90" aria-hidden />
                 Company OS
               </p>
-              <h1 className="mt-1 text-lg font-medium tracking-tight text-white">
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[#6e7681]">{OPERATOR_ETHOS.legacyCompanyOsSubtitle}</p>
+              <h1 className="mt-2 text-lg font-medium tracking-tight text-white">
                 {coWorkspaceTab === "inbox"
                   ? "Inbox"
                   : coWorkspaceTab === "tasks"
@@ -1166,15 +1168,20 @@ export default function ConsolePage() {
                   );
                 })}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-gray-600">
-                <strong className="font-medium text-gray-500">Inbox</strong> — human decisions only (approvals, blocks,
-                agent escalations). <strong className="font-medium text-gray-500">Tasks</strong> — full list and
-                operations. <strong className="font-medium text-gray-500">Pack marketplace</strong> — directory + propose
-                new packs. <strong className="font-medium text-gray-500">SOPs &amp; playbooks</strong> — design procedures
-                and materialize them.                 <strong className="font-medium text-gray-500">Team &amp; setup</strong> — roster, skills, shared
-                context. <strong className="font-medium text-gray-500">Advanced</strong> — backup, spend, goals,
-                orchestration.
-              </p>
+              <details className="mt-2 max-w-3xl text-xs leading-relaxed text-gray-600">
+                <summary className="cursor-pointer select-none text-gray-500 hover:text-gray-400">
+                  What each tab is for
+                </summary>
+                <p className="mt-2">
+                  <strong className="font-medium text-gray-500">Inbox</strong> — decisions that need you (approvals,
+                  blocks, escalations). <strong className="font-medium text-gray-500">Tasks</strong> — full backlog and
+                  operations. <strong className="font-medium text-gray-500">Pack marketplace</strong> — add workspaces from
+                  the directory. <strong className="font-medium text-gray-500">SOPs &amp; playbooks</strong> — procedures
+                  you turn into work. <strong className="font-medium text-gray-500">Team &amp; setup</strong> — roster and
+                  skills. <strong className="font-medium text-gray-500">Advanced</strong> — backup, spend, goals, power
+                  tools.
+                </p>
+              </details>
             </div>
             <details className="mb-4 max-w-2xl text-sm text-gray-500">
               <summary className="cursor-pointer select-none text-gray-500 hover:text-gray-400">

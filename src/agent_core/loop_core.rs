@@ -2,12 +2,18 @@
 //!
 //! The loop handles:
 //! 1. User message processing
-//! 2. Tool call execution
+//! 2. Tool call execution (with replay guard on resume)
 //! 3. Results fed back to LLM
 //! 4. Repeats until model produces response without tool calls
 //! 5. Message queuing via callback after each turn
+//! 6. Per-turn checkpointing for resume by run_id
+//! 7. Stable-prefix context caching with TTL
+
+use std::sync::Arc;
 
 use super::*;
+use checkpoint::CheckpointStore;
+use context_cache::ContextCache;
 use events::AgentEvent;
 
 /// The core agent loop
@@ -17,6 +23,10 @@ pub struct AgentLoop {
     tools: Vec<Tool>,
     event_sender: Option<EventSender>,
     queue_callback: Option<QueueCallback>,
+    /// Optional checkpoint store; state is saved after every turn when run_id is set.
+    checkpoint_store: Option<Arc<dyn CheckpointStore>>,
+    /// Optional context cache; marks stable prefix messages with cache_control hints.
+    context_cache: Option<std::sync::Mutex<ContextCache>>,
 }
 
 impl AgentLoop {
@@ -27,6 +37,8 @@ impl AgentLoop {
             tools: Vec::new(),
             event_sender: None,
             queue_callback: None,
+            checkpoint_store: None,
+            context_cache: None,
         }
     }
 
@@ -55,6 +67,21 @@ impl AgentLoop {
         self
     }
 
+    /// Attach a checkpoint store. State is saved after every turn when `AgentState::run_id` is set.
+    pub fn with_checkpoint_store(mut self, store: Arc<dyn CheckpointStore>) -> Self {
+        self.checkpoint_store = Some(store);
+        self
+    }
+
+    /// Enable stable-prefix context caching.
+    ///
+    /// `stable_turns` is the number of completed user/assistant turn-pairs (beyond the system
+    /// messages) to mark as the stable prefix. Use `0` to cache only system messages.
+    pub fn with_context_cache(mut self, stable_turns: usize) -> Self {
+        self.context_cache = Some(std::sync::Mutex::new(ContextCache::new(stable_turns)));
+        self
+    }
+
     /// Emit event if sender is configured
     fn emit(&self, event: AgentEvent) {
         if let Some(sender) = &self.event_sender {
@@ -62,18 +89,66 @@ impl AgentLoop {
         }
     }
 
-    /// Run the agent loop with a user message
+    /// Maximum tool-call turns before aborting to prevent runaway loops.
+    const MAX_TURNS: u32 = 50;
+
+    /// Run the agent loop with a user message.
     pub async fn run(&self, user_message: Message, config: &ModelConfig) -> Result<(), AgentError> {
-        // Add user message to state
         {
             let mut state = self.state.write().await;
             state.add_message(user_message);
             state.is_processing = true;
         }
-
         self.emit(AgentEvent::MessageStart);
+        self.drive_loop(config).await
+    }
 
-        // Main loop - continues until no tool calls
+    /// Resume a previously checkpointed run.
+    ///
+    /// Restores `AgentState` from the checkpoint store by `run_id` and re-drives the loop if the
+    /// last persisted turn ended mid-flight (tool result or user message without an assistant
+    /// response). If the run had already completed cleanly, this is a no-op.
+    pub async fn resume(&self, run_id: &str, config: &ModelConfig) -> Result<(), AgentError> {
+        let store = self
+            .checkpoint_store
+            .as_ref()
+            .ok_or_else(|| AgentError::StateError("No checkpoint store configured".into()))?;
+
+        let saved = store.load(run_id).await.map_err(AgentError::StateError)?;
+
+        let mut saved_state = saved.ok_or_else(|| {
+            AgentError::StateError(format!("No checkpoint found for run_id={run_id}"))
+        })?;
+        saved_state.is_processing = false;
+
+        {
+            let mut state = self.state.write().await;
+            *state = saved_state;
+        }
+
+        // Re-drive if the loop was interrupted before the assistant gave a final response.
+        let needs_continue = {
+            let state = self.state.read().await;
+            matches!(
+                state.conversation.last().map(|m| &m.role),
+                Some(Role::Tool) | Some(Role::User)
+            )
+        };
+
+        if needs_continue {
+            {
+                let mut state = self.state.write().await;
+                state.is_processing = true;
+            }
+            self.emit(AgentEvent::MessageStart);
+            self.drive_loop(config).await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Core loop: call LLM → execute tool calls → repeat until no tool calls or turn limit.
+    async fn drive_loop(&self, config: &ModelConfig) -> Result<(), AgentError> {
         loop {
             let turn = {
                 let mut state = self.state.write().await;
@@ -81,12 +156,22 @@ impl AgentLoop {
                 state.turn_count
             };
 
+            if turn > Self::MAX_TURNS {
+                let mut state = self.state.write().await;
+                state.is_processing = false;
+                return Err(AgentError::TurnLimitExceeded(Self::MAX_TURNS));
+            }
+
             self.emit(AgentEvent::TurnStart { turn });
 
-            // Get messages for LLM
+            // Build message list, applying context-cache markers when configured.
             let messages = {
                 let state = self.state.read().await;
                 state.conversation.clone()
+            };
+            let messages = match &self.context_cache {
+                Some(cache) => cache.lock().unwrap().apply(&messages),
+                None => messages,
             };
 
             // Call LLM
@@ -103,6 +188,7 @@ impl AgentLoop {
                     tool_call_id: None,
                     attachments: Vec::new(),
                     timestamp: now(),
+                    cache_control: None,
                 });
             }
 
@@ -113,50 +199,70 @@ impl AgentLoop {
                 tool_call_id: None,
                 attachments: Vec::new(),
                 timestamp: now(),
+                cache_control: None,
             }));
 
-            // If no tool calls, we're done
+            // If no tool calls, this turn is the final response.
             if !has_tool_calls {
                 self.emit(AgentEvent::TurnComplete { turn });
+                self.maybe_checkpoint().await;
                 break;
             }
 
-            // Execute tool calls
+            // Execute tool calls with replay guard.
             if let Some(tool_calls) = response.tool_calls {
                 for tool_call in tool_calls {
                     self.emit(AgentEvent::ToolStart {
                         tool_call: tool_call.clone(),
                     });
 
-                    let result = self.execute_tool(&tool_call).await;
+                    // Check replay guard before executing.
+                    let cached = {
+                        let state = self.state.read().await;
+                        state.executed_tool_calls.get(&tool_call.id).cloned()
+                    };
 
-                    match result {
-                        Ok(output) => {
-                            self.emit(AgentEvent::ToolComplete {
-                                tool_call_id: tool_call.id.clone(),
-                                result: output.clone(),
-                            });
-
-                            // Add tool result to state
-                            let mut state = self.state.write().await;
-                            state.add_message(Message::tool(output, &tool_call.id));
-                        }
-                        Err(e) => {
-                            self.emit(AgentEvent::ToolError {
-                                tool_call_id: tool_call.id.clone(),
-                                error: e.to_string(),
-                            });
-
-                            // Add error as tool result
-                            let mut state = self.state.write().await;
-                            state
-                                .add_message(Message::tool(format!("Error: {}", e), &tool_call.id));
+                    if let Some(output) = cached {
+                        // Replay: skip execution, reuse persisted result.
+                        self.emit(AgentEvent::ToolReplayed {
+                            tool_call_id: tool_call.id.clone(),
+                            result: output.clone(),
+                        });
+                        let mut state = self.state.write().await;
+                        state.add_message(Message::tool(output, &tool_call.id));
+                    } else {
+                        // Live execution.
+                        let result = self.execute_tool(&tool_call).await;
+                        match result {
+                            Ok(output) => {
+                                self.emit(AgentEvent::ToolComplete {
+                                    tool_call_id: tool_call.id.clone(),
+                                    result: output.clone(),
+                                });
+                                let mut state = self.state.write().await;
+                                state
+                                    .executed_tool_calls
+                                    .insert(tool_call.id.clone(), output.clone());
+                                state.add_message(Message::tool(output, &tool_call.id));
+                            }
+                            Err(e) => {
+                                self.emit(AgentEvent::ToolError {
+                                    tool_call_id: tool_call.id.clone(),
+                                    error: e.to_string(),
+                                });
+                                let mut state = self.state.write().await;
+                                state.add_message(Message::tool(
+                                    format!("Error: {}", e),
+                                    &tool_call.id,
+                                ));
+                            }
                         }
                     }
                 }
             }
 
             self.emit(AgentEvent::TurnComplete { turn });
+            self.maybe_checkpoint().await;
 
             // Check for queued messages after each turn
             if let Some(callback) = &self.queue_callback {
@@ -181,6 +287,16 @@ impl AgentLoop {
 
         self.emit(AgentEvent::Done);
         Ok(())
+    }
+
+    /// Persist current state if a checkpoint store and run_id are configured.
+    async fn maybe_checkpoint(&self) {
+        if let Some(store) = &self.checkpoint_store {
+            let state = self.state.read().await;
+            if let Some(run_id) = &state.run_id {
+                let _ = store.save(run_id, &state).await;
+            }
+        }
     }
 
     /// Call LLM via transport
@@ -232,6 +348,7 @@ pub enum AgentError {
     TransportError(String),
     ToolError(String),
     StateError(String),
+    TurnLimitExceeded(u32),
 }
 
 impl std::fmt::Display for AgentError {
@@ -240,6 +357,7 @@ impl std::fmt::Display for AgentError {
             AgentError::TransportError(msg) => write!(f, "Transport error: {}", msg),
             AgentError::ToolError(msg) => write!(f, "Tool error: {}", msg),
             AgentError::StateError(msg) => write!(f, "State error: {}", msg),
+            AgentError::TurnLimitExceeded(n) => write!(f, "Turn limit exceeded ({n} turns)"),
         }
     }
 }

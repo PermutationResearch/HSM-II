@@ -264,7 +264,15 @@ export type HsmThreadSession = {
 };
 
 export type HsmMissionControlSummary = {
-  autonomy_policy?: Record<string, unknown> | null;
+  autonomy_policy?: {
+    autonomy_enabled?: boolean | null;
+    kill_switch?: boolean | null;
+    quiet_hours_start_utc?: number | null;
+    quiet_hours_end_utc?: number | null;
+    max_concurrent_runs?: number | null;
+    daily_budget_usd?: number | null;
+    updated_by?: string | null;
+  } | null;
   ops: {
     pending_approvals: number;
     running_connector_ops: number;
@@ -286,6 +294,10 @@ export type HsmMissionControlSummary = {
 export type HsmSpendSummaryRow = {
   company_id: string;
   total_usd: number;
+  last_7d_usd?: number;
+  projected_monthly_usd?: number;
+  cost_per_task_usd?: number;
+  distinct_tasks_with_spend?: number;
   by_kind: { kind: string; amount_usd: number }[];
 };
 
@@ -536,7 +548,115 @@ export type HsmConnectorTemplate = {
   category: string;
   provider_key: string;
   auth_mode: string;
+  native_runtime?: string;
+  executor_namespace?: string;
+  discovery_url?: string;
   recommendation?: "must_have" | "optional" | "deferred" | string;
+};
+
+export type HsmConnectorAccount = {
+  id: string;
+  company_id: string;
+  provider: string;
+  account_ref: string;
+  status: string;
+  account_label?: string | null;
+  connector_key?: string | null;
+  user_ref?: string | null;
+  credential_provider_key?: string | null;
+  scopes: string[];
+  config_meta: Record<string, unknown>;
+  auth_state?: Record<string, unknown>;
+  token_refresh_status?: string | null;
+  token_expires_at?: string | null;
+  access_token_hint?: string | null;
+  last_success_at?: string | null;
+  last_failure_at?: string | null;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HsmConnectorCatalogResponse = {
+  templates: Array<
+    HsmConnectorTemplate & {
+      configured_connectors?: number;
+      linked_accounts?: number;
+      catalog_tools?: number;
+      trigger_kinds?: string[];
+      notes?: string;
+    }
+  >;
+  summary: {
+    active_sessions: number;
+    active_triggers: number;
+    mcp_gateway_url?: string | null;
+  };
+};
+
+export type HsmConnectorSession = {
+  id: string;
+  company_id: string;
+  session_key: string;
+  user_ref?: string | null;
+  thread_id?: string | null;
+  linked_accounts: unknown[];
+  preferred_connectors: unknown[];
+  allowed_toolkits: unknown[];
+  context_meta: Record<string, unknown>;
+  status: string;
+  last_active_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HsmConnectorSessionTemplate = {
+  company_id: string;
+  role_key: string;
+  label?: string | null;
+  linked_accounts: unknown[];
+  preferred_connectors: unknown[];
+  allowed_toolkits: unknown[];
+  context_meta: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HsmTriggerSubscription = {
+  id: string;
+  company_id: string;
+  connector_key: string;
+  provider_key: string;
+  account_ref?: string | null;
+  event_type: string;
+  trigger_kind: string;
+  filter_spec: Record<string, unknown>;
+  action_type: string;
+  action_payload: Record<string, unknown>;
+  target_session_key?: string | null;
+  status: string;
+  last_delivered_at?: string | null;
+  last_error?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HsmTriggerDelivery = {
+  id: string;
+  company_id: string;
+  subscription_id: string;
+  outcome: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+};
+
+export type HsmExecutorStatus = {
+  running: boolean;
+  url: string;
+  tool_count?: number;
+  connected_sources?: string[];
+  error?: string;
 };
 
 export type HsmEmailOperatorQueueItem = {

@@ -3,27 +3,32 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
-  Fragment,
   Suspense,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
 import {
+  Activity,
   BookOpen,
   Bot,
   BrainCircuit,
+  ClipboardCheck,
+  ChevronDown,
   CircleDollarSign,
   ClipboardList,
   Command as CommandIcon,
+  Cpu,
   FolderKanban,
   GitBranch,
   LayoutDashboard,
   Layers,
   Network,
+  Star,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -32,6 +37,7 @@ import {
   ShieldCheck,
   Store,
   Users,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -53,6 +59,7 @@ import {
   CommandSeparator,
 } from "@/app/components/ui/command";
 import { Separator } from "@/app/components/ui/separator";
+import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
 import { cn } from "@/app/lib/utils";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
@@ -61,51 +68,59 @@ import { WorkspaceHubLinks } from "@/app/components/workspace/WorkspaceHubLinks"
 
 type NavItem = { href: string; label: string; icon: LucideIcon; title: string };
 
-const NAV_SECTIONS: { heading: string; items: NavItem[] }[] = [
-  {
-    heading: "Run your company",
-    items: [
-      { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Live view — agents, tasks, spend, health" },
-      { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
-      { href: "/workspace/approvals", label: "Approvals", icon: ShieldCheck, title: "Decisions your agents escalated to you" },
-      { href: "/workspace/my-work", label: "My work", icon: ClipboardList, title: "Tasks assigned to you or waiting on you" },
-      { href: "/workspace/mission-control", label: "Guardrails", icon: CommandIcon, title: "When agents run, spend limits, concurrency" },
-      { href: "/workspace/workflows", label: "Workflows", icon: GitBranch, title: "Multi-step automated pipelines" },
-      { href: "/workspace/council", label: "Deliberations", icon: Users, title: "Hard decisions reasoned through by multiple agents" },
-    ],
-  },
-  {
-    heading: "Your team",
-    items: [
-      { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Who's on your team, their skills and work history" },
-      { href: "/workspace/playbooks", label: "Playbooks", icon: BookOpen, title: "How your company operates — editable SOPs" },
-      { href: "/workspace/marketplace", label: "Marketplace", icon: Store, title: "Install pre-built company packs" },
-      { href: "/workspace/credentials", label: "Connections", icon: PlugZap, title: "API keys and external service integrations" },
-    ],
-  },
-  {
-    heading: "Results & memory",
-    items: [
-      { href: "/workspace/intelligence", label: "Activity & Goals", icon: BrainCircuit, title: "What's been accomplished, what's being tracked" },
-      { href: "/workspace/costs", label: "Spend", icon: CircleDollarSign, title: "Cost breakdown by agent and task" },
-      { href: "/workspace/graph", label: "Knowledge Map", icon: Network, title: "How your company's knowledge connects" },
-      { href: "/workspace/architecture", label: "System", icon: Layers, title: "Configuration and architecture overview" },
-    ],
-  },
+/** Short primary list — everyday surfaces only (Apple-style shallow nav). */
+const WORKSPACE_NAV_PRIMARY: NavItem[] = [
+  { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview — agents, tasks, spend" },
+  { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
+  { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
+  { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
+  { href: "/workspace/quality", label: "Quality", icon: ClipboardCheck, title: "Agent KPIs, eval packs, and promotion readiness" },
+  { href: "/workspace/hire", label: "Hire", icon: Users, title: "Build your AI team — $5/agent" },
+  { href: "/workspace/models", label: "Models", icon: BrainCircuit, title: "Provider keys and connection tests" },
+  { href: "/workspace/costs", label: "Costs", icon: CircleDollarSign, title: "Cost by agent and task" },
 ];
+
+/** Everything else — progressive disclosure so the rail stays calm. */
+const WORKSPACE_NAV_MORE: NavItem[] = [
+  { href: "/workspace/my-work", label: "My work", icon: ClipboardList, title: "Tasks assigned to you" },
+  { href: "/workspace/runtime", label: "Runtime", icon: Cpu, title: "Local agent daemons and detected CLIs" },
+  { href: "/workspace/trace", label: "Trace", icon: Activity, title: "Durable execution event log and fork" },
+  { href: "/workspace/dead-star", label: "Dead Star", icon: Star, title: "Preserved contributors and royalty ledger" },
+  { href: "/workspace/automations", label: "Automations", icon: Zap, title: "One-click agent tasks — reports, triage, quality scans" },
+  { href: "/workspace/mission-control", label: "Guardrails", icon: CommandIcon, title: "When agents run — limits and concurrency" },
+  { href: "/workspace/workflows", label: "Flows", icon: GitBranch, title: "Multi-step pipelines" },
+  { href: "/workspace/council", label: "Council", icon: Users, title: "Multi-agent decisions" },
+  { href: "/workspace/playbooks", label: "Playbooks", icon: BookOpen, title: "SOPs and procedures" },
+  { href: "/workspace/marketplace", label: "Packs", icon: Store, title: "Install company packs" },
+  { href: "/workspace/credentials", label: "Connectors", icon: PlugZap, title: "API keys and integrations" },
+  { href: "/workspace/intelligence", label: "Activity", icon: BrainCircuit, title: "Goals and workflow feed" },
+  { href: "/workspace/graph", label: "Map", icon: Network, title: "How knowledge connects" },
+  { href: "/workspace/architecture", label: "System", icon: Layers, title: "Architecture and configuration" },
+];
+
+function workspaceNavActive(pathname: string | null, href: string): boolean {
+  if (!pathname) return false;
+  if (pathname === href) return true;
+  if (href === "/workspace/dashboard") return false;
+  if (href === "/workspace/agents" && /^\/workspace\/agents(\/|$)/i.test(pathname)) return true;
+  return pathname.startsWith(href + "/");
+}
 
 type Crumb = { label: string; href: string | null };
 
 const SIDEBAR_OPEN_KEY = "pc-ws-sidebar-open";
+const RIGHT_RAIL_WIDTH_KEY = "pc-ws-right-rail-width";
 const NO_COMPANY_SELECT_VALUE = "__none__";
+const RIGHT_RAIL_MIN = 320;
+const RIGHT_RAIL_MAX = 720;
 
 const AGENT_TAB_LABELS: Record<string, string> = {
   workspace: "Workspace",
   memory: "Memory",
-  instructions: "Instructions",
-  dashboard: "Dashboard",
+  instructions: "Skills",
+  dashboard: "Overview",
   chat: "Chat",
-  configuration: "Configuration",
+  configuration: "Overview",
   runs: "Runs",
 };
 
@@ -129,11 +144,13 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
     ];
   }
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
-  if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Credentials", href: null }];
+  if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
   if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Mission Control", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
   if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Approvals", href: null }];
+  if (pathname.startsWith("/workspace/quality")) return [root, { label: "Agent Quality", href: null }];
+  if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
   if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Architecture", href: null }];
@@ -141,24 +158,33 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
   if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "Playbooks", href: null }];
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "My Work", href: null }];
+  if (pathname.startsWith("/workspace/automations")) return [root, { label: "Automations", href: null }];
+  if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
+  if (pathname.startsWith("/workspace/runtime")) return [root, { label: "Runtime", href: null }];
+  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Trace", href: null }];
+  if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
 }
 
 function BreadcrumbTrail({ crumbs }: { crumbs: Crumb[] }) {
   return (
-    <BreadcrumbList className="flex-nowrap font-mono text-[11px] uppercase tracking-[0.06em] text-[#999999]">
+    <BreadcrumbList className="flex-nowrap font-sans text-[13px] text-[color:var(--apple-tertiary-label)]">
       {crumbs.map((c, i) => (
         <span key={`${c.label}-${i}`} className="contents">
           {i > 0 ? <BreadcrumbSeparator /> : null}
           <BreadcrumbItem>
             {c.href ? (
               <BreadcrumbLink asChild>
-                <Link href={c.href} className="text-[#999999] hover:text-[#e8e8e8]">
+                <Link
+                  href={c.href}
+                  className="transition-colors duration-[130ms] hover:text-[color:var(--apple-label)]"
+                  style={{ color: "var(--apple-tertiary-label)" }}
+                >
                   {c.label}
                 </Link>
               </BreadcrumbLink>
             ) : (
-              <BreadcrumbPage className="font-medium text-[#e8e8e8]">{c.label}</BreadcrumbPage>
+              <BreadcrumbPage className="font-medium text-[color:var(--apple-label)]">{c.label}</BreadcrumbPage>
             )}
           </BreadcrumbItem>
         </span>
@@ -243,6 +269,11 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [propsOpen, setPropsOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [rightRailWidth, setRightRailWidth] = useState(352);
+  const [mounted, setMounted] = useState(false);
+  const [rightRailResizing, setRightRailResizing] = useState(false);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const rightRailResizingRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -262,6 +293,50 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   }, [sidebarOpen]);
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(RIGHT_RAIL_WIDTH_KEY);
+      const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+      if (Number.isFinite(parsed)) {
+        setRightRailWidth(Math.min(RIGHT_RAIL_MAX, Math.max(RIGHT_RAIL_MIN, parsed)));
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RIGHT_RAIL_WIDTH_KEY, String(Math.round(rightRailWidth)));
+    } catch {
+      /* ignore */
+    }
+  }, [rightRailWidth]);
+
+  useEffect(() => {
+    rightRailResizingRef.current = rightRailResizing;
+  }, [rightRailResizing]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const onMove = (e: PointerEvent) => {
+      if (!rightRailResizingRef.current) return;
+      const next = window.innerWidth - e.clientX;
+      setRightRailWidth(Math.min(RIGHT_RAIL_MAX, Math.max(RIGHT_RAIL_MIN, next)));
+    };
+    const onUp = () => setRightRailResizing(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [mounted]);
+
+  useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
@@ -279,6 +354,11 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const defaultCrumbs = breadcrumbsForPath(pathname ?? "");
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
+  const moreSectionHasActiveRoute = useMemo(
+    () => WORKSPACE_NAV_MORE.some((item) => workspaceNavActive(pathname, item.href)),
+    [pathname],
+  );
+
   const runCommand = useCallback(
     (fn: () => void) => {
       setCmdOpen(false);
@@ -289,25 +369,25 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div
-      className="flex h-[100dvh] max-h-[100dvh] min-h-0 w-full flex-row overflow-hidden bg-black text-foreground"
+      className="flex h-[100dvh] max-h-[100dvh] min-h-0 w-full flex-row overflow-hidden bg-background text-foreground"
       suppressHydrationWarning
     >
       {sidebarOpen ? (
-        <aside className="flex h-full min-h-0 w-[15.5rem] shrink-0 flex-col overflow-hidden border-r border-[#222222] bg-[#111111]">
-          <div className="shrink-0 border-b border-[#222222] px-3 py-3">
+        <aside className="flex h-full min-h-0 w-[14.5rem] shrink-0 flex-col overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)]">
+          <div className="shrink-0 border-b border-[color:var(--apple-sidebar-border)] px-3 py-3">
             <div className="flex items-start gap-1">
               <Link
                 href="/workspace/dashboard"
-                className="min-w-0 flex-1 outline-none ring-offset-black focus-visible:ring-2 focus-visible:ring-[#333333]"
+                className="min-w-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25"
               >
-                <span className="pc-sidebar-brand">Company console</span>
-                <span className="pc-sidebar-eyebrow">Workspace</span>
+                <span className="pc-sidebar-brand">{OPERATOR_ETHOS.sidebarBrand}</span>
+                <span className="pc-sidebar-eyebrow">{OPERATOR_ETHOS.sidebarEyebrow}</span>
               </Link>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="shrink-0 border border-transparent text-[#888888] hover:bg-white/[0.06] hover:text-[#e8e8e8]"
+                className="shrink-0 border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
                 title="Collapse workspace navigation"
                 onClick={() => setSidebarOpen(false)}
               >
@@ -316,66 +396,106 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               </Button>
             </div>
           </div>
-          <nav className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto overscroll-contain p-2" aria-label="Workspace">
-            {NAV_SECTIONS.map((section) => (
-              <Fragment key={section.heading}>
-                <div className="nd-ws-nav-section-label">{section.heading}</div>
-                {section.items.map(({ href, label, icon: Icon, title }) => {
-                  const active =
-                    pathname === href ||
-                    (href !== "/workspace/dashboard" && pathname?.startsWith(href)) ||
-                    (href === "/workspace/agents" && /^\/workspace\/agents\//i.test(pathname ?? ""));
+          <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-2" aria-label="Workspace">
+            {WORKSPACE_NAV_PRIMARY.map(({ href, label, icon: Icon, title }) => {
+              const active = workspaceNavActive(pathname, href);
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  title={title}
+                  className={cn("nd-ws-nav-link", active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle")}
+                >
+                  <Icon className={cn("size-4 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
+                  {label}
+                </Link>
+              );
+            })}
+            <details
+              className="mt-0.5 rounded-xl overflow-hidden"
+              onToggle={(e) => setMoreNavOpen((e.target as HTMLDetailsElement).open)}
+            >
+              <summary
+                className={cn(
+                  "flex cursor-pointer list-none items-center gap-2.5 rounded-lg px-2.5 py-2 font-sans text-[13.5px] font-medium [&::-webkit-details-marker]:hidden",
+                  "transition-colors duration-[130ms]",
+                  moreSectionHasActiveRoute
+                    ? "text-[color:var(--apple-label)] hover:bg-[color:var(--apple-fill-secondary)]"
+                    : "text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]",
+                )}
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                  Tools
+                  {moreSectionHasActiveRoute ? (
+                    <span className="size-1.5 shrink-0 rounded-full bg-primary" title="Current page is in this section" />
+                  ) : null}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 shrink-0 opacity-50 transition-transform duration-200",
+                    moreNavOpen && "rotate-180",
+                  )}
+                  aria-hidden
+                />
+              </summary>
+              <div className="space-y-0.5 pb-1 pl-1 pt-0.5">
+                {WORKSPACE_NAV_MORE.map(({ href, label, icon: Icon, title }) => {
+                  const active = workspaceNavActive(pathname, href);
                   return (
                     <Link
                       key={href}
                       href={href}
                       title={title}
-                      className={cn("nd-ws-nav-link", active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle")}
+                      className={cn(
+                        "nd-ws-nav-link text-[12.5px]",
+                        active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
+                      )}
                     >
-                      <Icon className="size-4 shrink-0 opacity-90" strokeWidth={1.5} aria-hidden />
+                      <Icon className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-55")} strokeWidth={1.5} aria-hidden />
                       {label}
                     </Link>
                   );
                 })}
-              </Fragment>
-            ))}
-            <div className="mt-1 border-t border-[#222222] pt-2">
+              </div>
+            </details>
+            <div className="mt-1 border-t border-[color:var(--apple-sidebar-border)] pt-2">
               <WorkspaceProjectsNav />
             </div>
-            <Separator className="my-2 bg-[#222222]" />
+            <Separator className="my-2 bg-[color:var(--apple-sidebar-border)]" />
             <Link
               href="/"
-              className="nd-ws-nav-link nd-ws-nav-link--idle rounded-sm px-2 py-2 font-mono text-[11px] uppercase tracking-[0.06em]"
+              className="mt-0.5 rounded-lg px-2.5 py-2 font-sans text-[12.5px] text-[color:var(--apple-tertiary-label)] transition-colors duration-[130ms] hover:bg-[color:var(--apple-fill-hover)] hover:text-[color:var(--apple-secondary-label)]"
             >
-              Legacy console →
+              Classic console
             </Link>
           </nav>
-          <div className="shrink-0 border-t border-[#222222] p-2 font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-            API
-            <div className="mt-0.5 break-all font-mono text-[9px] normal-case tracking-normal text-[#999999]">{apiBase || "(same origin /api/*)"}</div>
+          <div
+            className="shrink-0 border-t border-[color:var(--apple-sidebar-border)] px-3 py-2.5"
+            title={OPERATOR_ETHOS.stackSectionHint}
+          >
+            <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">Runtime</p>
+            <p className="mt-0.5 break-all font-mono text-[9.5px] text-[color:var(--apple-secondary-label)]">{apiBase || "same origin /api/*"}</p>
             {apiHealthError ? (
-              <span className="mt-1 block normal-case text-[#D4A843]" title={apiHealthError}>
-                API health failed — check API is up and CORS
+              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]" title={apiHealthError}>
+                API health failed
               </span>
             ) : !postgresOk ? (
-              <span className="mt-1 block normal-case text-[#D4A843]">
-                {!postgresConfigured
-                  ? "Postgres off — add HSM_COMPANY_OS_DATABASE_URL to repo .env, restart hsm_console"
-                  : "Postgres not responding — check DB is running"}
+              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]">
+                {!postgresConfigured ? "Postgres not configured" : "Postgres not responding"}
               </span>
             ) : null}
           </div>
         </aside>
       ) : (
         <aside
-          className="flex h-full min-h-0 w-12 shrink-0 flex-col items-center overflow-hidden border-r border-[#222222] bg-[#111111] py-2"
+          className="flex h-full min-h-0 w-12 shrink-0 flex-col items-center overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] py-2"
           aria-label="Workspace navigation collapsed"
         >
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="border border-transparent text-[#888888] hover:bg-white/[0.06] hover:text-[#e8e8e8]"
+            className="border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
             title="Expand workspace navigation"
             onClick={() => setSidebarOpen(true)}
           >
@@ -385,54 +505,62 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           <Link
             href="/workspace/dashboard"
             title="Dashboard"
-            className="mt-3 flex size-9 items-center justify-center rounded-md text-[#888888] outline-none ring-offset-black hover:bg-white/[0.06] hover:text-[#e8e8e8] focus-visible:ring-2 focus-visible:ring-[#333333]"
+            className="mt-3 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
           >
             <LayoutDashboard className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
             <span className="sr-only">Dashboard</span>
           </Link>
           <Link
-            href="/workspace/mission-control"
-            title="Mission Control"
-            className="mt-1 flex size-9 items-center justify-center rounded-md text-[#888888] outline-none ring-offset-black hover:bg-white/[0.06] hover:text-[#e8e8e8] focus-visible:ring-2 focus-visible:ring-[#333333]"
-          >
-            <CommandIcon className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Mission Control</span>
-          </Link>
-          <Link
             href="/workspace/issues"
-            title="Issues"
-            className="mt-1 flex size-9 items-center justify-center rounded-md text-[#888888] outline-none ring-offset-black hover:bg-white/[0.06] hover:text-[#e8e8e8] focus-visible:ring-2 focus-visible:ring-[#333333]"
+            title="Tasks"
+            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
           >
             <FolderKanban className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Issues</span>
+            <span className="sr-only">Tasks</span>
+          </Link>
+          <Link
+            href="/workspace/approvals"
+            title="Approvals"
+            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
+          >
+            <ShieldCheck className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
+            <span className="sr-only">Approvals</span>
           </Link>
           <Link
             href="/workspace/agents"
             title="Agents"
-            className="mt-1 flex size-9 items-center justify-center rounded-md text-[#888888] outline-none ring-offset-black hover:bg-white/[0.06] hover:text-[#e8e8e8] focus-visible:ring-2 focus-visible:ring-[#333333]"
+            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
           >
             <Bot className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
             <span className="sr-only">Agents</span>
           </Link>
           <Link
-            href="/workspace/credentials"
-            title="Credentials"
-            className="mt-1 flex size-9 items-center justify-center rounded-md text-[#888888] outline-none ring-offset-black hover:bg-white/[0.06] hover:text-[#e8e8e8] focus-visible:ring-2 focus-visible:ring-[#333333]"
+            href="/workspace/quality"
+            title="Agent Quality"
+            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
           >
-            <PlugZap className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Credentials</span>
+            <ClipboardCheck className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
+            <span className="sr-only">Agent Quality</span>
+          </Link>
+          <Link
+            href="/workspace/costs"
+            title="Spend"
+            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
+          >
+            <CircleDollarSign className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
+            <span className="sr-only">Spend</span>
           </Link>
         </aside>
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[#222222] bg-black px-4">
+        <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-4">
           {!sidebarOpen ? (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="shrink-0 border border-transparent text-[#999999] hover:bg-white/[0.06] hover:text-[#e8e8e8] sm:inline-flex"
+              className="shrink-0 border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] sm:inline-flex"
               title="Show workspace navigation"
               onClick={() => setSidebarOpen(true)}
             >
@@ -448,22 +576,23 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </Breadcrumb>
           )}
 
-          <div className="flex w-[min(100%,220px)] shrink-0 items-center gap-2">
+          <div className="flex w-[min(100%,200px)] shrink-0 items-center gap-2">
             <label htmlFor="workspace-company-select" className="sr-only">
               Company
             </label>
             <select
               id="workspace-company-select"
+              title={OPERATOR_ETHOS.companySelectTitle}
               value={companySelectValue}
               onChange={(e) => {
                 const v = e.target.value;
                 setCompanyId(v === NO_COMPANY_SELECT_VALUE ? null : v);
               }}
               disabled={companiesLoading || companies.length === 0}
-              className="h-9 w-full rounded-md border border-[#333333] bg-[#111111] px-3 font-mono text-xs text-[#e8e8e8] outline-none ring-offset-black focus-visible:ring-2 focus-visible:ring-[#333333] disabled:cursor-not-allowed disabled:opacity-50"
+              className="h-8 w-full rounded-lg border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[13px] text-[color:var(--apple-label)] outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <option value={NO_COMPANY_SELECT_VALUE}>
-                {companiesLoading ? "[LOADING...]" : "Company..."}
+                {companiesLoading ? "Loading…" : "Company…"}
               </option>
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -477,10 +606,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             type="button"
             variant="outline"
             size="sm"
-            className="hidden border-[#333333] bg-[#111111] font-mono text-[11px] uppercase tracking-wide text-[#e8e8e8] hover:bg-white/[0.06] sm:inline-flex"
+            className="hidden h-8 rounded-lg border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[12px] font-medium text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] sm:inline-flex"
             onClick={() => setCmdOpen(true)}
           >
-            <CommandIcon className="size-3.5" strokeWidth={1.5} />
+            <CommandIcon className="size-3.5 opacity-70" strokeWidth={1.5} />
             <span className="ml-1">⌘K</span>
           </Button>
 
@@ -488,12 +617,38 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="border border-transparent text-[#999999] hover:bg-white/[0.06] hover:text-[#e8e8e8]"
+            className="border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
             title={propsOpen ? "Hide agents rail" : "Show agents rail"}
             onClick={() => setPropsOpen((o) => !o)}
           >
             {propsOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
           </Button>
+          {propsOpen && mounted ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="hidden border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] lg:inline-flex"
+                title="Narrow right rail"
+                onClick={() => setRightRailWidth((w) => Math.max(RIGHT_RAIL_MIN, w - 48))}
+              >
+                <span className="font-sans text-[13px] font-medium">−</span>
+                <span className="sr-only">Narrow right rail</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="hidden border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] lg:inline-flex"
+                title="Widen right rail"
+                onClick={() => setRightRailWidth((w) => Math.min(RIGHT_RAIL_MAX, w + 48))}
+              >
+                <span className="font-sans text-[13px] font-medium">+</span>
+                <span className="sr-only">Widen right rail</span>
+              </Button>
+            </>
+          ) : null}
         </header>
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -503,9 +658,33 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           </main>
 
           {propsOpen ? (
-            <aside className="hidden h-full min-h-0 w-[22rem] shrink-0 flex-col overflow-hidden border-l border-[#222222] bg-[#111111] lg:flex">
-              <WorkspaceRightRail />
-            </aside>
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize agent chat rail"
+                className={cn(
+                  "relative hidden w-[3px] shrink-0 cursor-col-resize transition-colors duration-150 lg:block",
+                  rightRailResizing
+                    ? "bg-[color:var(--apple-separator)]"
+                    : "bg-[color:var(--apple-sidebar-border)] hover:bg-[color:var(--apple-separator)]",
+                )}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setRightRailResizing(true);
+                }}
+              />
+              <aside
+                className={
+                  mounted
+                    ? "hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:flex"
+                    : "hidden h-full min-h-0 w-[22rem] shrink-0 flex-col overflow-hidden border-l border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] lg:flex"
+                }
+                style={mounted ? { width: `${rightRailWidth}px` } : undefined}
+              >
+                <WorkspaceRightRail />
+              </aside>
+            </>
           ) : null}
         </div>
       </div>

@@ -1,0 +1,373 @@
+/**
+ * Agent-chat ↔ extracted harnesses ↔ Continual Harness ↔ Fil One.
+ *
+ * Keeps small-model (Ollama) operator chat on execute-worker while layering:
+ * - meta-harness active config → execute-worker prompt merge
+ * - versioned harness policy (Continual Harness H = p slice)
+ * - optional Ax Gate via claude-harness /run-ax (Ollama provider for local models)
+ * - live turn JSONL for refiner passes (2605.09998 eval-side loop)
+ * - Fil One blob persistence for turn artifacts
+ */
+import { access, appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { homedir } from "node:os";
+
+import { isThinHarnessModel } from "@/app/lib/agent-chat-server";
+
+export type ActiveHarnessConfig = {
+  candidate_id?: string;
+  prompt_addendum?: string;
+  ralph_iterations?: number;
+  risk_level?: string;
+  hermes_max_turns?: number;
+};
+
+export type AxGateResult = {
+  answer: string;
+  confidence: number;
+  ship: "approve" | "block";
+  raw_message?: string;
+};
+
+export type ContinualTurnRecord = {
+  ts: string;
+  task_id: string;
+  company_id?: string;
+  persona: string;
+  operator_text: string;
+  reply?: string;
+  score?: number;
+  finalized?: boolean;
+  tool_calls?: number;
+  ship?: string;
+};
+
+const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
+
+export function resolveMetaHarnessDataDir(): string {
+  const explicit = (process.env.HSM_META_HARNESS_DATA_DIR ?? "").trim();
+  if (explicit) return path.resolve(explicit);
+  const home = path.join(homedir(), ".hsm", "meta-harness");
+  return home;
+}
+
+async function fileExists(p: string): Promise<boolean> {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Best-effort read of promoted meta-harness config (active_config.json or latest candidate). */
+export async function loadActiveHarnessConfig(): Promise<ActiveHarnessConfig | null> {
+  const root = resolveMetaHarnessDataDir();
+  const activePath = path.join(root, "active_config.json");
+  if (await fileExists(activePath)) {
+    try {
+      const raw = JSON.parse(await readFile(activePath, "utf8")) as ActiveHarnessConfig;
+      return raw;
+    } catch {
+      /* fall through */
+    }
+  }
+  const candidatesDir = path.join(root, "candidates");
+  if (!(await fileExists(candidatesDir))) return null;
+  try {
+    const { readdir } = await import("node:fs/promises");
+    const dirs = (await readdir(candidatesDir, { withFileTypes: true }))
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .sort()
+      .reverse();
+    for (const id of dirs.slice(0, 5)) {
+      const cfgPath = path.join(candidatesDir, id, "harness_config.json");
+      if (await fileExists(cfgPath)) {
+        const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as ActiveHarnessConfig;
+        return { ...cfg, candidate_id: id };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Merge meta-harness active config + explicit policy path addendum. */
+export async function resolveContinualPromptAddendum(
+  policyAddendum?: string | null,
+): Promise<string | null> {
+  const parts: string[] = [];
+  const active = await loadActiveHarnessConfig();
+  const fromActive = active?.prompt_addendum?.trim();
+  if (fromActive) parts.push(fromActive);
+  const fromPolicy = policyAddendum?.trim();
+  if (fromPolicy) parts.push(fromPolicy);
+  return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+/** Thin operator turns → ReAct (`native_hermes`); substantive work → RLM REPL. */
+export function resolveExecuteWorkerBackendForPrompt(prompt: string): "rlm_repl" | "native_hermes" {
+  const t = prompt.trim();
+  if (!t) return "native_hermes";
+  if (
+    /what are you capable|what can you do|who are you|your capabilit/i.test(t) ||
+    /plan for the week|weekly plan|help me plan|anything else we can plan/i.test(t)
+  ) {
+    return "native_hermes";
+  }
+  const lower = t.toLowerCase();
+  if (
+    t.length < 64 &&
+    !/\b(bash|grep|implement|fix|build|company_|repo|workspace|task|deploy)\b/.test(lower)
+  ) {
+    return "native_hermes";
+  }
+  return "rlm_repl";
+}
+
+export function buildExecuteWorkerPayload(params: {
+  actor: string;
+  skillSlug: string;
+  prompt: string;
+  activeConfig?: ActiveHarnessConfig | null;
+  /** `rlm_repl` = executor REPL + host tools; `native_hermes` = ReAct agent loop (thin chat). */
+  backend?: "rlm_repl" | "native_hermes";
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    actor: params.actor,
+    skill_slug: params.skillSlug,
+    prompt: params.prompt,
+  };
+  const envBackend = process.env.HSM_EXECUTE_WORKER_BACKEND?.trim();
+  const backend =
+    params.backend?.trim() ||
+    (envBackend === "rlm_repl" || envBackend === "native_hermes" ? envBackend : undefined) ||
+    resolveExecuteWorkerBackendForPrompt(params.prompt);
+  body.backend = backend;
+  const cfg = params.activeConfig;
+  if (cfg?.ralph_iterations != null && cfg.ralph_iterations > 0) {
+    body.ralph_iterations = Math.min(5, cfg.ralph_iterations);
+  }
+  if (cfg?.risk_level?.trim()) {
+    body.risk_level = cfg.risk_level.trim();
+  }
+  if (cfg?.hermes_max_turns != null && cfg.hermes_max_turns > 0) {
+    body.hermes_max_turns = cfg.hermes_max_turns;
+  }
+  return body;
+}
+
+export function shouldUseAxGate(modelId: string): boolean {
+  if (process.env.HSM_AGENT_CHAT_AX_GATE === "0") return false;
+  if (process.env.HSM_AGENT_CHAT_AX_GATE === "1") return true;
+  // Default: gate small local models when claude-harness is reachable.
+  return (
+    process.env.HSM_AGENT_CHAT_PROVIDER === "ollama" ||
+    isThinHarnessModel(modelId)
+  );
+}
+
+export function resolveClaudeHarnessUrl(): string | null {
+  const raw =
+    (process.env.HSM_CLAUDE_HARNESS_URL ?? "").trim() ||
+    `http://127.0.0.1:${process.env.HSM_CLAUDE_HARNESS_PORT ?? "3848"}`;
+  return raw || null;
+}
+
+/** Ax Interface gate — uses claude-harness /run-ax (supports provider=ollama for small models). */
+export async function runAxGateTurn(params: {
+  taskId: string;
+  task: string;
+  model?: string;
+}): Promise<AxGateResult | null> {
+  const harnessUrl = resolveClaudeHarnessUrl();
+  if (!harnessUrl) return null;
+
+  const provider =
+    (process.env.HSM_AX_PROVIDER ?? "").trim() ||
+    (process.env.HSM_AGENT_CHAT_PROVIDER === "ollama" ? "ollama" : "openrouter");
+  const model =
+    params.model?.trim() ||
+    (process.env.HSM_AX_MODEL ?? "").trim() ||
+    (process.env.HSM_AGENT_CHAT_MODEL ?? "").trim() ||
+    (process.env.OLLAMA_MODEL ?? "").trim() ||
+    undefined;
+
+  const body: Record<string, unknown> = {
+    task_id: params.taskId,
+    task: params.task,
+    provider,
+    model,
+  };
+  if (provider === "ollama") {
+    body.url = (process.env.OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/$/, "");
+  } else {
+    const key =
+      (process.env.HSM_AX_API_KEY ?? "").trim() ||
+      (process.env.OPENROUTER_API_KEY ?? "").trim() ||
+      (process.env.HSM_OPENROUTER_API_KEY ?? "").trim();
+    if (key) body.api_key = key;
+  }
+
+  try {
+    const res = await fetch(`${harnessUrl.replace(/\/$/, "")}/run-ax`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    let answer = "";
+    let confidence = 0;
+    let ship: "approve" | "block" = "approve";
+    for (const line of text.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const ev = JSON.parse(t) as Record<string, unknown>;
+        if (ev.event_type === "ax_turn_complete" && ev.success === true) {
+          const interaction = ev.interaction as Record<string, unknown> | undefined;
+          if (typeof interaction?.answer === "string") answer = interaction.answer;
+          if (typeof interaction?.confidence === "number") confidence = interaction.confidence;
+          const s = String(interaction?.ship ?? "").toLowerCase();
+          if (s === "block" || s === "approve") ship = s as "approve" | "block";
+        }
+        if (typeof ev.message === "string" && ev.message.includes("ship=")) {
+          answer = ev.message;
+        }
+      } catch {
+        /* skip bad line */
+      }
+    }
+    if (!answer && !text.trim()) return null;
+    return {
+      answer: answer || text.slice(0, 2000),
+      confidence,
+      ship,
+      raw_message: text.slice(0, 4000),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function appendLiveContinualTurn(record: ContinualTurnRecord): Promise<string | null> {
+  if (process.env.HSM_CONTINUAL_HARNESS_LIVE === "0") return null;
+  const root = resolveMetaHarnessDataDir();
+  const liveDir = path.join(root, "live");
+  await mkdir(liveDir, { recursive: true });
+  const outPath = path.join(liveDir, "agent_chat_turns.jsonl");
+  await appendFile(outPath, `${JSON.stringify(record)}\n`, "utf8");
+  return outPath;
+}
+
+export async function persistTurnArtifactToFilOne(params: {
+  companyId: string;
+  taskId: string;
+  runId?: string;
+  payload: unknown;
+}): Promise<{ ok: boolean; key?: string; error?: string }> {
+  if (process.env.HSM_OBJECT_STORE !== "s3") {
+    return { ok: false, error: "object store not enabled" };
+  }
+  try {
+    const res = await fetch(`${UPSTREAM}/api/company/blob-store`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company_id: params.companyId,
+        task_id: params.taskId,
+        run_id: params.runId,
+        content_type: "application/json",
+        body: JSON.stringify(params.payload),
+        label: "agent_chat_turn",
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      const err = await res.text().catch(() => res.statusText);
+      return { ok: false, error: err.slice(0, 500) };
+    }
+    const json = (await res.json()) as { key?: string };
+    return { ok: true, key: json.key };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
+export function serverForceWorkerDispatch(clientFlag: boolean | undefined): boolean {
+  if (process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1") return true;
+  if (clientFlag === true) {
+    if (process.env.HSM_ALLOW_CLIENT_FORCE_WORKER_DISPATCH === "1") return true;
+    if (process.env.HSM_META_HARNESS_FORCE_WORKER === "1") return true;
+  }
+  return false;
+}
+
+/** Post-turn: Continual Harness live JSONL, optional Ax Gate, Fil One artifact. */
+export async function finalizeAgentChatContinualStack(params: {
+  companyId: string;
+  taskId: string;
+  persona: string;
+  operatorText: string;
+  reply: string;
+  runId?: string;
+  modelId: string;
+  finalized?: boolean;
+  toolCalls?: number;
+}): Promise<{
+  axGate: AxGateResult | null;
+  continualPath: string | null;
+  filOneKey: string | null;
+  replySuffix: string;
+}> {
+  let replySuffix = "";
+  let axGate: AxGateResult | null = null;
+  if (shouldUseAxGate(params.modelId)) {
+    axGate = await runAxGateTurn({
+      taskId: params.taskId,
+      task: `Operator: ${params.operatorText.slice(0, 1500)}\n\nWorker reply: ${params.reply.slice(0, 3000)}`,
+      model: params.modelId,
+    });
+  }
+  if (axGate) {
+    replySuffix = `\n\n*Ax gate: ${axGate.ship} (confidence ${axGate.confidence.toFixed(2)})*`;
+    if (axGate.ship === "block") {
+      replySuffix += `\n${axGate.answer.slice(0, 800)}`;
+    }
+  }
+
+  const continualPath = await appendLiveContinualTurn({
+    ts: new Date().toISOString(),
+    task_id: params.taskId,
+    company_id: params.companyId,
+    persona: params.persona,
+    operator_text: params.operatorText.slice(0, 2000),
+    reply: params.reply.slice(0, 4000),
+    finalized: params.finalized,
+    tool_calls: params.toolCalls,
+    ship: axGate?.ship,
+  });
+
+  const fil = await persistTurnArtifactToFilOne({
+    companyId: params.companyId,
+    taskId: params.taskId,
+    runId: params.runId,
+    payload: {
+      operator_text: params.operatorText.slice(0, 2000),
+      reply: params.reply.slice(0, 4000),
+      ax_gate: axGate,
+      continual_path: continualPath,
+    },
+  });
+
+  return {
+    axGate,
+    continualPath,
+    filOneKey: fil.ok ? fil.key ?? null : null,
+    replySuffix,
+  };
+}

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use tracing::info;
 use uuid::Uuid;
 
-use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 use crate::personal::gateway::sanitize_media_url;
+use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 
 #[derive(Clone, Debug, Default)]
 pub struct MatrixConfig {
@@ -76,7 +76,12 @@ impl RealMatrixBot {
         urlencoding::encode(s).to_string()
     }
 
-    async fn send_event(&self, room_id: &str, event_type: &str, content: serde_json::Value) -> Result<()> {
+    async fn send_event(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        content: serde_json::Value,
+    ) -> Result<()> {
         let base = self
             .base_url()
             .ok_or_else(|| anyhow::anyhow!("matrix homeserver_url missing"))?;
@@ -206,7 +211,12 @@ impl RealMatrixBot {
         .await
     }
 
-    pub async fn send_reaction(&self, room_id: &str, event_id: &str, emoji: &str) -> Result<String> {
+    pub async fn send_reaction(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        emoji: &str,
+    ) -> Result<String> {
         self.send_event_with_type(
             room_id,
             "m.reaction",

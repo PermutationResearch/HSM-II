@@ -11,6 +11,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::company_memory::expand_via_graph;
+use super::memory_retrieval::{
+    text_for_embedding_l0_l1, ResolvedRetrievalPath, RetrievalPath, RetrievalSurface,
+};
 
 const RRF_K: f64 = 60.0;
 fn env_bool(key: &str, default: bool) -> bool {
@@ -28,7 +31,8 @@ fn ollama_base_url() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            let raw = std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+            let raw = std::env::var("OLLAMA_HOST")
+                .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
             let mut h = raw.trim().trim_end_matches('/').to_string();
             if h.ends_with("/v1") {
                 h.truncate(h.len().saturating_sub(3));
@@ -39,11 +43,64 @@ fn ollama_base_url() -> String {
 }
 
 fn embed_model() -> String {
-    std::env::var("HSM_EMBED_MODEL").unwrap_or_else(|_| "nomic-embed-text".to_string())
+    std::env::var("HSM_EMBED_MODEL").unwrap_or_else(|_| "qwen3-embedding:0.6b".to_string())
+}
+
+/// Target pgvector width (`memory_chunks.embedding_vec` is `vector(768)`).
+fn embed_dim_target() -> usize {
+    std::env::var("HSM_EMBED_DIM")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(768)
+}
+
+/// `ollama` (default) or `openai` for LM Studio / OpenAI-compatible `/v1/embeddings`.
+fn embed_backend() -> &'static str {
+    match std::env::var("HSM_EMBED_BACKEND")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("openai") | Some("lmstudio") | Some("lm_studio") => "openai",
+        _ => "ollama",
+    }
+}
+
+fn openai_embed_base_url() -> String {
+    std::env::var("HSM_OLLAMA_EMBED_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+        .map(|h| {
+            let mut h = h.trim().trim_end_matches('/').to_string();
+            if !h.ends_with("/v1") {
+                h.push_str("/v1");
+            }
+            h
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:1234/v1".to_string())
+}
+
+/// Truncate or zero-pad embeddings to the configured pgvector width (Qwen3 MRL → 768).
+pub fn normalize_embed_dims(mut emb: Vec<f32>) -> Vec<f32> {
+    let target = embed_dim_target();
+    if emb.len() == target {
+        return emb;
+    }
+    if emb.len() > target {
+        emb.truncate(target);
+        return emb;
+    }
+    emb.resize(target, 0.0);
+    emb
 }
 
 /// Embed text via Ollama `/api/embeddings`.
 pub async fn ollama_embed_text(client: &Client, text: &str) -> anyhow::Result<Vec<f32>> {
+    if embed_backend() == "openai" {
+        return openai_compatible_embed_text(client, text).await;
+    }
     let base = ollama_base_url();
     let url = format!("{}/api/embeddings", base.trim_end_matches('/'));
     let payload = json!({ "model": embed_model(), "prompt": text });
@@ -80,7 +137,71 @@ pub async fn ollama_embed_text(client: &Client, text: &str) -> anyhow::Result<Ve
     if out.is_empty() {
         anyhow::bail!("empty embedding");
     }
-    Ok(out)
+    Ok(normalize_embed_dims(out))
+}
+
+/// OpenAI-compatible `/v1/embeddings` (LM Studio local server on :1234).
+async fn openai_compatible_embed_text(client: &Client, text: &str) -> anyhow::Result<Vec<f32>> {
+    let base = openai_embed_base_url();
+    let url = format!("{}/embeddings", base.trim_end_matches('/'));
+    let payload = json!({
+        "model": embed_model(),
+        "input": text
+    });
+    let timeout_ms: u64 = std::env::var("HSM_MEMORY_EMBED_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(15_000);
+    let resp = client
+        .post(&url)
+        .json(&payload)
+        .timeout(Duration::from_millis(timeout_ms))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let t = resp.text().await.unwrap_or_default();
+        anyhow::bail!(
+            "openai embeddings HTTP {}: {}",
+            status,
+            t.chars().take(200).collect::<String>()
+        );
+    }
+    let value: Value = resp.json().await?;
+    let arr = value
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|row| row.get("embedding"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("no embedding in openai-compatible response"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        if let Some(f) = v.as_f64() {
+            out.push(f as f32);
+        }
+    }
+    if out.is_empty() {
+        anyhow::bail!("empty embedding");
+    }
+    Ok(normalize_embed_dims(out))
+}
+
+/// Wrapper around [`ollama_embed_text`] that checks the in-process embedding
+/// cache first.  On a miss the embedding is computed and stored in the cache
+/// before being returned.
+///
+/// The cache is shared across all async tasks in the process.  Repeated calls
+/// with the same `text` (e.g. duplicate chunk content, frequent query strings)
+/// skip the Ollama round-trip entirely.
+pub async fn cached_embed_text(client: &Client, text: &str) -> anyhow::Result<Vec<f32>> {
+    use crate::embed_cache;
+    if let Some(cached) = embed_cache::get(text) {
+        return Ok(cached);
+    }
+    let emb = ollama_embed_text(client, text).await?;
+    embed_cache::insert(text, emb.clone());
+    Ok(emb)
 }
 
 fn vector_literal(emb: &[f32]) -> String {
@@ -98,7 +219,11 @@ fn vector_literal(emb: &[f32]) -> String {
     format!("[{values}]")
 }
 
-pub async fn store_embedding_json(pool: &PgPool, memory_id: Uuid, emb: &[f32]) -> Result<(), sqlx::Error> {
+pub async fn store_embedding_json(
+    pool: &PgPool,
+    memory_id: Uuid,
+    emb: &[f32],
+) -> Result<(), sqlx::Error> {
     let j = serde_json::to_value(emb).unwrap_or(json!([]));
     sqlx::query(
         r#"UPDATE company_memory_entries SET embedding_json = $2::jsonb, updated_at = NOW() WHERE id = $1"#,
@@ -158,16 +283,24 @@ pub fn text_for_embedding(title: &str, body: &str) -> String {
     }
 }
 
+fn embedding_surface() -> RetrievalSurface {
+    RetrievalSurface::from_param_and_env(None)
+}
+
 pub async fn embed_row_after_write(pool: PgPool, memory_id: Uuid, title: String, body: String) {
     if !env_bool("HSM_MEMORY_EMBED_ENABLED", true) {
         return;
     }
     let client = Client::new();
-    let text = text_for_embedding(&title, &body);
+    let (s0, s1) = super::memory_summaries::derive_summary_l0_l1(&title, &body);
+    let text = match embedding_surface() {
+        RetrievalSurface::L0L1 => text_for_embedding_l0_l1(&title, s0.as_deref(), s1.as_deref()),
+        RetrievalSurface::Full => text_for_embedding(&title, &body),
+    };
     if text.is_empty() {
         return;
     }
-    match ollama_embed_text(&client, &text).await {
+    match cached_embed_text(&client, &text).await {
         Ok(emb) => {
             if let Err(e) = store_embedding_json(&pool, memory_id, &emb).await {
                 tracing::warn!(target: "hsm.company_memory", %memory_id, ?e, "store embedding failed");
@@ -192,7 +325,7 @@ pub async fn embed_chunks_after_write(pool: PgPool, chunks: Vec<(Uuid, String)>)
         if t.is_empty() {
             continue;
         }
-        match ollama_embed_text(&client, t).await {
+        match cached_embed_text(&client, t).await {
             Ok(emb) => {
                 if let Err(e) = store_chunk_embedding(&pool, chunk_id, &emb).await {
                     tracing::warn!(target: "hsm.company_memory", %chunk_id, ?e, "store chunk embedding failed");
@@ -205,7 +338,11 @@ pub async fn embed_chunks_after_write(pool: PgPool, chunks: Vec<(Uuid, String)>)
     }
 }
 
-pub fn reciprocal_rank_fusion_weighted(channels: &[Vec<Uuid>], weights: &[f64], out: usize) -> Vec<Uuid> {
+pub fn reciprocal_rank_fusion_weighted(
+    channels: &[Vec<Uuid>],
+    weights: &[f64],
+    out: usize,
+) -> Vec<Uuid> {
     let mut fused: HashMap<Uuid, f64> = HashMap::new();
     for (ci, ids) in channels.iter().enumerate() {
         let w = weights.get(ci).copied().unwrap_or(1.0);
@@ -225,6 +362,10 @@ pub struct HybridSearchOptions {
     pub latest_only: bool,
     pub entity_type: Option<String>,
     pub entity_id: Option<String>,
+    pub context_key: Option<String>,
+    pub artifact_type: Option<String>,
+    pub surface: RetrievalSurface,
+    pub path: RetrievalPath,
     pub valid_at: Option<DateTime<Utc>>,
     pub document_date_from: Option<DateTime<Utc>>,
     pub document_date_to: Option<DateTime<Utc>>,
@@ -241,6 +382,10 @@ impl HybridSearchOptions {
             latest_only: false,
             entity_type: None,
             entity_id: None,
+            context_key: None,
+            artifact_type: None,
+            surface: RetrievalSurface::from_param_and_env(None),
+            path: RetrievalPath::from_param_and_env(None),
             valid_at: None,
             document_date_from: None,
             document_date_to: None,
@@ -248,6 +393,10 @@ impl HybridSearchOptions {
             event_date_to: None,
             limit: 200,
         }
+    }
+
+    pub fn resolved_path(&self, query: &str) -> ResolvedRetrievalPath {
+        self.path.resolve(query)
     }
 }
 
@@ -278,7 +427,9 @@ async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
     let model = std::env::var("HSM_MEMORY_EXPANSION_MODEL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "llama3.2".to_string()));
+        .unwrap_or_else(|| {
+            std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "llama3.2".to_string())
+        });
     let payload = json!({
         "model": model,
         "messages": [{
@@ -291,7 +442,13 @@ async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
         "stream": false,
         "options": { "temperature": 0.2 }
     });
-    let Ok(resp) = client.post(&url).json(&payload).timeout(Duration::from_secs(20)).send().await else {
+    let Ok(resp) = client
+        .post(&url)
+        .json(&payload)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    else {
         return vec![query.to_string()];
     };
     let Ok(val) = resp.json::<Value>().await else {
@@ -329,8 +486,9 @@ async fn fts_ranked_ids(
     like_pat: &str,
     limit: i64,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"SELECT c.memory_id
+    let sql = match options.surface {
+        RetrievalSurface::L0L1 => {
+            r#"SELECT c.memory_id
            FROM memory_chunks c
            JOIN company_memory_entries e ON e.id = c.memory_id
            WHERE c.company_id = $1
@@ -343,12 +501,58 @@ async fn fts_ranked_ids(
              AND ($6::bool = false OR e.is_latest = true)
              AND ($7::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $7)
              AND ($8::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $8)
-             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $9)
-             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $9)
-             AND ($10::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $10)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $11)
-             AND ($12::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $12)
-             AND ($13::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $13)
+             AND ($9::text IS NULL OR COALESCE(c.context_key, e.context_key) = $9)
+             AND ($10::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $10)
+             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $11)
+             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $11)
+             AND ($12::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $12)
+             AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
+             AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
+             AND ($15::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $15)
+             AND (
+               to_tsvector(
+                    'english',
+                    coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
+                  ) @@ plainto_tsquery('english', trim($2::text))
+               OR COALESCE(e.title, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(c.summary_l1, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(c.summary_l0, '') ILIKE $3 ESCAPE '\'
+             )
+           GROUP BY c.memory_id
+           ORDER BY MAX(
+               ts_rank_cd(
+                   to_tsvector(
+                       'english',
+                       coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
+                   ),
+                   plainto_tsquery('english', trim($2::text))
+               )
+           ) DESC,
+           MAX(e.updated_at) DESC
+           LIMIT $16"#
+        }
+        RetrievalSurface::Full => {
+            r#"SELECT c.memory_id
+           FROM memory_chunks c
+           JOIN company_memory_entries e ON e.id = c.memory_id
+           WHERE c.company_id = $1
+             AND CASE $4::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN e.scope = 'shared'
+               WHEN 'agent' THEN e.scope = 'agent' AND e.company_agent_id = $5
+               ELSE false
+             END
+             AND ($6::bool = false OR e.is_latest = true)
+             AND ($7::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $7)
+             AND ($8::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $8)
+             AND ($9::text IS NULL OR COALESCE(c.context_key, e.context_key) = $9)
+             AND ($10::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $10)
+             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $11)
+             AND ($11::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $11)
+             AND ($12::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $12)
+             AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
+             AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
+             AND ($15::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $15)
              AND (
                to_tsvector(
                     'english',
@@ -369,24 +573,28 @@ async fn fts_ranked_ids(
                )
            ) DESC,
            MAX(e.updated_at) DESC
-           LIMIT $14"#,
-    )
-    .bind(company_id)
-    .bind(q_search)
-    .bind(like_pat)
-    .bind(&options.mode_key)
-    .bind(options.agent_bind)
-    .bind(options.latest_only)
-    .bind(options.entity_type.as_deref())
-    .bind(options.entity_id.as_deref())
-    .bind(options.valid_at)
-    .bind(options.document_date_from)
-    .bind(options.document_date_to)
-    .bind(options.event_date_from)
-    .bind(options.event_date_to)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+           LIMIT $16"#
+        }
+    };
+    let rows: Vec<(Uuid,)> = sqlx::query_as(sql)
+        .bind(company_id)
+        .bind(q_search)
+        .bind(like_pat)
+        .bind(&options.mode_key)
+        .bind(options.agent_bind)
+        .bind(options.latest_only)
+        .bind(options.entity_type.as_deref())
+        .bind(options.entity_id.as_deref())
+        .bind(options.context_key.as_deref())
+        .bind(options.artifact_type.as_deref())
+        .bind(options.valid_at)
+        .bind(options.document_date_from)
+        .bind(options.document_date_to)
+        .bind(options.event_date_from)
+        .bind(options.event_date_to)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
@@ -408,14 +616,16 @@ async fn recency_ranked_ids(
              AND ($4::bool = false OR is_latest = true)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
-             AND ($7::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $7)
-             AND ($7::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $7)
-             AND ($8::timestamptz IS NULL OR document_date >= $8)
-             AND ($9::timestamptz IS NULL OR document_date <= $9)
-             AND ($10::timestamptz IS NULL OR event_date >= $10)
-             AND ($11::timestamptz IS NULL OR event_date <= $11)
+             AND ($7::text IS NULL OR context_key = $7)
+             AND ($8::text IS NULL OR artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR document_date >= $10)
+             AND ($11::timestamptz IS NULL OR document_date <= $11)
+             AND ($12::timestamptz IS NULL OR event_date >= $12)
+             AND ($13::timestamptz IS NULL OR event_date <= $13)
            ORDER BY updated_at DESC
-           LIMIT $12"#,
+           LIMIT $14"#,
     )
     .bind(company_id)
     .bind(&options.mode_key)
@@ -423,6 +633,8 @@ async fn recency_ranked_ids(
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
     .bind(options.valid_at)
     .bind(options.document_date_from)
     .bind(options.document_date_to)
@@ -460,15 +672,17 @@ async fn temporal_ranked_ids(
              AND ($4::bool = false OR is_latest = true)
              AND ($5::text IS NULL OR entity_type = $5)
              AND ($6::text IS NULL OR entity_id = $6)
-             AND ($7::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $7)
-             AND ($7::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $7)
-             AND ($8::timestamptz IS NULL OR document_date >= $8)
-             AND ($9::timestamptz IS NULL OR document_date <= $9)
-             AND ($10::timestamptz IS NULL OR event_date >= $10)
-             AND ($11::timestamptz IS NULL OR event_date <= $11)
-           ORDER BY ABS(EXTRACT(EPOCH FROM (COALESCE(event_date, document_date, updated_at) - $12::timestamptz))) ASC,
+             AND ($7::text IS NULL OR context_key = $7)
+             AND ($8::text IS NULL OR artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR document_date >= $10)
+             AND ($11::timestamptz IS NULL OR document_date <= $11)
+             AND ($12::timestamptz IS NULL OR event_date >= $12)
+             AND ($13::timestamptz IS NULL OR event_date <= $13)
+           ORDER BY ABS(EXTRACT(EPOCH FROM (COALESCE(event_date, document_date, updated_at) - $14::timestamptz))) ASC,
                     updated_at DESC
-           LIMIT $13"#,
+           LIMIT $15"#,
     )
     .bind(company_id)
     .bind(&options.mode_key)
@@ -476,6 +690,8 @@ async fn temporal_ranked_ids(
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
     .bind(options.valid_at)
     .bind(options.document_date_from)
     .bind(options.document_date_to)
@@ -510,15 +726,17 @@ async fn vector_ranked_ids(
              AND ($4::bool = false OR e.is_latest = true)
              AND ($5::text IS NULL OR COALESCE(c.entity_type, e.entity_type) = $5)
              AND ($6::text IS NULL OR COALESCE(c.entity_id, e.entity_id) = $6)
-             AND ($7::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $7)
-             AND ($7::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $7)
-             AND ($8::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $8)
-             AND ($9::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $9)
-             AND ($10::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $10)
-             AND ($11::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $11)
+             AND ($7::text IS NULL OR COALESCE(c.context_key, e.context_key) = $7)
+             AND ($8::text IS NULL OR COALESCE(c.artifact_type, e.artifact_type) = $8)
+             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_from, e.valid_from) IS NULL OR COALESCE(c.valid_from, e.valid_from) <= $9)
+             AND ($9::timestamptz IS NULL OR COALESCE(c.valid_to, e.valid_to) IS NULL OR COALESCE(c.valid_to, e.valid_to) >= $9)
+             AND ($10::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) >= $10)
+             AND ($11::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $11)
+             AND ($12::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $12)
+             AND ($13::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $13)
            GROUP BY c.memory_id
-           ORDER BY MIN(c.embedding_vec <=> $12::vector) ASC
-           LIMIT $13"#,
+           ORDER BY MIN(c.embedding_vec <=> $14::vector) ASC
+           LIMIT $15"#,
     )
     .bind(company_id)
     .bind(&options.mode_key)
@@ -526,6 +744,61 @@ async fn vector_ranked_ids(
     .bind(options.latest_only)
     .bind(options.entity_type.as_deref())
     .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
+    .bind(options.valid_at)
+    .bind(options.document_date_from)
+    .bind(options.document_date_to)
+    .bind(options.event_date_from)
+    .bind(options.event_date_to)
+    .bind(vector_literal(query_emb))
+    .bind(limit as i64)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Entry-level vector (embeds title + L0/L1 by default) for summary-surface retrieval.
+async fn entry_vector_ranked_ids(
+    pool: &PgPool,
+    company_id: Uuid,
+    query_emb: &[f32],
+    options: &HybridSearchOptions,
+    limit: usize,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        r#"SELECT id
+           FROM company_memory_entries
+           WHERE company_id = $1
+             AND embedding_vec IS NOT NULL
+             AND CASE $2::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN scope = 'shared'
+               WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $3
+               ELSE false
+             END
+             AND ($4::bool = false OR is_latest = true)
+             AND ($5::text IS NULL OR entity_type = $5)
+             AND ($6::text IS NULL OR entity_id = $6)
+             AND ($7::text IS NULL OR context_key = $7)
+             AND ($8::text IS NULL OR artifact_type = $8)
+             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
+             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
+             AND ($10::timestamptz IS NULL OR document_date >= $10)
+             AND ($11::timestamptz IS NULL OR document_date <= $11)
+             AND ($12::timestamptz IS NULL OR event_date >= $12)
+             AND ($13::timestamptz IS NULL OR event_date <= $13)
+           ORDER BY embedding_vec <=> $14::vector ASC
+           LIMIT $15"#,
+    )
+    .bind(company_id)
+    .bind(&options.mode_key)
+    .bind(options.agent_bind)
+    .bind(options.latest_only)
+    .bind(options.entity_type.as_deref())
+    .bind(options.entity_id.as_deref())
+    .bind(options.context_key.as_deref())
+    .bind(options.artifact_type.as_deref())
     .bind(options.valid_at)
     .bind(options.document_date_from)
     .bind(options.document_date_to)
@@ -590,11 +863,106 @@ async fn optional_http_rerank(
     Some(pairs.into_iter().map(|x| x.0).collect())
 }
 
+/// Built-in reranker using the local Ollama chat model.
+///
+/// For each candidate we send a single-turn prompt asking the model to rate
+/// relevance as a float between 0.0 and 1.0.  The response is expected to be
+/// exactly that number (or a very short string that starts with one).
+///
+/// Enabled when `HSM_MEMORY_RERANK_BUILTIN=true` **and** no external
+/// `HSM_MEMORY_RERANK_URL` is configured.  Falls back gracefully — if any
+/// candidate fails scoring it is kept at its original rank (score 0.0).
+///
+/// The chat model is configurable via `HSM_MEMORY_RERANK_MODEL` (defaults to
+/// the same model as the embed model, which is usually good enough).
+///
+/// We limit candidates to the top 20 to keep latency reasonable.
+async fn builtin_ollama_rerank(
+    client: &Client,
+    query: &str,
+    ids: &[Uuid],
+    id_to_text: &HashMap<Uuid, String>,
+) -> Option<Vec<Uuid>> {
+    let base = ollama_base_url();
+    let model = std::env::var("HSM_MEMORY_RERANK_MODEL").unwrap_or_else(|_| embed_model());
+    let url = format!("{}/api/chat", base.trim_end_matches('/'));
+
+    // Limit to top 20 to keep total latency manageable.
+    let take = ids.len().min(20);
+    let slice = &ids[..take];
+
+    let mut scored: Vec<(Uuid, f64)> = Vec::with_capacity(take);
+
+    for id in slice {
+        let text = match id_to_text.get(id) {
+            Some(t) => t.chars().take(2000).collect::<String>(),
+            None => {
+                scored.push((*id, 0.0));
+                continue;
+            }
+        };
+
+        let prompt = format!(
+            "Rate how relevant the following text is to the query on a scale from 0.0 to 1.0.\n\
+             Output ONLY a single decimal number, nothing else.\n\n\
+             Query: {query}\n\nText: {text}"
+        );
+
+        let body = serde_json::json!({
+            "model": model,
+            "stream": false,
+            "messages": [{ "role": "user", "content": prompt }]
+        });
+
+        let score = match client
+            .post(&url)
+            .json(&body)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                let raw = v
+                    .pointer("/message/content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("0")
+                    .trim()
+                    .to_string();
+                // Extract the first float-like token from the response.
+                raw.split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+
+        scored.push((*id, score));
+    }
+
+    // Append any ids beyond our take limit at score 0 (preserve relative order).
+    for id in ids.iter().skip(take) {
+        scored.push((*id, 0.0));
+    }
+
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let result: Vec<Uuid> = scored.into_iter().map(|x| x.0).collect();
+    if result.is_empty() {
+        None
+    } else {
+        Some(result)
+    }
+}
+
 pub struct HybridMeta {
     pub mode: &'static str,
     pub channels: Vec<String>,
     pub reranked: bool,
     pub expansion_terms: usize,
+    pub retrieval_path: String,
+    pub retrieval_surface: String,
 }
 
 async fn fetch_supporting_chunks(
@@ -616,13 +984,15 @@ async fn fetch_supporting_chunks(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(chunk_id, chunk_index, text, modality, source_label)| SupportingChunk {
-            chunk_id,
-            chunk_index,
-            text: text.chars().take(320).collect(),
-            modality,
-            source_label,
-        })
+        .map(
+            |(chunk_id, chunk_index, text, modality, source_label)| SupportingChunk {
+                chunk_id,
+                chunk_index,
+                text: text.chars().take(320).collect(),
+                modality,
+                source_label,
+            },
+        )
         .collect())
 }
 
@@ -651,19 +1021,72 @@ async fn fetch_lineage_summary(
     }))
 }
 
+/// Single FTS channel on summary surface — low latency for simple queries.
+async fn fast_path_search(
+    pool: &PgPool,
+    company_id: Uuid,
+    q_search: &str,
+    options: &HybridSearchOptions,
+    limit: i64,
+) -> Result<(Vec<Uuid>, HybridMeta), sqlx::Error> {
+    let like_pat = if q_search.is_empty() {
+        "%".to_string()
+    } else {
+        format!("%{}%", q_search.replace('%', "\\%").replace('_', "\\_"))
+    };
+    let fts_ids = fts_ranked_ids(pool, company_id, q_search, options, &like_pat, limit).await?;
+    let meta = HybridMeta {
+        mode: "fast",
+        channels: if fts_ids.is_empty() {
+            vec![]
+        } else {
+            vec!["fts".to_string()]
+        },
+        reranked: false,
+        expansion_terms: 1,
+        retrieval_path: "fast".to_string(),
+        retrieval_surface: options.surface.as_str().to_string(),
+    };
+    Ok((fts_ids, meta))
+}
+
 pub async fn hybrid_search_memory_debug(
     pool: &PgPool,
     company_id: Uuid,
     q_search: &str,
     options: &HybridSearchOptions,
 ) -> Result<(Vec<HybridMatch>, HybridMeta), sqlx::Error> {
-    let client = Client::new();
-    let client_embed = client.clone();
-    let q_owned = q_search.to_string();
+    let resolved_path = options.resolved_path(q_search);
+    let rrf_out: usize = std::env::var("HSM_MEMORY_HYBRID_LIMIT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(options.limit.max(1));
     let limit_fts: i64 = std::env::var("HSM_MEMORY_HYBRID_FTS_K")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(200);
+        .unwrap_or(200)
+        .min(rrf_out as i64);
+
+    if matches!(resolved_path, ResolvedRetrievalPath::Fast) {
+        let (fused, meta) =
+            fast_path_search(pool, company_id, q_search, options, limit_fts).await?;
+        let latest_only = options.latest_only;
+        let mut matches = Vec::new();
+        for id in fused.iter().take(options.limit.max(1)) {
+            matches.push(HybridMatch {
+                id: *id,
+                matched_via: vec!["fts".to_string()],
+                supporting_chunks: fetch_supporting_chunks(pool, company_id, *id).await?,
+                lineage_summary: fetch_lineage_summary(pool, company_id, *id).await?,
+                latest_version_only: latest_only,
+            });
+        }
+        return Ok((matches, meta));
+    }
+
+    let client = Client::new();
+    let client_embed = client.clone();
+    let q_owned = q_search.to_string();
     let limit_vec: usize = std::env::var("HSM_MEMORY_HYBRID_VEC_K")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -672,10 +1095,6 @@ pub async fn hybrid_search_memory_debug(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200);
-    let rrf_out: usize = std::env::var("HSM_MEMORY_HYBRID_LIMIT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(options.limit.max(1));
 
     let w_fts: f64 = std::env::var("HSM_MEMORY_RRF_WEIGHT_FTS")
         .ok()
@@ -717,7 +1136,8 @@ pub async fn hybrid_search_memory_debug(
             } else {
                 format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"))
             };
-            let ids = fts_ranked_ids(&pool_a, company_id, &term, &opts_fts, &like, limit_fts).await?;
+            let ids =
+                fts_ranked_ids(&pool_a, company_id, &term, &opts_fts, &like, limit_fts).await?;
             if !ids.is_empty() {
                 channels.push(ids);
             }
@@ -732,12 +1152,17 @@ pub async fn hybrid_search_memory_debug(
         ollama_embed_text(&client_embed, &q_owned).await.ok()
     };
 
-    let rec_parallel = async move { recency_ranked_ids(&pool_b, company_id, &opts_rec, limit_rec).await };
+    let rec_parallel =
+        async move { recency_ranked_ids(&pool_b, company_id, &opts_rec, limit_rec).await };
     let temporal_parallel =
         async move { temporal_ranked_ids(pool, company_id, &opts_temporal, limit_rec).await };
 
-    let (fts_channels_result, embed_res, rec_res, temporal_res) =
-        tokio::join!(fts_parallel, embed_parallel, rec_parallel, temporal_parallel);
+    let (fts_channels_result, embed_res, rec_res, temporal_res) = tokio::join!(
+        fts_parallel,
+        embed_parallel,
+        rec_parallel,
+        temporal_parallel
+    );
 
     let fts_channels: Vec<Vec<Uuid>> = fts_channels_result.unwrap_or_else(|e| {
         tracing::debug!(target: "hsm.company_memory", ?e, "parallel fts channels failed");
@@ -753,7 +1178,14 @@ pub async fn hybrid_search_memory_debug(
     });
 
     let vec_ids: Vec<Uuid> = if let Some(ref emb) = embed_res {
-        vector_ranked_ids(pool, company_id, emb, options, limit_vec).await?
+        match options.surface {
+            RetrievalSurface::L0L1 => {
+                entry_vector_ranked_ids(pool, company_id, emb, options, limit_vec).await?
+            }
+            RetrievalSurface::Full => {
+                vector_ranked_ids(pool, company_id, emb, options, limit_vec).await?
+            }
+        }
     } else {
         vec![]
     };
@@ -809,11 +1241,17 @@ pub async fn hybrid_search_memory_debug(
     }
 
     let mut reranked = false;
-    if fused.len() > 2 && std::env::var("HSM_MEMORY_RERANK_URL").map(|s| !s.trim().is_empty()).unwrap_or(false) {
+    let rerank_url_set = std::env::var("HSM_MEMORY_RERANK_URL")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let builtin_rerank = env_bool("HSM_MEMORY_RERANK_BUILTIN", false);
+
+    if fused.len() > 2 && (rerank_url_set || builtin_rerank) {
         let take = fused.len().min(80);
         let slice: Vec<Uuid> = fused.iter().take(take).copied().collect();
-        let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-            r#"SELECT id, title, body FROM company_memory_entries WHERE id = ANY($1::uuid[])"#,
+        let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT id, title, body, summary_l1, summary_l0
+               FROM company_memory_entries WHERE id = ANY($1::uuid[])"#,
         )
         .bind(&slice[..])
         .fetch_all(pool)
@@ -821,9 +1259,25 @@ pub async fn hybrid_search_memory_debug(
         .unwrap_or_default();
         let fetch_text: HashMap<Uuid, String> = rows
             .into_iter()
-            .map(|(id, title, body)| (id, format!("{}\n{}", title, body)))
+            .map(|(id, title, body, s1, s0)| {
+                let text = match options.surface {
+                    RetrievalSurface::L0L1 => {
+                        text_for_embedding_l0_l1(&title, s0.as_deref(), s1.as_deref())
+                    }
+                    RetrievalSurface::Full => format!("{}\n{}", title, body),
+                };
+                (id, text)
+            })
             .collect();
-        if let Some(re) = optional_http_rerank(&client, q_search, &fused, &fetch_text).await {
+
+        // HTTP reranker takes precedence over built-in when both are configured.
+        let rerank_result = if rerank_url_set {
+            optional_http_rerank(&client, q_search, &fused, &fetch_text).await
+        } else {
+            builtin_ollama_rerank(&client, q_search, &fused, &fetch_text).await
+        };
+
+        if let Some(re) = rerank_result {
             if !re.is_empty() {
                 fused = re;
                 reranked = true;
@@ -851,6 +1305,8 @@ pub async fn hybrid_search_memory_debug(
         channels: names,
         reranked,
         expansion_terms: exp_n,
+        retrieval_path: "deep".to_string(),
+        retrieval_surface: options.surface.as_str().to_string(),
     };
     let latest_only = options.latest_only;
     let mut matches = Vec::new();
@@ -897,5 +1353,21 @@ mod tests {
     fn vector_literal_formats_pgvector_input() {
         let lit = vector_literal(&[0.25, -0.5, 1.0]);
         assert_eq!(lit, "[0.25,-0.5,1]");
+    }
+
+    #[test]
+    fn normalize_embed_dims_truncates_qwen_mrl() {
+        let long: Vec<f32> = (0..1024).map(|i| i as f32 * 0.001).collect();
+        let short = normalize_embed_dims(long);
+        assert_eq!(short.len(), 768);
+    }
+
+    #[test]
+    fn normalize_embed_dims_pads_small_vectors() {
+        let short = normalize_embed_dims(vec![1.0, 2.0]);
+        assert_eq!(short.len(), 768);
+        assert_eq!(short[0], 1.0);
+        assert_eq!(short[1], 2.0);
+        assert_eq!(short[767], 0.0);
     }
 }

@@ -4,9 +4,18 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::events::HarnessEvent;
+use super::events::{HarnessEvent, TransitionParams};
 use super::store::HarnessStore;
 use super::types::{HarnessState, TaskOutcome};
+
+struct EmitStep {
+    turn_index: usize,
+    from_state: HarnessState,
+    to_state: HarnessState,
+    duration_ms: Option<u64>,
+    outcome: Option<TaskOutcome>,
+    detail: Option<String>,
+}
 
 pub struct HarnessRuntime {
     pub trace_id: String,
@@ -59,31 +68,22 @@ impl HarnessRuntime {
         }
     }
 
-    fn emit(
-        &mut self,
-        task_id: &str,
-        turn_index: usize,
-        from_state: HarnessState,
-        to_state: HarnessState,
-        duration_ms: Option<u64>,
-        outcome: Option<TaskOutcome>,
-        detail: Option<String>,
-    ) {
+    fn emit(&mut self, task_id: &str, step: EmitStep) {
         let Some(ref store) = self.store else {
             return;
         };
-        let ev = HarnessEvent::transition(
-            self.trace_id.clone(),
-            self.agent_id.clone(),
-            self.runner_name.clone(),
-            task_id,
-            turn_index,
-            from_state,
-            to_state.clone(),
-            duration_ms,
-            outcome,
-            detail,
-        );
+        let ev = HarnessEvent::transition(TransitionParams {
+            trace_id: self.trace_id.clone(),
+            agent_id: self.agent_id.clone(),
+            runner_name: self.runner_name.clone(),
+            task_id: task_id.to_string(),
+            turn_index: step.turn_index,
+            from_state: step.from_state,
+            to_state: step.to_state,
+            duration_ms: step.duration_ms,
+            outcome: step.outcome,
+            detail: step.detail,
+        });
         if let Err(e) = store.append_event(&ev) {
             tracing::warn!(target: "harness", "harness append_event failed: {}", e);
         }
@@ -93,12 +93,14 @@ impl HarnessRuntime {
     pub fn turn_begin(&mut self, task_id: &str, turn_index: usize) {
         self.emit(
             task_id,
-            turn_index,
-            HarnessState::Queued,
-            HarnessState::Running,
-            None,
-            None,
-            None,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Queued,
+                to_state: HarnessState::Running,
+                duration_ms: None,
+                outcome: None,
+                detail: None,
+            },
         );
     }
 
@@ -122,12 +124,14 @@ impl HarnessRuntime {
         };
         self.emit(
             task_id,
-            turn_index,
-            HarnessState::Running,
-            to,
-            Some(duration_ms),
-            outcome,
-            detail,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Running,
+                to_state: to,
+                duration_ms: Some(duration_ms),
+                outcome,
+                detail,
+            },
         );
     }
 }

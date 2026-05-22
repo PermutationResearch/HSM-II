@@ -232,8 +232,5 @@ mod tests {
             .queue_mode(QueueMode::AllAtOnce)
             .model(&model)
             .build();
-
-        // Just verify it builds
-        assert!(true);
     }
 }

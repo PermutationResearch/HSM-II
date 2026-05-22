@@ -5,31 +5,91 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
 use super::judges;
 use super::metrics::{score_keywords, turn_rubric_composite, RunnerMetrics, TurnMetrics};
 use super::tasks::{EvalTask, Turn};
 use super::trace::{BeliefRankEntry, HsmTurnTrace, RankedContextResult};
+use crate::embedding_index::InMemoryEmbeddingIndex;
 use crate::harness::HarnessRuntime;
 use crate::llm::client::{LlmClient, LlmRequest, Message};
 use crate::personal::prompt_defaults::LIVING_PROMPT_SEED;
 
 const BASELINE_EVAL_SYSTEM: &str = "You are a helpful AI assistant. Answer the user's questions thoroughly and accurately. Be concise.";
 
-async fn finalize_turn_metrics(
-    client: &LlmClient,
-    model: &str,
+/// Reciprocal rank fusion constant (common default in literature).
+const RRF_K: f64 = 60.0;
+
+fn hsm_embed_beliefs_enabled() -> bool {
+    matches!(
+        std::env::var("HSM_EMBED_BELIEFS").ok().as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    )
+}
+
+fn hsm_embed_model_from_env() -> String {
+    std::env::var("HSM_EMBED_MODEL").unwrap_or_else(|_| "text-embedding-3-small".to_string())
+}
+
+fn rrf_fuse_keyword_semantic(
+    keyword_ranked: &[(usize, f64)],
+    semantic_ranked: &[(usize, f32)],
+    k: f64,
+) -> Vec<(usize, f64)> {
+    let mut acc: HashMap<usize, f64> = HashMap::new();
+    for (r, (idx, _)) in keyword_ranked.iter().enumerate() {
+        *acc.entry(*idx).or_insert(0.0) += 1.0 / (k + (r + 1) as f64);
+    }
+    for (r, (idx, _)) in semantic_ranked.iter().enumerate() {
+        *acc.entry(*idx).or_insert(0.0) += 1.0 / (k + (r + 1) as f64);
+    }
+    let mut v: Vec<_> = acc.into_iter().collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+struct FinalizeTurnParams<'a> {
     task_id: String,
     turn_idx: usize,
-    turn: &Turn,
+    turn: &'a Turn,
     response: String,
     latency_ms: u64,
     prompt_tokens: usize,
     completion_tokens: usize,
     error: Option<String>,
-    injected_memory_context: &str,
+    injected_memory_context: &'a str,
+}
+
+struct PushBeliefArgs {
+    content: String,
+    confidence: f64,
+    domain: Option<String>,
+    source_task: String,
+    source_turn: usize,
+    keywords: Vec<String>,
+    source_excerpt: Option<String>,
+    supporting_evidence: Vec<String>,
+    human_committed: bool,
+}
+
+async fn finalize_turn_metrics(
+    client: &LlmClient,
+    model: &str,
+    p: FinalizeTurnParams<'_>,
 ) -> TurnMetrics {
+    let FinalizeTurnParams {
+        task_id,
+        turn_idx,
+        turn,
+        response,
+        latency_ms,
+        prompt_tokens,
+        completion_tokens,
+        error,
+        injected_memory_context,
+    } = p;
     let keyword_score = score_keywords(&response, &turn.expected_keywords);
     let mut extras =
         judges::evaluate_turn_rubric(turn, &response, injected_memory_context, keyword_score);
@@ -138,15 +198,17 @@ impl BaselineRunner {
                 let tm = finalize_turn_metrics(
                     &self.client,
                     &self.model,
-                    task.id.clone(),
-                    turn_idx,
-                    turn,
-                    response_text,
-                    latency_ms,
-                    prompt_tokens,
-                    completion_tokens,
-                    error,
-                    "",
+                    FinalizeTurnParams {
+                        task_id: task.id.clone(),
+                        turn_idx,
+                        turn,
+                        response: response_text,
+                        latency_ms,
+                        prompt_tokens,
+                        completion_tokens,
+                        error,
+                        injected_memory_context: "",
+                    },
                 )
                 .await;
                 history.push(Message::assistant(tm.response.clone()));
@@ -210,6 +272,9 @@ pub struct HsmRunner<P: HarnessPolicy = HsmRunnerConfig> {
     /// When true, each HSM turn appends to `traces` (for outer-loop / proposer feedback).
     collect_traces: bool,
     traces: Vec<HsmTurnTrace>,
+    /// Optional embedding index built by `build_belief_embeddings`.
+    /// Index keys correspond to positions in `self.beliefs`.
+    embedding_index: InMemoryEmbeddingIndex,
 }
 
 /// Optional per-domain overrides for retrieval-backed memory injection (merge order: file → builtin → global).
@@ -231,6 +296,9 @@ pub struct DomainMemoryProfile {
     pub max_session_summaries: Option<usize>,
     #[serde(default)]
     pub include_session_summaries: Option<bool>,
+    /// Cap beliefs taken from the same session in the diversity pass (`None` = no limit).
+    #[serde(default)]
+    pub max_beliefs_per_session: Option<usize>,
 }
 
 /// Effective memory-injection limits after merging global config, optional JSON overrides, and SE/DS builtins.
@@ -245,6 +313,8 @@ pub struct ResolvedMemoryInjection {
     pub max_summary_snippet: usize,
     pub max_session_summaries: usize,
     pub include_summaries: bool,
+    /// `None` = unlimited beliefs per session in the diversity pass.
+    pub max_beliefs_per_session: Option<usize>,
 }
 
 fn domain_builtin_memory_profile(domain: &str) -> Option<DomainMemoryProfile> {
@@ -258,6 +328,20 @@ fn domain_builtin_memory_profile(domain: &str) -> Option<DomainMemoryProfile> {
             max_summary_snippet_chars: Some(280),
             max_session_summaries: Some(1),
             include_session_summaries: None,
+            max_beliefs_per_session: Some(1),
+        }),
+        // LongMemEval needs wide retrieval: many beliefs from multiple sessions,
+        // low threshold (don't prune relevant turns), large context budget.
+        "longmemeval" => Some(DomainMemoryProfile {
+            context_top_k: Some(15),
+            context_char_budget: Some(8000),
+            context_score_threshold: Some(0.04),
+            summary_score_threshold: Some(0.04),
+            max_belief_snippet_chars: Some(420),
+            max_summary_snippet_chars: Some(380),
+            max_session_summaries: Some(5),
+            include_session_summaries: Some(true),
+            max_beliefs_per_session: Some(15),
         }),
         _ => None,
     }
@@ -288,6 +372,8 @@ pub struct HsmRunnerConfig {
     pub max_summary_snippet_chars: usize,
     #[serde(default = "HsmRunnerConfig::default_max_session_summaries")]
     pub max_session_summaries: usize,
+    #[serde(default = "HsmRunnerConfig::default_max_beliefs_per_session")]
+    pub max_beliefs_per_session: Option<usize>,
     pub query_overlap_weight: f64,
     pub domain_match_bonus: f64,
     pub same_task_bonus: f64,
@@ -327,6 +413,10 @@ impl HsmRunnerConfig {
 
     fn default_max_session_summaries() -> usize {
         3
+    }
+
+    fn default_max_beliefs_per_session() -> Option<usize> {
+        Some(1)
     }
 
     fn default_memory_entrypoint_max_lines() -> usize {
@@ -407,6 +497,10 @@ impl HsmRunnerConfig {
                 file.and_then(|p| p.include_session_summaries),
                 self.include_session_summaries,
             ),
+            max_beliefs_per_session: file
+                .and_then(|p| p.max_beliefs_per_session)
+                .or(built_ref.and_then(|p| p.max_beliefs_per_session))
+                .or(self.max_beliefs_per_session),
         }
     }
 }
@@ -427,6 +521,7 @@ impl Default for HsmRunnerConfig {
             max_belief_snippet_chars: Self::default_max_belief_snippet_chars(),
             max_summary_snippet_chars: Self::default_max_summary_snippet_chars(),
             max_session_summaries: Self::default_max_session_summaries(),
+            max_beliefs_per_session: Self::default_max_beliefs_per_session(),
             query_overlap_weight: 0.15,
             domain_match_bonus: 0.3,
             same_task_bonus: 0.4,
@@ -525,6 +620,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             policy,
             collect_traces: false,
             traces: Vec::new(),
+            embedding_index: InMemoryEmbeddingIndex::default(),
         }
     }
 
@@ -671,25 +767,25 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 || lower.chars().any(|c| c.is_ascii_digit());
             let keywords = self.extract_keywords_from_text(&lower, 4, 12);
             let raw_excerpt = truncate(&msg.content, 280).to_string();
-            self.push_belief(
-                format!("Session {} {}: {}", session, msg.role, msg.content),
-                match (msg.role.as_str(), temporal_hit) {
+            self.push_belief(PushBeliefArgs {
+                content: format!("Session {} {}: {}", session, msg.role, msg.content),
+                confidence: match (msg.role.as_str(), temporal_hit) {
                     ("user", true) => 1.0,
                     ("user", false) => 0.98,
                     (_, true) => 0.96,
                     _ => 0.9,
                 },
-                Some(domain.to_string()),
-                task_id.to_string(),
-                idx,
+                domain: Some(domain.to_string()),
+                source_task: task_id.to_string(),
+                source_turn: idx,
                 keywords,
-                Some(raw_excerpt.clone()),
-                vec![format!(
+                source_excerpt: Some(raw_excerpt.clone()),
+                supporting_evidence: vec![format!(
                     "session={session} role={} excerpt={raw_excerpt}",
                     msg.role
                 )],
-                msg.role == "user",
-            );
+                human_committed: msg.role == "user",
+            });
         }
 
         let summary = self.summarize_session(history);
@@ -704,20 +800,114 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 key_decisions: keywords.clone(),
                 keywords: keywords.clone(),
             });
-        self.push_belief(
-            summary.clone(),
-            0.9,
-            Some(domain.to_string()),
-            task_id.to_string(),
-            history.len(),
-            keywords.clone(),
-            Some(truncate(&summary, 280).to_string()),
-            vec![format!(
+        self.push_belief(PushBeliefArgs {
+            content: summary.clone(),
+            confidence: 0.9,
+            domain: Some(domain.to_string()),
+            source_task: task_id.to_string(),
+            source_turn: history.len(),
+            keywords: keywords.clone(),
+            source_excerpt: Some(truncate(&summary, 280).to_string()),
+            supporting_evidence: vec![format!(
                 "session={session} summary captured from {} messages",
                 history.len()
             )],
-            false,
-        );
+            human_committed: false,
+        });
+    }
+
+    /// Embed all stored beliefs into the [`InMemoryEmbeddingIndex`] (OpenAI-compatible `/v1/embeddings`).
+    pub async fn build_belief_embeddings(&mut self) -> Result<()> {
+        let texts: Vec<String> = self.beliefs.iter().map(|b| b.content.clone()).collect();
+        if texts.is_empty() {
+            self.embedding_index.clear();
+            return Ok(());
+        }
+        let model = hsm_embed_model_from_env();
+        let vecs = self.client.embed_texts(&texts, &model).await?;
+        let dim = vecs.first().map(|v| v.len()).unwrap_or(0);
+        let mut idx = InMemoryEmbeddingIndex::new(dim);
+        for (i, v) in vecs.into_iter().enumerate() {
+            idx.insert(i, v);
+        }
+        self.embedding_index = idx;
+        Ok(())
+    }
+
+    /// Embed a single query string (same model as [`Self::build_belief_embeddings`]).
+    pub async fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
+        let model = hsm_embed_model_from_env();
+        let mut rows = self
+            .client
+            .embed_texts(&[query.to_string()], &model)
+            .await?;
+        rows.pop()
+            .ok_or_else(|| anyhow!("empty embedding from provider"))
+    }
+
+    async fn prepare_retrieval_embeddings(&mut self) {
+        if !hsm_embed_beliefs_enabled() || self.beliefs.is_empty() {
+            return;
+        }
+        if self.embedding_index.len() == self.beliefs.len() {
+            return;
+        }
+        if let Err(e) = self.build_belief_embeddings().await {
+            tracing::warn!(target: "hsm", "build_belief_embeddings failed: {e}");
+        }
+    }
+
+    /// Duplicate salient entity keywords for temporal questions so lexical retrieval matches dated facts.
+    fn expand_temporal_query(&self, query: &str) -> String {
+        let lower = query.to_lowercase();
+        let temporal_hint = [
+            "when ",
+            "what date",
+            "what day",
+            "which month",
+            "what year",
+            "before ",
+            "after ",
+            "first time",
+            "last time",
+            "how long ago",
+            "which year",
+            "what month",
+        ]
+        .iter()
+        .any(|p| lower.contains(*p))
+            || [
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "sunday",
+                "january",
+                "february",
+                "march",
+                "april",
+                "may",
+                "june",
+                "july",
+                "august",
+                "september",
+                "october",
+                "november",
+                "december",
+            ]
+            .iter()
+            .any(|m| lower.contains(*m));
+        if !temporal_hint {
+            return query.to_string();
+        }
+        let extra = self.extract_keywords_from_text(&lower, 4, 24);
+        if extra.is_empty() {
+            query.to_string()
+        } else {
+            format!("{}\n{}", query, extra.join(" "))
+        }
     }
 
     /// Answer a query using the current HSM memory plus optional within-session history.
@@ -734,7 +924,29 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         let session_compaction_applied =
             self.maybe_compact_session_history(&mut working_history, session);
         let session_history_len = working_history.len();
-        let ctx = self.build_ranked_context(user_prompt, domain, requires_recall, task_id);
+        self.prepare_retrieval_embeddings().await;
+        let expanded = self.expand_temporal_query(user_prompt);
+        let q_emb = if hsm_embed_beliefs_enabled()
+            && self.embedding_index.len() == self.beliefs.len()
+            && !self.beliefs.is_empty()
+        {
+            match self.embed_query(&expanded).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    tracing::warn!(target: "hsm", "embed_query failed: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let ctx = self.build_ranked_context(
+            &expanded,
+            domain,
+            requires_recall,
+            task_id,
+            q_emb.as_deref(),
+        );
         let best_skill = self.select_skill(domain);
 
         if self.collect_traces {
@@ -962,18 +1174,18 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         (supersedes, evidence_beliefs, contradictions)
     }
 
-    fn push_belief(
-        &mut self,
-        content: String,
-        confidence: f64,
-        domain: Option<String>,
-        source_task: String,
-        source_turn: usize,
-        keywords: Vec<String>,
-        source_excerpt: Option<String>,
-        supporting_evidence: Vec<String>,
-        human_committed: bool,
-    ) {
+    fn push_belief(&mut self, b: PushBeliefArgs) {
+        let PushBeliefArgs {
+            content,
+            confidence,
+            domain,
+            source_task,
+            source_turn,
+            keywords,
+            source_excerpt,
+            supporting_evidence,
+            human_committed,
+        } = b;
         let claims = self.extract_typed_claims(&content, &source_task, domain.as_deref());
         let (supersedes_belief_index, evidence_belief_indices, contradicting_evidence) = self
             .classify_relationships(
@@ -1158,20 +1370,20 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                             });
 
                         // Store as persistent belief
-                        self.push_belief(
-                            summary.clone(),
-                            0.9,
-                            turn.domain.clone(),
-                            task.id.clone(),
-                            turn_idx,
-                            keywords.clone(),
-                            Some(truncate(&summary, 280).to_string()),
-                            vec![format!(
+                        self.push_belief(PushBeliefArgs {
+                            content: summary.clone(),
+                            confidence: 0.9,
+                            domain: turn.domain.clone(),
+                            source_task: task.id.clone(),
+                            source_turn: turn_idx,
+                            keywords: keywords.clone(),
+                            source_excerpt: Some(truncate(&summary, 280).to_string()),
+                            supporting_evidence: vec![format!(
                                 "session={} summary boundary at turn {}",
                                 prev_session, turn_idx
                             )],
-                            false,
-                        );
+                            human_committed: false,
+                        });
                     }
                 }
                 prev_session = turn.session;
@@ -1186,11 +1398,28 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                     .unwrap_or(0);
 
                 // ── CONTEXT RANKING ──
+                self.prepare_retrieval_embeddings().await;
+                let expanded = self.expand_temporal_query(&turn.user);
+                let q_emb = if hsm_embed_beliefs_enabled()
+                    && self.embedding_index.len() == self.beliefs.len()
+                    && !self.beliefs.is_empty()
+                {
+                    match self.embed_query(&expanded).await {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            tracing::warn!(target: "hsm", "embed_query failed: {e}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let ctx = self.build_ranked_context(
-                    &turn.user,
+                    &expanded,
                     &task.domain,
                     turn.requires_recall,
                     &task.id,
+                    q_emb.as_deref(),
                 );
 
                 // ── REPUTATION-BASED SKILL SELECTION ──
@@ -1252,15 +1481,17 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 let tm = finalize_turn_metrics(
                     &self.client,
                     &self.model,
-                    task.id.clone(),
-                    turn_idx,
-                    turn,
-                    response_text,
-                    latency_ms,
-                    prompt_tokens,
-                    completion_tokens,
-                    error,
-                    &ctx.injected_text,
+                    FinalizeTurnParams {
+                        task_id: task.id.clone(),
+                        turn_idx,
+                        turn,
+                        response: response_text,
+                        latency_ms,
+                        prompt_tokens,
+                        completion_tokens,
+                        error,
+                        injected_memory_context: &ctx.injected_text,
+                    },
                 )
                 .await;
 
@@ -1276,17 +1507,20 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                         truncate(&turn.user, 300),
                         truncate(&tm.response, 600)
                     );
-                    self.push_belief(
-                        belief_text,
-                        tm.keyword_score,
-                        turn.domain.clone(),
-                        task.id.clone(),
-                        turn_idx,
-                        turn.expected_keywords.clone(),
-                        Some(truncate(&tm.response, 280).to_string()),
-                        vec![format!("question={}", truncate(&turn.user, 180))],
-                        false,
-                    );
+                    self.push_belief(PushBeliefArgs {
+                        content: belief_text,
+                        confidence: tm.keyword_score,
+                        domain: turn.domain.clone(),
+                        source_task: task.id.clone(),
+                        source_turn: turn_idx,
+                        keywords: turn.expected_keywords.clone(),
+                        source_excerpt: Some(truncate(&tm.response, 280).to_string()),
+                        supporting_evidence: vec![format!(
+                            "question={}",
+                            truncate(&turn.user, 180)
+                        )],
+                        human_committed: false,
+                    });
                 }
 
                 history.push(Message::user(&turn.user));
@@ -1308,21 +1542,21 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                         key_decisions: keywords.clone(),
                         keywords,
                     });
-                self.push_belief(
-                    summary.clone(),
-                    0.85,
-                    Some(task.domain.clone()),
-                    task.id.clone(),
-                    task.turns.len(),
-                    Vec::new(),
-                    Some(truncate(&summary, 280).to_string()),
-                    vec![format!(
+                self.push_belief(PushBeliefArgs {
+                    content: summary.clone(),
+                    confidence: 0.85,
+                    domain: Some(task.domain.clone()),
+                    source_task: task.id.clone(),
+                    source_turn: task.turns.len(),
+                    keywords: Vec::new(),
+                    source_excerpt: Some(truncate(&summary, 280).to_string()),
+                    supporting_evidence: vec![format!(
                         "final session={} summary across {} messages",
                         prev_session,
                         history.len()
                     )],
-                    false,
-                );
+                    human_committed: false,
+                });
             }
         }
 
@@ -1357,12 +1591,17 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     }
 
     /// Rank beliefs and session summaries; build injected context block + trace metadata.
+    ///
+    /// `expanded_query` should include [`Self::expand_temporal_query`] output when recall matters.
+    /// When `query_embedding` is set and the index is populated, keyword order is fused with
+    /// cosine neighbors via RRF ([`rrf_fuse_keyword_semantic`]).
     fn build_ranked_context(
         &self,
-        query: &str,
+        expanded_query: &str,
         domain: &str,
         requires_recall: bool,
         task_id: &str,
+        query_embedding: Option<&[f32]>,
     ) -> RankedContextResult {
         if !requires_recall {
             return RankedContextResult::empty();
@@ -1373,7 +1612,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             return RankedContextResult::empty();
         }
 
-        let query_lower = query.to_lowercase();
+        let query_lower = expanded_query.to_lowercase();
         let query_words: Vec<&str> = query_lower.split_whitespace().collect();
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1473,22 +1712,45 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
+        let keyword_ranked = scored;
+
+        let sem_pool = r.top_k.saturating_mul(4).max(32);
+        let semantic_hits: Vec<(usize, f32)> = if let Some(qemb) = query_embedding.filter(|_| {
+            self.embedding_index.len() == self.beliefs.len() && !self.beliefs.is_empty()
+        }) {
+            self.embedding_index.search(qemb, sem_pool)
+        } else {
+            Vec::new()
+        };
+
+        let fused: Vec<(usize, f64)> = if !semantic_hits.is_empty() {
+            rrf_fuse_keyword_semantic(&keyword_ranked, &semantic_hits, RRF_K)
+        } else {
+            keyword_ranked.clone()
+        };
+
         let mut belief_lines: Vec<String> = Vec::new();
         let mut belief_ranks: Vec<BeliefRankEntry> = Vec::new();
         let mut chosen: Vec<(usize, f64)> = Vec::new();
-        let mut seen_sessions = std::collections::BTreeSet::new();
-        for (idx, score) in &scored {
+        let mut session_counts: HashMap<u32, usize> = HashMap::new();
+        for (idx, score) in &fused {
             if chosen.len() >= r.top_k {
                 break;
             }
             let belief = &self.beliefs[*idx];
             if let Some(session) = belief_session_number(&belief.content) {
-                if seen_sessions.insert(session) {
+                let cnt = session_counts.entry(session).or_insert(0);
+                let allow = match r.max_beliefs_per_session {
+                    None => true,
+                    Some(max) => *cnt < max,
+                };
+                if allow {
+                    *cnt += 1;
                     chosen.push((*idx, *score));
                 }
             }
         }
-        for (idx, score) in &scored {
+        for (idx, score) in &fused {
             if chosen.len() >= r.top_k {
                 break;
             }
@@ -1695,7 +1957,7 @@ fn truncate_entrypoint_content(raw: &str, max_lines: usize, max_bytes: usize) ->
     }
     let content_lines: Vec<&str> = trimmed.lines().collect();
     let line_count = content_lines.len();
-    let byte_count = trimmed.as_bytes().len();
+    let byte_count = trimmed.len();
 
     let was_line_truncated = line_count > max_lines;
     let was_byte_truncated = byte_count > max_bytes;
@@ -1710,7 +1972,7 @@ fn truncate_entrypoint_content(raw: &str, max_lines: usize, max_bytes: usize) ->
         trimmed.to_string()
     };
 
-    if truncated.as_bytes().len() > max_bytes {
+    if truncated.len() > max_bytes {
         let mut cut = max_bytes.min(truncated.len());
         while cut > 0 && !truncated.is_char_boundary(cut) {
             cut -= 1;
@@ -1776,6 +2038,7 @@ mod tests {
         assert!(r.char_budget < cfg.context_char_budget);
         assert!(r.top_k <= cfg.context_top_k);
         assert!(r.belief_threshold >= cfg.context_score_threshold);
+        assert_eq!(r.max_beliefs_per_session, Some(1));
 
         let ds = cfg.resolve_memory("data_science");
         assert_eq!(ds.char_budget, r.char_budget);
@@ -1783,6 +2046,26 @@ mod tests {
         let biz = cfg.resolve_memory("business");
         assert_eq!(biz.char_budget, cfg.context_char_budget);
         assert_eq!(biz.top_k, cfg.context_top_k);
+        assert_eq!(biz.max_beliefs_per_session, Some(1));
+    }
+
+    #[test]
+    fn resolve_memory_longmemeval_wide_retrieval() {
+        let cfg = HsmRunnerConfig::default();
+        let r = cfg.resolve_memory("longmemeval");
+        assert_eq!(r.top_k, 15);
+        assert_eq!(r.char_budget, 8000);
+        assert_eq!(r.max_beliefs_per_session, Some(15));
+        assert!((r.belief_threshold - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rrf_fuse_combines_ranks() {
+        let kw = vec![(0usize, 1.0f64), (2usize, 0.5)];
+        let sem = vec![(1usize, 0.9f32), (0usize, 0.8f32)];
+        let fused = rrf_fuse_keyword_semantic(&kw, &sem, 60.0);
+        assert!(fused.len() >= 2);
+        assert!(fused.iter().any(|(i, _)| *i == 0));
     }
 
     #[test]

@@ -126,10 +126,9 @@ function SignalFeed({ apiBase, companyId }: { apiBase: string; companyId: string
   return (
     <Card className="pc-panel border-admin-border">
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">Signal log</CardTitle>
+        <CardTitle className="text-base">Signals</CardTitle>
         <CardDescription>
-          Intelligence Layer detections — capability health, goal staleness, budget
-          anomalies, inbound from Company OS. Each signal drives a composition attempt.
+          Automated detections — capability issues, stale goals, budget anomalies, and more.
         </CardDescription>
       </CardHeader>
       <CardContent className="p-0">
@@ -528,8 +527,7 @@ export default function IntelligencePage() {
         <p className="pc-page-eyebrow">Runtime</p>
         <h1 className="pc-page-title">Intelligence</h1>
         <p className="pc-page-desc">
-          Select a company to load the runtime view: Postgres-backed goals, tasks, and workflow signals—the console
-          face of company coordination, not the full composer or hypergraph.
+          Select a company to see goals, tasks, signals, and coordination health.
         </p>
       </div>
     );
@@ -541,7 +539,7 @@ export default function IntelligencePage() {
         <p className="pc-page-eyebrow">Runtime</p>
         <h1 className="pc-page-title">Intelligence{companyLabel ? ` — ${companyLabel}` : ""}</h1>
         <p className="pc-page-desc">
-          Company-scoped runtime view of coordination health, self-improvement, and data promotion.
+          Overview of your company's health, improvements, skills, and memory.
         </p>
       </div>
 
@@ -568,10 +566,10 @@ export default function IntelligencePage() {
       {/* ── Tabbed sections ───────────────────────────────────── */}
       <Tabs defaultValue="self-improvement" className="w-full">
         <TabsList className="border-admin-border">
-          <TabsTrigger value="self-improvement" className="text-xs">Self-improvement</TabsTrigger>
-          <TabsTrigger value="promote" className="text-xs">Promote skills</TabsTrigger>
-          <TabsTrigger value="memory" className="text-xs">Memory engine</TabsTrigger>
-          <TabsTrigger value="signals" className="text-xs">Signals & feed</TabsTrigger>
+          <TabsTrigger value="self-improvement" className="text-xs">Improvements</TabsTrigger>
+          <TabsTrigger value="promote" className="text-xs">Skills</TabsTrigger>
+          <TabsTrigger value="memory" className="text-xs">Memory</TabsTrigger>
+          <TabsTrigger value="signals" className="text-xs">Activity</TabsTrigger>
           <TabsTrigger value="goals" className="text-xs">Goals</TabsTrigger>
         </TabsList>
 
@@ -581,9 +579,9 @@ export default function IntelligencePage() {
             <CardHeader className="pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <CardTitle className="text-base">Self-improvement loop</CardTitle>
+                  <CardTitle className="text-base">Self-improvement</CardTitle>
                   <CardDescription>
-                    Failure telemetry, replay-gated fixes, rollback safety, and weekly nudges.
+                    How your agents learn from failures and improve over time.
                   </CardDescription>
                 </div>
                 <div className="flex gap-2">
@@ -615,25 +613,23 @@ export default function IntelligencePage() {
 
           <Card className="pc-panel border-admin-border">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Portability and operator surface</CardTitle>
+              <CardTitle className="text-base">Portability</CardTitle>
               <CardDescription>
-                Discoverability layer for migration, skill portability, gateway parity, and runtime cost posture.
+                Import, export, and migrate skills across systems.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-2 text-[11px] text-muted-foreground sm:grid-cols-2">
               <p>
-                AgentSkills portability endpoints are available for import/export so skills can move across systems
-                without losing provenance.
+                Skills can be exported and imported between systems without losing their history.
               </p>
               <p>
-                Legacy migration follows a dry-run-first contract to safely bring skills, memory, and allowlists from
-                prior agent setups.
+                Safely migrate skills, memory, and settings from older setups with a preview-first approach.
               </p>
               <p>
-                Runtime portability matrix surfaces backend options with hibernation hints for low-idle-cost operation.
+                See which backend options support low-cost idle operation.
               </p>
               <p>
-                Keep full Hermes import manual in Marketplace; curated bootstrap stays scoped and reversible by pack.
+                Full Hermes skill import is available in the Marketplace.
               </p>
               <div className="sm:col-span-2">
                 <Link
@@ -648,8 +644,8 @@ export default function IntelligencePage() {
 
           <Card className="pc-panel border-admin-border">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Proposal queue</CardTitle>
-              <CardDescription>Replay and apply self-improvement proposals.</CardDescription>
+              <CardTitle className="text-base">Proposals</CardTitle>
+              <CardDescription>Suggested fixes generated from past failures. Replay to test, then apply.</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               <ScrollArea className="h-[min(46vh,420px)]">
@@ -713,9 +709,9 @@ export default function IntelligencePage() {
         <TabsContent value="promote" className="space-y-4 pt-2">
           <Card className="pc-panel border-admin-border">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Promote skills & beliefs</CardTitle>
+              <CardTitle className="text-base">Publish skills & knowledge</CardTitle>
               <CardDescription>
-                Publish reusable know-how into the operational graph so it can be searched, reviewed, and included in `llm-context`.
+                Add reusable skills and learned rules so agents can find and use them.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 pt-0">
@@ -732,7 +728,7 @@ export default function IntelligencePage() {
                 <div className="space-y-3 rounded border border-admin-border p-3">
                   <div>
                     <p className="text-[11px] font-medium text-foreground/90">
-                      Promote skill <span className="text-muted-foreground">(from semantic vault)</span>
+                      Add a skill
                     </p>
                     <p className="mt-1 text-[10px] text-muted-foreground">
                       Best for one skill at a time. Required fields are marked.
@@ -857,10 +853,10 @@ export default function IntelligencePage() {
                 <div className="space-y-3 rounded border border-admin-border p-3">
                   <div>
                     <p className="text-[11px] font-medium text-foreground/90">
-                      Import belief <span className="text-muted-foreground">(from local graph)</span>
+                      Add a learned rule
                     </p>
                     <p className="mt-1 text-[10px] text-muted-foreground">
-                      Best for one insight, policy, or learned rule at a time.
+                      An insight, policy, or rule agents should follow.
                     </p>
                   </div>
 
@@ -978,7 +974,7 @@ export default function IntelligencePage() {
               </div>
 
               <div>
-                <p className="mb-1 text-[11px] font-medium text-foreground/90">Promotion history</p>
+                <p className="mb-1 text-[11px] font-medium text-foreground/90">Published items</p>
                 <ScrollArea className="h-[min(28vh,240px)]">
                   <div className="min-w-[600px]">
                     <div className="pc-table-header grid-cols-[100px_80px_1fr_80px_100px_80px]">
@@ -990,9 +986,9 @@ export default function IntelligencePage() {
                       ))
                     ) : promotions.length === 0 ? (
                       <div className="px-4 py-4">
-                        <p className="text-[11px] text-muted-foreground">No published skills or beliefs yet.</p>
+                        <p className="text-[11px] text-muted-foreground">No published items yet.</p>
                         <p className="mt-1 text-[10px] text-muted-foreground/70">
-                          Publish one item above to make it available to operators, approvals, and context assembly.
+                          Publish a skill or rule above to make it available to agents.
                         </p>
                       </div>
                     ) : (
@@ -1034,9 +1030,9 @@ export default function IntelligencePage() {
           <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
             <Card className="pc-panel border-admin-border">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Multimodal ingest</CardTitle>
+                <CardTitle className="text-base">Add to memory</CardTitle>
                 <CardDescription>
-                  Queue web, file, image, and audio sources into canonical memory nodes backed by artifacts and chunks.
+                  Import web pages, files, images, and audio into your company's shared memory.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 pt-0">
@@ -1152,9 +1148,9 @@ export default function IntelligencePage() {
 
             <Card className="pc-panel border-admin-border">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Artifact queue</CardTitle>
+                <CardTitle className="text-base">Import queue</CardTitle>
                 <CardDescription>
-                  Extraction status, retries, and the handoff between source artifacts and canonical memory rows.
+                  Status of memory imports — processing, ready, or needs retry.
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-0">
@@ -1246,9 +1242,9 @@ export default function IntelligencePage() {
           <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
             <Card className="pc-panel border-admin-border">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Retrieval debugger</CardTitle>
+                <CardTitle className="text-base">Search memory</CardTitle>
                 <CardDescription>
-                  Inspect why a memory matched: vector, graph, temporal, or FTS channels.
+                  Test what agents will find when they search memory.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 pt-0">
@@ -1348,9 +1344,9 @@ export default function IntelligencePage() {
 
             <Card className="pc-panel border-admin-border">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Memory inspector</CardTitle>
+                <CardTitle className="text-base">Memory details</CardTitle>
                 <CardDescription>
-                  Canonical node, artifact provenance, chunk support, and version lineage.
+                  View a memory entry's source, content, and version history.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 pt-0">
@@ -1450,8 +1446,8 @@ export default function IntelligencePage() {
 
           <Card className="pc-panel border-admin-border">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Workflow feed</CardTitle>
-              <CardDescription>Task lifecycle events: create, checkout, escalation, spawn, policy decisions, terminal runs.</CardDescription>
+              <CardTitle className="text-base">Activity feed</CardTitle>
+              <CardDescription>Recent task events — creation, assignments, escalations, and completions.</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               <ScrollArea className="h-[min(48vh,420px)]">
@@ -1493,7 +1489,7 @@ export default function IntelligencePage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle className="text-base">Goals</CardTitle>
-                  <CardDescription>Operational graph — same company as tasks and spend</CardDescription>
+                  <CardDescription>Track objectives and link them to tasks</CardDescription>
                 </div>
                 <Button asChild size="sm" variant="ghost" className="h-7 text-[11px] text-[#79b8ff]">
                   <Link href="/workspace/issues">Open tasks →</Link>

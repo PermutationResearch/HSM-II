@@ -34,7 +34,10 @@ impl BrowserUseRunTool {
                 .timeout(std::time::Duration::from_secs(180))
                 .user_agent("HSM-II/0.1 (BrowserUse tool)")
                 .build()
-                .expect("reqwest client"),
+                .unwrap_or_else(|e| {
+                    eprintln!("[HSM-II] BrowserUseRunTool fallback client init: {}", e);
+                    Client::new()
+                }),
             api_key: std::env::var("BROWSER_USE_API_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
@@ -55,7 +58,11 @@ impl Tool for BrowserUseRunTool {
 
     fn parameters_schema(&self) -> Value {
         object_schema(vec![
-            ("task", "Natural-language browser task for Browser Use", true),
+            (
+                "task",
+                "Natural-language browser task for Browser Use",
+                true,
+            ),
             (
                 "start_url",
                 "Optional URL where the session should begin",

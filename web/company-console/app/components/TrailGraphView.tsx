@@ -41,8 +41,7 @@ export function TrailGraphView({
   if (!nodes.length) {
     return (
       <div className={emptyClassName}>
-        No hyperedge events in trail yet. Use{" "}
-        <code className="font-mono text-gray-400">record_hyperedge</code> from the agent to populate.
+        No graph data yet. Once tasks, relations, or exported graph snapshots are available, they will appear here automatically.
       </div>
     );
   }
@@ -83,7 +82,7 @@ export function TrailGraphView({
         })}
       </svg>
       <div className="mt-2 text-center text-xs text-gray-600">
-        {nodes.length} nodes · {links.length} links (trail-derived)
+        {nodes.length} nodes · {links.length} links
       </div>
     </div>
   );

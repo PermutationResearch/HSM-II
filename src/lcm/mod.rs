@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub mod operators;
+pub mod recall_tools;
 pub mod storage;
 
 pub use operators::{AgenticMap, LlmMap};
@@ -44,6 +45,17 @@ pub enum NodeType {
         mime_type: String,
         token_count: usize,
         exploration_summary: String,
+    },
+    /// Lossless compaction marker injected into the active window after a compaction
+    /// event. Tells the agent exactly which node IDs were archived and provides a
+    /// brief summary. The agent can retrieve any of them with the `lcm_recall` tool.
+    CompactionPointer {
+        /// IDs of the original message nodes that were compacted out of the active window.
+        archived_node_ids: Vec<NodeId>,
+        /// Brief text summary of the archived span.
+        summary_text: String,
+        /// Estimated token cost of rendering this pointer in the context.
+        tokens: usize,
     },
 }
 
@@ -143,6 +155,16 @@ pub struct LcmContext {
     pub recursion_depth: u32,
     /// Maximum allowed recursion
     pub max_recursion_depth: u32,
+}
+
+impl std::fmt::Debug for LcmContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LcmContext")
+            .field("dag_nodes", &self.dag.nodes.len())
+            .field("active_window", &self.active_window.len())
+            .field("recursion_depth", &self.recursion_depth)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LcmContext {
@@ -378,6 +400,7 @@ impl LcmContext {
                 NodeType::Message { tokens, .. } => *tokens,
                 NodeType::LargeFile { .. } => 0, // External storage
                 NodeType::Summary { tokens, .. } => *tokens,
+                NodeType::CompactionPointer { tokens, .. } => *tokens,
             })
             .sum();
 
@@ -410,6 +433,7 @@ impl LcmContext {
                 NodeType::Message { tokens, .. } => *tokens,
                 NodeType::LargeFile { .. } => 0,
                 NodeType::Summary { tokens, .. } => *tokens,
+                NodeType::CompactionPointer { tokens, .. } => *tokens,
             })
             .sum();
 
@@ -425,28 +449,27 @@ impl LcmContext {
             return CompactionResult::NotEnoughMessages;
         }
 
-        // Create summary text from messages
+        // Create summary text from the messages being archived
         let summary_text = self.create_summary(&to_summarize).await;
         let summary_tokens = Self::estimate_tokens(&summary_text);
 
-        // Create summary node
-        let summary_id = format!(
-            "sum_{}_{}",
-            Utc::now().timestamp_millis(),
-            self.dag.nodes.len()
-        );
+        let ts = Utc::now().timestamp_millis();
+        let dag_len = self.dag.nodes.len();
+
+        // ── Summary node (stays in DAG for traversal, not in active window) ──
+        let summary_id = format!("sum_{}_{}", ts, dag_len);
         let summary_node = DagNode {
             id: summary_id.clone(),
             node_type: NodeType::Summary {
                 kind: SummaryKind::Leaf,
-                summary_text,
+                summary_text: summary_text.clone(),
                 tokens: summary_tokens,
                 source_ids: to_summarize.clone(),
             },
             created_at: Utc::now(),
             parents: to_summarize.clone(),
             children: Vec::new(),
-            in_active_context: true,
+            in_active_context: false, // NOT in active window — pointer node is
             depth: 1,
         };
 
@@ -458,42 +481,84 @@ impl LcmContext {
             }
         }
 
-        // Add summary to DAG
         self.dag.nodes.insert(summary_id.clone(), summary_node);
-        self.dag.total_tokens = self.dag.total_tokens.saturating_sub(
-            to_summarize
-                .iter()
-                .filter_map(|id| self.dag.nodes.get(id))
-                .map(|n| match &n.node_type {
-                    NodeType::Message { tokens, .. } => *tokens,
-                    _ => 0,
-                })
-                .sum::<usize>(),
-        ) + summary_tokens;
 
-        // Update active window: replace old messages with summary
+        // ── Compaction pointer (injected into active window) ──────────────────
+        // Tells the agent exactly what was archived and how to retrieve it.
+        // This is the key LCM lossless property: nothing is truly lost, just
+        // addressed by node_id and retrievable on demand via lcm_recall.
+        let node_id_list = to_summarize
+            .iter()
+            .map(|id| format!("\"{id}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let pointer_text = format!(
+            "[LCM COMPACTION: {} turn(s) archived (node IDs: [{}]).\n\
+             Summary: {}\n\
+             To retrieve: lcm_recall({{\"node_ids\": [{}]}})\n\
+             To search:   lcm_search({{\"query\": \"<keyword>\"}})]",
+            to_summarize.len(),
+            node_id_list,
+            summary_text.lines().take(3).collect::<Vec<_>>().join(" "),
+            node_id_list,
+        );
+        let pointer_tokens = Self::estimate_tokens(&pointer_text);
+
+        let pointer_id = format!("ptr_{}_{}", ts, dag_len + 1);
+        let pointer_node = DagNode {
+            id: pointer_id.clone(),
+            node_type: NodeType::CompactionPointer {
+                archived_node_ids: to_summarize.clone(),
+                summary_text: pointer_text,
+                tokens: pointer_tokens,
+            },
+            created_at: Utc::now(),
+            parents: vec![summary_id.clone()],
+            children: Vec::new(),
+            in_active_context: true,
+            depth: 1,
+        };
+        self.dag.nodes.insert(pointer_id.clone(), pointer_node);
+
+        // Adjust total token count
+        let archived_tokens: usize = to_summarize
+            .iter()
+            .filter_map(|id| self.dag.nodes.get(id))
+            .map(|n| match &n.node_type {
+                NodeType::Message { tokens, .. } => *tokens,
+                _ => 0,
+            })
+            .sum();
+        self.dag.total_tokens =
+            self.dag.total_tokens.saturating_sub(archived_tokens) + summary_tokens + pointer_tokens;
+
+        // Update active window: drop archived messages, prepend pointer
         self.active_window = self
             .active_window
             .iter()
             .skip(to_summarize.len())
             .cloned()
             .collect();
-        self.active_window.insert(0, summary_id.clone());
+        self.active_window.insert(0, pointer_id.clone());
 
-        // Persist
+        // Persist both new nodes
         self.storage
             .save_node(&summary_id, &self.dag.nodes[&summary_id])
             .await
             .ok();
+        self.storage
+            .save_node(&pointer_id, &self.dag.nodes[&pointer_id])
+            .await
+            .ok();
         self.storage.save_dag(&self.dag).await.ok();
 
-        // Try to condense if we have multiple summaries at same level
+        // Condense if we have multiple summaries at the same depth
         self.condense_summaries().await;
 
         CompactionResult::Compacted {
             summarized_count: to_summarize.len(),
-            summary_id,
-            saved_tokens: active_tokens - summary_tokens,
+            summary_id: pointer_id, // caller gets the pointer id (what's in the window)
+            saved_tokens: active_tokens.saturating_sub(pointer_tokens),
         }
     }
 
@@ -648,6 +713,11 @@ impl LcmContext {
                         results.push((id.clone(), exploration_summary.clone()));
                     }
                 }
+                NodeType::CompactionPointer { summary_text, .. } => {
+                    if regex.is_match(summary_text) {
+                        results.push((id.clone(), summary_text.clone()));
+                    }
+                }
             }
         }
 
@@ -674,6 +744,10 @@ impl LcmContext {
                         ..
                     } => {
                         context.push_str(&format!("[File: {}] {}\n", path, exploration_summary));
+                    }
+                    NodeType::CompactionPointer { summary_text, .. } => {
+                        context.push_str(summary_text);
+                        context.push('\n');
                     }
                 }
             }
@@ -704,6 +778,9 @@ impl LcmContext {
                     NodeType::LargeFile { .. } => {
                         large_file_count += 1;
                     }
+                    NodeType::CompactionPointer { .. } => {
+                        summary_count += 1; // counts as a summary slot in stats
+                    }
                 }
             }
         }
@@ -715,23 +792,31 @@ impl LcmContext {
             .map(|node| match &node.node_type {
                 NodeType::Message { tokens, .. } => *tokens,
                 NodeType::Summary { tokens, .. } => *tokens,
+                NodeType::CompactionPointer { tokens, .. } => *tokens,
                 _ => 0,
             })
             .sum();
 
         // Cache read/write approximation grounded in the real DAG:
-        // - cache_read_tokens: summary tokens currently in active context window.
-        // - cache_write_tokens: summary tokens materialized in DAG storage.
+        // - cache_read_tokens: summary + pointer tokens currently in active context window.
+        // - cache_write_tokens: summary + pointer tokens materialised in DAG storage.
         for node_id in &self.active_window {
             if let Some(node) = self.dag.nodes.get(node_id) {
-                if let NodeType::Summary { tokens, .. } = &node.node_type {
-                    cache_read_tokens += *tokens;
+                match &node.node_type {
+                    NodeType::Summary { tokens, .. }
+                    | NodeType::CompactionPointer { tokens, .. } => {
+                        cache_read_tokens += *tokens;
+                    }
+                    _ => {}
                 }
             }
         }
         for node in self.dag.nodes.values() {
-            if let NodeType::Summary { tokens, .. } = &node.node_type {
-                cache_write_tokens += *tokens;
+            match &node.node_type {
+                NodeType::Summary { tokens, .. } | NodeType::CompactionPointer { tokens, .. } => {
+                    cache_write_tokens += *tokens;
+                }
+                _ => {}
             }
         }
 

@@ -247,7 +247,7 @@ pub struct CouncilDecision {
 pub enum Decision {
     Approve,
     Reject,
-    Amend { amended_proposal: Proposal },
+    Amend { amended_proposal: Box<Proposal> },
     Defer { reason: String },
 }
 
@@ -447,7 +447,7 @@ pub enum CouncilStatus {
     NotStarted,
     InProgress { step: String, progress_pct: f64 },
     AwaitingQuorum,
-    Completed { decision: Decision },
+    Completed { decision: Box<Decision> },
     Failed { error: String },
 }
 

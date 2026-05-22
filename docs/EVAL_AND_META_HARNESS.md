@@ -2,6 +2,12 @@
 
 This document is the **canonical** guide for when to use each tool, **where artifacts land**, and the **contract** between promoted harness JSON and the rest of HSM-II.
 
+For **Company OS agent-chat** regression (locked **`NEXT_URL` / `HSM_URL`**, meta-harness vs LongMemEval, optional **`services/agent-chat-harness`**), see [`company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`](./company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md).
+
+For cross-company declarative eval packs, YAML schema, KPI scorer bindings, and the Company OS agent-chat scoring/promotion contract, see [`company-os/eval-pack-and-scoring-contract.md`](./company-os/eval-pack-and-scoring-contract.md).
+
+**FlashEvolve (async evolution orchestration)** — [arXiv:2605.08520](https://arxiv.org/pdf/2605.08520) targets wall-clock cost of GEPA/Meta-Harness loops via queued overlapping stages. HSM-II runs those stages synchronously today; FlashEvolve is the planned throughput layer. See [`company-os/ax-harness-evolution-stack.md`](./company-os/ax-harness-evolution-stack.md).
+
 For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`](./HSM_NATIVE_BENCH.md).
 
 ---
@@ -138,14 +144,81 @@ This is a **separate** harness from the Rust `hsm_meta_harness` binary: it drive
 
 ```bash
 cd /path/to/hyper-stigmergic-morphogenesisII
-# Quick smoke (one task); optional quality gates exit non-zero if metrics fall below thresholds
+# Quick smoke (default: `--paper-smoke` — three tasks aligned to Meta-Harness paper harness dimensions: tools + synthesis + memory recall; legacy: `MH_SMOKE_LEGACY=1` uses first N tasks)
 ./scripts/company-os-agent-chat-meta-harness-smoke.sh
 
-# Full local check (three default engineering tasks)
+# Same paper-aligned trio, invoked directly
+python3 scripts/meta-harness/meta_harness.py --paper-smoke
+
+# First three rows of `EVAL_TASKS` only (all engineering prompts)
 python3 scripts/meta-harness/meta_harness.py --tasks 3
 ```
 
 **Belief state (experimental)** — `evaluate_turn.py` also prints a **`belief_state`** object: a Beta-style summary over a single “task success” latent plus a **VoI proxy** for logging, aligned with Papamarkou et al. (*Bayes-consistent decisions*; [HAL hal-05480691](https://hal.science/hal-05480691)). Semantics and limits: **`docs/META_HARNESS_BELIEF_STATE.md`**.
+
+**Company OS Continual Harness slice** — after each `meta_harness.py` candidate run, **`scripts/meta-harness/company_os_refiner_pass.py`** now normalizes live agent-chat metrics and NDJSON logs into **`candidate/refiner/company_os_turns.jsonl`**, then writes review-only **`company_os_harness_delta_<n>.json`** artifacts. Defaults: **`HSM_COMPANY_OS_REFINER_W=0`**, **`HSM_COMPANY_OS_REFINER_F=1`** so short smoke runs still produce a delta candidate. These artifacts target prompt policy, skill dispatch, runtime guards, and memory/context policy, but they are **not auto-applied**.
+
+**Company eval packs** — `python3 scripts/meta-harness/meta_harness.py --pack path/to/company-eval-pack.yaml` loads a declarative pack through **`scripts/meta-harness/pack_loader.py`**, sends each task through agent-chat, and passes pack KPI assertions into **`scripts/meta-harness/kpi_verifier.py`**. The versioned schema is **`schemas/company_eval_pack.v1.json`**; the field and scoring contract is documented in **[`company-os/eval-pack-and-scoring-contract.md`](./company-os/eval-pack-and-scoring-contract.md)**.
+
+---
+
+## Continual Harness–style **F-step** loop on **`turns_hsm.jsonl`**
+
+This is an **offline, eval-side stub inspired by** Continual Harness ([arXiv:2605.09998 PDF](https://arxiv.org/pdf/2605.09998)), not a full implementation of the paper. In our current repo, **one step = one JSONL record** from **`turns_hsm.jsonl`** (same artifact family as **`hsm-eval --artifacts`** / **`hsm_meta_harness`** `cand_*/` trees — see **Where artifacts go** above).
+
+### Paper implementation status
+
+| Paper mechanism | Current HSM-II status |
+|-----------------|-----------------------|
+| Agent acts in one continuous environment while harness state updates in-place every **F** steps after warm-up **W**. | **Partial / eval-only.** `refiner-jsonl-pass.py` fires every **F** JSONL rows after **W**, but only after an eval trace exists; it does not update the live agent mid-run. |
+| Refiner reads recent trajectory and emits edits to **prompt (`p`)**, **sub-agents (`G`)**, **skills (`K`)**, and **memory (`M`)**. | **Stub.** The script detects deterministic failure signatures and writes a `harness_delta_<n>.json` with placeholder sections for prompt/agent/skill/memory edits. No LLM Refiner currently fills or applies those edits. |
+| Harness updates are applied immediately: `H ← H ⊕ Δ`. | **Missing.** Deltas are written for inspection; safe default is manual review + re-test with `hsm-eval`. |
+| Failure signatures include loops, tool failures, stalls, and missed exploration/opportunities. | **Partial.** We detect repeated tool/no-tool patterns, repeated errors, repeated response stalls, simple task/turn stalls, and low rubric scores. Missed exploration is not modeled. |
+| Reset-free model-harness co-learning with PRM scoring, frontier-teacher relabeling, and soft SFT. | **Not implemented.** The repo has eval scoring and an experimental belief-state logger for Company OS agent-chat, but no PRM → teacher relabel → SFT loop. |
+| Embodied Pokemon environment, button-press cost, milestone metrics, pathfinding-skill oracle analysis. | **Not implemented.** HSM-II uses software/company/eval harness tasks, not the paper's Pokemon environment. |
+
+So: the current feature is best described as a **trace-to-delta proving path** for HSM-II eval artifacts. It verifies that we can observe behavior, write artifacts, detect basic patterns, and produce a structured improvement candidate. It does **not** yet provide online self-improving live agents in the paper's sense.
+
+For **Company OS agent-chat**, the analogous proving path is:
+
+```text
+meta_harness.py / evaluate_turn.py
+  -> results.json + results/*.ndjson
+  -> company_os_refiner_pass.py
+  -> refiner/company_os_turns.jsonl
+  -> refiner/company_os_harness_delta_<n>.json
+```
+
+That path is now implemented for live Company OS agent-chat observations. It remains **review-only** until a later integration safely maps approved deltas into the runtime prompt policy, skill dispatch, context/memory policy, or worker loop guards.
+
+| Symbol | Suggested value | Meaning |
+|--------|-----------------|--------|
+| **W** | **10** | Warm-up lines: accumulate τ only; **no** Refiner (enough records for tool names / errors to appear). |
+| **F** | **50** | Refiner runs every **50** lines **after** warm-up (lines 11–60 → refine #1, 61–110 → refine #2, …). |
+
+**State:** sliding window **`τ`** = last **max(256, F)** parsed JSONL objects for one run (ring buffer while streaming).
+
+**Refiner gate:** after each appended line, let **`n`** = total lines read for this run. If **`n ≤ W`**, skip. If **`(n - W) mod F ≠ 0`**, skip. Else run **one Refiner cycle**.
+
+**Failure signatures** (cheap predicates on the **last F** lines only):
+
+- **Loop:** same **`tool_name`** (or same error substring) ≥ **3** times in the window.
+- **Tool fault:** any line with `error` / non-success status / empty tool result where a payload was expected (map to your trace schema fields).
+- **Stall:** no change in a coarse progress key (e.g. same `suite`/`task_id` subphase string) for ≥ **half of F`** lines when that key exists.
+- **Low quality:** mean **`score`** < **0.5** over lines that carry **`score`**; if absent, use “assistant message with no tool calls” for **8** consecutive lines as a proxy.
+
+**Refiner output (`HarnessDelta` JSON)** — four passes, targeting **eval harness** only (not live `personal_agent`):
+
+1. **Prompt / instructions** (`p`): text patch for the **runner instruction block** or suite preamble (whatever your trace attributes carry).
+2. **Sub-agents / personas** (`𝒢`): CRUD on **named roles** in **`HsmRunnerConfig`** or sidecar JSON the eval uses.
+3. **Skills / tools** (`𝒦`): add/remove **tool allowlist** entries or **skill refs** recorded in the harness JSON.
+4. **Memory policy** (`𝒳`): patch **injection / recall limits** / `HsmRunnerConfig` memory knobs reflected in traces.
+
+**Apply rule (safe default):** write **`harness_delta_<n>.json`** next to the run; **do not** auto-`promote`. Re-verify with **`hsm-eval --hsm-config <patched>`** on a **small `--limit`**, then fold into **`hsm_meta_harness`** search or manual **`promote`** when the gate passes.
+
+**Runnable stub:** `scripts/refiner-jsonl-pass.py` (deterministic signatures + `harness_delta_<n>.json`; no LLM). **Tests:** `python3 scripts/test_refiner_jsonl_pass.py`.
+
+**Live path (LLM + `hsm-eval` + refiner):** `bash scripts/refiner-hsm-eval-smoke.sh` — runs `hsm-eval --suite memory --limit 1 --artifacts …` (verbose), finds `**/turns_hsm.jsonl`, then runs the refiner with small **`HSM_REFINER_W` / `HSM_REFINER_F`** (default `2`/`2`) so short traces still emit at least one `harness_delta_*.json`. Requires **`OPENAI_API_KEY`**, **`ANTHROPIC_API_KEY`**, **`OPENROUTER_API_KEY`**, or **Ollama** on `PATH`. Override output dir with **`HSM_REFINER_EVAL_OUT`**.
 
 ---
 

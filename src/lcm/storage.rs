@@ -128,13 +128,14 @@ impl LcmStorage for SqliteStorage {
         let nodes = self.load_nodes_map().await?;
         let mut results = Vec::new();
         for (id, node) in nodes.iter() {
-            let content = match &node.node_type {
+            let content: &str = match &node.node_type {
                 super::NodeType::Message { content, .. } => content.as_str(),
                 super::NodeType::Summary { summary_text, .. } => summary_text.as_str(),
                 super::NodeType::LargeFile {
                     exploration_summary,
                     ..
                 } => exploration_summary.as_str(),
+                super::NodeType::CompactionPointer { summary_text, .. } => summary_text.as_str(),
             };
             if let Some(ref re) = regex {
                 if re.is_match(content) {
@@ -216,6 +217,7 @@ impl LcmStorage for MemoryStorage {
                     exploration_summary,
                     ..
                 } => exploration_summary.clone(),
+                super::NodeType::CompactionPointer { summary_text, .. } => summary_text.clone(),
             };
 
             if let Some(ref re) = regex {
@@ -334,12 +336,10 @@ impl LcmStorage for RooStorage {
             .map(mysql_value_to_string)
             .collect();
         let mut results = Vec::new();
-        for json_opt in rows {
-            if let Some(json) = json_opt {
-                if let Ok(node) = serde_json::from_str::<DagNode>(&json) {
-                    if regex.as_ref().map_or(true, |re| re.is_match(&json)) {
-                        results.push((node.id.clone(), node));
-                    }
+        for json in rows.into_iter().flatten() {
+            if let Ok(node) = serde_json::from_str::<DagNode>(&json) {
+                if regex.as_ref().is_none_or(|re| re.is_match(&json)) {
+                    results.push((node.id.clone(), node));
                 }
             }
         }

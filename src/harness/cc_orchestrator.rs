@@ -259,12 +259,14 @@ impl CcOrchestrator {
                         let r = exec_review(
                             &llm,
                             &http,
-                            ep.as_deref(),
-                            &cfg,
-                            &reviewer,
-                            &task,
-                            &subject_id,
-                            &peer_text,
+                            ExecReviewArgs {
+                                endpoint: ep.as_deref(),
+                                cfg: &cfg,
+                                reviewer: &reviewer,
+                                task: &task,
+                                subject_agent_id: &subject_id,
+                                peer_output: &peer_text,
+                            },
                         )
                         .await;
                         let ms = t0.elapsed().as_millis() as u64;
@@ -358,16 +360,28 @@ async fn exec_draft(
     llm_chat(llm, cfg, &sys, &user).await
 }
 
+struct ExecReviewArgs<'a> {
+    endpoint: Option<&'a str>,
+    cfg: &'a CcOrchestratorConfig,
+    reviewer: &'a CcAgentSlot,
+    task: &'a CcTask,
+    subject_agent_id: &'a str,
+    peer_output: &'a str,
+}
+
 async fn exec_review(
     llm: &Arc<LlmClient>,
     http: &Client,
-    endpoint: Option<&str>,
-    cfg: &CcOrchestratorConfig,
-    reviewer: &CcAgentSlot,
-    task: &CcTask,
-    subject_agent_id: &str,
-    peer_output: &str,
+    a: ExecReviewArgs<'_>,
 ) -> anyhow::Result<(String, f64, bool)> {
+    let ExecReviewArgs {
+        endpoint,
+        cfg,
+        reviewer,
+        task,
+        subject_agent_id,
+        peer_output,
+    } = a;
     let review_instructions = format!(
         "Another agent (`{subject_agent_id}`) drafted the following for the SAME task.\n\
          Critique it: correctness, completeness, clarity, risks.\n\

@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hsm.local/schemas/company_os_rollout_shard.v1.json",
+  "title": "company_os_rollout_shard",
+  "type": "object",
+  "required": ["schema", "shard_id", "windows"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "hsm.company_os_rollout_shard.v1" },
+    "shard_id": { "type": "string", "minLength": 1 },
+    "source_turns_jsonl": { "type": "string" },
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["turn_id"],
+        "additionalProperties": true,
+        "properties": {
+          "turn_id": { "type": "string" },
+          "operator_prompt": { "type": "string" },
+          "response_excerpt": { "type": "string" },
+          "score": { "type": "number" },
+          "finalized": { "type": "boolean" },
+          "heuristic_prm": { "type": "number" },
+          "teacher_label": { "type": "string" }
+        }
+      }
+    }
+  }
+}

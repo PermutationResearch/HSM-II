@@ -7,6 +7,21 @@ use tokio::io::AsyncWriteExt;
 
 const SCHEMA_V: u32 = 1;
 
+pub struct AppendTurnParams<'a> {
+    pub message_id: &'a str,
+    pub user_preview: &'a str,
+    pub assistant_preview: &'a str,
+    pub skills_used: &'a [String],
+    pub council_used: bool,
+    pub tool_step_count: usize,
+    pub tool_prompt_tokens: usize,
+    pub skill_prompt_tokens: usize,
+    pub tool_prompt_exposed_count: usize,
+    pub tool_prompt_hidden_count: usize,
+    pub world_edges: usize,
+    pub world_beliefs: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TaskTrail {
     path: PathBuf,
@@ -84,21 +99,21 @@ impl TaskTrail {
         Ok(())
     }
 
-    pub async fn append_turn(
-        &self,
-        message_id: &str,
-        user_preview: &str,
-        assistant_preview: &str,
-        skills_used: &[String],
-        council_used: bool,
-        tool_step_count: usize,
-        tool_prompt_tokens: usize,
-        skill_prompt_tokens: usize,
-        tool_prompt_exposed_count: usize,
-        tool_prompt_hidden_count: usize,
-        world_edges: usize,
-        world_beliefs: usize,
-    ) -> Result<()> {
+    pub async fn append_turn(&self, p: AppendTurnParams<'_>) -> Result<()> {
+        let AppendTurnParams {
+            message_id,
+            user_preview,
+            assistant_preview,
+            skills_used,
+            council_used,
+            tool_step_count,
+            tool_prompt_tokens,
+            skill_prompt_tokens,
+            tool_prompt_exposed_count,
+            tool_prompt_hidden_count,
+            world_edges,
+            world_beliefs,
+        } = p;
         let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         self.append_row(&TurnEvent {
             v: SCHEMA_V,

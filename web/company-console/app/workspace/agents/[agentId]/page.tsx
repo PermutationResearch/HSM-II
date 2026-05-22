@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { MessageSquare, Pause, Play } from "lucide-react";
+import { MessageSquare } from "lucide-react";
 import { AgentInstructionsSkillsPanel } from "@/app/components/console/AgentInstructionsSkillsPanel";
 import { AgentScopedMemoryPanel } from "@/app/components/console/AgentScopedMemoryPanel";
 import { AgentOperatorChatPanel } from "@/app/components/console/AgentOperatorChatPanel";
@@ -26,7 +26,6 @@ const TAB_VALUES = [
   "instructions",
   "dashboard",
   "chat",
-  "configuration",
   "runs",
 ] as const;
 type AgentTab = (typeof TAB_VALUES)[number];
@@ -62,8 +61,16 @@ function AgentDetailContent() {
   const agent = useMemo(() => agents.find((a) => a.id === agentId), [agents, agentId]);
 
   const rawTab = searchParams.get("tab");
+  const normalizedTab =
+    rawTab === "configuration"
+      ? "dashboard"
+      : rawTab && (TAB_VALUES as readonly string[]).includes(rawTab)
+        ? rawTab
+        : "workspace";
   const tab: AgentTab =
-    rawTab && (TAB_VALUES as readonly string[]).includes(rawTab) ? (rawTab as AgentTab) : "workspace";
+    normalizedTab && (TAB_VALUES as readonly string[]).includes(normalizedTab)
+      ? (normalizedTab as AgentTab)
+      : "workspace";
   const requestedPath = searchParams.get("path");
   const artifactBefore = searchParams.get("artifact_before");
   const artifactAfter = searchParams.get("artifact_after");
@@ -81,6 +88,12 @@ function AgentDetailContent() {
       name: agent.name,
     });
   }, [agent, setPropertiesSelection]);
+
+  useEffect(() => {
+    if (searchParams.get("tab") === "configuration" && agentId) {
+      router.replace(`/workspace/agents/${agentId}?tab=dashboard`, { scroll: false });
+    }
+  }, [agentId, router, searchParams]);
 
   if (!companyId) {
     return <p className="pc-page-desc">Select a company in the header.</p>;
@@ -140,21 +153,13 @@ function AgentDetailContent() {
             Pack folder <span className="text-foreground">{agent.name}</span> · id {agent.id}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
           <Button type="button" size="sm" variant="secondary" asChild>
             <Link href="/workspace/issues">Assign task</Link>
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled title="Not wired in company-console">
-            <Play className="mr-1 h-3.5 w-3.5" />
-            Run heartbeat
-          </Button>
-          <Button type="button" size="sm" variant="outline" disabled title="Not wired in company-console">
-            <Pause className="mr-1 h-3.5 w-3.5" />
-            Pause
-          </Button>
-          <Button type="button" size="sm" variant="outline" disabled title="Use the workspace right rail">
-            Chat
-          </Button>
+          <p className="max-w-xs text-right text-xs text-muted-foreground">
+            Chat with this agent from the <span className="text-foreground/90">workspace right rail</span> (toggle in the header).
+          </p>
         </div>
       </div>
 
@@ -162,10 +167,9 @@ function AgentDetailContent() {
         <TabsList variant="line" className="w-full min-w-0 flex-wrap justify-start sm:w-auto">
           <TabsTrigger value="workspace">Workspace</TabsTrigger>
           <TabsTrigger value="memory">Memory</TabsTrigger>
-          <TabsTrigger value="instructions">Instructions &amp; skills</TabsTrigger>
-          <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
+          <TabsTrigger value="instructions">Skills</TabsTrigger>
+          <TabsTrigger value="dashboard">Overview</TabsTrigger>
           <TabsTrigger value="chat">Chat</TabsTrigger>
-          <TabsTrigger value="configuration">Configuration</TabsTrigger>
           <TabsTrigger value="runs">Runs</TabsTrigger>
         </TabsList>
 
@@ -201,31 +205,45 @@ function AgentDetailContent() {
           />
         </TabsContent>
 
-        <TabsContent value="dashboard" className="mt-4">
+        <TabsContent value="dashboard" className="mt-4 space-y-4">
           <Card className="border-admin-border">
             <CardHeader>
-              <CardTitle className="text-base">Dashboard</CardTitle>
-              <CardDescription>Overview for this workforce agent.</CardDescription>
+              <CardTitle className="text-base">Overview</CardTitle>
+              <CardDescription>Status, roster fields, and where to do day-to-day work.</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>
-                See the{" "}
+            <CardContent className="space-y-4 text-sm">
+              <div className="grid gap-2 rounded-lg border border-border/80 bg-muted/20 p-3 font-mono text-xs text-muted-foreground sm:grid-cols-2">
+                <p>
+                  <span className="text-foreground">Role</span> {agent.role}
+                </p>
+                <p>
+                  <span className="text-foreground">Title</span> {agent.title ?? "—"}
+                </p>
+                <p>
+                  <span className="text-foreground">Status</span> {agent.status}
+                </p>
+                <p>
+                  <span className="text-foreground">Monthly budget</span>{" "}
+                  {agent.budget_monthly_cents != null ? `${agent.budget_monthly_cents}¢` : "—"}
+                </p>
+              </div>
+              <p className="text-muted-foreground">
                 <button
                   type="button"
                   className="text-primary underline-offset-4 hover:underline"
                   onClick={() => setTab("memory")}
                 >
                   Memory
-                </button>{" "}
-                tab for Paperclip-style agent-scoped Postgres memory, the{" "}
+                </button>
+                ,{" "}
                 <button
                   type="button"
                   className="text-primary underline-offset-4 hover:underline"
                   onClick={() => setTab("instructions")}
                 >
-                  Instructions &amp; skills
-                </button>{" "}
-                tab for roster skill refs and Markdown, and{" "}
+                  Skills
+                </button>
+                , and{" "}
                 <button
                   type="button"
                   className="text-primary underline-offset-4 hover:underline"
@@ -233,11 +251,25 @@ function AgentDetailContent() {
                 >
                   Workspace
                 </button>{" "}
-                for files.
+                cover recall, playbooks, and files.
               </p>
               <Button variant="outline" size="sm" asChild>
                 <Link href="/workspace/issues">Open issues</Link>
               </Button>
+            </CardContent>
+          </Card>
+
+          <Card className="border-admin-border">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Run policy</CardTitle>
+              <CardDescription>Defaults that keep agents task-driven instead of polling forever.</CardDescription>
+            </CardHeader>
+            <CardContent className="rounded-md border border-admin-border bg-muted/30 p-3 text-sm text-muted-foreground">
+              <p className="font-medium text-foreground">Heartbeat: default off</p>
+              <p className="mt-2">
+                Turn heartbeat on only for agents that must poll systems with no webhook. Prefer long intervals
+                (hours). Scheduled work belongs in routines and assignments—not constant heartbeats.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>
@@ -249,57 +281,6 @@ function AgentDetailContent() {
             agentId={agent.id}
             agentDisplayName={displayName}
           />
-        </TabsContent>
-
-        <TabsContent value="configuration" className="mt-4">
-          <Card className="border-admin-border">
-            <CardHeader>
-              <CardTitle className="text-base">Configuration</CardTitle>
-              <CardDescription>Roster fields and run-policy guidance.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2 font-mono text-xs text-muted-foreground">
-                <p>
-                  <span className="text-foreground">name</span> {agent.name}
-                </p>
-                <p>
-                  <span className="text-foreground">role</span> {agent.role}
-                </p>
-                <p>
-                  <span className="text-foreground">title</span> {agent.title ?? "—"}
-                </p>
-                <p>
-                  <span className="text-foreground">status</span> {agent.status}
-                </p>
-                <p>
-                  <span className="text-foreground">budget_monthly_cents</span>{" "}
-                  {agent.budget_monthly_cents ?? "—"}
-                </p>
-              </div>
-
-              <div className="rounded-md border border-admin-border bg-muted/30 p-3 text-sm text-muted-foreground">
-                <p className="font-medium text-foreground">Run Policy: default heartbeat OFF</p>
-                <ol className="mt-2 list-inside list-decimal space-y-1">
-                  <li>Open the agent.</li>
-                  <li>In Configuration, find Run Policy.</li>
-                  <li>Set Heartbeat interval to OFF.</li>
-                </ol>
-                <p className="mt-3">
-                  Keep heartbeat ON only for monitoring agents that must poll systems with no webhook.
-                  When needed, prefer long intervals (hourly or every few hours).
-                </p>
-                <p className="mt-2">
-                  Scheduled work belongs in routines (cron/webhook trigger → task creation → assignment
-                  → agent wake-up), not heartbeats.
-                </p>
-                <ul className="mt-2 list-inside list-disc space-y-1">
-                  <li>Task agents (most): heartbeat OFF.</li>
-                  <li>Monitoring agents (rare): heartbeat ON with long interval.</li>
-                  <li>Burst agents (rare): usually better handled by webhooks/comments.</li>
-                </ul>
-              </div>
-            </CardContent>
-          </Card>
         </TabsContent>
 
         <TabsContent value="runs" className="mt-4">

@@ -85,10 +85,10 @@ Apply principle: {}
             .tags
             .iter()
             .find_map(|tag| {
-                if tag.starts_with("role:") {
-                    Some(SkillLevel::RoleSpecific(tag[5..].to_string()))
-                } else if tag.starts_with("task:") {
-                    Some(SkillLevel::TaskSpecific(tag[5..].to_string()))
+                if let Some(stripped) = tag.strip_prefix("role:") {
+                    Some(SkillLevel::RoleSpecific(stripped.to_string()))
+                } else if let Some(stripped) = tag.strip_prefix("task:") {
+                    Some(SkillLevel::TaskSpecific(stripped.to_string()))
                 } else if tag == "general" {
                     Some(SkillLevel::General)
                 } else {
@@ -105,8 +105,8 @@ Apply principle: {}
             .and_then(|c| c.as_f64())
             .or_else(|| {
                 skill.tags.iter().find_map(|tag| {
-                    if tag.starts_with("confidence:") {
-                        tag[11..].parse::<f64>().ok().map(|c| c / 100.0)
+                    if let Some(stripped) = tag.strip_prefix("confidence:") {
+                        stripped.parse::<f64>().ok().map(|c| c / 100.0)
                     } else {
                         None
                     }
@@ -115,7 +115,8 @@ Apply principle: {}
             .unwrap_or(0.5);
 
         // Parse content to extract principle (simplified)
-        let principle = self.extract_principle(&skill.content)
+        let principle = self
+            .extract_principle(&skill.content)
             .unwrap_or_else(|| skill.description.clone());
 
         let embedding = skill
@@ -232,7 +233,7 @@ mod tests {
     #[test]
     fn test_cass_to_hermes_conversion() {
         let converter = SkillConverter::new();
-        
+
         let cass_skill = CASSSkill {
             id: "skill_001".to_string(),
             title: "Coherence Preservation".to_string(),
@@ -243,7 +244,7 @@ mod tests {
         };
 
         let hermes_skill = converter.cass_to_hermes(&cass_skill);
-        
+
         assert_eq!(hermes_skill.name, "skill_001");
         assert!(hermes_skill.tags.contains(&"hsmii-import".to_string()));
         assert!(hermes_skill.tags.contains(&"general".to_string()));
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     fn test_principle_extraction() {
         let converter = SkillConverter::new();
-        
+
         let content = r#"# Test Skill
 
 ## Principle
@@ -265,6 +266,9 @@ Some usage info
 "#;
 
         let principle = converter.extract_principle(content);
-        assert_eq!(principle, Some("This is the principle line. Another principle line.".to_string()));
+        assert_eq!(
+            principle,
+            Some("This is the principle line. Another principle line.".to_string())
+        );
     }
 }

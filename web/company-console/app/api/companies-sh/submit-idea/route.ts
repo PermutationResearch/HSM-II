@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -15,7 +16,8 @@ type Body = {
  * When HSM_COMPANY_PACK_SUBMISSIONS_DIR is set, appends one JSON line per idea for operators to review.
  * Otherwise returns fallback_url (Paperclip contributing guide).
  */
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   try {
     const body = (await req.json()) as Body;
     const title = typeof body.title === "string" ? body.title.trim() : "";

@@ -1,7 +1,7 @@
 //! Workforce agents (Paperclip-style): org chart, adapter, budget, briefing.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, patch},
     Json, Router,
@@ -113,10 +113,7 @@ async fn manager_chain_reaches(
         .bind(company_id)
         .fetch_optional(pool)
         .await?;
-        cur = match row {
-            None => None,
-            Some(r) => r,
-        };
+        cur = row.unwrap_or_default();
     }
     Ok(false)
 }
@@ -144,21 +141,39 @@ pub struct CreateAgentBody {
     pub sort_order: Option<i32>,
 }
 
+#[derive(Deserialize)]
+struct ListAgentsQuery {
+    #[serde(default = "default_agent_limit")]
+    limit: i64,
+    #[serde(default)]
+    offset: i64,
+}
+
+fn default_agent_limit() -> i64 {
+    100
+}
+
 async fn list_agents(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    Query(q): Query<ListAgentsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let limit = q.limit.clamp(1, 500);
+    let offset = q.offset.max(0);
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
                   created_at::text, updated_at::text
            FROM company_agents WHERE company_id = $1
-           ORDER BY sort_order, name"#,
+           ORDER BY sort_order, name
+           LIMIT $2 OFFSET $3"#,
     )
     .bind(company_id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -175,7 +190,9 @@ async fn list_agents(
             profile_only_surfaces: PROFILE_ONLY_SURFACES,
         })
         .collect();
-    Ok(Json(json!({ "agents": agents })))
+    Ok(Json(
+        json!({ "agents": agents, "limit": limit, "offset": offset }),
+    ))
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -437,7 +454,10 @@ fn normalize_stig_notes_json(v: &Value) -> Vec<Value> {
     out
 }
 
-fn build_operator_thread_digest(agent_name: &str, tasks: &[(Uuid, String, Value, String)]) -> String {
+fn build_operator_thread_digest(
+    agent_name: &str,
+    tasks: &[(Uuid, String, Value, String)],
+) -> String {
     let mut digest = format!("## Operator ↔ {agent_name} — compact thread (for LLM / handoff)\n\n");
     let temp_restricted = temperature_restricted_context_mode();
     let note_limit = if temp_restricted { 8 } else { 16 };
@@ -465,7 +485,11 @@ fn build_operator_thread_digest(agent_name: &str, tasks: &[(Uuid, String, Value,
             if compact.is_empty() {
                 continue;
             }
-            let dedupe_key = format!("{}|{}", actor.to_ascii_lowercase(), compact.to_ascii_lowercase());
+            let dedupe_key = format!(
+                "{}|{}",
+                actor.to_ascii_lowercase(),
+                compact.to_ascii_lowercase()
+            );
             if !seen_text.insert(dedupe_key) {
                 continue;
             }
@@ -644,10 +668,10 @@ async fn create_agent(
     .bind(&role)
     .bind(&body.title)
     .bind(&body.capabilities)
-    .bind(&body.reports_to)
+    .bind(body.reports_to)
     .bind(&body.adapter_type)
     .bind(SqlxJson(cfg))
-    .bind(&body.budget_monthly_cents)
+    .bind(body.budget_monthly_cents)
     .bind(&body.briefing)
     .bind(sort_order)
     .fetch_one(pool)
@@ -901,10 +925,10 @@ async fn patch_agent(
     .bind(&role)
     .bind(&title)
     .bind(&capabilities)
-    .bind(&reports_to)
+    .bind(reports_to)
     .bind(&adapter_type)
     .bind(adapter_config)
-    .bind(&budget_monthly_cents)
+    .bind(budget_monthly_cents)
     .bind(&briefing)
     .bind(&status)
     .bind(sort_order)
@@ -990,21 +1014,25 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
         id: Uuid,
         by_id: &HashMap<Uuid, CompanyAgentRow>,
         children: &HashMap<Option<Uuid>, Vec<Uuid>>,
-    ) -> OrgNode {
-        let agent = by_id.get(&id).unwrap().clone();
+    ) -> Option<OrgNode> {
+        let agent = by_id.get(&id)?.clone();
         let dr = children
             .get(&Some(id))
-            .map(|ids| ids.iter().map(|cid| walk(*cid, by_id, children)).collect())
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|cid| walk(*cid, by_id, children))
+                    .collect()
+            })
             .unwrap_or_default();
-        OrgNode {
+        Some(OrgNode {
             agent,
             direct_reports: dr,
-        }
+        })
     }
     let roots = children.get(&None).cloned().unwrap_or_default();
     roots
         .into_iter()
-        .map(|rid| walk(rid, &by_id, &children))
+        .filter_map(|rid| walk(rid, &by_id, &children))
         .collect()
 }
 
@@ -1252,6 +1280,16 @@ fn task_memory_query_text(t: &TaskLlmContextRow) -> String {
     parts.join("\n")
 }
 
+fn llm_ctx_note_is_harness_overlay(n: &Value) -> bool {
+    if n.get("actor").and_then(|x| x.as_str()) == Some("harness_overlay") {
+        return true;
+    }
+    n.get("meta")
+        .and_then(|m| m.get("kind"))
+        .and_then(|k| k.as_str())
+        == Some("harness_overlay")
+}
+
 async fn get_task_llm_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
@@ -1402,17 +1440,52 @@ async fn get_task_llm_context(
     }
     if let Value::Array(arr) = &t.context_notes.0 {
         if !arr.is_empty() {
-            task_addon.push_str("\n### Task handoff notes (stigmergic)\n\n");
-            let take = arr.len().saturating_sub(20);
-            for n in arr.iter().skip(take) {
-                let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
-                let actor = n.get("actor").and_then(|x| x.as_str()).unwrap_or("");
-                let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
-                if !text.is_empty() {
-                    task_addon.push_str(&format!("- **{at}** `{actor}`: {text}\n"));
+            let harness: Vec<&Value> = arr
+                .iter()
+                .filter(|n| llm_ctx_note_is_harness_overlay(n))
+                .collect();
+            let handoff: Vec<&Value> = arr
+                .iter()
+                .filter(|n| !llm_ctx_note_is_harness_overlay(n))
+                .collect();
+            if !harness.is_empty() {
+                task_addon.push_str(
+                    "\n### Task-local harness overlay (reversible)\n\n\
+                     Applied between turns via `POST /api/company/tasks/{id}/harness-overlay`. \
+                     Remove with `{ \"clear\": true }` on that endpoint.\n\n",
+                );
+                let take_h = harness.len().saturating_sub(8);
+                for n in harness.iter().skip(take_h) {
+                    let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                    let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
+                    let oid = n
+                        .get("meta")
+                        .and_then(|m| m.get("overlay_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !text.is_empty() {
+                        let idpart = if oid.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" overlay_id=`{oid}`")
+                        };
+                        task_addon.push_str(&format!("- **{at}**{idpart}\n\n{text}\n\n"));
+                    }
                 }
             }
-            task_addon.push('\n');
+            if !handoff.is_empty() {
+                task_addon.push_str("\n### Task handoff notes (stigmergic)\n\n");
+                let take = handoff.len().saturating_sub(20);
+                for n in handoff.iter().skip(take) {
+                    let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                    let actor = n.get("actor").and_then(|x| x.as_str()).unwrap_or("");
+                    let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
+                    if !text.is_empty() {
+                        task_addon.push_str(&format!("- **{at}** `{actor}`: {text}\n"));
+                    }
+                }
+                task_addon.push('\n');
+            }
         }
     }
     if let Some(home) = hsmii_home_for_task
@@ -1441,7 +1514,12 @@ async fn get_task_llm_context(
     let company_context_addon_bytes = company_addon.len();
 
     let vision_alignment_enabled = std::env::var("HSM_VISION_ALIGNMENT_LLM_ADDON")
-        .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .map(|v| {
+            !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
         .unwrap_or(true);
     let (vision_alignment_addon, vision_alignment_addon_bytes) = if vision_alignment_enabled {
         super::build_llm_vision_alignment_addon(pool, t.company_id)

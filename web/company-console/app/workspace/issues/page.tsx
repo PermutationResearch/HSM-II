@@ -1,15 +1,24 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Circle, AlertCircle, Clock, Ban, Trash2, UserCheck, ChevronDown } from "lucide-react";
-import { Badge } from "@/app/components/ui/badge";
-import { Button } from "@/app/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
-import { WorkspaceNewIssueForm } from "@/app/components/console/WorkspaceNewIssueForm";
-import { ScrollArea } from "@/app/components/ui/scroll-area";
+import {
+  AlertCircle,
+  Ban,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  LayoutList,
+  Kanban,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+  UserCheck,
+} from "lucide-react";
+import { KanbanBoardPanel } from "@/app/components/console/KanbanBoardPanel";
 import { Skeleton } from "@/app/components/ui/skeleton";
+import { WorkspaceNewIssueForm } from "@/app/components/console/WorkspaceNewIssueForm";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { capabilityRefsFromTask, workspaceAttachmentPathsFromTask } from "@/app/components/TaskListPanel";
 import { taskToPcIssue } from "@/app/lib/hsm-api-adapter";
@@ -24,7 +33,7 @@ import {
 } from "@/app/lib/workspace-issue";
 import { cn } from "@/app/lib/utils";
 
-/* ─── Helpers ──────────────────────────────────────────────────────────── */
+/* ─── Filter matching ─────────────────────────────────────────────────────── */
 
 function taskMatchesQuery(task: HsmTaskRow, sp: URLSearchParams): boolean {
   const ids = sp.get("ids");
@@ -55,19 +64,7 @@ function taskMatchesQuery(task: HsmTaskRow, sp: URLSearchParams): boolean {
   return true;
 }
 
-/* ─── Status badge ─────────────────────────────────────────────────────── */
-
-type StatusConfig = {
-  label: string;
-  icon: React.ReactNode;
-  className: string;
-  done: boolean;
-};
-
-type RunModeView = {
-  label: string;
-  toneClass: string;
-};
+/* ─── Status helpers ─────────────────────────────────────────────────────── */
 
 function isRunFailed(task: HsmTaskRow): boolean {
   return (task.run?.status ?? "").toLowerCase() === "error";
@@ -83,100 +80,72 @@ function isTaskActive(task: HsmTaskRow): boolean {
   return /progress|doing|active/i.test(task.state);
 }
 
-function getRunModeView(task: HsmTaskRow): RunModeView {
-  if (isPlanTask(task)) {
-    if (isDoneTask(task)) return { label: "plan ready", toneClass: "border-violet-500/40 text-violet-400" };
-    return { label: "plan draft", toneClass: "border-violet-500/40 text-violet-400" };
-  }
-  const run = task.run;
-  if (!run) return { label: "task", toneClass: "border-[#333333] text-muted-foreground" };
-  const st = (run.status ?? "").toLowerCase();
-  if (st === "running") return { label: "running", toneClass: "border-blue-500/40 text-blue-400" };
-  if (st === "error") return { label: "run error", toneClass: "border-red-500/40 text-red-400" };
-  if (st === "success") {
-    return run.tool_calls > 0
-      ? { label: "worker", toneClass: "border-emerald-500/40 text-emerald-400" }
-      : { label: "llm-only", toneClass: "border-amber-500/40 text-amber-300" };
-  }
-  return { label: st || "task", toneClass: "border-[#333333] text-muted-foreground" };
+function isDoneState(state: string): boolean {
+  return /done|complete|closed/i.test(state);
 }
 
 function getTaskFailureHint(task: HsmTaskRow): string | null {
   const tail = (task.run?.log_tail ?? "").trim();
   if (!tail) return null;
-  if (/llm unavailable for agentic execution/i.test(tail)) {
-    return "Worker could not reach an LLM provider. Check OpenRouter/Ollama configuration.";
-  }
-  if (/no llm providers configured/i.test(tail)) {
-    return "No LLM provider configured for worker execution.";
-  }
-  if (/no tool calls were executed/i.test(tail)) {
-    return "Worker stopped before executing any real tool calls.";
-  }
-  if (/no successful non-dispatch tool completions observed/i.test(tail)) {
-    return "Worker called tools but none completed successfully.";
-  }
-  if (/agentic tool loop ended without a final answer/i.test(tail)) {
-    return "Worker hit max turns before producing a final answer.";
-  }
-  if (/no space left on device|os error 28/i.test(tail)) {
-    return "Disk full during execution.";
-  }
-  return tail.length > 180 ? `${tail.slice(0, 180)}…` : tail;
+  if (/llm unavailable for agentic execution/i.test(tail)) return "LLM provider unreachable";
+  if (/no llm providers configured/i.test(tail)) return "No LLM provider configured";
+  if (/no tool calls were executed/i.test(tail)) return "No tool calls executed";
+  if (/no successful non-dispatch tool completions observed/i.test(tail)) return "All tool calls failed";
+  if (/agentic tool loop ended without a final answer/i.test(tail)) return "Hit max turns without answer";
+  if (/no space left on device|os error 28/i.test(tail)) return "Disk full";
+  return tail.length > 120 ? `${tail.slice(0, 120)}…` : tail;
 }
 
-function getStatusConfig(state: string): StatusConfig {
-  if (/done|complete|closed/i.test(state))
-    return {
-      label: "Done",
-      icon: <CheckCircle2 className="size-3" />,
-      className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400",
-      done: true,
-    };
-  if (/progress|doing|active/i.test(state))
-    return {
-      label: "Active",
-      icon: <span className="relative flex size-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-60" /><span className="relative inline-flex size-2 rounded-full bg-blue-400" /></span>,
-      className: "border-blue-500/40 bg-blue-500/10 text-blue-400",
-      done: false,
-    };
-  if (/block/i.test(state))
-    return {
-      label: "Blocked",
-      icon: <Ban className="size-3" />,
-      className: "border-red-500/40 bg-red-500/10 text-red-400",
-      done: false,
-    };
-  if (/wait.*admin|needs.*human|requires.*human/i.test(state))
-    return {
-      label: "Needs you",
-      icon: <AlertCircle className="size-3" />,
-      className: "border-amber-500/40 bg-amber-500/10 text-amber-400",
-      done: false,
-    };
-  if (/in_progress/.test(state))
-    return {
-      label: "In progress",
-      icon: <Clock className="size-3" />,
-      className: "border-blue-500/40 bg-blue-500/10 text-blue-400",
-      done: false,
-    };
-  return {
-    label: state,
-    icon: <Circle className="size-3" />,
-    className: "border-admin-border bg-admin-surface text-muted-foreground",
-    done: false,
+type StatusKind = "done" | "active" | "blocked" | "needs-you" | "default";
+
+function getStatusKind(task: HsmTaskRow): StatusKind {
+  if (isRunFailed(task) && !isDoneState(task.state)) return "blocked";
+  if (task.requires_human && !isDoneState(task.state)) return "needs-you";
+  if (isDoneState(task.state)) return "done";
+  if (isTaskActive(task)) return "active";
+  if (/block/i.test(task.state)) return "blocked";
+  if (/wait.*admin|needs.*human/i.test(task.state)) return "needs-you";
+  return "default";
+}
+
+function StatusDot({ kind }: { kind: StatusKind }) {
+  if (kind === "done")
+    return <CheckCircle2 className="size-4 text-emerald-500" strokeWidth={2} />;
+  if (kind === "active")
+    return (
+      <span className="relative flex size-4 items-center justify-center">
+        <span className="absolute inline-flex size-2.5 animate-ping rounded-full bg-blue-400 opacity-50" />
+        <span className="relative inline-flex size-2.5 rounded-full bg-blue-400" />
+      </span>
+    );
+  if (kind === "blocked")
+    return <Ban className="size-4 text-red-400" strokeWidth={1.5} />;
+  if (kind === "needs-you")
+    return <AlertCircle className="size-4 text-amber-400" strokeWidth={1.5} />;
+  return <Circle className="size-4 text-[#3a3a3c]" strokeWidth={1.5} />;
+}
+
+function StatusLabel({ kind }: { kind: StatusKind }) {
+  const map: Record<StatusKind, string> = {
+    done: "Done",
+    active: "Active",
+    blocked: "Blocked",
+    "needs-you": "Needs you",
+    default: "Open",
   };
+  const color: Record<StatusKind, string> = {
+    done: "text-emerald-500",
+    active: "text-blue-400",
+    blocked: "text-red-400",
+    "needs-you": "text-amber-400",
+    default: "text-[#636366]",
+  };
+  return <span className={cn("text-[12px] font-medium", color[kind])}>{map[kind]}</span>;
 }
 
-/* ─── Reassign popover ─────────────────────────────────────────────────── */
+/* ─── Reassign menu ──────────────────────────────────────────────────────── */
 
-function ReassignMenu({
-  taskId,
-  agents,
-  apiBase,
-  onDone,
-}: {
+function ReassignMenu({ taskId, agents, apiBase, onDone }: {
   taskId: string;
   agents: HsmCompanyAgentRow[];
   apiBase: string;
@@ -194,14 +163,8 @@ function ReassignMenu({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ agent_ref: agent.name }),
       });
-      if (res.ok) {
-        setOpen(false);
-        onDone();
-        router.push(`/workspace/agents/${agent.id}?tab=workspace`);
-      }
-    } finally {
-      setBusy(false);
-    }
+      if (res.ok) { setOpen(false); onDone(); router.push(`/workspace/agents/${agent.id}?tab=workspace`); }
+    } finally { setBusy(false); }
   };
 
   return (
@@ -210,31 +173,27 @@ function ReassignMenu({
         type="button"
         disabled={busy}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#111] px-2 py-1 font-mono text-[10px] text-[#888] transition-colors hover:border-[#4a9eff]/50 hover:text-[#4a9eff] disabled:opacity-40"
+        className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#636366] transition-colors hover:bg-white/[0.07] hover:text-[#ebebf5] disabled:opacity-40"
       >
-        <UserCheck className="size-3" />
+        <UserCheck className="size-3.5" />
         Reassign
-        <ChevronDown className="size-2.5" />
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-full z-20 mt-1 min-w-[160px] rounded border border-[#2a2a2a] bg-[#0a0a0a] py-1 shadow-xl">
+          <div className="absolute left-0 top-full z-20 mt-1 min-w-[160px] overflow-hidden rounded-xl border border-[#2c2c2e] bg-[#1c1c1e] py-1 shadow-xl shadow-black/40">
             {agents.map((a) => (
               <button
                 key={a.id}
                 type="button"
                 disabled={busy}
                 onClick={() => void assign(a)}
-                className="block w-full px-3 py-1.5 text-left font-mono text-[11px] text-[#c8c8c8] hover:bg-white/[0.05] hover:text-[#4a9eff]"
+                className="block w-full px-3 py-2 text-left text-[13px] text-[#ebebf5] transition-colors hover:bg-white/[0.07]"
               >
-                <span className="block">{a.name}</span>
-                {a.title && <span className="block text-[9px] text-[#555]">{a.title}</span>}
+                {a.title ?? a.name}
               </button>
             ))}
-            {agents.length === 0 && (
-              <p className="px-3 py-2 font-mono text-[10px] text-[#555]">No agents</p>
-            )}
+            {agents.length === 0 && <p className="px-3 py-2 text-[12px] text-[#636366]">No agents</p>}
           </div>
         </>
       )}
@@ -242,14 +201,9 @@ function ReassignMenu({
   );
 }
 
-/* ─── Delete confirm ───────────────────────────────────────────────────── */
+/* ─── Delete confirm ─────────────────────────────────────────────────────── */
 
-function DeleteButton({
-  taskId,
-  companyId,
-  apiBase,
-  onDone,
-}: {
+function DeleteButton({ taskId, companyId, apiBase, onDone }: {
   taskId: string;
   companyId: string;
   apiBase: string;
@@ -263,58 +217,35 @@ function DeleteButton({
     try {
       const res = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks/${taskId}`, { method: "DELETE" });
       if (res.ok) onDone();
-    } finally {
-      setBusy(false);
-      setConfirm(false);
-    }
+    } finally { setBusy(false); setConfirm(false); }
   };
 
-  if (confirm) {
-    return (
-      <span className="inline-flex items-center gap-1">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void del()}
-          className="rounded border border-red-500/50 bg-red-500/10 px-2 py-1 font-mono text-[10px] text-red-400 hover:bg-red-500/20 disabled:opacity-40"
-        >
-          {busy ? "…" : "Confirm"}
-        </button>
-        <button
-          type="button"
-          onClick={() => setConfirm(false)}
-          className="rounded border border-[#2a2a2a] px-2 py-1 font-mono text-[10px] text-[#666] hover:text-[#999]"
-        >
-          Cancel
-        </button>
-      </span>
-    );
-  }
+  if (confirm) return (
+    <span className="flex items-center gap-1">
+      <button type="button" disabled={busy} onClick={() => void del()}
+        className="rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-red-400 transition-colors hover:bg-red-500/10 disabled:opacity-40">
+        {busy ? "…" : "Delete?"}
+      </button>
+      <button type="button" onClick={() => setConfirm(false)}
+        className="rounded-lg px-2 py-1.5 text-[12px] text-[#636366] transition-colors hover:text-[#8e8e93]">
+        Cancel
+      </button>
+    </span>
+  );
 
   return (
-    <button
-      type="button"
-      onClick={() => setConfirm(true)}
-      className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#111] px-2 py-1 font-mono text-[10px] text-[#888] transition-colors hover:border-red-500/50 hover:text-red-400"
-    >
-      <Trash2 className="size-3" />
+    <button type="button" onClick={() => setConfirm(true)}
+      className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#636366] transition-colors hover:bg-red-500/10 hover:text-red-400">
+      <Trash2 className="size-3.5" />
       Delete
     </button>
   );
 }
 
-/* ─── Task row ─────────────────────────────────────────────────────────── */
+/* ─── Task row ───────────────────────────────────────────────────────────── */
 
 function TaskRow({
-  issue,
-  task,
-  agents,
-  apiBase,
-  companyId,
-  onRefresh,
-  onSelect,
-  onBuildPlan,
-  buildPending,
+  issue, task, agents, apiBase, companyId, onRefresh, onSelect, onBuildPlan, buildPending,
 }: {
   issue: ReturnType<typeof taskToPcIssue>;
   task: HsmTaskRow;
@@ -326,18 +257,16 @@ function TaskRow({
   onBuildPlan: () => void;
   buildPending: boolean;
 }) {
-  const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [markingDone, setMarkingDone] = useState(false);
+  const statusKind = getStatusKind(task);
+  const isDone = statusKind === "done";
+  const failureHint = getTaskFailureHint(task);
   const caps = capabilityRefsFromTask(task);
   const wsPaths = workspaceAttachmentPathsFromTask(task);
-  const runMode = getRunModeView(task);
-  const failureHint = getTaskFailureHint(task);
-  const statusCfg = isRunFailed(task) && !/done|complete|closed/i.test(task.state)
-    ? { label: "Run failed", icon: <AlertCircle className="size-3" />, className: "border-red-500/40 bg-red-500/10 text-red-400", done: false }
-    : task.requires_human && !/done|complete|closed/i.test(task.state)
-      ? getStatusConfig("waiting_admin")
-      : getStatusConfig(task.state);
-  const isDone = statusCfg.done;
+  const assignee = task.checked_out_by ?? task.owner_persona ?? null;
+  const isPlan = isPlanTask(task);
+  const isRunning = isRunRunning(task);
 
   const markDone = async () => {
     setMarkingDone(true);
@@ -348,138 +277,120 @@ function TaskRow({
         body: JSON.stringify({ state: "done" }),
       });
       if (res.ok) onRefresh();
-    } finally {
-      setMarkingDone(false);
-    }
+    } finally { setMarkingDone(false); }
   };
 
   return (
     <div
       className={cn(
-        "group border-b border-admin-border last:border-b-0 transition-colors",
-        isDone ? "opacity-60 hover:opacity-100" : "",
-        hovered ? "bg-white/[0.02]" : "",
+        "group relative border-b border-[#2c2c2e] last:border-b-0",
+        "transition-colors duration-[130ms] hover:bg-white/[0.02]",
+        isDone && "opacity-55 hover:opacity-100",
       )}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
     >
       {wsPaths.length > 0 ? (
-        <div className="border-b border-amber-400/20 bg-amber-400/10 px-4 py-1 text-[11px] text-amber-100">
-          <span className="font-medium">Workspace file</span>
-          <span className="ml-2 font-mono text-[10px] opacity-80">
-            {wsPaths.length === 1 ? truncatePath(wsPaths[0]!) : `${wsPaths.length} paths · ${truncatePath(wsPaths[0]!)}`}
+        <div className="border-b border-amber-400/15 bg-amber-400/5 px-5 py-1.5 text-[11px] text-amber-300/70">
+          <span className="font-medium">Workspace</span>
+          <span className="ml-1.5 opacity-80">
+            {wsPaths.length === 1
+              ? truncatePath(wsPaths[0]!).split("/").pop()
+              : `${wsPaths.length} files`}
           </span>
         </div>
       ) : null}
 
-      <div
-        data-task-row={issue.id}
-        className="grid w-full items-center grid-cols-[100px_1fr_40px_148px_88px_72px_110px_auto] gap-2 px-4 py-3"
-      >
-        {/* Key */}
+      <div className="flex items-start gap-3 px-5 py-3.5">
+        {/* Status indicator */}
         <button
           type="button"
-          className="font-mono text-xs text-primary text-left hover:underline"
-          onClick={onSelect}
+          onClick={() => !isDone && void markDone()}
+          disabled={isDone || markingDone}
+          className="mt-0.5 shrink-0 disabled:cursor-default"
+          title={isDone ? "Done" : "Mark as done"}
         >
-          {issue.identifier}
+          <StatusDot kind={statusKind} />
         </button>
 
-        {/* Title */}
-        <button type="button" className="min-w-0 text-left" onClick={onSelect}>
-          <span className={cn("block truncate font-medium text-foreground text-sm", isDone && "line-through text-muted-foreground")}>
-            {issue.title}
-          </span>
-          {failureHint ? (
-            <span className="mt-0.5 block truncate font-mono text-[10px] text-amber-300" title={task.run?.log_tail ?? undefined}>
-              Why it failed: {failureHint}
+        {/* Main content */}
+        <div className="min-w-0 flex-1" data-task-row={issue.id}>
+          <button type="button" className="w-full text-left" onClick={onSelect}>
+            <span className={cn(
+              "block text-[14px] font-medium leading-snug",
+              isDone ? "text-[#636366] line-through" : "text-[#ebebf5]",
+            )}>
+              {issue.title}
             </span>
-          ) : null}
-          {caps.filter((c) => c.kind !== "mode").length > 0 ? (
-            <span className="mt-0.5 flex flex-wrap gap-1">
-              {caps.filter((c) => c.kind !== "mode").slice(0, 3).map((c) => (
-                <Badge
-                  key={`${issue.id}-${c.kind}-${c.ref}`}
-                  variant="outline"
-                  className="border-emerald-500/40 font-mono text-[9px] text-emerald-400"
+          </button>
+
+          {/* Secondary row */}
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+            <span className="text-[11px] text-[#4c4c4e]">{issue.identifier}</span>
+
+            {assignee ? (
+              <span className="text-[11px] text-[#636366]">{assignee}</span>
+            ) : null}
+
+            {isRunning ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400">
+                <span className="size-1.5 rounded-full bg-blue-400 animate-pulse" />
+                running
+              </span>
+            ) : null}
+
+            {isPlan ? (
+              isDoneTask(task) ? (
+                <button
+                  type="button"
+                  disabled={buildPending}
+                  onClick={onBuildPlan}
+                  className="text-[11px] font-medium text-violet-400 transition-colors hover:text-violet-300 disabled:opacity-50"
                 >
-                  {c.ref.length > 18 ? `${c.ref.slice(0, 16)}…` : c.ref}
-                </Badge>
-              ))}
-              {caps.filter((c) => c.kind !== "mode").length > 3 && (
-                <span className="self-center font-mono text-[9px] text-muted-foreground">
-                  +{caps.filter((c) => c.kind !== "mode").length - 3}
+                  Build from plan →
+                </button>
+              ) : (
+                <span className="text-[11px] font-medium text-violet-400">plan draft</span>
+              )
+            ) : null}
+
+            {task.requires_human && !isDone ? (
+              <span className="text-[11px] font-medium text-amber-400">needs your input</span>
+            ) : null}
+
+            {failureHint && !isDone ? (
+              <span className="text-[11px] text-red-400" title={task.run?.log_tail ?? undefined}>
+                ↳ {failureHint}
+              </span>
+            ) : null}
+
+            {caps
+              .filter((c) => c.kind !== "mode")
+              .filter((c, i, arr) => arr.findIndex((x) => x.kind === c.kind && x.ref === c.ref) === i)
+              .slice(0, 2)
+              .map((c, ci) => (
+                <span key={`${issue.id}-${c.kind}-${c.ref}-${ci}`}
+                  className="text-[11px] text-emerald-500/70">
+                  {c.ref.length > 24 ? `${c.ref.slice(0, 22)}…` : c.ref}
                 </span>
-              )}
-            </span>
-          ) : null}
-        </button>
+              ))}
+          </div>
+        </div>
 
-        {/* Priority */}
-        <span className="font-mono text-xs text-muted-foreground">{issue.priority ?? "—"}</span>
-
-        {/* Status */}
-        <span>
-          <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium", statusCfg.className)}>
-            {statusCfg.icon}
-            {statusCfg.label}
-          </span>
-        </span>
-
-        {/* Gate */}
-        <span>
-          {task.requires_human || issue.decisionMode === "admin_required" ? (
-            <Badge variant="outline" className="border-amber-500/50 font-mono text-[9px] text-amber-400">
-              needs human
-            </Badge>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          )}
-        </span>
-
-        {/* Mode */}
-        <span>
-          {task && isPlanTask(task) ? (
-            isDoneTask(task) ? (
-              <Button
-                variant="outline"
-                size="xs"
-                className="border-violet-500/50 font-mono text-[9px] text-violet-400 hover:bg-violet-500/10"
-                disabled={buildPending}
-                onClick={onBuildPlan}
-              >
-                Build
-              </Button>
-            ) : (
-              <Badge variant="outline" className="border-violet-500/40 font-mono text-[9px] text-violet-400">
-                {runMode.label}
-              </Badge>
-            )
-          ) : (
-            <Badge variant="outline" className={cn("font-mono text-[9px]", runMode.toneClass)}>
-              {runMode.label}
-            </Badge>
-          )}
-        </span>
-
-        {/* Assignee */}
-        <span className="truncate font-mono text-xs text-muted-foreground">
-          {task.checked_out_by ?? task.owner_persona ?? "—"}
-        </span>
-
-        {/* Row actions — visible on hover */}
-        <div className={cn("flex items-center gap-1.5 transition-opacity", hovered ? "opacity-100" : "opacity-0 pointer-events-none")}>
-          {!isDone && (
+        {/* Hover actions */}
+        <div className={cn(
+          "flex shrink-0 items-center gap-0.5 transition-opacity duration-[130ms]",
+          "opacity-0 group-hover:opacity-100",
+        )}>
+          {!isDone ? (
             <button
               type="button"
               disabled={markingDone}
               onClick={() => void markDone()}
-              className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#111] px-2 py-1 font-mono text-[10px] text-[#888] transition-colors hover:border-emerald-500/50 hover:text-emerald-400 disabled:opacity-40"
+              className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#636366] transition-colors hover:bg-emerald-500/10 hover:text-emerald-400 disabled:opacity-40"
             >
-              <CheckCircle2 className="size-3" />
+              <CheckCircle2 className="size-3.5" />
               Done
             </button>
-          )}
+          ) : null}
           <ReassignMenu taskId={task.id} agents={agents} apiBase={apiBase} onDone={onRefresh} />
           <DeleteButton taskId={task.id} companyId={companyId} apiBase={apiBase} onDone={onRefresh} />
         </div>
@@ -488,7 +399,28 @@ function TaskRow({
   );
 }
 
-/* ─── Page ─────────────────────────────────────────────────────────────── */
+/* ─── Filter pill ────────────────────────────────────────────────────────── */
+
+type FilterId = "all" | "active" | "needs-you" | "blocked" | "done";
+
+const FILTERS: { id: FilterId; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "active", label: "Active" },
+  { id: "needs-you", label: "Needs you" },
+  { id: "blocked", label: "Blocked" },
+  { id: "done", label: "Done" },
+];
+
+function matchesLocalFilter(task: HsmTaskRow, filter: FilterId): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return isTaskActive(task);
+  if (filter === "blocked") return /block/i.test(task.state) || isRunFailed(task);
+  if (filter === "done") return isDoneState(task.state);
+  if (filter === "needs-you") return !!(task.requires_human && !isDoneState(task.state));
+  return true;
+}
+
+/* ─── Page ───────────────────────────────────────────────────────────────── */
 
 function IssuesContent() {
   const searchParams = useSearchParams();
@@ -500,6 +432,10 @@ function IssuesContent() {
   const { data: tasks = [], isLoading, error } = useCompanyTasks(apiBase, companyId);
   const { data: agentsRaw = [] } = useCompanyAgents(apiBase, companyId);
 
+  const [viewMode, setViewMode] = useState<"list" | "board">("list");
+  const [localFilter, setLocalFilter] = useState<FilterId>("all");
+  const [showCreateForm, setShowCreateForm] = useState(false);
+
   const activeAgents = useMemo(
     () =>
       agentsRaw
@@ -508,7 +444,9 @@ function IssuesContent() {
     [agentsRaw],
   );
 
-  const firstAgent = agentsRaw.filter((a) => (a.status ?? "").toLowerCase() !== "terminated").sort((a, b) => a.name.localeCompare(b.name))[0];
+  const firstAgent = agentsRaw
+    .filter((a) => (a.status ?? "").toLowerCase() !== "terminated")
+    .sort((a, b) => a.name.localeCompare(b.name))[0];
   const assigneePersona = firstAgent?.name ?? "";
   const assigneeDisplayName = firstAgent?.title ?? firstAgent?.name ?? company?.display_name ?? "Agent";
 
@@ -529,28 +467,48 @@ function IssuesContent() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
       void qc.invalidateQueries({ queryKey: ["hsm", "intelligence", apiBase, companyId] });
+      setShowCreateForm(false);
     },
   });
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
-  };
+  }, [qc, apiBase, companyId]);
 
-  const filtered = useMemo(() => {
+  // Apply URL-based filters first, then local filter tab
+  const urlFiltered = useMemo(() => {
     const sp = new URLSearchParams(searchParams.toString());
-    const hasFilters = sp.has("ids") || sp.has("priority") || sp.has("state") || sp.has("filter") || sp.has("view") || sp.has("project");
-    if (!hasFilters) return tasks;
-    return tasks.filter((t) => taskMatchesQuery(t, sp));
+    const hasUrlFilters = sp.has("ids") || sp.has("priority") || sp.has("state") || sp.has("filter") || sp.has("view") || sp.has("project");
+    return hasUrlFilters ? tasks.filter((t) => taskMatchesQuery(t, sp)) : tasks;
   }, [tasks, searchParams]);
+
+  const filtered = useMemo(
+    () => urlFiltered.filter((t) => matchesLocalFilter(t, localFilter)),
+    [urlFiltered, localFilter],
+  );
 
   const issues = useMemo(() => filtered.map((t) => taskToPcIssue(t, prefix)), [filtered, prefix]);
 
+  // Stats on all tasks (not filtered)
+  const totalActive = useMemo(() => tasks.filter(isTaskActive).length, [tasks]);
+  const totalNeedsYou = useMemo(() => tasks.filter((t) => t.requires_human && !isDoneState(t.state)).length, [tasks]);
+  const totalDone = useMemo(() => tasks.filter((t) => isDoneState(t.state)).length, [tasks]);
+  const totalFailed = useMemo(() => tasks.filter((t) => isRunFailed(t) && !isDoneState(t.state)).length, [tasks]);
+
+  // Count per filter tab
+  const tabCounts: Record<FilterId, number> = useMemo(() => ({
+    all: urlFiltered.length,
+    active: urlFiltered.filter(isTaskActive).length,
+    "needs-you": urlFiltered.filter((t) => !!(t.requires_human && !isDoneState(t.state))).length,
+    blocked: urlFiltered.filter((t) => /block/i.test(t.state) || isRunFailed(t)).length,
+    done: urlFiltered.filter((t) => isDoneState(t.state)).length,
+  }), [urlFiltered]);
+
+  // Deep-link focus — ?focus=TASK_ID always wins, even over an open agent panel
   useEffect(() => {
     const id = searchParams.get("focus");
     if (!id || tasks.length === 0) return;
-    // `tasks` refetches often (e.g. after operator agent-chat). Do not replace an active right-rail
-    // **agent** session with this deep-link — that was kicking users back to task header + roster mid-chat.
-    if (propertiesSelection?.kind === "agent") return;
+    if (propertiesSelection?.kind === "task" && propertiesSelection.id === id) return;
     const t = tasks.find((x) => x.id === id);
     if (!t) return;
     const pc = taskToPcIssue(t, prefix);
@@ -560,164 +518,188 @@ function IssuesContent() {
     });
   }, [searchParams, tasks, prefix, setPropertiesSelection, propertiesSelection]);
 
-  if (!companyId) return <p className="pc-page-desc">Select a company in the header.</p>;
+  if (!companyId) return <p className="text-[14px] text-[#636366]">Select a company in the header.</p>;
+
+  // Board view — full-height, no extra padding
+  if (viewMode === "board") {
+    return (
+      <div className="flex flex-col h-full -mx-5 -my-5" style={{ height: "calc(100vh - 56px)" }}>
+        {/* Board toolbar */}
+        <div className="flex items-center justify-between px-5 py-2 border-b border-[#2c2c2e] flex-shrink-0">
+          <h1 className="text-[15px] font-semibold tracking-tight text-white">Board</h1>
+          <button
+            type="button"
+            onClick={() => setViewMode("list")}
+            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#636366] transition-colors hover:bg-white/[0.07] hover:text-[#ebebf5]"
+          >
+            <LayoutList className="size-3.5" />
+            List view
+          </button>
+        </div>
+        <div className="flex-1 overflow-hidden">
+          <KanbanBoardPanel />
+        </div>
+      </div>
+    );
+  }
+
   if (error) return (
-    <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
+    <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-4 text-[14px] text-red-400">
       {error instanceof Error ? error.message : String(error)}
     </div>
   );
 
-  const filterHint = searchParams.toString() ? (
-    <span className="mt-1 block font-mono text-[10px] text-muted-foreground">Filtered: {searchParams.toString()}</span>
-  ) : null;
-
-  const doneCount = issues.filter((_, i) => getStatusConfig(filtered[i]?.state ?? "").done).length;
-  const activeCount = issues.filter((_, i) => {
-    const task = filtered[i];
-    return task ? isTaskActive(task) : false;
-  }).length;
-  const failedCount = issues.filter((_, i) => {
-    const task = filtered[i];
-    return task ? isRunFailed(task) : false;
-  }).length;
-
   return (
-    <div className="space-y-4">
-      <div>
-        <p className="pc-page-eyebrow">Company OS</p>
-        <h1 className="pc-page-title">Issues</h1>
-        <p className="pc-page-desc">
-          Open work for this company — each row is a task. Hover any row to mark done, reassign, or delete.
+    <div className="space-y-5">
+      {/* Page header */}
+      <div className="flex items-start justify-between">
+        <div>
+        <h1 className="text-[22px] font-semibold tracking-tight text-white">Tasks</h1>
+        <p className="mt-1 text-[13px] text-[#636366]">
+          {isLoading ? "Loading…" : (
+            <>
+              {tasks.length} total
+              {totalActive > 0 && <> · <span className="text-blue-400">{totalActive} active</span></>}
+              {totalNeedsYou > 0 && <> · <span className="text-amber-400">{totalNeedsYou} need you</span></>}
+              {totalFailed > 0 && <> · <span className="text-red-400">{totalFailed} failed</span></>}
+              {totalDone > 0 && <> · {totalDone} done</>}
+            </>
+          )}
         </p>
-        {filterHint}
+        </div>
+        <button
+          type="button"
+          onClick={() => setViewMode("board")}
+          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#636366] transition-colors hover:bg-white/[0.07] hover:text-[#ebebf5] mt-1"
+        >
+          <Kanban className="size-3.5" />
+          Board
+        </button>
       </div>
 
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">New issue</CardTitle>
-          <CardDescription>
-            Create a task: plan vs task, project, priority, labels, who reviews, optional repeat cadence, and file paths.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <WorkspaceNewIssueForm
-            apiBase={apiBase}
-            companyId={companyId}
-            assigneeDisplayName={assigneeDisplayName}
-            assigneePersona={assigneePersona}
-            idPrefix="issues-issue"
-            showAttachBanner={false}
-          />
-        </CardContent>
-      </Card>
+      {/* Filter tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+        {FILTERS.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setLocalFilter(id)}
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors duration-[130ms]",
+              localFilter === id
+                ? "bg-white/[0.12] text-white"
+                : "text-[#636366] hover:bg-white/[0.06] hover:text-[#ebebf5]",
+            )}
+          >
+            {label}
+            {tabCounts[id] > 0 && (
+              <span className={cn(
+                "rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                localFilter === id ? "bg-white/20 text-white" : "bg-white/[0.06] text-[#636366]",
+              )}>
+                {tabCounts[id]}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
 
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-2">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <CardTitle className="text-base">Task list</CardTitle>
-              <CardDescription>
-                {isLoading ? "Loading…" : (
-                  <span className="inline-flex flex-wrap gap-3">
-                    <span>{issues.length} issues</span>
-                    {activeCount > 0 && (
-                      <span className="inline-flex items-center gap-1 text-blue-400">
-                        <span className="relative flex size-1.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-60" /><span className="relative inline-flex size-1.5 rounded-full bg-blue-400" /></span>
-                        {activeCount} active
-                      </span>
-                    )}
-                    {doneCount > 0 && (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
-                        <CheckCircle2 className="size-3" />
-                        {doneCount} done
-                      </span>
-                    )}
-                    {failedCount > 0 && (
-                      <span className="inline-flex items-center gap-1 text-red-400">
-                        <AlertCircle className="size-3" />
-                        {failedCount} failed
-                      </span>
-                    )}
-                    <span className="text-muted-foreground">
-                      Gate = approvals/human action. Mode = plan/worker/llm state.
-                    </span>
-                  </span>
-                )}
-              </CardDescription>
+      {/* Task list */}
+      <div className="overflow-hidden rounded-xl border border-[#2c2c2e]">
+
+        {/* Inline create */}
+        {showCreateForm ? (
+          <div className="border-b border-[#2c2c2e] bg-[#1c1c1e] px-5 py-4">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[13px] font-semibold text-[#ebebf5]">New task</span>
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(false)}
+                className="text-[12px] text-[#636366] transition-colors hover:text-[#8e8e93]"
+              >
+                Cancel
+              </button>
             </div>
+            <WorkspaceNewIssueForm
+              apiBase={apiBase}
+              companyId={companyId}
+              assigneeDisplayName={assigneeDisplayName}
+              assigneePersona={assigneePersona}
+              idPrefix="issues-issue"
+              showAttachBanner={false}
+            />
           </div>
-        </CardHeader>
-        <CardContent className="p-0">
-          <ScrollArea className="h-[min(70vh,600px)]">
-            <div className="min-w-[900px]">
-              {/* Table header */}
-              <div className="grid grid-cols-[100px_1fr_40px_148px_88px_72px_110px_auto] gap-2 border-b border-admin-border px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                <span>Key</span>
-                <span>Title</span>
-                <span>Priority</span>
-                <span>Status</span>
-                <span>Gate</span>
-                <span>Mode</span>
-                <span>Assignee</span>
-                <span />
-              </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowCreateForm(true)}
+            className="flex w-full items-center gap-2.5 border-b border-[#2c2c2e] px-5 py-3 text-[13px] font-medium text-[#636366] transition-colors duration-[130ms] hover:bg-white/[0.03] hover:text-[#8e8e93]"
+          >
+            <Plus className="size-4" strokeWidth={1.5} />
+            New task
+          </button>
+        )}
 
-              {isLoading
-                ? Array.from({ length: 6 }).map((_, i) => (
-                    <div key={i} className="flex gap-3 border-b border-admin-border px-4 py-3">
-                      <Skeleton className="h-4 w-20" />
-                      <Skeleton className="h-4 flex-1" />
-                      <Skeleton className="h-4 w-24" />
-                    </div>
-                  ))
-                : issues.length === 0
-                  ? (
-                    <div className="px-4 py-12 text-center text-sm text-muted-foreground">
-                      No tasks match this filter.
-                    </div>
-                  )
-                  : issues.map((issue, idx) => {
-                      const task = filtered[idx]!;
-                      return (
-                        <TaskRow
-                          key={issue.id}
-                          issue={issue}
-                          task={task}
-                          agents={activeAgents}
-                          apiBase={apiBase}
-                          companyId={companyId!}
-                          onRefresh={refresh}
-                          onSelect={() =>
-                            setPropertiesSelection({
-                              kind: "task",
-                              id: issue.id,
-                              title: `${issue.identifier} · ${issue.title}`,
-                            })
-                          }
-                          onBuildPlan={() =>
-                            createTask.mutate({
-                              title: buildIssueTitleFromPlan(task.title),
-                              specification: buildIssueSpecFromPlan(task.specification),
-                              parentTaskId: task.id,
-                            })
-                          }
-                          buildPending={createTask.isPending}
-                        />
-                      );
-                    })}
+        {/* Rows */}
+        {isLoading ? (
+          Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3 border-b border-[#2c2c2e] px-5 py-3.5 last:border-b-0">
+              <Skeleton className="size-4 shrink-0 rounded-full bg-white/[0.05]" />
+              <Skeleton className="h-4 flex-1 rounded bg-white/[0.05]" />
+              <Skeleton className="h-3 w-20 rounded bg-white/[0.04]" />
             </div>
-          </ScrollArea>
-        </CardContent>
-      </Card>
+          ))
+        ) : issues.length === 0 ? (
+          <div className="py-16 text-center text-[14px] text-[#636366]">
+            {localFilter === "all" ? "No tasks yet." : `No ${localFilter} tasks.`}
+          </div>
+        ) : (
+          issues.map((issue, idx) => {
+            const task = filtered[idx]!;
+            return (
+              <TaskRow
+                key={issue.id}
+                issue={issue}
+                task={task}
+                agents={activeAgents}
+                apiBase={apiBase}
+                companyId={companyId!}
+                onRefresh={refresh}
+                onSelect={() =>
+                  setPropertiesSelection({ kind: "task", id: issue.id, title: `${issue.identifier} · ${issue.title}` })
+                }
+                onBuildPlan={() =>
+                  createTask.mutate({
+                    title: buildIssueTitleFromPlan(task.title),
+                    specification: buildIssueSpecFromPlan(task.specification),
+                    parentTaskId: task.id,
+                  })
+                }
+                buildPending={createTask.isPending}
+              />
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }
 
 function IssuesFallback() {
   return (
-    <div className="space-y-4">
-      <Skeleton className="h-8 w-48" />
-      <Skeleton className="h-64 w-full rounded-lg" />
+    <div className="space-y-5">
+      <div className="space-y-2">
+        <Skeleton className="h-7 w-24 rounded-lg bg-white/[0.05]" />
+        <Skeleton className="h-4 w-56 rounded bg-white/[0.04]" />
+      </div>
+      <div className="overflow-hidden rounded-xl border border-[#2c2c2e]">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-3 border-b border-[#2c2c2e] px-5 py-3.5 last:border-b-0">
+            <Skeleton className="size-4 rounded-full bg-white/[0.05]" />
+            <Skeleton className="h-4 flex-1 rounded bg-white/[0.05]" />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -23,6 +23,7 @@ export default function WorkspaceGraphPage() {
   const [hyperFileGraph, setHyperFileGraph] = useState<{
     path: string | null;
     graph: { nodes?: GraphNode[]; links?: GraphLink[] };
+    source?: string | null;
   } | null>(null);
   const [hyperHint, setHyperHint] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -32,6 +33,8 @@ export default function WorkspaceGraphPage() {
     setErr(null);
     setLoading(true);
     try {
+      const hyperUrl = new URL(`${apiBase}/api/console/graph/hypergraph`, window.location.origin);
+      if (companyId) hyperUrl.searchParams.set("company_id", companyId);
       const [g, hg] = await Promise.all([
         fetch(`${apiBase}/api/console/graph/trail?limit=500`).then((r) => {
           /**
@@ -40,19 +43,24 @@ export default function WorkspaceGraphPage() {
           if (!r.ok) throw new Error(`trail graph ${r.status}`);
           return r.json() as Promise<TrailGraphPayload>;
         }),
-        fetch(`${apiBase}/api/console/graph/hypergraph`).then((r) => {
+        fetch(hyperUrl.toString()).then((r) => {
           if (!r.ok) throw new Error(`hypergraph ${r.status}`);
           return r.json() as Promise<{
             path?: string | null;
             graph?: { nodes?: GraphNode[]; links?: GraphLink[] };
             hint?: string;
+            source?: string | null;
           }>;
         }),
       ]);
       setTrailGraph(g);
       setHyperFileGraph(
-        hg?.path
-          ? { path: hg.path as string, graph: (hg.graph ?? {}) as { nodes?: GraphNode[]; links?: GraphLink[] } }
+        hg?.graph
+          ? {
+              path: typeof hg.path === "string" ? hg.path : null,
+              graph: (hg.graph ?? {}) as { nodes?: GraphNode[]; links?: GraphLink[] },
+              source: typeof hg.source === "string" ? hg.source : null,
+            }
           : null,
       );
       if (hg?.hint && !hg?.path) setHyperHint(String(hg.hint));
@@ -65,37 +73,47 @@ export default function WorkspaceGraphPage() {
     } finally {
       setLoading(false);
     }
-  }, [apiBase]);
+  }, [apiBase, companyId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const trailHasContent =
+    ((trailGraph?.graph?.nodes?.length ?? 0) > 0 || (trailGraph?.graph?.links?.length ?? 0) > 0);
+  const fallbackHasContent =
+    ((hyperFileGraph?.graph?.nodes?.length ?? 0) > 0 || (hyperFileGraph?.graph?.links?.length ?? 0) > 0);
+  const primaryGraph = trailHasContent
+    ? trailGraph?.graph
+    : fallbackHasContent
+      ? {
+          nodes: hyperFileGraph?.graph.nodes ?? [],
+          links: hyperFileGraph?.graph.links ?? [],
+        }
+      : undefined;
+  const primaryLabel = trailHasContent ? "Task connections" : fallbackHasContent ? "Workspace map" : "Task connections";
+
   const trailPreviewUrl = `${apiBase}/api/console/graph/trail?limit=500`;
-  const hyperPreviewUrl = `${apiBase}/api/console/graph/hypergraph`;
+  const hyperPreviewUrl = companyId
+    ? `${apiBase}/api/console/graph/hypergraph?company_id=${encodeURIComponent(companyId)}`
+    : `${apiBase}/api/console/graph/hypergraph`;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="pc-page-eyebrow">Workflow transparency</p>
+          <p className="pc-page-eyebrow">Visualization</p>
           <h1 className="pc-page-title">Graph</h1>
           <p className="pc-page-desc">
-            Hyperedges from task trail JSONL (relation hub → participants). Same data as the{" "}
-            <Link href="/" className="text-primary underline-offset-4 hover:underline">
-              legacy console
-            </Link>{" "}
-            Graph view; export file-based hypergraph via{" "}
-            <code className="rounded bg-white/5 px-1 font-mono text-[11px]">viz/hyper_graph.json</code> or{" "}
-            <code className="rounded bg-white/5 px-1 font-mono text-[11px]">memory/hyper_graph.json</code>.
+            See how goals, tasks, and agents connect inside this workspace.
             {companyLabel ? (
               <>
                 {" "}
-                Selected company: <span className="text-foreground/90">{companyLabel}</span> (these endpoints are global; use{" "}
+                Showing: <span className="text-foreground/90">{companyLabel}</span>.{" "}
                 <Link href="/workspace/intelligence" className="text-primary underline-offset-4 hover:underline">
                   Intelligence
                 </Link>{" "}
-                for Postgres company metrics.)
+                has company-specific metrics.
               </>
             ) : null}
           </p>
@@ -112,9 +130,15 @@ export default function WorkspaceGraphPage() {
         </div>
       ) : null}
 
-      {hyperHint ? (
+        {hyperHint ? (
         <div className="rounded border border-amber-900/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
           {hyperHint}
+        </div>
+      ) : null}
+
+      {!trailHasContent && fallbackHasContent ? (
+        <div className="rounded border border-[#1f3a5f] bg-[#0b1522] px-3 py-2 text-xs text-[#9ecbff]">
+          Live relation events have not been recorded yet, so this view is using the workspace map built from your current company records.
         </div>
       ) : null}
 
@@ -122,13 +146,13 @@ export default function WorkspaceGraphPage() {
         <Button type="button" variant="secondary" size="sm" asChild>
           <a href={trailPreviewUrl} target="_blank" rel="noreferrer">
             <ExternalLink className="size-3.5" />
-            Open trail-derived JSON
+            Open trail graph JSON
           </a>
         </Button>
         <Button type="button" variant="secondary" size="sm" asChild>
           <a href={hyperPreviewUrl} target="_blank" rel="noreferrer">
             <ExternalLink className="size-3.5" />
-            Open hypergraph API JSON
+            Open fallback graph JSON
           </a>
         </Button>
         <Button
@@ -140,7 +164,7 @@ export default function WorkspaceGraphPage() {
         >
           Download trail graph
         </Button>
-        {hyperFileGraph?.path &&
+        {hyperFileGraph &&
         ((hyperFileGraph.graph.nodes?.length ?? 0) > 0 || (hyperFileGraph.graph.links?.length ?? 0) > 0) ? (
           <Button
             type="button"
@@ -148,7 +172,7 @@ export default function WorkspaceGraphPage() {
             size="sm"
             onClick={() => downloadJson("hyper_graph_export.json", hyperFileGraph.graph)}
           >
-            Download file export snapshot
+            Download current map
           </Button>
         ) : null}
         {hyperFileGraph?.path ? (
@@ -166,23 +190,24 @@ export default function WorkspaceGraphPage() {
 
       <div>
         <div className="mb-2 text-xs text-muted-foreground">
-          From task trail (<code className="font-mono">hyperedge</code> events)
+          {primaryLabel}
         </div>
         {loading ? (
           <div className="rounded border border-admin-border bg-card p-8 text-sm text-muted-foreground">Loading graph…</div>
         ) : (
           <TrailGraphView
-            graph={trailGraph?.graph}
+            graph={primaryGraph}
             emptyClassName="rounded border border-admin-border bg-card p-8 text-center text-sm text-muted-foreground"
           />
         )}
       </div>
 
-      {hyperFileGraph?.path &&
+      {trailHasContent &&
+      hyperFileGraph?.path &&
       ((hyperFileGraph.graph.nodes?.length ?? 0) > 0 || (hyperFileGraph.graph.links?.length ?? 0) > 0) ? (
         <div>
           <div className="mb-2 mt-8 text-xs text-muted-foreground">
-            File export: <code className="font-mono text-foreground">{hyperFileGraph.path}</code>
+            Saved snapshot
           </div>
           <TrailGraphView
             graph={{

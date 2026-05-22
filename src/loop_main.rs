@@ -27,6 +27,7 @@ impl Default for LoopConfig {
     }
 }
 
+#[derive(Default)]
 pub struct LoopRuntime {
     config: LoopConfig,
 }

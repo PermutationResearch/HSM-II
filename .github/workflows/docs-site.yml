@@ -1,0 +1,49 @@
+# Build the VitePress handbook and upload as a workflow artifact.
+# To publish to GitHub Pages, add a "Deploy" job or use Pages from Actions with your chosen branch.
+name: docs-site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs-site/**"
+      - "docs/company-os/**"
+      - "docs/HSMII_ACTION_LAYER.md"
+      - "docs/EVAL_AND_META_HARNESS.md"
+      - "docs/BENCHMARK_STACK.md"
+      - "docs/HSM_NATIVE_BENCH.md"
+      - "docs/AGENT_SKILLS.md"
+  pull_request:
+    paths:
+      - "docs-site/**"
+      - "docs/company-os/**"
+      - "docs/HSMII_ACTION_LAYER.md"
+      - "docs/EVAL_AND_META_HARNESS.md"
+      - "docs/BENCHMARK_STACK.md"
+      - "docs/HSM_NATIVE_BENCH.md"
+      - "docs/AGENT_SKILLS.md"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+      - name: Install and build
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitepress-dist
+          path: docs-site/.vitepress/dist

@@ -1,0 +1,117 @@
+name: Meta-Harness (cache-backed)
+
+# Runs the meta-harness eval suite against pre-recorded fixtures so CI is
+# fast, deterministic, and costs nothing.
+#
+# - PR / push: runs the 3-task paper-smoke set with HSM_EVAL_CACHE_DIR populated
+#   from .ci/eval-cache (committed fixtures). Fails if any task drops below the
+#   project's own CI gate (mean_score >= 0.6, finalize_rate >= 0.65).
+# - Scheduled nightly: full 8-task run; allowed to call out to providers if
+#   ANTHROPIC_API_KEY is configured as a repository secret.
+# - Manual: workflow_dispatch lets a maintainer trigger either mode on demand.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/llm/**"
+      - "src/company_os/**"
+      - "src/bin/hsm_console.rs"
+      - "scripts/meta-harness/**"
+      - "web/company-console/app/lib/agent-chat-*"
+      - ".ci/eval-cache/**"
+      - ".github/workflows/meta-harness.yml"
+  pull_request:
+    paths:
+      - "src/llm/**"
+      - "src/company_os/**"
+      - "scripts/meta-harness/**"
+      - "web/company-console/app/lib/agent-chat-*"
+  schedule:
+    # Nightly full eval at 03:00 UTC.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke (3 tasks, cache only) or full (8 tasks, may call providers)"
+        required: true
+        default: "smoke"
+        type: choice
+        options: [smoke, full]
+
+env:
+  HSM_EVAL_CACHE_DIR: ${{ github.workspace }}/.ci/eval-cache
+  # Empty test postgres URL so hsm_console treats the DB as unconfigured —
+  # the meta-harness with cache hits should never reach Postgres.
+  HSM_COMPANY_OS_DATABASE_URL: ""
+
+jobs:
+  smoke-cached:
+    # The cached smoke is the gate that runs on every PR.
+    if: github.event_name != 'schedule' && (github.event.inputs.mode == 'smoke' || github.event_name != 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify cache directory
+        run: |
+          if [ ! -d "$HSM_EVAL_CACHE_DIR" ]; then
+            echo "::warning::No committed eval cache at $HSM_EVAL_CACHE_DIR — smoke will record on first run."
+            mkdir -p "$HSM_EVAL_CACHE_DIR"
+          else
+            echo "Cache entries: $(find "$HSM_EVAL_CACHE_DIR" -name '*.json' | wc -l)"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build hsm_console
+        run: cargo build --bin hsm_console --release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install harness deps
+        run: pip install -r scripts/meta-harness/requirements.txt
+      - name: Read-only cache replay
+        env:
+          HSM_EVAL_CACHE_READ_ONLY: "1"
+          MH_MIN_MEAN_SCORE: "0.6"
+          MH_MIN_FINALIZE_RATE: "0.65"
+        run: |
+          # The cache hits skip the LLM provider entirely; no API key needed.
+          python scripts/meta-harness/meta_harness.py --paper-smoke \
+            --min-mean-score "$MH_MIN_MEAN_SCORE" \
+            --min-finalize-rate "$MH_MIN_FINALIZE_RATE"
+
+  full-nightly:
+    # Full 8-task run nightly or on manual full dispatch.
+    if: github.event_name == 'schedule' || github.event.inputs.mode == 'full'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build hsm_console
+        run: cargo build --bin hsm_console --release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install harness deps
+        run: pip install -r scripts/meta-harness/requirements.txt
+      - name: Full eval (cache write-through if provider keys present)
+        env:
+          # If repo secrets are set, the cache fills with real provider responses
+          # the smoke job can later replay for free. If not, run still completes
+          # using whatever's already in cache.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MH_MIN_MEAN_SCORE: "0.7"
+          MH_MIN_FINALIZE_RATE: "0.75"
+        run: |
+          python scripts/meta-harness/meta_harness.py --tasks 8 \
+            --min-mean-score "$MH_MIN_MEAN_SCORE" \
+            --min-finalize-rate "$MH_MIN_FINALIZE_RATE"
+      - name: Upload cache deltas as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-cache-snapshot
+          path: ${{ env.HSM_EVAL_CACHE_DIR }}
+          retention-days: 14

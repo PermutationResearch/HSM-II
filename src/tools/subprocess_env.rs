@@ -49,16 +49,17 @@ fn minimal_env_pairs() -> Vec<(OsString, OsString)> {
     let home: OsString = std::env::var("HSM_SUBPROCESS_HOME")
         .ok()
         .map(OsString::from)
-        .or_else(|| {
-            crate::harness::current_root().map(|p| p.as_os_str().to_owned())
-        })
+        .or_else(|| crate::harness::current_root().map(|p| p.as_os_str().to_owned()))
         .unwrap_or_else(|| tmpdir.clone());
     let mut out = vec![
         ("PATH".into(), path),
         ("HOME".into(), home),
         ("TMPDIR".into(), tmpdir.clone()),
         ("TEMP".into(), tmpdir.clone()),
-        ("LANG".into(), std::env::var_os("LANG").unwrap_or_else(|| "C.UTF-8".into())),
+        (
+            "LANG".into(),
+            std::env::var_os("LANG").unwrap_or_else(|| "C.UTF-8".into()),
+        ),
     ];
     if let Ok(lc) = std::env::var("LC_ALL") {
         if !lc.trim().is_empty() {

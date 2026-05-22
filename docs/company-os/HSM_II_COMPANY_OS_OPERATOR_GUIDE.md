@@ -44,7 +44,7 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | An **LLM** changing **how agent-chat runs** | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`** |
 | An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`** | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs |
 
-**Eval / meta-harness vs live chat:** **`hsm-eval`**, **`hsm_meta_harness`**, and the **Python `scripts/meta-harness/`** harness **measure** behavior; they are **not** automatically the same config as production agent-chat — see **`docs/EVAL_AND_META_HARNESS.md`**.
+**Regression stack (locked env):** Use **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** so meta-harness and LongMemEval scores stay comparable (`NEXT_URL`, `HSM_URL`, **`HSM_META_HARNESS_FORCE_WORKER`**, **`HSM_AGENT_CHAT_*`**, optional temporal flags). **`services/agent-chat-harness`** (port **3849**) is an optional HTTP driver + session log — primary gates still hit **`/api/agent-chat-reply/stream`** directly (`scripts/company-os-agent-chat-meta-harness-smoke.sh`). **Eval binaries** vs live chat: **`docs/EVAL_AND_META_HARNESS.md`**.
 
 ---
 
@@ -59,7 +59,9 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | Understand what HSM-II *is* as a system | [HSM-II capabilities](#what-hsm-ii-is-capabilities) |
 | Understand Company OS vs “just chat” | [Company OS](#company-os-the-control-plane) |
 | Understand how operator chat executes work | [Agent-chat](#agent-chat-how-the-operator-drives-work) |
+| Locked harness env + two gates (meta-harness vs LongMemEval) | **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** |
 | Smoke-test chat + API quality | `docs/EVAL_AND_META_HARNESS.md` (Python meta-harness section), `scripts/company-os-agent-chat-meta-harness-smoke.sh` |
+| Understand the friendly enterprise eval/observability product | `docs/company-os/agent-quality-observability-product.md` |
 | Graph, memory, approvals, spend | `docs/company-os/world-model-and-intelligence.md`, `docs/company-os/ops-overview-api.md` |
 | Connectors, sessions, triggers | `docs/company-os/connectors-sessions-and-triggers.md` |
 | Eval binaries vs live runtime | `docs/EVAL_AND_META_HARNESS.md` |
@@ -139,6 +141,8 @@ Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **lef
 **Agent-chat** is the **operator’s conversational interface** in the Company Console. It is not a separate toy runtime: it calls **Next.js API routes** that orchestrate **`hsm_console`** — task context, **`execute-worker`**, skills, streaming telemetry — same patterns as the rest of the product.
 
 **Worker prompt contract (introspection + governance):** every **`execute-worker`** run (from chat **or** Company OS auto-dispatch) gets the same injected block that (a) maps **repo / skills / machine / ledger** inspection to the **native tools** already on the agent, (b) spells a **propose → `company_task_requires_human` → direct `write`/`edit`/`bash`** ladder for self-change, and (c) states that **outbound “grow the business”** actions only exist through **tools you wire**—no hidden autopilot. Auto-dispatch now sets **`thread_workspace_root`** to the process cwd when available so file tools align with manual worker runs. Implementation: **`company_worker_exec_identity_markdown`** in **`src/company_os/mod.rs`**.
+
+**Supervisor orchestration (product contract):** the model is instructed to act as a **single Supervisor** — plan briefly, then route evidence by **modality** in the same run: **structured** (SQL / row APIs / catalog tools), **unstructured** (`company_memory_search` + repo reads as the on-line **RAG** lane; chunk/embed pipelines are ingestion), **analytics** (deterministic tools), then **merge**, **reflect** (confidence, gaps, HITL need), and answer. Operator chat adds the same contract via **`renderCompanyOsSupervisorOrchestration`** in **`web/company-console/app/lib/agent-chat-prompt-policy.mjs`**. Disable the worker block for ablations with **`HSM_COMPANY_WORKER_SUPERVISOR_PLAYBOOK=0`** (see **`.env.example`**).
 
 **Typical flow:**
 

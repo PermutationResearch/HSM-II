@@ -7,20 +7,20 @@ use crate::pi_tools::create_pi_tools;
 
 const EMBEDDING_DIM: usize = 768;
 
-/// Hindsight-inspired four-network memory architecture:
-///   1. World facts — objective truths about the system
-///   2. Experiences — timestamped agent events + outcomes
-///   3. Entity summaries — synthesized profiles
-///   4. Evolving beliefs — opinions with confidence
-///
-/// ZeroClaw-inspired hybrid retrieval:
-///   - Vector (cosine similarity via InMemoryEmbeddingIndex)
-///   - Keyword (BM25-style term frequency matching)
-///   - Graph (entity/relationship traversal)
-///   - Temporal (recency-weighted filtering)
-///   - **Typed claims** — [`MemoryRetrievalIntent`] × [`MemoryNetwork`] × entity overlap ([`recall_claim_typed`])
-///
-/// Results fused via Reciprocal Rank Fusion (RRF). Claim channel weight: `HSM_TYPED_CLAIM_RRF_WEIGHT` (default 0.65).
+// Hindsight-inspired four-network memory architecture:
+//   1. World facts — objective truths about the system
+//   2. Experiences — timestamped agent events + outcomes
+//   3. Entity summaries — synthesized profiles
+//   4. Evolving beliefs — opinions with confidence
+//
+// ZeroClaw-inspired hybrid retrieval:
+//   - Vector (cosine similarity via InMemoryEmbeddingIndex)
+//   - Keyword (BM25-style term frequency matching)
+//   - Graph (entity/relationship traversal)
+//   - Temporal (recency-weighted filtering)
+//   - Typed claims — MemoryRetrievalIntent × MemoryNetwork × entity overlap (recall_claim_typed)
+//
+// Results fused via Reciprocal Rank Fusion (RRF). Claim channel weight: HSM_TYPED_CLAIM_RRF_WEIGHT (default 0.65).
 
 // ── Memory Entry ──────────────────────────────────────────────────────
 
@@ -329,7 +329,7 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
     // L0: First sentence or first 80 chars, whichever is shorter
     let l0 = {
         let first_sentence_end = trimmed
-            .find(|c: char| c == '.' || c == '!' || c == '?')
+            .find(['.', '!', '?'])
             .map(|i| i + 1)
             .unwrap_or(trimmed.len());
         let end = first_sentence_end.min(80).min(trimmed.len());
@@ -381,12 +381,12 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
 
 /// Estimate token count (rough: ~4 chars per token for English)
 fn estimate_tokens(text: &str) -> usize {
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 // ── Hybrid Memory Store ───────────────────────────────────────────────
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct HybridMemory {
     entries: Vec<MemoryEntry>,
     entity_graph: HashMap<String, Vec<usize>>, // entity -> memory ids
@@ -892,7 +892,7 @@ impl HybridMemory {
         let claim_w = std::env::var("HSM_TYPED_CLAIM_RRF_WEIGHT")
             .ok()
             .and_then(|s| s.parse().ok())
-            .filter(|&w| w >= 0.0 && w <= 2.0)
+            .filter(|&w| (0.0..=2.0).contains(&w))
             .unwrap_or(0.65_f64);
 
         // semantic, keyword, graph, temporal, claim_typed
@@ -994,7 +994,7 @@ impl HybridMemory {
 fn extract_entities(text: &str) -> Vec<String> {
     text.split_whitespace()
         .filter(|w| {
-            w.len() > 3 && (w.chars().next().map_or(false, |c| c.is_uppercase()) || w.contains('_'))
+            w.len() > 3 && (w.chars().next().is_some_and(|c| c.is_uppercase()) || w.contains('_'))
         })
         .map(|w| w.to_string())
         .collect()
@@ -1051,6 +1051,7 @@ pub enum ToolSideEffect {
 }
 
 /// Tool registry — manages available tools (ZeroClaw pattern)
+#[derive(Default)]
 pub struct ToolRegistry {
     tools: Vec<Box<dyn AgentTool>>,
 }
@@ -1260,14 +1261,18 @@ mod typed_claim_tests {
     #[test]
     fn network_match_prefers_belief_under_revision_intent() {
         let i = MemoryRetrievalIntent::BeliefRevision;
-        assert!(network_claim_match(i, &MemoryNetwork::Belief)
-            > network_claim_match(i, &MemoryNetwork::Experience));
+        assert!(
+            network_claim_match(i, &MemoryNetwork::Belief)
+                > network_claim_match(i, &MemoryNetwork::Experience)
+        );
     }
 
     #[test]
     fn network_match_prefers_experience_under_experiential() {
         let i = MemoryRetrievalIntent::Experiential;
-        assert!(network_claim_match(i, &MemoryNetwork::Experience)
-            > network_claim_match(i, &MemoryNetwork::WorldFact));
+        assert!(
+            network_claim_match(i, &MemoryNetwork::Experience)
+                > network_claim_match(i, &MemoryNetwork::WorldFact)
+        );
     }
 }

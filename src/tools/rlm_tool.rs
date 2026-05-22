@@ -11,6 +11,7 @@ use serde_json::json;
 use serde_json::Value;
 
 /// Tool for RLM-based document/code analysis
+#[derive(Default)]
 pub struct RlmProcessTool;
 
 impl RlmProcessTool {
@@ -171,6 +172,7 @@ impl RlmProcessTool {
 }
 
 /// Tool for viewing RLM trajectories
+#[derive(Default)]
 pub struct RlmTrajectoryTool;
 
 impl RlmTrajectoryTool {

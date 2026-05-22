@@ -8,8 +8,12 @@ pub mod signal;
 pub mod telegram;
 
 pub use discord::{DiscordConfig, RealDiscordBot};
-pub use matrix::{MatrixConfig, MatrixMediaEvent, MatrixReactionEvent, MatrixReadReceiptEvent, RealMatrixBot};
-pub use signal::{RealSignalBot, SignalConfig, SignalMediaEvent, SignalReactionEvent, SignalReadReceiptEvent};
+pub use matrix::{
+    MatrixConfig, MatrixMediaEvent, MatrixReactionEvent, MatrixReadReceiptEvent, RealMatrixBot,
+};
+pub use signal::{
+    RealSignalBot, SignalConfig, SignalMediaEvent, SignalReactionEvent, SignalReadReceiptEvent,
+};
 pub use telegram::{RealTelegramBot, TelegramConfig};
 
 #[derive(Clone, Debug, serde::Serialize)]

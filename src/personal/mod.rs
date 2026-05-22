@@ -16,7 +16,6 @@ use tokio::sync::{mpsc, oneshot};
 
 pub mod agent_memory_pipeline;
 pub mod autodream;
-pub mod md_hygiene;
 pub mod business_pack;
 pub mod enhanced_agent;
 pub mod gateway;
@@ -27,6 +26,7 @@ pub mod hypergraph_client;
 pub mod integrated_agent;
 pub mod kairos;
 pub mod kb_manifest;
+pub mod md_hygiene;
 pub mod memory;
 pub mod ops_config;
 pub mod outbound;

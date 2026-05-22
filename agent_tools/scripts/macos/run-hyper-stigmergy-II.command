@@ -11,7 +11,8 @@ VIOLET="\033[38;5;135m"
 GOLD="\033[38;5;220m"
 RESET="\033[0m"
 
-export HSM_EMBED_MODEL="nomic-embed-text"
+export HSM_EMBED_MODEL="qwen3-embedding:0.6b"
+export HSM_EMBED_DIM="768"
 
 clear
 

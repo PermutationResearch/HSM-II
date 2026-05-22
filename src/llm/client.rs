@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
-use tracing::{error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, warn};
 
 /// HTTP error from a provider response (used for retry / failover policy).
 #[derive(Debug)]
@@ -127,8 +127,9 @@ impl LlmProvider {
         let api_key = std::env::var("GEMINI_API_KEY")
             .ok()
             .or_else(|| std::env::var("GOOGLE_API_KEY").ok())?;
-        let base_url = std::env::var("GEMINI_BASE_URL")
-            .unwrap_or_else(|_| "https://generativelanguage.googleapis.com/v1beta/openai".to_string());
+        let base_url = std::env::var("GEMINI_BASE_URL").unwrap_or_else(|_| {
+            "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
+        });
         Some((LlmProvider::Gemini, api_key, base_url))
     }
 
@@ -483,9 +484,7 @@ pub struct MetricsSnapshot {
 impl LlmClient {
     fn infer_context_window(model: &str) -> &'static str {
         let m = model.to_ascii_lowercase();
-        if m.contains("gemini-2.5-pro") {
-            "1M"
-        } else if m.contains("gemini-2.5-flash") || m.contains("gemini-1.5") {
+        if m.contains("gemini-2.5") || m.contains("gemini-1.5") {
             "1M"
         } else if m.contains("gpt-4o") || m.contains("gpt-4") {
             "128k"
@@ -565,6 +564,24 @@ impl LlmClient {
             ));
         }
 
+        // Eval-cache check (opt-in via HSM_EVAL_CACHE_DIR). Runs *before* the
+        // output-token cap so the cache key reflects the caller's request as
+        // submitted, not the post-cap variant. A hit short-circuits the entire
+        // provider chain — no network call, no token spend, no metrics drift
+        // (cached entries report latency_ms=0).
+        //
+        // The pre-cap request is also retained as `eval_cache_req_key` and used
+        // to *store* the response on success, so the next identical call hits
+        // the cache regardless of whether HSM_LLM_MAX_OUTPUT_TOKENS changes.
+        let eval_cache = crate::llm::eval_cache::EvalCache::from_env();
+        let eval_cache_req_key = eval_cache.as_ref().map(|_| request.clone());
+        if let Some(ref c) = eval_cache {
+            if let Some(hit) = c.lookup_any(&request.model, &request).await {
+                debug!(model = %request.model, "eval-cache hit — skipping provider chain");
+                return Ok(hit);
+            }
+        }
+
         if let Ok(cap) = std::env::var("HSM_LLM_MAX_OUTPUT_TOKENS") {
             if let Ok(cap_n) = cap.parse::<usize>() {
                 if let Some(ref mut mt) = request.max_tokens {
@@ -614,10 +631,22 @@ impl LlmClient {
                         }),
                     );
 
-                    return Ok(LlmResponse {
+                    let final_response = LlmResponse {
                         latency_ms,
                         ..response
-                    });
+                    };
+
+                    // Eval-cache store (opt-in). Keyed by the *pre-cap* request
+                    // captured above so a future identical caller hits the cache
+                    // regardless of HSM_LLM_MAX_OUTPUT_TOKENS drift. Provider
+                    // label is taken from the slot that actually served the
+                    // request — different providers serving the same prompt are
+                    // separate cache entries on purpose.
+                    if let (Some(ref c), Some(ref pre)) = (&eval_cache, &eval_cache_req_key) {
+                        c.record(slot.label, &pre.model, pre, &final_response).await;
+                    }
+
+                    return Ok(final_response);
                 }
                 Err(e) => {
                     warn!(provider = %slot.label, error = %e, "Provider failed, trying next");
@@ -733,7 +762,12 @@ impl LlmClient {
                                 + Send,
                         >,
                     > = match slot.transport {
-                        LlmProvider::OpenAi | LlmProvider::Gemini => crate::llm::streaming::openai_sse_stream(response, slot.transport.clone()),
+                        LlmProvider::OpenAi | LlmProvider::Gemini => {
+                            crate::llm::streaming::openai_sse_stream(
+                                response,
+                                slot.transport.clone(),
+                            )
+                        }
                         LlmProvider::Anthropic => {
                             crate::llm::streaming::anthropic_sse_stream(response)
                         }
@@ -927,13 +961,22 @@ impl LlmClient {
             {
                 Ok(response) => return Ok(response),
                 Err(e) => {
-                    // Don't retry on HTTP 4xx — quota/rate-limit/model-not-found won't heal by waiting.
+                    // Don't retry on HTTP 4xx EXCEPT 429 (rate limit) — free-tier models
+                    // have tight rate caps that reset within 60s.
                     if let Some(http) = root_http_err(&e) {
-                        if http.is_client_error() {
+                        if http.is_client_error() && http.status != 429 {
                             warn!(
                                 provider = %provider_label,
                                 status = http.status,
                                 "LLM HTTP client error; not retrying this provider"
+                            );
+                            return Err(e);
+                        }
+                        if http.status == 429 {
+                            // Fail fast to the next provider in HSM_LLM_PROVIDER_ORDER (P1-07).
+                            warn!(
+                                provider = %provider_label,
+                                "Rate limited (429); failing over to next provider"
                             );
                             return Err(e);
                         }
@@ -1357,6 +1400,84 @@ impl LlmClient {
         } else {
             Err(anyhow!("HTTP {}", response.status()))
         }
+    }
+
+    /// Embed a batch of texts using an OpenAI-compatible `/v1/embeddings` endpoint.
+    ///
+    /// Tries each provider slot in order and picks the first that supports embeddings
+    /// (OpenAI, OpenRouter, xAI — any OpenAI-transport slot).  Anthropic and Ollama are
+    /// skipped.  Returns one `Vec<f32>` per input text, in the same order.
+    ///
+    /// Enable with `HSM_EMBED_BELIEFS=1` and override the model with
+    /// `HSM_EMBED_MODEL=text-embedding-3-small` (default).
+    pub async fn embed_texts(&self, texts: &[String], model: &str) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Find the first OpenAI-transport provider (supports /v1/embeddings).
+        let slot = self
+            .providers
+            .iter()
+            .find(|s| s.transport == LlmProvider::OpenAi)
+            .ok_or_else(|| anyhow!("No OpenAI-compatible provider available for embeddings"))?;
+
+        let url = format!("{}/embeddings", slot.base_url);
+
+        // OpenAI allows up to 2048 inputs; batch conservatively at 256.
+        const BATCH: usize = 256;
+        let mut all: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+
+        for (chunk_start, chunk) in texts.chunks(BATCH).enumerate() {
+            let body = json!({
+                "model": model,
+                "input": chunk,
+                "encoding_format": "float",
+            });
+            let resp = self
+                .http
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", slot.api_key))
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| anyhow!("embed_texts request failed: {e}"))?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("embed_texts HTTP {status}: {text}"));
+            }
+
+            let val: Value = resp
+                .json()
+                .await
+                .map_err(|e| anyhow!("embed_texts parse error: {e}"))?;
+
+            let data = val["data"]
+                .as_array()
+                .ok_or_else(|| anyhow!("embed_texts: missing 'data' array in response"))?;
+
+            for item in data {
+                let idx = item["index"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow!("embed_texts: missing index field"))?
+                    as usize;
+                let emb: Vec<f32> = item["embedding"]
+                    .as_array()
+                    .ok_or_else(|| anyhow!("embed_texts: missing embedding array"))?
+                    .iter()
+                    .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+                    .collect();
+                all[chunk_start * BATCH + idx] = Some(emb);
+            }
+        }
+
+        all.into_iter()
+            .enumerate()
+            .map(|(i, v)| v.ok_or_else(|| anyhow!("embed_texts: missing embedding for index {i}")))
+            .collect()
     }
 }
 

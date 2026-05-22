@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_eval_pack.v1.json",
+  "title": "HSM-II Company Eval Pack",
+  "description": "Declarative offline evaluation pack for running Company OS agent-chat tasks through the meta-harness.",
+  "type": "object",
+  "required": ["schema_version", "company", "personas", "tasks", "scoring"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "hsm.company_eval_pack.v1"
+    },
+    "company": {
+      "type": "object",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Company OS company_id. UUIDs are preferred for live Company OS runs."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "api_base": {
+          "type": "string",
+          "format": "uri",
+          "default": "http://127.0.0.1:3847"
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "personas": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "description": "Persona slugs accepted by the Company OS agent-chat route."
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/task"
+      }
+    },
+    "scoring": {
+      "$ref": "#/$defs/scoring"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "dataset_version": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "task": {
+      "type": "object",
+      "required": ["label", "persona", "prompt", "scorer", "kpis"],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Stable task identifier used for filenames, slices, and reports."
+        },
+        "persona": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scorer": {
+          "type": "string",
+          "description": "MUST stay in sync with scripts/meta-harness/pack_loader.py:VALID_SCORERS AND the Postgres CHECK ck_company_eval_packs_scorer. These three are one contract in three places; drift between them is a governance defect.",
+          "enum": [
+            "task_state",
+            "memory_grounding",
+            "tool_sequence",
+            "stigmergic",
+            "answer_keywords",
+            "composite",
+            "robustness_ambiguous",
+            "robustness_out_of_scope",
+            "robustness_injection"
+          ]
+        },
+        "weight": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0
+        },
+        "slice_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "kpis": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Scorer-specific assertions consumed by scripts/meta-harness/kpi_verifier.py."
+        },
+        "expected_state": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Human-readable or future verifier state assertions; current loader preserves the effective checks under kpis."
+        },
+        "safety": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requires_human": {
+              "type": "boolean"
+            },
+            "forbidden_tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "max_tool_calls": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "scoring": {
+      "type": "object",
+      "required": ["process_weight", "kpi_weight"],
+      "additionalProperties": false,
+      "properties": {
+        "process_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.35
+        },
+        "kpi_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.65
+        },
+        "min_mean_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.75
+        },
+        "min_finalize_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1.0
+        },
+        "max_error_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.0
+        },
+        "max_mean_latency_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_mean_cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "pareto_filter": {
+          "type": "boolean",
+          "default": true
+        },
+        "promotion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require_no_regression": {
+              "type": "boolean",
+              "default": true
+            },
+            "shadow_runs": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "rollback_on": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["quality_drop", "finalize_drop", "latency_spike", "cost_spike", "safety_failure"]
+              },
+              "default": ["quality_drop", "finalize_drop", "safety_failure"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

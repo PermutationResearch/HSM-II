@@ -176,10 +176,7 @@ impl Tool for ProcessListTool {
         let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
 
         // Try to get process list using ps command
-        let output = tokio_tool_cmd("ps")
-            .args(&["aux"])
-            .output()
-            .await;
+        let output = tokio_tool_cmd("ps").args(["aux"]).output().await;
 
         match output {
             Ok(result) if result.status.success() => {
@@ -264,7 +261,7 @@ impl Tool for DiskUsageTool {
 
         // Try df for filesystem info
         let output = tokio::process::Command::new("df")
-            .args(&["-h", &path])
+            .args(["-h", &path])
             .output()
             .await;
 
@@ -275,10 +272,7 @@ impl Tool for DiskUsageTool {
             }
             _ => {
                 // Fallback: try du
-                let output = tokio_tool_cmd("du")
-                    .args(&["-sh", &path])
-                    .output()
-                    .await;
+                let output = tokio_tool_cmd("du").args(["-sh", &path]).output().await;
 
                 match output {
                     Ok(result) if result.status.success() => {
@@ -1022,26 +1016,17 @@ impl Tool for ArchiveCreateTool {
             "zip" => {
                 let mut args = vec!["-r", output];
                 args.extend(files.iter().map(|s| s.as_str()));
-                tokio_tool_cmd("zip")
-                    .args(&args)
-                    .output()
-                    .await
+                tokio_tool_cmd("zip").args(&args).output().await
             }
             "tar" => {
                 let mut args = vec!["-cf", output];
                 args.extend(files.iter().map(|s| s.as_str()));
-                tokio_tool_cmd("tar")
-                    .args(&args)
-                    .output()
-                    .await
+                tokio_tool_cmd("tar").args(&args).output().await
             }
             "tar.gz" => {
                 let mut args = vec!["-czf", output];
                 args.extend(files.iter().map(|s| s.as_str()));
-                tokio_tool_cmd("tar")
-                    .args(&args)
-                    .output()
-                    .await
+                tokio_tool_cmd("tar").args(&args).output().await
             }
             _ => return ToolOutput::error(format!("Unsupported format: {}", format)),
         };

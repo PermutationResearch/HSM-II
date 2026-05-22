@@ -13,4 +13,3 @@ pub fn baseline_coding_agent_contract() -> &'static str {
 - Prefer safe, workspace-scoped operations; request explicit approval for destructive actions.
 "#
 }
-

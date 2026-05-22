@@ -407,10 +407,12 @@ async fn optimize_role_prompts(state: &AppState) -> anyhow::Result<()> {
         let objective = format!(
             "Write a concise policy prompt for role {role}. Include role-specific guidance and the keywords: structure, coherence, novelty, risk, evidence, explore, implement. Keep under 80 words."
         );
-        let mut config = OptimizationConfig::default();
-        config.max_iterations = state.optimize_max_iterations;
-        config.population_size = state.optimize_population;
-        config.model = state.optimize_model.clone();
+        let config = OptimizationConfig {
+            max_iterations: state.optimize_max_iterations,
+            population_size: state.optimize_population,
+            model: state.optimize_model.clone(),
+            ..Default::default()
+        };
         let mut session = OptimizationSession::new(objective, config, OptimizationMode::SingleTask);
         if !current.is_empty() {
             session.add_candidate(hyper_stigmergy::optimize_anything::Candidate::new(

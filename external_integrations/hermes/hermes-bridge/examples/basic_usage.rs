@@ -2,9 +2,7 @@
 //!
 //! This example shows how HSM-II can use the Hermes Bridge for tool execution.
 
-use hermes_bridge::{
-    ExecutionRequest, HermesClientBuilder,
-};
+use hermes_bridge::{ExecutionRequest, HermesClientBuilder};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -42,12 +40,12 @@ async fn main() -> anyhow::Result<()> {
     // Example 3: File operations
     println!("--- Example 3: File Operations ---");
     let test_content = "# Test File\n\nThis was created by HSM-II via Hermes.";
-    
+
     if let Err(e) = client.write_file("/tmp/hsmii_test.md", test_content).await {
         println!("Write failed: {}\n", e);
     } else {
         println!("✓ File written successfully");
-        
+
         match client.read_file("/tmp/hsmii_test.md").await {
             Ok(content) => println!("File content:\n{}\n", content),
             Err(e) => println!("Read failed: {}\n", e),
@@ -57,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
     // Example 4: Complex task with custom request
     println!("--- Example 4: Complex Task ---");
     let request = ExecutionRequest::builder(
-        "Research the current state of multi-agent systems and summarize 3 key trends"
+        "Research the current state of multi-agent systems and summarize 3 key trends",
     )
     .toolsets(vec!["web".to_string(), "skills".to_string()])
     .max_turns(30)
@@ -68,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Task ID: {}", response.task_id);
             println!("Status: {:?}", response.status);
             println!("Result:\n{}\n", response.result);
-            
+
             if !response.tool_calls.is_empty() {
                 println!("Tool calls made:");
                 for call in &response.tool_calls {

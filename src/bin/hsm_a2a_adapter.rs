@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Context;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use hyper_stigmergy::harness::{
@@ -49,6 +49,83 @@ struct AgentCapability {
     availability: Option<String>,
 }
 
+/// Operational status of the supervisor routing layer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SupervisorStatus {
+    /// All systems nominal.
+    Healthy,
+    /// Elevated error rate — peer-direct fallback is recommended.
+    Degraded,
+    /// Supervisor is unable to route. Peers must communicate directly.
+    Down,
+}
+
+/// Live health state tracked in-process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SupervisorHealth {
+    status: SupervisorStatus,
+    last_successful_delegation_unix: u64,
+    consecutive_failures: u32,
+    degraded_since_unix: Option<u64>,
+    total_delegations: u64,
+    total_failures: u64,
+}
+
+impl Default for SupervisorHealth {
+    fn default() -> Self {
+        Self {
+            status: SupervisorStatus::Healthy,
+            last_successful_delegation_unix: now_unix(),
+            consecutive_failures: 0,
+            degraded_since_unix: None,
+            total_delegations: 0,
+            total_failures: 0,
+        }
+    }
+}
+
+impl SupervisorHealth {
+    fn record_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.last_successful_delegation_unix = now_unix();
+        self.total_delegations += 1;
+        if self.status != SupervisorStatus::Healthy {
+            tracing::info!("supervisor recovered to healthy after success");
+        }
+        self.status = SupervisorStatus::Healthy;
+        self.degraded_since_unix = None;
+    }
+
+    fn record_failure(&mut self) {
+        self.consecutive_failures += 1;
+        self.total_delegations += 1;
+        self.total_failures += 1;
+        let new_status = if self.consecutive_failures >= 5 {
+            SupervisorStatus::Down
+        } else if self.consecutive_failures >= 2 {
+            SupervisorStatus::Degraded
+        } else {
+            SupervisorStatus::Healthy
+        };
+        if new_status != self.status {
+            tracing::warn!(
+                consecutive_failures = self.consecutive_failures,
+                new_status = ?new_status,
+                "supervisor health status changed"
+            );
+            if self.degraded_since_unix.is_none() && new_status != SupervisorStatus::Healthy {
+                self.degraded_since_unix = Some(now_unix());
+            }
+            self.status = new_status;
+        }
+    }
+
+    fn is_degraded(&self) -> bool {
+        self.status != SupervisorStatus::Healthy
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DelegationRecord {
     delegation_id: String,
@@ -70,6 +147,7 @@ struct AppState {
     capabilities: Arc<Vec<AgentCapability>>,
     sessions: Arc<Mutex<ResumeSessionMap>>,
     artifacts: Arc<Mutex<HashMap<String, Value>>>,
+    health: Arc<Mutex<SupervisorHealth>>,
 }
 
 #[tokio::main]
@@ -105,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
         capabilities: Arc::new(capabilities),
         sessions: Arc::new(Mutex::new(sessions)),
         artifacts: Arc::new(Mutex::new(HashMap::new())),
+        health: Arc::new(Mutex::new(SupervisorHealth::default())),
     };
     let scheduler = Scheduler::new();
     let _heartbeat_job = scheduler.spawn_interval("a2a_heartbeat", Duration::from_secs(30), || {
@@ -113,6 +192,8 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/rpc", post(handle_rpc))
+        .route("/health", get(health_endpoint))
+        .route("/peer_direct", post(peer_direct))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cli.bind).await?;
@@ -218,13 +299,24 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
         sessions.task_to_resume.get(task_id).cloned()
     };
 
-    let exec = run_hermes_single_query(
+    let exec_result = run_hermes_single_query(
         &state.cli.hermes_bin,
         objective,
         resume_id.as_deref(),
         Duration::from_secs(state.cli.hermes_timeout_sec),
     )
-    .await?;
+    .await;
+
+    // Track delegation health before unwrapping so failures are always recorded.
+    {
+        let mut h = state.health.lock().await;
+        match &exec_result {
+            Ok(e) if e.exit_code == Some(0) => h.record_success(),
+            _ => h.record_failure(),
+        }
+    }
+
+    let exec = exec_result?;
 
     let transcript_md = to_markdown_transcript(task_id, objective, &exec.stdout, &exec.stderr);
     let ts = now_unix();
@@ -488,6 +580,101 @@ fn to_markdown_transcript(task_id: &str, objective: &str, stdout: &str, stderr: 
         stdout.trim(),
         stderr.trim()
     )
+}
+
+/// GET /health — returns supervisor health and degraded-mode guidance.
+///
+/// Agents should poll this before routing through the supervisor. When
+/// `degraded = true`, they should use `/peer_direct` to obtain peer addresses
+/// and route calls without going through the supervisor.
+async fn health_endpoint(State(state): State<AppState>) -> Json<Value> {
+    let h = state.health.lock().await.clone();
+    let degraded = h.is_degraded();
+    Json(json!({
+        "status": h.status,
+        "degraded": degraded,
+        "consecutive_failures": h.consecutive_failures,
+        "last_successful_delegation_unix": h.last_successful_delegation_unix,
+        "degraded_since_unix": h.degraded_since_unix,
+        "total_delegations": h.total_delegations,
+        "total_failures": h.total_failures,
+        "guidance": if degraded {
+            "Supervisor is degraded. Use /peer_direct to route agent calls without supervisor mediation."
+        } else {
+            "Supervisor healthy. Route through /rpc as normal."
+        }
+    }))
+}
+
+/// POST /peer_direct — returns contact info for agents that match a capability query.
+///
+/// This endpoint is the **degraded-mode fallback**: when the supervisor's `/rpc`
+/// delegation pipeline is unhealthy, callers can use this to discover peer addresses
+/// and invoke agents directly, bypassing orchestration. The caller is then responsible
+/// for tracking the delegation (no ledger write happens here — that is the caller's
+/// responsibility when operating in degraded mode).
+///
+/// Request body:
+/// ```json
+/// {
+///   "requesting_agent": "agent-a",
+///   "capabilities_any": ["sql.query"],
+///   "domain": "finance",
+///   "max_results": 3
+/// }
+/// ```
+async fn peer_direct(State(state): State<AppState>, Json(req): Json<Value>) -> Json<Value> {
+    let caps_any: Vec<String> = req
+        .get("capabilities_any")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let domain = req.get("domain").and_then(Value::as_str);
+    let max_results = req.get("max_results").and_then(Value::as_u64).unwrap_or(3) as usize;
+
+    let health = state.health.lock().await.clone();
+    let mut peers: Vec<&AgentCapability> = state
+        .capabilities
+        .iter()
+        .filter(|c| {
+            let cap_match = caps_any.is_empty()
+                || c.capabilities
+                    .iter()
+                    .any(|h| caps_any.iter().any(|w| w == h));
+            let dom_match = match (domain, c.domain.as_deref()) {
+                (None, _) => true,
+                (Some(d), Some(cd)) => d == cd,
+                (Some(_), None) => false,
+            };
+            cap_match && dom_match
+        })
+        .collect();
+
+    // Sort by reputation descending, then load ascending (prefer less-loaded peers).
+    peers.sort_by(|a, b| {
+        b.reputation
+            .unwrap_or(0.5)
+            .partial_cmp(&a.reputation.unwrap_or(0.5))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a.load
+                    .unwrap_or(0.5)
+                    .partial_cmp(&b.load.unwrap_or(0.5))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    peers.truncate(max_results);
+
+    Json(json!({
+        "supervisor_degraded": health.is_degraded(),
+        "supervisor_status": health.status,
+        "peers": peers,
+        "note": "Caller must track delegations independently when operating in peer-direct mode."
+    }))
 }
 
 fn load_capabilities(cli: &Cli) -> anyhow::Result<Vec<AgentCapability>> {

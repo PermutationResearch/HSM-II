@@ -380,11 +380,11 @@ impl ModeSwitcher {
             }
         }
 
-        for i in 0..5 {
-            if !mode_scores[i].is_empty() {
-                let avg: f64 = mode_scores[i].iter().sum::<f64>() / mode_scores[i].len() as f64;
+        for (ms, eff) in mode_scores.iter().zip(self.effectiveness_scores.iter_mut()) {
+            if !ms.is_empty() {
+                let avg: f64 = ms.iter().sum::<f64>() / ms.len() as f64;
                 // Smooth update with exponential moving average
-                self.effectiveness_scores[i] = 0.7 * self.effectiveness_scores[i] + 0.3 * avg;
+                *eff = 0.7 * *eff + 0.3 * avg;
             }
         }
     }

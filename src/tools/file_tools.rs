@@ -228,7 +228,7 @@ impl Tool for WriteTool {
         debug!("Writing file: {} ({} bytes)", path_str, content.len());
 
         let write_res = if crate::harness::srt_sandbox_enabled() {
-            crate::harness::commit_bytes_via_srt(&path, content.as_bytes()).map_err(|e| e)
+            crate::harness::commit_bytes_via_srt(&path, content.as_bytes())
         } else {
             fs::write(&path, content).map_err(|e| e.to_string())
         };

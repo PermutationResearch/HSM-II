@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::eval::{
-    eval_llm_model_from_env, HsmRunner, HsmRunnerConfig, RankedContextResult,
+    eval_llm_model_from_env, init_eval_env, longmemeval_quick_match, HsmRunner, HsmRunnerConfig,
+    RankedContextResult,
 };
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
 
@@ -36,6 +37,11 @@ struct Cli {
 
     #[arg(long)]
     limit: Option<usize>,
+
+    /// Keep only the first oracle row for each distinct `question_type` (order = JSON array order).
+    /// Yields one row per benchmark category (6 for LongMemEval) before `--limit` is applied.
+    #[arg(long, default_value_t = false)]
+    one_per_question_type: bool,
 
     #[arg(long)]
     max_sessions: Option<usize>,
@@ -63,6 +69,18 @@ struct Cli {
 
     #[arg(long, default_value_t = false)]
     stop_on_exhausted_retryable: bool,
+
+    /// After getting an answer, make a second LLM call that checks
+    /// SUPPORTED/UNSUPPORTED against the temporal fact sheet.
+    /// If unsupported, returns "information is insufficient" (reduces hallucination).
+    #[arg(long, default_value_t = false)]
+    with_verifier: bool,
+
+    /// For temporal-reasoning questions: first extract a dated timeline via a
+    /// dedicated LLM call, then answer the question from that timeline.
+    /// Trades an extra LLM call for substantially better temporal ordering accuracy.
+    #[arg(long, default_value_t = false)]
+    chain_of_thought: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -125,50 +143,6 @@ struct PauseSummary {
     completed_rows: usize,
     paused_question_id: String,
     paused_reason: String,
-}
-
-fn normalize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev_space = false;
-    for ch in s.chars().flat_map(|c| c.to_lowercase()) {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_space = false;
-        } else if !prev_space {
-            out.push(' ');
-            prev_space = true;
-        }
-    }
-    out.trim().to_string()
-}
-
-fn abstention_match(hypothesis: &str) -> bool {
-    let hyp = normalize(hypothesis);
-    [
-        "do not know",
-        "dont know",
-        "cannot determine",
-        "cant determine",
-        "not enough information",
-        "insufficient information",
-        "not mentioned",
-        "unanswerable",
-        "unknown",
-    ]
-    .iter()
-    .any(|needle| hyp.contains(needle))
-}
-
-fn quick_match(answer: &str, hypothesis: &str, abstention: bool) -> bool {
-    if abstention {
-        return abstention_match(hypothesis);
-    }
-    let ans = normalize(answer);
-    let hyp = normalize(hypothesis);
-    if ans.is_empty() || hyp.is_empty() {
-        return false;
-    }
-    hyp.contains(&ans) || ans.contains(&hyp)
 }
 
 fn answer_to_string(answer: &serde_json::Value) -> String {
@@ -446,11 +420,137 @@ fn is_retryable_empty(text: &str) -> bool {
     text.trim().is_empty()
 }
 
+/// Verifier: returns true if the hypothesis is SUPPORTED by the temporal facts,
+/// false if UNSUPPORTED. On LLM error returns true (don't discard on failure).
+/// Ported from `hsm_longmemeval_agent_chat.rs`.
+async fn verify_answer(
+    client: &LlmClient,
+    model: &str,
+    question: &str,
+    hypothesis: &str,
+    temporal_facts: &str,
+) -> bool {
+    if temporal_facts.trim().is_empty() {
+        return true; // Nothing to verify against
+    }
+    let prompt = format!(
+        "You are a strict verifier.\n\
+         Question: {question}\n\
+         Candidate answer: {hypothesis}\n\
+         Temporal fact sheet:\n{temporal_facts}\n\n\
+         Respond with exactly one token:\n\
+         - SUPPORTED  (candidate is directly supported by explicit temporal facts)\n\
+         - UNSUPPORTED  (missing or conflicting support)\n\
+         No other text.",
+    );
+    let req = LlmRequest {
+        model: model.to_string(),
+        messages: vec![Message::user(prompt)],
+        temperature: 0.0,
+        max_tokens: Some(16),
+        ..LlmRequest::default()
+    };
+    match client.chat(req).await {
+        Ok(resp) => resp
+            .content
+            .to_ascii_uppercase()
+            .trim_start()
+            .starts_with("SUPPORTED"),
+        Err(_) => true, // On error, don't wrongly suppress a correct answer
+    }
+}
+
+/// Render sessions as labelled text for chain-of-thought timeline extraction.
+fn render_sessions_for_cot(sessions: &[(String, Vec<HistoryTurn>)]) -> String {
+    let mut out = String::new();
+    for (idx, (date, session)) in sessions.iter().enumerate() {
+        out.push_str(&format!("\n--- Session {} (date: {}) ---\n", idx + 1, date));
+        for turn in session {
+            out.push_str(&format!(
+                "{}: {}\n",
+                turn.role.to_ascii_uppercase(),
+                turn.content.replace('\n', " ")
+            ));
+        }
+    }
+    out
+}
+
+/// Chain-of-thought step 1: ask the LLM to produce a dated event timeline from the sessions.
+/// Returns the timeline text (used as context for step 2).
+async fn extract_cot_timeline(
+    client: &LlmClient,
+    model: &str,
+    sessions: &[(String, Vec<HistoryTurn>)],
+    question_date: &str,
+) -> anyhow::Result<String> {
+    let sessions_text = render_sessions_for_cot(sessions);
+    let prompt = format!(
+        "Current Date: {question_date}\n\
+         Below are conversation sessions in chronological order.\n\
+         {sessions_text}\n\n\
+         Task: Extract EVERY date-anchored event mentioned by the USER across all sessions.\n\
+         Format each event as one line:\n\
+         [SESSION_DATE] [S<n>T<m>] USER: <concise event description>\n\
+         Also include notable assistant confirmations or corrections where the date is clear.\n\
+         List all events in chronological order by session date. Be exhaustive — miss nothing.",
+    );
+    let req = LlmRequest {
+        model: model.to_string(),
+        messages: vec![Message::user(prompt)],
+        temperature: 0.1,
+        max_tokens: Some(1024),
+        ..LlmRequest::default()
+    };
+    let resp = client.chat(req).await?;
+    Ok(resp.content)
+}
+
+/// Chain-of-thought step 2: answer the question using the extracted timeline.
+async fn answer_from_cot_timeline(
+    client: &LlmClient,
+    model: &str,
+    question_date: &str,
+    question: &str,
+    timeline: &str,
+    temporal_facts: &str,
+) -> anyhow::Result<String> {
+    let facts_section = if temporal_facts.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\nAuxiliary temporal facts:\n{temporal_facts}\n")
+    };
+    let prompt = format!(
+        "Current Date: {question_date}\n\
+         Extracted event timeline (chronological):\n{timeline}\n\
+         {facts_section}\n\
+         Rules:\n\
+         1. Use ONLY events in the timeline above — do NOT invent dates or events.\n\
+         2. Resolve temporal order strictly from the timeline.\n\
+         3. If the timeline does not contain enough information to answer, respond exactly: information is insufficient\n\
+         4. End your response with exactly this line (no extra words):\n\
+         ANSWER: <concise short answer — a name, date, count, or short phrase>\n\n\
+         Question: {question}",
+    );
+    let req = LlmRequest {
+        model: model.to_string(),
+        messages: vec![Message::user(prompt)],
+        temperature: 0.1,
+        max_tokens: Some(512),
+        ..LlmRequest::default()
+    };
+    let resp = client.chat(req).await?;
+    Ok(resp.content)
+}
+
 async fn run_hsm(
+    client: &LlmClient,
     entry: &LongMemEvalEntry,
     traces: bool,
     max_sessions: Option<usize>,
     use_temporal_facts: bool,
+    with_verifier: bool,
+    chain_of_thought: bool,
 ) -> anyhow::Result<(String, Option<RankedContextResult>)> {
     let mut runner = HsmRunner::with_config(LlmClient::new()?, HsmRunnerConfig::default());
     runner.set_collect_traces(traces);
@@ -478,6 +578,13 @@ async fn run_hsm(
         );
     }
 
+    if matches!(
+        std::env::var("HSM_EMBED_BELIEFS").ok().as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    ) {
+        runner.build_belief_embeddings().await?;
+    }
+
     // LongMemEval's official setup feeds the timestamped raw history directly.
     // Keep the raw sessions in the active prompt and use HSM retrieval only as augmentation,
     // not as a lossy replacement for the evidence sessions.
@@ -494,9 +601,61 @@ async fn run_hsm(
     }
 
     let question_prompt = format!(
-        "Current Date: {}\nQuestion: {}\nUse the raw session history and the temporal fact sheet above. Prefer explicit dated facts from user messages over generic assistant explanations. Answer briefly and directly. If the answer is not supported by the prior sessions, say that the information is insufficient.",
+        "Current Date: {}\nQuestion: {}\n\
+         Use the raw session history and the temporal fact sheet above. \
+         Prefer explicit dated facts from user messages over generic assistant explanations. \
+         If the answer is not supported by the prior sessions, say that the information is insufficient.\n\n\
+         IMPORTANT: End your response with exactly this line (no extra words):\n\
+         ANSWER: <your concise answer — a short phrase or number, not a full sentence>",
         entry.question_date, entry.question
     );
+    let model = eval_llm_model_from_env();
+
+    // Chain-of-thought: for temporal-reasoning questions, first extract an explicit
+    // dated timeline then answer from it — two focused LLM calls beat one guessing call.
+    if chain_of_thought && entry.question_type == "temporal-reasoning" {
+        match extract_cot_timeline(client, &model, &sessions, &entry.question_date).await {
+            Ok(timeline) => {
+                let cot_response = answer_from_cot_timeline(
+                    client,
+                    &model,
+                    &entry.question_date,
+                    &entry.question,
+                    &timeline,
+                    &temporal_facts,
+                )
+                .await
+                .unwrap_or_default();
+
+                let final_response = if with_verifier && !temporal_facts.trim().is_empty() {
+                    let supported = verify_answer(
+                        client,
+                        &model,
+                        &entry.question,
+                        &cot_response,
+                        &temporal_facts,
+                    )
+                    .await;
+                    if supported {
+                        cot_response
+                    } else {
+                        "information is insufficient".to_string()
+                    }
+                } else {
+                    cot_response
+                };
+                return Ok((final_response, None));
+            }
+            Err(e) => {
+                eprintln!(
+                    "CoT timeline extraction failed for {}: {e}",
+                    entry.question_id
+                );
+                // Fall through to standard HsmRunner path
+            }
+        }
+    }
+
     let (response, ctx, _pt, _ct, _err) = runner
         .answer_query(
             &entry.question_id,
@@ -507,11 +666,26 @@ async fn run_hsm(
             true,
         )
         .await;
-    Ok((response, Some(ctx)))
+
+    // Verifier: check the answer is grounded in the temporal facts.
+    let final_response = if with_verifier && !temporal_facts.trim().is_empty() {
+        let supported =
+            verify_answer(client, &model, &entry.question, &response, &temporal_facts).await;
+        if supported {
+            response
+        } else {
+            "information is insufficient".to_string()
+        }
+    } else {
+        response
+    };
+
+    Ok((final_response, Some(ctx)))
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_eval_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -525,6 +699,17 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("read {}", cli.input.display()))?;
     let mut entries: Vec<LongMemEvalEntry> =
         serde_json::from_str(&text).with_context(|| "parse LongMemEval JSON")?;
+    if cli.one_per_question_type {
+        let mut seen = std::collections::HashSet::<String>::new();
+        entries.retain(|e| {
+            if seen.contains(&e.question_type) {
+                false
+            } else {
+                seen.insert(e.question_type.clone());
+                true
+            }
+        });
+    }
     if let Some(limit) = cli.limit {
         entries.truncate(limit);
     }
@@ -567,9 +752,16 @@ async fn main() -> anyhow::Result<()> {
             let current = match cli.mode {
                 Mode::Baseline => run_baseline(&client, entry, cli.max_sessions).await?,
                 Mode::Hsm => {
-                    let (response, trace) =
-                        run_hsm(entry, cli.traces, cli.max_sessions, cli.use_temporal_facts)
-                            .await?;
+                    let (response, trace) = run_hsm(
+                        &client,
+                        entry,
+                        cli.traces,
+                        cli.max_sessions,
+                        cli.use_temporal_facts,
+                        cli.with_verifier,
+                        cli.chain_of_thought,
+                    )
+                    .await?;
                     if trace.is_some() {
                         final_trace = trace;
                     }
@@ -633,10 +825,11 @@ async fn main() -> anyhow::Result<()> {
                 question_id: entry.question_id.clone(),
                 question_type: entry.question_type.clone(),
                 abstention: entry.question_id.ends_with("_abs"),
-                quick_match: quick_match(
+                quick_match: longmemeval_quick_match::quick_match(
                     &answer_to_string(&entry.answer),
                     &hypothesis,
                     entry.question_id.ends_with("_abs"),
+                    entry.question_type.as_str(),
                 ),
             });
         }

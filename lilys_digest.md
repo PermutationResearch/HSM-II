@@ -1,0 +1,713 @@
+- generic [ref=e1]:
+  - generic [ref=e2]:
+    - generic [ref=e3]:
+      - generic [ref=e4]:
+        - generic [ref=e5]:
+          - generic [ref=e6] [cursor=pointer]:
+            - img "logo" [ref=e8]
+            - img "lilysTextLogo" [ref=e10]
+          - img [ref=e12] [cursor=pointer]
+        - generic [ref=e14]:
+          - generic [ref=e15]:
+            - img [ref=e16]
+            - generic [ref=e17]: Add new
+          - img [ref=e19] [cursor=pointer]
+        - generic [ref=e22]:
+          - generic [ref=e23]:
+            - generic [ref=e25] [cursor=pointer]:
+              - img [ref=e26]
+              - generic [ref=e28]: Home
+            - generic [ref=e30] [cursor=pointer]:
+              - img [ref=e31]
+              - generic [ref=e33]: Library
+              - button "Sort" [ref=e35]:
+                - img [ref=e36]
+          - generic [ref=e38]:
+            - generic [ref=e40] [cursor=pointer]:
+              - img [ref=e41]
+              - generic [ref=e46]: Subscription
+            - generic [ref=e48] [cursor=pointer]:
+              - img [ref=e49]
+              - generic [ref=e52]: NOW
+            - generic [ref=e54] [cursor=pointer]:
+              - img [ref=e55]
+              - generic [ref=e58]: Highlights
+        - generic [ref=e59] [cursor=pointer]: Sign in/Sign up
+        - generic [ref=e61]:
+          - generic [ref=e62] [cursor=pointer]:
+            - img [ref=e63]
+            - button "Help / Community" [ref=e66]
+          - img [ref=e68] [cursor=pointer]
+      - generic [ref=e79]:
+        - generic [ref=e84]:
+          - generic [ref=e85]:
+            - generic [ref=e86]:
+              - button "Lilys" [ref=e87] [cursor=pointer]:
+                - img "Lilys" [ref=e88]
+                - generic [ref=e89]: LilysAI
+              - button "Create New" [ref=e90] [cursor=pointer]
+              - button [ref=e91] [cursor=pointer]:
+                - img [ref=e92]
+            - button [ref=e93] [cursor=pointer]:
+              - img [ref=e94]
+          - generic [ref=e97]:
+            - iframe [ref=e99]:
+              - generic [active] [ref=f3e1]:
+                - generic "YouTube Video Player" [ref=f3e3]
+                - generic [ref=f3e5]:
+                  - generic:
+                    - generic:
+                      - button "Play video" [ref=f3e10] [cursor=pointer]:
+                        - generic [ref=f3e13]:
+                          - img
+                      - button "Hide player controls" [ref=f3e14] [cursor=pointer]
+                      - generic [ref=f3e16]:
+                        - generic [ref=f3e21]:
+                          - generic [ref=f3e22]:
+                            - link "How to Build a Self-Improving Company with AI" [ref=f3e23] [cursor=pointer]:
+                              - /url: https://www.youtube.com/watch?v=t-G67yKAHBQ
+                            - link "YC Root Access" [ref=f3e24] [cursor=pointer]:
+                              - /url: /channel/UCxIJaCMEptJjxmmQgGFsnCg
+                              - generic [ref=f3e25]: YC Root Access
+                          - generic [ref=f3e26]:
+                            - button "thumbnail-image" [ref=f3e27] [cursor=pointer]:
+                              - img "thumbnail-image" [ref=f3e28]
+                            - generic [ref=f3e30]:
+                              - generic: YC Root Access
+                              - generic: 357K subscribers
+                        - generic [ref=f3e31]:
+                          - button "Share" [ref=f3e34] [cursor=pointer]:
+                            - generic [ref=f3e38]:
+                              - img
+                          - link "Watch on YouTube" [ref=f3e45] [cursor=pointer]:
+                            - /url: https://www.youtube.com/watch?v=t-G67yKAHBQ
+                            - generic [ref=f3e48]:
+                              - text: Watch on
+                              - img [ref=f3e50]:
+                                - generic [ref=f3e52]:
+                                  - img
+            - generic [ref=e102] [cursor=pointer]:
+              - img "Y Combinator Extras" [ref=e103]
+              - generic [ref=e104]:
+                - generic [ref=e105]:
+                  - generic [ref=e106]: Y Combinator Extras
+                  - button "Subscribe" [ref=e107]
+                - generic [ref=e108]: 2026. 5. 19.
+            - generic [ref=e109] [cursor=pointer]:
+              - generic [ref=e110]: Script
+              - button [ref=e111]:
+                - img
+        - separator [ref=e112]
+        - generic [ref=e114]:
+          - generic [ref=e117]:
+            - generic [ref=e118] [cursor=pointer]:
+              - link:
+                - /url: "#d67e9d8d-43a5-4817-bdab-62fc814ea76b"
+            - generic [ref=e119] [cursor=pointer]:
+              - link:
+                - /url: "#fd98fd4b-de5c-4335-af83-d18b236905d8"
+            - generic [ref=e120] [cursor=pointer]:
+              - link:
+                - /url: "#aa37b2de-ebff-4386-af90-debd600e9380"
+            - generic [ref=e121] [cursor=pointer]:
+              - link:
+                - /url: "#731bb811-eb66-4ada-9781-0bff0e979232"
+            - generic [ref=e122] [cursor=pointer]:
+              - link:
+                - /url: "#11e03fd5-35d5-46f9-a136-d2f635484787"
+            - generic [ref=e123] [cursor=pointer]:
+              - link:
+                - /url: "#a6eca687-8674-412e-9285-ce06b420d0b8"
+            - generic [ref=e124] [cursor=pointer]:
+              - link:
+                - /url: "#34fed1a7-c05c-461d-b68d-43fd0653fbdd"
+            - generic [ref=e125] [cursor=pointer]:
+              - link:
+                - /url: "#8ac9a9fa-f3b7-44b9-aea2-474034e03075"
+          - generic [ref=e127]:
+            - generic [ref=e128]:
+              - generic [ref=e129]:
+                - button "Summary" [ref=e130] [cursor=pointer]:
+                  - img [ref=e131]
+                  - generic [ref=e134]: Summary
+                - button "Expand" [ref=e135] [cursor=pointer]:
+                  - img [ref=e136]
+                  - generic [ref=e142]: Expand
+              - button "Base" [ref=e145] [cursor=pointer]:
+                - generic [ref=e147]: Base
+            - generic [ref=e148]:
+              - button "Share" [ref=e150] [cursor=pointer]:
+                - generic [ref=e151]:
+                  - img [ref=e152]:
+                    - img [ref=e153]
+                  - generic [ref=e156]: Share
+              - button [ref=e158] [cursor=pointer]:
+                - img [ref=e159]:
+                  - img [ref=e160]
+              - button "Sign up" [ref=e164] [cursor=pointer]
+              - button "Get app" [ref=e165] [cursor=pointer]
+          - generic [ref=e169]:
+            - paragraph [ref=e174]: How to Build a Self-Improving Company with AI - YouTube
+            - generic [ref=e175]:
+              - text: edited by
+              - generic [ref=e176] [cursor=pointer]: HJ
+            - generic [ref=e180]:
+              - generic [ref=e182]:
+                - generic [ref=e184]:
+                  - paragraph [ref=e189]
+                  - generic [ref=e193]:
+                    - generic [ref=e195]:
+                      - paragraph [ref=e198]:
+                        - text: Building a self-improving company with AI means creating recursive AI loops that learn and adapt without human intervention, allowing the company to optimize itself even while you sleep. This approach redefines company structure, making
+                        - strong [ref=e199]: middle management obsolete
+                        - text: and emphasizing recording all data to make the entire organization legible to AI.
+                      - img [ref=e203] [cursor=pointer]
+                    - paragraph [ref=e206]
+                    - generic [ref=e214]:
+                      - generic [ref=e215]: Table of Contents
+                      - generic [ref=e216]:
+                        - link "1. The Shift from Hierarchical Companies to AI-Powered Organizations" [ref=e218] [cursor=pointer]:
+                          - /url: "#d67e9d8d-43a5-4817-bdab-62fc814ea76b"
+                        - link "1.1. Traditional Company Structures are Obsolete" [ref=e220] [cursor=pointer]:
+                          - /url: "#fd98fd4b-de5c-4335-af83-d18b236905d8"
+                        - link "1.2. Companies as Recursive, Self-Improving AI Loops" [ref=e222] [cursor=pointer]:
+                          - /url: "#aa37b2de-ebff-4386-af90-debd600e9380"
+                        - link "2. Implications for Building a Self-Improving Company" [ref=e224] [cursor=pointer]:
+                          - /url: "#731bb811-eb66-4ada-9781-0bff0e979232"
+                        - link "2.1. New Operational Paradigms" [ref=e226] [cursor=pointer]:
+                          - /url: "#11e03fd5-35d5-46f9-a136-d2f635484787"
+                        - link "2.2. Making the Organization Legible to AI" [ref=e228] [cursor=pointer]:
+                          - /url: "#a6eca687-8674-412e-9285-ce06b420d0b8"
+                        - link "2.3. Software as Ephemeral, Context as Valuable" [ref=e230] [cursor=pointer]:
+                          - /url: "#34fed1a7-c05c-461d-b68d-43fd0653fbdd"
+                        - link "2.4. The Enduring Role of Humans" [ref=e232] [cursor=pointer]:
+                          - /url: "#8ac9a9fa-f3b7-44b9-aea2-474034e03075"
+                    - paragraph [ref=e233]
+                  - generic [ref=e237]:
+                    - heading "1. The Shift from Hierarchical Companies to AI-Powered Organizations [1]" [level=2] [ref=e241]:
+                      - generic [ref=e242]:
+                        - text: 1. The Shift from Hierarchical Companies to AI-Powered Organizations
+                        - generic [ref=e244] [cursor=pointer]: "[1]"
+                    - generic [ref=e249]:
+                      - img [ref=e252]:
+                        - generic [ref=e254]: THE SHIFT TO AI-NATIVE ORGANIZATIONS
+                        - generic [ref=e256]: TRADITIONAL HIERARCHY
+                        - generic [ref=e266]: HUMAN CONDUITS
+                        - generic [ref=e267]: RIGID FORMATION
+                        - generic [ref=e268]: EVOLUTION
+                        - generic [ref=e270]: AI-NATIVE ENGINE
+                        - generic [ref=e273]: AI CORE
+                        - generic [ref=e279]: RECURSIVE LOOPS
+                        - generic [ref=e280]: DOMAIN KNOWLEDGE
+                        - generic [ref=e281]: LEAN OPERATIONS
+                        - generic [ref=e282]: MIDDLE MANAGEMENT
+                      - generic [ref=e284]: AI
+                      - button "close visual" [ref=e285] [cursor=pointer]:
+                        - img "close visual" [ref=e286]
+                      - button "expand" [ref=e287] [cursor=pointer]:
+                        - img "expand" [ref=e288]
+                    - paragraph [ref=e289]: The traditional hierarchical company structure, similar to Roman legions, is being disrupted by AI, which enables organizations to become self-improving through recursive AI loops.
+                    - paragraph [ref=e290]
+                  - generic [ref=e294]:
+                    - heading "1.1. Traditional Company Structures are Obsolete [1]" [level=3] [ref=e298]:
+                      - generic [ref=e299]:
+                        - text: 1.1. Traditional Company Structures are Obsolete
+                        - generic [ref=e301] [cursor=pointer]: "[1]"
+                    - img "captureSource" [ref=e304]
+                    - list [ref=e305]:
+                      - listitem [ref=e306]:
+                        - generic [ref=e309]:
+                          - paragraph [ref=e310]:
+                            - text: Most companies today are organized like a
+                            - strong [ref=e311]: Roman legion
+                            - text: ", with a nested hierarchy and humans acting as conduits for information flow"
+                            - generic [ref=e313] [cursor=pointer]: "[5]"
+                            - text: .
+                          - list [ref=e314]:
+                            - listitem [ref=e315]:
+                              - paragraph [ref=e319]:
+                                - text: This structure involves named individuals with specific spans of control to pass orders down and send information back up
+                                - generic [ref=e321] [cursor=pointer]: "[6]"
+                                - text: .
+                            - listitem [ref=e322]:
+                              - paragraph [ref=e326]:
+                                - text: Jack Dorsey's tweet highlighted the underlying assumption that hierarchically organized companies are the best way to structure economic units, an assumption that AI fundamentally breaks
+                                - generic [ref=e328] [cursor=pointer]: "[8]"
+                                - text: .
+                      - listitem [ref=e329]:
+                        - generic [ref=e332]:
+                          - paragraph [ref=e333]:
+                            - text: The traditional view of AI as a productivity tool, like co-pilots making engineers 20% more productive, is a
+                            - strong [ref=e334]: broken way of thinking
+                            - generic [ref=e336] [cursor=pointer]: "[10]"
+                            - text: .
+                          - list [ref=e337]:
+                            - listitem [ref=e338]:
+                              - paragraph [ref=e342]:
+                                - text: This approach merely adds a more powerful engine to old ways of working, rather than reimagining the company itself
+                                - generic [ref=e344] [cursor=pointer]: "[13]"
+                                - text: .
+                      - listitem [ref=e345]:
+                        - generic [ref=e348]:
+                          - paragraph [ref=e349]:
+                            - text: Instead, companies can be reimagined by
+                            - strong [ref=e350]: extracting domain knowledge
+                            - text: and defining it as context or skills
+                            - generic [ref=e352] [cursor=pointer]: "[14]"
+                            - text: .
+                          - list [ref=e353]:
+                            - listitem [ref=e354]:
+                              - paragraph [ref=e358]:
+                                - text: This domain knowledge exists in people's heads, Slack messages, emails, and Notion
+                                - generic [ref=e360] [cursor=pointer]: "[17]"
+                                - text: .
+                            - listitem [ref=e361]:
+                              - paragraph [ref=e365]:
+                                - text: Making this information
+                                - strong [ref=e367] [cursor=pointer]: legible
+                                - text: allows a shift from hierarchical organizations to intelligent, AI-powered organizations with AI-native software
+                                - generic [ref=e369] [cursor=pointer]: "[18]"
+                                - text: .
+                    - paragraph [ref=e370]
+                  - generic [ref=e374]:
+                    - heading "1.2. Companies as Recursive, Self-Improving AI Loops [21]" [level=3] [ref=e378]:
+                      - generic [ref=e379]:
+                        - text: 1.2. Companies as Recursive, Self-Improving AI Loops
+                        - generic [ref=e381] [cursor=pointer]: "[21]"
+                    - img "captureSource" [ref=e384]
+                    - list [ref=e385]:
+                      - listitem [ref=e386]:
+                        - generic [ref=e389]:
+                          - paragraph [ref=e390]:
+                            - text: AI should not be seen as a tool bolted onto a company, but as a way to reimagine the company as a set of
+                            - strong [ref=e392] [cursor=pointer]: recursive, self-improving AI loops
+                            - generic [ref=e394] [cursor=pointer]: "[21]"
+                            - text: .
+                          - list [ref=e395]:
+                            - listitem [ref=e396]:
+                              - paragraph [ref=e400]:
+                                - text: This approach allows the company to
+                                - strong [ref=e401]: self-improve even while you're sleeping
+                                - generic [ref=e403] [cursor=pointer]: "[24]"
+                                - text: .
+                      - listitem [ref=e404]:
+                        - generic [ref=e407]:
+                          - paragraph [ref=e408]:
+                            - text: An AI loop consists of several layers
+                            - generic [ref=e410] [cursor=pointer]: "[25]"
+                            - text: ":"
+                          - list [ref=e411]:
+                            - listitem [ref=e412]:
+                              - paragraph [ref=e416]:
+                                - text: A
+                                - strong [ref=e418] [cursor=pointer]: sensor layer
+                                - text: gathers information from the outside world, such as customer emails, support tickets, code changes, subscription cancellations, and product telemetry
+                                - generic [ref=e420] [cursor=pointer]: "[27]"
+                                - text: .
+                            - listitem [ref=e421]:
+                              - paragraph [ref=e425]:
+                                - text: A
+                                - strong [ref=e427] [cursor=pointer]: policy layer
+                                - text: defines rules for actions, human permissions, and logging
+                                - generic [ref=e429] [cursor=pointer]: "[29]"
+                                - text: .
+                            - listitem [ref=e430]:
+                              - paragraph [ref=e434]:
+                                - text: A
+                                - strong [ref=e436] [cursor=pointer]: tool layer
+                                - text: provides deterministic APIs for the AI to call, such as querying databases or calendars
+                                - generic [ref=e438] [cursor=pointer]: "[30]"
+                                - text: .
+                            - listitem [ref=e439]:
+                              - paragraph [ref=e443]:
+                                - text: A
+                                - strong [ref=e445] [cursor=pointer]: quality gate
+                                - text: includes checks like evaluative assessments, safety filters, and human review for high-risk situations
+                                - generic [ref=e447] [cursor=pointer]: "[33]"
+                                - text: .
+                            - listitem [ref=e448]:
+                              - paragraph [ref=e452]:
+                                - text: A
+                                - strong [ref=e453]: learning mechanism
+                                - text: allows the system to interact with the real world, identify failures, and loop back to improve
+                                - generic [ref=e455] [cursor=pointer]: "[34]"
+                                - text: .
+                      - listitem [ref=e456]:
+                        - generic [ref=e459]:
+                          - paragraph [ref=e460]:
+                            - text: An example from YC demonstrates this self-improvement
+                            - generic [ref=e462] [cursor=pointer]: "[37]"
+                            - text: ":"
+                          - list [ref=e463]:
+                            - listitem [ref=e464]:
+                              - paragraph [ref=e468]:
+                                - text: Initially, an agent could answer queries and use deterministic tools to query a database, like finding the last office hours with a company
+                                - generic [ref=e470] [cursor=pointer]: "[38]"
+                                - text: .
+                            - listitem [ref=e471]:
+                              - paragraph [ref=e475]:
+                                - text: The agent became smarter, able to query databases in different ways to find relevant founders for introductions
+                                - generic [ref=e477] [cursor=pointer]: "[39]"
+                                - text: .
+                            - listitem [ref=e478]:
+                              - paragraph [ref=e482]:
+                                - text: The "aha moment" occurred when a
+                                - strong [ref=e483]: monitoring agent
+                                - text: was added to observe every query, identify failures, and then automatically write code, create a merge request, have another agent review it, and deploy the fix overnight
+                                - generic [ref=e485] [cursor=pointer]: "[44]"
+                                - text: .
+                            - listitem [ref=e486]:
+                              - paragraph [ref=e490]:
+                                - text: This process allows the AI to
+                                - strong [ref=e491]: self-improve
+                                - text: by figuring out how to make queries succeed the next day, rather than just making humans 20-30% more effective
+                                - generic [ref=e493] [cursor=pointer]: "[48]"
+                                - text: .
+                      - listitem [ref=e494]:
+                        - generic [ref=e497]:
+                          - paragraph [ref=e498]:
+                            - text: This model can be applied to various company functions
+                            - generic [ref=e500] [cursor=pointer]: "[51]"
+                            - text: ":"
+                          - list [ref=e501]:
+                            - listitem [ref=e502]:
+                              - paragraph [ref=e506]:
+                                - text: For
+                                - strong [ref=e507]: product analytics
+                                - text: ", an agent can identify friction in the sales funnel, research best practices, set up A/B tests, and deploy the best version, creating a self-optimizing product loop"
+                                - generic [ref=e509] [cursor=pointer]: "[51]"
+                                - text: .
+                            - listitem [ref=e510]:
+                              - paragraph [ref=e514]:
+                                - text: For
+                                - strong [ref=e515]: customer service
+                                - text: ", an agent can triage suggestions, decide which ones align with the roadmap, write code, deploy it, and ship it to the customer without human intervention"
+                                - generic [ref=e517] [cursor=pointer]: "[54]"
+                                - text: .
+                    - paragraph [ref=e518]
+                  - generic [ref=e522]:
+                    - heading "2. Implications for Building a Self-Improving Company [60]" [level=2] [ref=e526]:
+                      - generic [ref=e527]:
+                        - text: 2. Implications for Building a Self-Improving Company
+                        - generic [ref=e529] [cursor=pointer]: "[60]"
+                    - generic [ref=e534]:
+                      - img [ref=e537]:
+                        - generic [ref=e539]: The Self-Improving Company
+                        - generic [ref=e542]: Legible Data
+                        - generic [ref=e546]: AI Core
+                        - generic [ref=e547]: System Autonomy
+                        - generic [ref=e550]: Human Edge
+                        - generic [ref=e551]: Strategic Intent
+                        - generic [ref=e552]: Domain Skills
+                        - generic [ref=e553]:
+                          - generic [ref=e555]: Headcount
+                          - generic [ref=e556]: Token Usage
+                        - generic [ref=e557]:
+                          - generic [ref=e559]: Ephemeral Code
+                          - generic [ref=e560]: Enduring Value
+                        - generic [ref=e561]: Business Context
+                      - generic [ref=e563]: AI
+                      - button "close visual" [ref=e564] [cursor=pointer]:
+                        - img "close visual" [ref=e565]
+                      - button "expand" [ref=e566] [cursor=pointer]:
+                        - img "expand" [ref=e567]
+                    - paragraph [ref=e568]: Building a self-improving company requires prioritizing token usage over headcount, eliminating middle management, making all organizational data legible to AI, and understanding that software is ephemeral while human roles shift to interfacing with novel situations.
+                    - paragraph [ref=e569]
+                  - generic [ref=e573]:
+                    - heading "2.1. New Operational Paradigms [60]" [level=3] [ref=e577]:
+                      - generic [ref=e578]:
+                        - text: 2.1. New Operational Paradigms
+                        - generic [ref=e580] [cursor=pointer]: "[60]"
+                    - img "captureSource" [ref=e583]
+                    - list [ref=e584]:
+                      - listitem [ref=e585]:
+                        - generic [ref=e588]:
+                          - paragraph [ref=e589]:
+                            - text: Companies should
+                            - strong [ref=e590]: burn tokens, not headcount
+                            - generic [ref=e592] [cursor=pointer]: "[60]"
+                            - text: .
+                          - list [ref=e593]:
+                            - listitem [ref=e594]:
+                              - paragraph [ref=e598]:
+                                - text: Companies are achieving significantly more revenue per employee, indicating that
+                                - strong [ref=e599]: token usage
+                                - text: will soon be the primary constraint, not headcount
+                                - generic [ref=e601] [cursor=pointer]: "[61]"
+                                - text: .
+                            - listitem [ref=e602]:
+                              - paragraph [ref=e606]:
+                                - text: Measuring token usage, while imperfect, is a directional indicator of who is experimenting and maximizing AI capabilities
+                                - generic [ref=e608] [cursor=pointer]: "[64]"
+                                - text: .
+                      - listitem [ref=e609]:
+                        - generic [ref=e612]:
+                          - paragraph [ref=e613]:
+                            - strong [ref=e614]: Middle management is obsolete
+                            - generic [ref=e616] [cursor=pointer]: "[68]"
+                            - text: .
+                          - list [ref=e617]:
+                            - listitem [ref=e618]:
+                              - paragraph [ref=e622]:
+                                - text: AI can handle the coordination problems traditionally managed by middle management
+                                - generic [ref=e624] [cursor=pointer]: "[70]"
+                                - text: .
+                            - listitem [ref=e625]:
+                              - paragraph [ref=e629]:
+                                - text: The two crucial roles are
+                                - strong [ref=e630]: individual contributors (ICs)
+                                - text: ", who are builders and operators, and"
+                                - strong [ref=e632] [cursor=pointer]: directly responsible individuals
+                                - strong [ref=e633]: (DRIs)
+                                - text: ", who are single named humans accountable for tasks"
+                                - generic [ref=e635] [cursor=pointer]: "[72]"
+                                - text: .
+                    - paragraph [ref=e636]
+                  - generic [ref=e640]:
+                    - heading "2.2. Making the Organization Legible to AI [81]" [level=3] [ref=e644]:
+                      - generic [ref=e645]:
+                        - text: 2.2. Making the Organization Legible to AI
+                        - generic [ref=e647] [cursor=pointer]: "[81]"
+                    - img "captureSource" [ref=e650]
+                    - list [ref=e651]:
+                      - listitem [ref=e652]:
+                        - generic [ref=e655]:
+                          - paragraph [ref=e656]:
+                            - text: It is crucial to
+                            - strong [ref=e657]: make the entire organization legible to AI
+                            - text: by recording everything
+                            - generic [ref=e659] [cursor=pointer]: "[86]"
+                            - text: .
+                          - list [ref=e660]:
+                            - listitem [ref=e661]:
+                              - paragraph [ref=e665]:
+                                - text: This means recording all partner emails, Slack messages, DMs, and office hours
+                                - generic [ref=e667] [cursor=pointer]: "[89]"
+                                - text: .
+                            - listitem [ref=e668]:
+                              - paragraph [ref=e672]:
+                                - text: If something is not recorded, it
+                                - strong [ref=e673]: did not happen to the AI
+                                - generic [ref=e675] [cursor=pointer]: "[92]"
+                                - text: .
+                            - listitem [ref=e676]:
+                              - paragraph [ref=e680]:
+                                - text: Everything needs to be recorded, whether through phones, clips, smart glasses, or microphones in rooms, to be legible to AI
+                                - generic [ref=e682] [cursor=pointer]: "[99]"
+                                - text: .
+                      - listitem [ref=e683]:
+                        - paragraph [ref=e687]:
+                          - text: Recorded information must be
+                          - strong [ref=e689] [cursor=pointer]: dierized
+                          - text: (aggregated and synthesized) to provide AI with important breadcrumbs, as large amounts of raw recordings cannot be directly processed
+                          - generic [ref=e691] [cursor=pointer]: "[101]"
+                          - text: .
+                      - listitem [ref=e692]:
+                        - generic [ref=e695]:
+                          - paragraph [ref=e696]:
+                            - text: An example is regenerating the YC user manual
+                            - generic [ref=e698] [cursor=pointer]: "[104]"
+                            - text: ":"
+                          - list [ref=e699]:
+                            - listitem [ref=e700]:
+                              - paragraph [ref=e704]:
+                                - text: With 2,000 hours of recorded office hours, a new 150-page user manual was generated over a weekend, categorized by topics like fundraising and hiring
+                                - generic [ref=e706] [cursor=pointer]: "[108]"
+                                - text: .
+                            - listitem [ref=e707]:
+                              - paragraph [ref=e711]:
+                                - text: This user manual can now be
+                                - strong [ref=e712]: updated monthly
+                                - text: ", incorporating new advice and becoming a self-improving, living brain of advice for founders"
+                                - generic [ref=e714] [cursor=pointer]: "[113]"
+                                - text: .
+                            - listitem [ref=e715]:
+                              - paragraph [ref=e719]:
+                                - text: This updated manual can then be used as context for an AI agent, providing the combined wisdom of YC partners
+                                - generic [ref=e721] [cursor=pointer]: "[118]"
+                                - text: .
+                    - paragraph [ref=e722]
+                  - generic [ref=e726]:
+                    - heading "2.3. Software as Ephemeral, Context as Valuable [120]" [level=3] [ref=e730]:
+                      - generic [ref=e731]:
+                        - text: 2.3. Software as Ephemeral, Context as Valuable
+                        - generic [ref=e733] [cursor=pointer]: "[120]"
+                    - img "captureSource" [ref=e736]
+                    - list [ref=e737]:
+                      - listitem [ref=e738]:
+                        - paragraph [ref=e742]:
+                          - text: If an artifact can self-improve and is legible, it is valuable; otherwise, it should be discarded
+                          - generic [ref=e744] [cursor=pointer]: "[121]"
+                          - text: .
+                      - listitem [ref=e745]:
+                        - generic [ref=e748]:
+                          - paragraph [ref=e749]:
+                            - text: Every function can generate
+                            - strong [ref=e750]: on-demand software
+                            - generic [ref=e752] [cursor=pointer]: "[123]"
+                            - text: .
+                          - list [ref=e753]:
+                            - listitem [ref=e754]:
+                              - paragraph [ref=e758]:
+                                - text: AI models like Code X55 are capable of generating most simple internal software dashboards with high quality
+                                - generic [ref=e760] [cursor=pointer]: "[125]"
+                                - text: .
+                            - listitem [ref=e761]:
+                              - paragraph [ref=e765]:
+                                - text: Internal operations teams should use this intelligence to create their own dashboards and workflows
+                                - generic [ref=e767] [cursor=pointer]: "[129]"
+                                - text: .
+                      - listitem [ref=e768]:
+                        - generic [ref=e771]:
+                          - paragraph [ref=e772]:
+                            - strong [ref=e773]: Software should be treated as ephemeral
+                            - text: ", while data and business context are preserved"
+                            - generic [ref=e775] [cursor=pointer]: "[130]"
+                            - text: .
+                          - list [ref=e776]:
+                            - listitem [ref=e777]:
+                              - paragraph [ref=e781]:
+                                - text: All data should be stored meticulously, but the software itself can be generated and regenerated as needed
+                                - generic [ref=e783] [cursor=pointer]: "[131]"
+                                - text: .
+                            - listitem [ref=e784]:
+                              - paragraph [ref=e788]:
+                                - text: The valuable part is the
+                                - strong [ref=e789]: comprehension of how a function works
+                                - text: and the business context and skills, not the temporary software
+                                - generic [ref=e791] [cursor=pointer]: "[135]"
+                                - text: .
+                            - listitem [ref=e792]:
+                              - paragraph [ref=e796]:
+                                - text: As models improve, software can be thrown away and regenerated from the original instructions
+                                - generic [ref=e798] [cursor=pointer]: "[139]"
+                                - text: .
+                    - paragraph [ref=e799]
+                  - generic [ref=e803]:
+                    - heading "2.4. The Enduring Role of Humans [143]" [level=3] [ref=e807]:
+                      - generic [ref=e808]:
+                        - text: 2.4. The Enduring Role of Humans
+                        - generic [ref=e810] [cursor=pointer]: "[143]"
+                    - img "captureSource" [ref=e813]
+                    - list [ref=e814]:
+                      - listitem [ref=e815]:
+                        - generic [ref=e818]:
+                          - paragraph [ref=e819]:
+                            - text: Humans will interface with the real world at the
+                            - strong [ref=e820]: edge of the
+                            - strong [ref=e822] [cursor=pointer]: company brain
+                            - generic [ref=e824] [cursor=pointer]: "[143]"
+                            - text: .
+                          - list [ref=e825]:
+                            - listitem [ref=e826]:
+                              - paragraph [ref=e830]:
+                                - text: The "company brain" consists of all data, emails, DMs, skills, and know-how
+                                - generic [ref=e832] [cursor=pointer]: "[143]"
+                                - text: .
+                            - listitem [ref=e833]:
+                              - paragraph [ref=e837]:
+                                - text: Humans will be where this intelligence makes contact with reality, reaching into places models cannot yet go
+                                - generic [ref=e839] [cursor=pointer]: "[145]"
+                                - text: .
+                      - listitem [ref=e840]:
+                        - generic [ref=e843]:
+                          - paragraph [ref=e844]:
+                            - text: Human roles will focus on
+                            - strong [ref=e845]: novel situations, ethical considerations, and high-stakes moments
+                            - generic [ref=e847] [cursor=pointer]: "[151]"
+                            - text: .
+                          - list [ref=e848]:
+                            - listitem [ref=e849]:
+                              - paragraph [ref=e853]:
+                                - text: Examples include founders dealing with co-founder disputes or sales conversations, which will likely require human involvement for the next 20 years
+                                - generic [ref=e855] [cursor=pointer]: "[152]"
+                                - text: .
+                      - listitem [ref=e856]:
+                        - generic [ref=e859]:
+                          - paragraph [ref=e860]:
+                            - text: Companies being built today should adopt this
+                            - strong [ref=e862] [cursor=pointer]: self-improving
+                            - strong [ref=e863]: AI shape
+                            - text: from the start
+                            - generic [ref=e865] [cursor=pointer]: "[158]"
+                            - text: .
+                          - list [ref=e866]:
+                            - listitem [ref=e867]:
+                              - paragraph [ref=e871]:
+                                - text: Smaller companies have no excuse not to build this way
+                                - generic [ref=e873] [cursor=pointer]: "[159]"
+                                - text: .
+                            - listitem [ref=e874]:
+                              - paragraph [ref=e878]:
+                                - text: Some companies are already in the process of rebuilding their structures to align with this model
+                                - generic [ref=e880] [cursor=pointer]: "[160]"
+                                - text: .
+                    - paragraph [ref=e881]
+                - generic [ref=e882]:
+                  - generic [ref=e883]:
+                    - img "close" [ref=e885] [cursor=pointer]
+                    - generic [ref=e886]: Share, export & copy!
+                    - generic [ref=e887]: If you like it, you can take it with you via links, PDF, Notion, DOCX, Markdown, and more.
+                  - generic [ref=e888]:
+                    - generic [ref=e889]:
+                      - generic [ref=e890]:
+                        - button "thumbs up" [ref=e891] [cursor=pointer]:
+                          - img "thumbs up" [ref=e892]
+                        - button "thumbs down" [ref=e893] [cursor=pointer]:
+                          - img "thumbs down" [ref=e894]
+                      - button "regenerate note" [ref=e895] [cursor=pointer]:
+                        - img "regenerate note" [ref=e896]
+                      - generic [ref=e897]: Standard Model
+                    - generic [ref=e898]:
+                      - button "Save to Notion" [ref=e899] [cursor=pointer]:
+                        - img "Save to Notion" [ref=e900]
+                      - button "Share" [ref=e901] [cursor=pointer]:
+                        - img "Share" [ref=e902]
+                      - button "Download" [ref=e903] [cursor=pointer]:
+                        - img "Download" [ref=e904]
+                      - button "copy" [ref=e905] [cursor=pointer]:
+                        - img "copy" [ref=e906]
+              - generic [ref=e907]:
+                - generic [ref=e908]:
+                  - heading "Sign up for free to read the full report" [level=2] [ref=e909]
+                  - paragraph [ref=e910]: Grasp the key insights of any material in just 1 minute
+                - generic [ref=e911]:
+                  - button "Continue with Google" [ref=e912] [cursor=pointer]:
+                    - img [ref=e913]
+                    - text: Continue with Google
+                  - button "Continue with Apple" [ref=e915] [cursor=pointer]:
+                    - img [ref=e916]
+                    - text: Continue with Apple
+                  - button "email Continue with Email" [ref=e918] [cursor=pointer]:
+                    - img "email" [ref=e919]
+                    - text: Continue with Email
+                - generic [ref=e920]:
+                  - generic [ref=e921]: By continuing, you acknowledge that you understand and agree the policies below.
+                  - generic [ref=e922]:
+                    - button "Terms of service" [ref=e923] [cursor=pointer]
+                    - button "Privacy policy" [ref=e924] [cursor=pointer]
+        - separator [ref=e927]
+        - generic [ref=e930]:
+          - generic [ref=e931]:
+            - generic [ref=e932]:
+              - button "LILY" [ref=e933] [cursor=pointer]
+              - button "Highlight" [ref=e934] [cursor=pointer]
+            - generic [ref=e935]:
+              - button [ref=e936] [cursor=pointer]:
+                - img [ref=e937]
+              - button [ref=e940] [cursor=pointer]:
+                - img [ref=e941]
+              - button [ref=e942] [cursor=pointer]:
+                - img [ref=e943]
+          - generic [ref=e954]:
+            - generic [ref=e957]:
+              - generic [active] [ref=e958]: Ask anything (question, writing, edit)
+              - button "send" [ref=e961] [cursor=pointer]:
+                - img "send" [ref=e962]
+            - paragraph [ref=e963]: Uses the latest Gemini model to answer based on sources
+    - region "Notifications alt+T"
+  - generic:
+    - button "Copy ⌘C":
+      - img
+      - generic: Copy
+      - generic: ⌘C

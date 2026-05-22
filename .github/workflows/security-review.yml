@@ -1,0 +1,49 @@
+# AI security review of pull requests — anthropics/claude-code-security-review.
+#
+# OPERATOR-OWNED STEP (not settable from code, and credentials are never
+# entered here): add a repository secret `CLAUDE_API_KEY` (an Anthropic API
+# key enabled for both the Claude API and Claude Code). Without it this
+# workflow no-ops on the API-key step.
+#
+# Hardening (the upstream README states this action is NOT hardened against
+# prompt injection and should only review TRUSTED PRs):
+#  - Trigger is `pull_request` (NOT `pull_request_target`): secrets are not
+#    exposed to code from fork PRs.
+#  - Explicit job guard skips fork PRs entirely, so untrusted code is never
+#    fed to the reviewer with repo context. Same-repo PRs only.
+#  - Third-party action pinned to a full commit SHA (no releases/tags exist
+#    upstream; `@main` is a moving supply-chain target). Update the SHA
+#    deliberately, reviewing the diff — do not float to @main.
+#  - Least-privilege permissions: only PR-comment + read.
+
+name: Security Review
+
+on:
+  pull_request:
+
+permissions:
+  pull-requests: write   # leave findings as PR comments
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    # Only same-repo PRs. Fork PRs (untrusted code) are not reviewed with
+    # repo/secret context — the prompt-injection mitigation.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+
+      # anthropics/claude-code-security-review @main as of 2026-05-18.
+      # Pinned by SHA; bump deliberately after reviewing upstream changes.
+      - uses: anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda
+        with:
+          comment-pr: true
+          claude-api-key: ${{ secrets.CLAUDE_API_KEY }}
+          # Keep the reviewer on real source; exclude build output, vendored
+          # deps, generated docs, and harness data (noise + cost + false
+          # positives, not security-relevant source).
+          exclude-directories: "target,node_modules,.next,docs-site/.vitepress/dist,.hsm,web/company-console/.next"

@@ -255,9 +255,9 @@ fn text_to_embedding(text: &str) -> Vec<f32> {
         word.hash(&mut hasher);
         let hash = hasher.finish();
 
-        for d in 0..dimension {
+        for (d, em) in embedding.iter_mut().enumerate() {
             let bit = ((hash >> (d % 64)) & 1) as f32;
-            embedding[d] += bit * (1.0 / (i + 1) as f32);
+            *em += bit * (1.0 / (i + 1) as f32);
         }
     }
 

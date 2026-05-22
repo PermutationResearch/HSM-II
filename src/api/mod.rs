@@ -16,6 +16,7 @@
 
 mod appliance;
 mod llm_stream;
+mod openai_v1;
 
 use axum::{
     extract::{Path, State},
@@ -48,6 +49,7 @@ use crate::skill::Skill;
 // ── Shared State ───────────────────────────────────────────────────────────
 
 /// Inner shared state protected by RwLock.
+#[derive(Default)]
 pub struct SharedState {
     pub world: Option<HyperStigmergicMorphogenesis>,
     pub meta_graph: Option<MetaGraph>,
@@ -87,7 +89,7 @@ impl BeliefPostLimiter {
         while self
             .times
             .front()
-            .map_or(false, |t| now.duration_since(*t) > window)
+            .is_some_and(|t| now.duration_since(*t) > window)
         {
             self.times.pop_front();
         }
@@ -348,13 +350,14 @@ async fn require_api_auth(
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    // Auth is ON by default; set HSM_API_REQUIRE_AUTH=0 to disable (local dev only).
     let require_auth = std::env::var("HSM_API_REQUIRE_AUTH")
         .ok()
         .map(|v| {
             let s = v.trim().to_ascii_lowercase();
-            s == "1" || s == "true" || s == "yes" || s == "on"
+            !(s == "0" || s == "false" || s == "no" || s == "off")
         })
-        .unwrap_or(false);
+        .unwrap_or(true);
     if !require_auth || request.uri().path() == "/api/health" {
         return Ok(next.run(request).await);
     }
@@ -362,7 +365,7 @@ async fn require_api_auth(
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        .ok_or(StatusCode::UNAUTHORIZED)?;
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -439,6 +442,8 @@ pub fn api_router(state: ApiState) -> Router {
         // Health
         .route("/api/health", get(health))
         .route("/api/llm/chat/stream", post(llm_stream::llm_chat_stream))
+        // OpenAI v1 passthrough — any OpenAI-compatible client can hit Company OS as a backend
+        .merge(openai_v1::router())
         .route("/api/architecture", get(get_architecture))
         .route("/api/governance", get(get_governance))
         .route("/api/approvals/pending", get(list_pending_approvals))

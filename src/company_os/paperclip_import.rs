@@ -205,7 +205,10 @@ pub async fn import_paperclip_pack(pool: &PgPool, company_id: Uuid) -> Result<se
     }
 
     // Auto-fetch latest files from upstream before reading the pack (non-fatal).
-    if let Some(slug) = home_path.file_name().map(|n| n.to_string_lossy().to_string()) {
+    if let Some(slug) = home_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+    {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
             .join("update_company_packs.py");

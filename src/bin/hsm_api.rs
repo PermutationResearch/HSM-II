@@ -14,39 +14,20 @@ use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::api::{ApiState, SharedState};
 use hyper_stigmergy::hyper_stigmergy::HyperStigmergicMorphogenesis;
+use hyper_stigmergy::server::cors::build_cors_layer;
 
 fn local_cors_layer() -> tower_http::cors::CorsLayer {
-    let origins_raw = std::env::var("HSM_API_ALLOWED_ORIGINS")
-        .unwrap_or_else(|_| "http://127.0.0.1:3001,http://localhost:3001".to_string());
-    let origins = origins_raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    if origins.iter().any(|s| *s == "*") {
-        return tower_http::cors::CorsLayer::new()
-            .allow_origin(tower_http::cors::Any)
-            .allow_methods([
-                axum::http::Method::GET,
-                axum::http::Method::POST,
-                axum::http::Method::PUT,
-                axum::http::Method::DELETE,
-                axum::http::Method::OPTIONS,
-            ]);
-    }
-    let parsed = origins
-        .into_iter()
-        .filter_map(|s| s.parse::<axum::http::HeaderValue>().ok())
-        .collect::<Vec<_>>();
-    tower_http::cors::CorsLayer::new()
-        .allow_origin(parsed)
-        .allow_methods([
+    build_cors_layer(
+        "HSM_API_ALLOWED_ORIGINS",
+        &["http://127.0.0.1:3001", "http://localhost:3001"],
+        [
             axum::http::Method::GET,
             axum::http::Method::POST,
             axum::http::Method::PUT,
             axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,
-        ])
+        ],
+    )
 }
 
 #[derive(Parser, Debug)]

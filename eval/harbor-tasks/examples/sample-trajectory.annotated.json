@@ -1,0 +1,46 @@
+{
+  "_comment": "Illustrative ATIF v1.7 excerpt after a Harbor trial (not from a live run). Real file: jobs/<job>/trials/<trial>/agent/trajectory.json",
+  "schema_version": "ATIF-v1.7",
+  "session_id": "trial-abc123",
+  "agent": {
+    "name": "claude-code",
+    "model_name": "openai/gpt-oss-120b:free",
+    "extra": { "provider": "openrouter via ANTHROPIC_BASE_URL" }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "user",
+      "message": "Contents of instruction.md: read build_log.txt, write PASS|FAIL|BLOCKED to /app/verdict.txt"
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "I'll read the CI log first.",
+      "tool_calls": [
+        { "tool_name": "Bash", "arguments": { "command": "cat /app/build_log.txt" } }
+      ],
+      "observation": {
+        "results": [{ "content": "status: success\n8 passed" }]
+      },
+      "metrics": { "prompt_tokens": 1200, "completion_tokens": 80 }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "Log shows success; writing PASS.",
+      "tool_calls": [
+        { "tool_name": "Bash", "arguments": { "command": "echo PASS > /app/verdict.txt" } }
+      ]
+    }
+  ],
+  "final_metrics": {
+    "total_steps": 3,
+    "total_prompt_tokens": 2400,
+    "total_completion_tokens": 150
+  },
+  "_pass_fail": {
+    "verifier_reward_txt": "1",
+    "meaning": "1 = pytest passed in tests/test_outputs.py; 0 = fail"
+  }
+}

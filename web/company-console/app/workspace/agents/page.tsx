@@ -2,25 +2,19 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import {
-  ArrowRight,
-  ChevronRight,
-  Sparkles,
-} from "lucide-react";
-import { Avatar, AvatarFallback } from "@/app/components/ui/avatar";
-import { Badge } from "@/app/components/ui/badge";
-import { Button } from "@/app/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
-import { ScrollArea } from "@/app/components/ui/scroll-area";
-import { Skeleton } from "@/app/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
+import { useRouter } from "next/navigation";
+import { ArrowUpRight, Bot, CheckCircle2, ChevronRight, Loader2, Sparkles, Users, Zap } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmCompanyAgentRow, HsmSkillBankEntry } from "@/app/lib/hsm-api-types";
 import { fetchSkillBankEntry, useCompanyAgents, useSkillBank } from "@/app/lib/hsm-queries";
+import { cn } from "@/app/lib/utils";
+import { AGENT_TEMPLATES, fmtMoney } from "@/app/lib/agent-templates";
+import type { AgentTemplate } from "@/app/lib/agent-templates";
 
 function humanizeAgentName(name: string): string {
   return name
-    .replace(/_/g, " ")
+    .replace(/[_-]/g, " ")
     .split(/\s+/)
     .filter(Boolean)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
@@ -37,8 +31,8 @@ function initials(value: string): string {
 }
 
 function budgetLabel(cents?: number | null): string {
-  if (cents == null) return "No budget set";
-  return `$${(cents / 100).toFixed(0)}/mo budget`;
+  if (cents == null) return null as unknown as string;
+  return `$${(cents / 100).toFixed(0)}/mo`;
 }
 
 function linkedSkillCount(agent: HsmCompanyAgentRow, skillBank: { connected_skill_refs: Record<string, string[]> }): number {
@@ -49,11 +43,98 @@ function linkedSkillCount(agent: HsmCompanyAgentRow, skillBank: { connected_skil
   return refs.size;
 }
 
-function statusVariant(status: string): "default" | "secondary" | "outline" {
-  const normalized = status.toLowerCase();
-  if (normalized === "active" || normalized === "idle") return "default";
-  if (normalized === "paused") return "secondary";
-  return "outline";
+function StatusDot({ status }: { status: string }) {
+  const s = (status ?? "").toLowerCase();
+  const isActive = s === "active" || s === "idle";
+  const isPaused = s === "paused";
+  return (
+    <span
+      className={cn(
+        "size-2 shrink-0 rounded-full",
+        isActive ? "bg-[#30d158]" : isPaused ? "bg-[#ff9f0a]" : "bg-[#636366]",
+      )}
+      title={status}
+    />
+  );
+}
+
+function AgentRow({
+  agent,
+  skillBank,
+  onSelect,
+}: {
+  agent: HsmCompanyAgentRow;
+  skillBank: { connected_skill_refs: Record<string, string[]> };
+  onSelect: () => void;
+}) {
+  const displayName = humanizeAgentName(agent.name);
+  const skillCount = linkedSkillCount(agent, skillBank);
+  const budget = budgetLabel(agent.budget_monthly_cents);
+
+  return (
+    <Link
+      href={`/workspace/agents/${agent.id}?tab=workspace`}
+      onClick={onSelect}
+      className="group flex items-center gap-3 rounded-xl px-3 py-3 transition-colors duration-[130ms] hover:bg-white/[0.05]"
+    >
+      {/* Avatar */}
+      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] font-sans text-[13px] font-semibold text-[#8e8e93]">
+        {initials(displayName)}
+      </div>
+
+      {/* Body */}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <p className="truncate font-sans text-[14px] font-medium text-[#ebebf5]">{displayName}</p>
+          <StatusDot status={agent.status} />
+        </div>
+        <p className="mt-0.5 truncate font-sans text-[12px] text-[#636366]">
+          {agent.title || agent.role || "No role set"}
+          {skillCount > 0 ? <span className="ml-2 text-[#4a4a4e]">·</span> : null}
+          {skillCount > 0 ? <span className="ml-2">{skillCount} skills</span> : null}
+          {budget ? <span className="ml-2 text-[#4a4a4e]">·</span> : null}
+          {budget ? <span className="ml-2">{budget}</span> : null}
+        </p>
+      </div>
+
+      {/* Arrow */}
+      <ChevronRight className="size-4 shrink-0 text-[#3a3a3c] transition-transform duration-[130ms] group-hover:translate-x-0.5 group-hover:text-[#636366]" />
+    </Link>
+  );
+}
+
+function SkillRow({
+  skill,
+  selected,
+  onSelect,
+}: {
+  skill: HsmSkillBankEntry;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={cn(
+        "flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors duration-[130ms]",
+        selected ? "bg-white/[0.10]" : "hover:bg-white/[0.05]",
+      )}
+    >
+      <Zap className={cn("mt-0.5 size-3.5 shrink-0", selected ? "text-[#0a84ff]" : "text-[#636366]")} strokeWidth={1.5} />
+      <div className="min-w-0 flex-1">
+        <p className={cn("font-sans text-[13px] font-medium truncate", selected ? "text-[#ebebf5]" : "text-[#8e8e93]")}>
+          {skill.name || skill.slug}
+        </p>
+        <p className="mt-0.5 line-clamp-1 font-mono text-[11px] text-[#4a4a4e]">/{skill.slug}</p>
+      </div>
+      {(skill.linked_agent_count ?? 0) > 0 ? (
+        <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 font-sans text-[11px] text-[#636366]">
+          {skill.linked_agent_count}
+        </span>
+      ) : null}
+    </button>
+  );
 }
 
 function SkillBankPanel({
@@ -69,15 +150,17 @@ function SkillBankPanel({
     active_agent_count: number;
   };
 }) {
+  type SkillTab = "installed" | "recommended";
+  const [tab, setTab] = useState<SkillTab>("installed");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(skillBank.current_skills[0]?.slug ?? null);
   const [selectedSkillBody, setSelectedSkillBody] = useState<string | null>(null);
-  const installed = skillBank.current_skills;
-  const inUse = installed.filter((skill) => (skill.linked_agent_count ?? 0) > 0);
-  const recommended = skillBank.recommended_skills;
+
+  const listForTab = tab === "installed" ? skillBank.current_skills : skillBank.recommended_skills;
   const selectedSkill =
-    installed.find((skill) => skill.slug === selectedSlug) ??
-    recommended.find((skill) => skill.slug === selectedSlug) ??
+    skillBank.current_skills.find((s) => s.slug === selectedSlug) ??
+    skillBank.recommended_skills.find((s) => s.slug === selectedSlug) ??
     null;
+
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
@@ -93,195 +176,307 @@ function SkillBankPanel({
       }
     };
     void load();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [apiBase, companyId, selectedSkill]);
 
-  const renderSkillList = (skills: HsmSkillBankEntry[], emptyLabel: string) => (
-    <div className="space-y-2">
-      {skills.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-admin-border px-3 py-4 text-sm text-muted-foreground">
-          {emptyLabel}
-        </p>
-      ) : (
-        skills.map((skill) => (
-          <button
-            key={skill.slug}
-            type="button"
-            onClick={() => setSelectedSlug(skill.slug)}
-            className={`w-full rounded-2xl border px-3 py-3 text-left ${
-              selectedSkill?.slug === skill.slug
-                ? "border-primary/60 bg-primary/10"
-                : "border-admin-border bg-black/10 hover:bg-white/5"
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium text-foreground">{skill.name || skill.slug}</span>
-              <span className="font-mono text-[10px] text-muted-foreground">/{skill.slug}</span>
-              {"linked_agent_count" in skill && skill.linked_agent_count ? (
-                <Badge variant="outline" className="text-[9px]">
-                  {skill.linked_agent_count} linked
-                </Badge>
-              ) : null}
-              {"company_count" in skill && skill.company_count ? (
-                <Badge variant="secondary" className="text-[9px]">
-                  {skill.company_count} companies
-                </Badge>
-              ) : null}
-            </div>
-            <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">{skill.description || "No description yet."}</p>
-          </button>
-        ))
-      )}
-    </div>
-  );
+  const TABS: { id: SkillTab; label: string; count: number }[] = [
+    { id: "installed", label: "Installed", count: skillBank.current_skills.length },
+    { id: "recommended", label: "Recommended", count: skillBank.recommended_skills.length },
+  ];
 
   return (
-    <Card className="border-admin-border bg-card/80">
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">Skill bank</CardTitle>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {installed.length} installed
-          </Badge>
-          <Badge variant="outline" className="font-mono text-[10px]">
+    <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[#2c2c2e] px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <Sparkles className="size-4 shrink-0 text-[#0a84ff]" strokeWidth={1.5} />
+          <p className="font-sans text-[15px] font-semibold text-[#ebebf5]">Skill bank</p>
+          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 font-sans text-[12px] text-[#636366]">
             {skillBank.active_agent_count} active agents
-          </Badge>
+          </span>
         </div>
-        <CardDescription>
-          Browse what this company uses, what agents have linked, and what other companies use that might be useful here.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-4 lg:grid-cols-[1.05fr_0.95fr]">
-        <Tabs defaultValue="installed" className="w-full">
-          <TabsList className="border-admin-border">
-            <TabsTrigger value="installed">Current company</TabsTrigger>
-            <TabsTrigger value="in-use">In use</TabsTrigger>
-            <TabsTrigger value="recommended">Useful elsewhere</TabsTrigger>
-          </TabsList>
-          <TabsContent value="installed" className="pt-3">
-            <ScrollArea className="h-[min(50vh,460px)] pr-2">
-              {renderSkillList(installed, "No imported skills yet. Import a pack or promote a skill first.")}
-            </ScrollArea>
-          </TabsContent>
-          <TabsContent value="in-use" className="pt-3">
-            <ScrollArea className="h-[min(50vh,460px)] pr-2">
-              {renderSkillList(inUse, "Agents are not linked to any imported skills yet.")}
-            </ScrollArea>
-          </TabsContent>
-          <TabsContent value="recommended" className="pt-3">
-            <ScrollArea className="h-[min(50vh,460px)] pr-2">
-              {renderSkillList(recommended, "No cross-company recommendations yet.")}
-            </ScrollArea>
-          </TabsContent>
-        </Tabs>
+      </div>
 
-        <div className="rounded-2xl border border-admin-border bg-black/15 p-4">
+      {/* Tab strip */}
+      <div className="flex items-center gap-1 border-b border-[#2c2c2e] px-4 py-2">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-[13px] font-medium transition-colors duration-[130ms]",
+              tab === t.id ? "bg-white/[0.10] text-white" : "text-[#636366] hover:bg-white/[0.05] hover:text-[#8e8e93]",
+            )}
+          >
+            {t.label}
+            <span className={cn(
+              "rounded px-1 font-sans text-[11px]",
+              tab === t.id ? "text-[#636366]" : "text-[#4a4a4e]",
+            )}>
+              {t.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Content: list + detail */}
+      <div className="grid lg:grid-cols-[1fr_1.1fr]">
+        {/* Skill list */}
+        <div className="max-h-72 overflow-y-auto border-b border-[#2c2c2e] px-2 py-2 lg:border-b-0 lg:border-r">
+          {listForTab.length === 0 ? (
+            <p className="px-3 py-4 font-sans text-[13px] text-[#4a4a4e]">
+              {tab === "installed" ? "No skills installed yet." : "No cross-company recommendations yet."}
+            </p>
+          ) : (
+            listForTab.map((skill) => (
+              <SkillRow
+                key={skill.slug}
+                skill={skill}
+                selected={selectedSkill?.slug === skill.slug}
+                onSelect={() => setSelectedSlug(skill.slug)}
+              />
+            ))
+          )}
+        </div>
+
+        {/* Detail pane */}
+        <div className="px-5 py-4">
           {selectedSkill ? (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <Sparkles className="h-4 w-4 text-primary" />
-                <p className="text-base font-medium text-foreground">{selectedSkill.name || selectedSkill.slug}</p>
-              </div>
-              <p className="mt-1 font-mono text-[10px] text-muted-foreground">/{selectedSkill.slug}</p>
-              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+              <p className="font-sans text-[15px] font-semibold text-[#ebebf5]">
+                {selectedSkill.name || selectedSkill.slug}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] text-[#4a4a4e]">/{selectedSkill.slug}</p>
+              <p className="mt-3 font-sans text-[13px] leading-relaxed text-[#8e8e93]">
                 {selectedSkill.description || "No description yet."}
               </p>
               {selectedSkill.linked_agents?.length ? (
                 <div className="mt-4">
-                  <p className="text-[11px] font-medium text-foreground/90">Linked agents</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Linked agents</p>
+                  <div className="flex flex-wrap gap-1.5">
                     {selectedSkill.linked_agents.map((agentName, i) => (
-                      <Badge key={`${agentName}-${i}`} variant="outline" className="text-[10px]">
+                      <span
+                        key={`${agentName}-${i}`}
+                        className="rounded-lg border border-[#2c2c2e] px-2 py-0.5 font-sans text-[12px] text-[#8e8e93]"
+                      >
                         {agentName}
-                      </Badge>
+                      </span>
                     ))}
                   </div>
                 </div>
               ) : null}
-              {selectedSkill.company_names?.length ? (
-                <div className="mt-4">
-                  <p className="text-[11px] font-medium text-foreground/90">Seen in other companies</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {selectedSkill.company_names.slice(0, 6).map((companyName) => (
-                      <Badge key={companyName} variant="secondary" className="text-[10px]">
-                        {companyName}
-                      </Badge>
-                    ))}
-                  </div>
+              {selectedSkillBody ? (
+                <div className="mt-4 rounded-xl border border-[#2c2c2e] bg-[#161618] p-3">
+                  <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-[#636366]">Preview</p>
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#636366]">
+                    {selectedSkillBody}
+                  </pre>
                 </div>
               ) : null}
-              <div className="mt-4 rounded-xl border border-admin-border/80 bg-black/10 p-3">
-                <p className="text-[11px] font-medium text-foreground/90">Preview</p>
-                <pre className="mt-2 max-h-[280px] overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-muted-foreground">
-                  {selectedSkillBody || "This entry is coming from other companies, so only summary metadata is shown here."}
-                </pre>
-              </div>
             </>
           ) : (
-            <p className="text-sm text-muted-foreground">Choose a skill to inspect its details.</p>
+            <p className="font-sans text-[13px] text-[#4a4a4e]">Select a skill to inspect its details.</p>
           )}
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
-function AgentCard({
-  agent,
-  skillBank,
-  onSelect,
+// ─── Role picker (shown when roster is empty) ─────────────────────────────────
+
+function RolePickerEmptyState({
+  apiBase,
+  companyId,
 }: {
-  agent: HsmCompanyAgentRow;
-  skillBank: { connected_skill_refs: Record<string, string[]> };
-  onSelect: () => void;
+  apiBase: string;
+  companyId: string;
 }) {
-  const displayName = humanizeAgentName(agent.name);
-  const skillCount = linkedSkillCount(agent, skillBank);
+  const router = useRouter();
+  const qc = useQueryClient();
+  const { data: existingAgents = [] } = useCompanyAgents(apiBase, companyId);
+
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [hiring, setHiring] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const existingNames = new Set(existingAgents.map((a) => a.name.toLowerCase()));
+
+  function toggle(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function hireSelected() {
+    if (!companyId || selected.size === 0) return;
+    setHiring(true);
+    setErr(null);
+    const toHire = AGENT_TEMPLATES.filter((t) => selected.has(t.id) && !existingNames.has(t.name));
+
+    for (const t of toHire) {
+      try {
+        const r = await fetch(`${apiBase}/api/company/companies/${companyId}/agents`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: t.name,
+            role: t.role,
+            title: t.title,
+            capabilities: t.capabilities,
+            briefing: t.briefing,
+          }),
+        });
+        const j = (await r.json().catch(() => ({}))) as { error?: string };
+        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+      } catch (e) {
+        setErr(`Failed to hire ${t.name}: ${e instanceof Error ? e.message : String(e)}`);
+        setHiring(false);
+        return;
+      }
+    }
+
+    await qc.invalidateQueries({ queryKey: ["hsm", "agents", apiBase, companyId] });
+    setHiring(false);
+    router.push("/workspace/automations");
+  }
+
+  const totalSavings = AGENT_TEMPLATES.filter((t) => selected.has(t.id)).reduce(
+    (s, t) => s + t.replacesMonthly - t.pricePerMonth,
+    0,
+  );
+
   return (
-    <Link
-      href={`/workspace/agents/${agent.id}?tab=workspace`}
-      onClick={onSelect}
-      className="group rounded-[26px] border border-admin-border bg-card/80 p-4 no-underline transition-colors hover:border-primary/50 hover:bg-white/[0.035]"
-    >
+    <div className="space-y-5 px-1 py-4">
+      {/* Heading */}
       <div className="flex items-start gap-3">
-        <Avatar size="lg" className="ring-1 ring-white/10">
-          <AvatarFallback className="bg-primary/12 text-primary">{initials(displayName)}</AvatarFallback>
-        </Avatar>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate text-base font-medium text-foreground">{displayName}</p>
-            <Badge variant={statusVariant(agent.status)} className="text-[9px] uppercase">
-              {agent.status}
-            </Badge>
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {agent.title || agent.role}
-          </p>
-          <p className="mt-3 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
-            {agent.briefing?.trim() || agent.capabilities?.trim() || "No briefing yet. Open this agent to add identity, skills, and workspace instructions."}
+        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.04]">
+          <Users className="size-4.5 text-[#636366]" strokeWidth={1.5} />
+        </div>
+        <div>
+          <p className="font-sans text-[15px] font-semibold text-[#ebebf5]">Build your AI team</p>
+          <p className="mt-0.5 font-sans text-[13px] text-[#636366]">
+            Pick the roles you need — each agent costs{" "}
+            <span className="text-[#ebebf5]">$5/mo</span> and starts working immediately.
           </p>
         </div>
       </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-admin-border/80 pt-3">
-        <div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-          <span>{budgetLabel(agent.budget_monthly_cents)}</span>
-          <span>{skillCount} linked skills</span>
-        </div>
-        <span className="inline-flex items-center gap-1 text-xs font-medium text-primary">
-          Open workspace
-          <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-        </span>
+
+      {/* Compact role tiles */}
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {AGENT_TEMPLATES.map((t) => {
+          const hired = existingNames.has(t.name);
+          const sel = selected.has(t.id);
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => !hired && toggle(t.id)}
+              disabled={hired}
+              className={cn(
+                "group flex flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-all duration-130",
+                hired
+                  ? "cursor-default border-[#2c2c2e] bg-white/[0.02] opacity-50"
+                  : sel
+                    ? "border-[#0a84ff]/50 bg-[#0a84ff]/10 ring-1 ring-[#0a84ff]/20"
+                    : "border-[#2c2c2e] bg-[#1c1c1e] hover:border-[#3a3a3c] hover:bg-white/[0.04]",
+              )}
+            >
+              {/* Avatar + name row */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={cn(
+                      "flex size-8 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold text-white",
+                      t.color,
+                    )}
+                  >
+                    {t.name.charAt(0).toUpperCase()}
+                  </div>
+                  <div>
+                    <p className="font-sans text-[13px] font-semibold capitalize text-[#ebebf5]">{t.name}</p>
+                    <p className="font-sans text-[11px] text-[#636366]">{t.title}</p>
+                  </div>
+                </div>
+                {hired ? (
+                  <CheckCircle2 className="size-4 shrink-0 text-[#30d158]" />
+                ) : sel ? (
+                  <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-[#0a84ff]">
+                    <CheckCircle2 className="size-3 text-white" />
+                  </span>
+                ) : (
+                  <span className="size-4 shrink-0 rounded-full border border-[#3a3a3c]" />
+                )}
+              </div>
+
+              {/* Tagline */}
+              <p className="font-sans text-[11px] leading-snug text-[#636366]">{t.tagline}</p>
+
+              {/* Savings chip */}
+              <p className="font-sans text-[10px] font-medium text-emerald-400">
+                saves {fmtMoney(t.replacesMonthly - t.pricePerMonth)}/mo
+              </p>
+            </button>
+          );
+        })}
       </div>
-    </Link>
+
+      {/* Error */}
+      {err ? (
+        <p className="rounded-xl border border-[#ff453a]/30 bg-[#ff453a]/10 px-4 py-2.5 font-sans text-[13px] text-[#ff453a]">
+          {err}
+        </p>
+      ) : null}
+
+      {/* CTA row */}
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          disabled={selected.size === 0 || hiring}
+          onClick={hireSelected}
+          className={cn(
+            "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-sans text-[13px] font-semibold transition-all duration-130",
+            selected.size === 0
+              ? "cursor-default bg-white/[0.04] text-[#636366]"
+              : "bg-[#0a84ff] text-white hover:bg-[#0a84ff]/90 active:scale-[0.98]",
+          )}
+        >
+          {hiring ? (
+            <>
+              <Loader2 className="size-3.5 animate-spin" />
+              Hiring…
+            </>
+          ) : (
+            <>
+              Hire {selected.size > 0 ? `${selected.size} agent${selected.size !== 1 ? "s" : ""}` : "agents"}
+              {totalSavings > 0 && !hiring ? (
+                <span className="ml-0.5 text-[11px] font-normal opacity-80">
+                  · saves {fmtMoney(totalSavings)}/mo
+                </span>
+              ) : null}
+              <ChevronRight className="size-3.5" />
+            </>
+          )}
+        </button>
+        <Link
+          href="/workspace/hire"
+          className="font-sans text-[12px] text-[#636366] underline underline-offset-2 hover:text-[#8e8e93]"
+        >
+          Browse all roles
+        </Link>
+      </div>
+    </div>
   );
 }
 
 export default function WorkspaceAgentsPage() {
   const { apiBase, companyId, setPropertiesSelection } = useWorkspace();
   const { data: agents = [], isLoading, error } = useCompanyAgents(apiBase, companyId);
-  const { data: skillBank } = useSkillBank(apiBase, companyId);
+  const { data: skillBank, isLoading: skillBankLoading, isError: skillBankError } = useSkillBank(apiBase, companyId);
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused">("all");
 
   const rows = useMemo(
@@ -292,83 +487,107 @@ export default function WorkspaceAgentsPage() {
     [agents, statusFilter],
   );
 
+  const counts = useMemo(
+    () => ({
+      all: agents.filter((a) => a.status !== "terminated").length,
+      active: agents.filter((a) => a.status === "active" || a.status === "idle").length,
+      paused: agents.filter((a) => a.status === "paused").length,
+    }),
+    [agents],
+  );
+
   if (!companyId) {
-    return <p className="pc-page-desc">Select a company in the header.</p>;
+    return <p className="font-sans text-[14px] text-[#636366]">Select a company in the header.</p>;
   }
 
   if (error) {
     return (
-      <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
+      <div className="rounded-xl border border-[#ff453a]/30 bg-[#ff453a]/10 p-4 font-sans text-[13px] text-[#ff453a]">
         {error instanceof Error ? error.message : String(error)}
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-2 border-b border-admin-border pb-4">
-        <p className="pc-page-eyebrow">Workspace</p>
-        <h1 className="pc-page-title">Agents</h1>
-        <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
-          Inspect the current skill bank, then move through the roster as operators would: by person, domain, and workspace state.
+    <div className="space-y-8">
+      {/* Page header */}
+      <div className="border-b border-[#2c2c2e] pb-5">
+        <h1 className="font-sans text-[22px] font-semibold text-[#ebebf5]">Agents</h1>
+        <p className="mt-1 font-sans text-[14px] leading-relaxed text-[#636366]">
+          See who is active, what they know, and where to open their workspace.
         </p>
       </div>
 
-      {skillBank ? <SkillBankPanel apiBase={apiBase} companyId={companyId} skillBank={skillBank} /> : <Skeleton className="h-72 rounded-3xl" />}
+      {/* Skill bank — only show when loaded and has content */}
+      {skillBankLoading ? null : skillBankError || !skillBank ? null : (skillBank.current_skills.length > 0 || skillBank.recommended_skills.length > 0) ? (
+        <SkillBankPanel apiBase={apiBase} companyId={companyId} skillBank={skillBank} />
+      ) : null}
 
-      <Card className="border-admin-border bg-card/80">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-base">Roster</CardTitle>
-              <CardDescription>{isLoading ? "Loading…" : `${rows.length} visible agents`}</CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(["all", "active", "paused"] as const).map((filter) => (
-                <Button
-                  key={filter}
-                  size="sm"
-                  variant={statusFilter === filter ? "default" : "outline"}
-                  className="h-8"
-                  onClick={() => setStatusFilter(filter)}
-                >
-                  {filter}
-                </Button>
-              ))}
-            </div>
+      {/* Roster */}
+      <div>
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-sans text-[17px] font-semibold text-[#ebebf5]">Roster</h2>
+          {/* Filter pills */}
+          <div className="flex items-center gap-1">
+            {(["all", "active", "paused"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setStatusFilter(f)}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-[13px] font-medium transition-colors duration-[130ms]",
+                  statusFilter === f
+                    ? "bg-white/[0.10] text-white"
+                    : "text-[#636366] hover:bg-white/[0.05] hover:text-[#8e8e93]",
+                )}
+              >
+                {f === "all" ? "All" : f === "active" ? "Active" : "Paused"}
+                <span className={cn("font-sans text-[11px]", statusFilter === f ? "text-[#636366]" : "text-[#4a4a4e]")}>
+                  {counts[f]}
+                </span>
+              </button>
+            ))}
           </div>
-        </CardHeader>
-        <CardContent>
+        </div>
+
+        <div className="rounded-2xl border border-[#2c2c2e] bg-[#1c1c1e]">
           {isLoading ? (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-48 rounded-[26px]" />
+            <div className="space-y-px px-2 py-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3 rounded-xl px-3 py-3">
+                  <div className="size-9 animate-pulse rounded-xl bg-white/[0.04]" />
+                  <div className="flex-1 space-y-1.5">
+                    <div className="h-3 w-32 animate-pulse rounded bg-white/[0.04]" />
+                    <div className="h-2.5 w-48 animate-pulse rounded bg-white/[0.04]" />
+                  </div>
+                </div>
               ))}
             </div>
           ) : rows.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-admin-border px-4 py-6 text-sm text-muted-foreground">
-              No agents match this filter. Import a Paperclip pack or add roster rows in Postgres.
-            </div>
+            statusFilter !== "all" ? (
+              <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+                <Bot className="size-8 text-[#3a3a3c]" strokeWidth={1} />
+                <p className="font-sans text-[14px] text-[#636366]">No {statusFilter} agents.</p>
+              </div>
+            ) : (
+              <RolePickerEmptyState apiBase={apiBase} companyId={companyId} />
+            )
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {rows.map((agent) => (
-                <AgentCard
-                  key={agent.id}
-                  agent={agent}
-                  skillBank={skillBank ?? { current_skills: [], recommended_skills: [], connected_skill_refs: {}, active_agent_count: 0 }}
-                  onSelect={() => setPropertiesSelection({ kind: "agent", id: agent.id, name: agent.name })}
-                />
+            <div className="px-2 py-2">
+              {rows.map((agent, i) => (
+                <div key={agent.id}>
+                  {i > 0 ? <div className="mx-3 h-px bg-[#2c2c2e]" /> : null}
+                  <AgentRow
+                    agent={agent}
+                    skillBank={skillBank ?? { current_skills: [], recommended_skills: [], connected_skill_refs: {}, active_agent_count: 0 }}
+                    onSelect={() => setPropertiesSelection({ kind: "agent", id: agent.id, name: agent.name })}
+                  />
+                </div>
               ))}
             </div>
           )}
-          <div className="mt-4 flex items-center justify-end">
-            <Link href="/workspace" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
-              Back to workspace
-              <ChevronRight className="h-3 w-3" />
-            </Link>
-          </div>
-        </CardContent>
-      </Card>
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 //! Tool Registry - manages all available tools
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration, Instant};
@@ -298,7 +298,9 @@ impl ToolRegistry {
                             crate::runtime_control::mark_runtime_idle();
                             return ToolCallResult {
                                 call,
-                                output: ToolOutput::error("Tool denied by approval store".to_string()),
+                                output: ToolOutput::error(
+                                    "Tool denied by approval store".to_string(),
+                                ),
                                 duration_ms: start.elapsed().as_millis() as u64,
                                 timestamp,
                             };
@@ -361,12 +363,14 @@ impl ToolRegistry {
                 .unwrap_or(400)
                 .min(30_000);
 
-            let mut result = tool.execute(call.parameters.clone()).await;
+            let exec_params =
+                super::company_os_tools::prepare_company_tool_params(&call.name, call.parameters.clone());
+            let mut result = tool.execute(exec_params.clone()).await;
             let mut retries = 0u32;
             while !result.success && retries < max_retry && transient_tool_failure(&result) {
                 retries += 1;
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                result = tool.execute(call.parameters.clone()).await;
+                result = tool.execute(exec_params.clone()).await;
             }
 
             self.update_stats(&call.name, result.success, start.elapsed());
@@ -451,7 +455,236 @@ impl ToolRegistry {
         }
     }
 
-    /// Execute multiple tool calls in sequence
+    /// Policy preflight for batch children (gate + strict flow); does not execute.
+    fn preflight_tool_call(&self, call: &ToolCall) -> Option<String> {
+        if super::batch_tools::BATCH_NESTING_DENY
+            .iter()
+            .any(|d| *d == call.name)
+        {
+            return Some(format!(
+                "tool '{}' cannot run inside execute_tools_batch",
+                call.name
+            ));
+        }
+
+        let envelope = call.harness_run.clone().or_else(|| self.harness_context.clone());
+        if let Err(reason) = self.gate.check_tool(&call.name, envelope.as_ref()) {
+            return Some(format!("blocked by policy: {reason}"));
+        }
+        if should_enforce_strict_flow(call) {
+            if let Some(reason) = strict_flow_violation(call) {
+                return Some(reason);
+            }
+        }
+        if !self.tools.contains_key(&call.name) {
+            return Some(format!("tool '{}' not found", call.name));
+        }
+        None
+    }
+
+    /// Pi-codemode-style batch: parse params and run many tools in one round-trip.
+    pub async fn execute_tools_batch_from_params(&mut self, params: Value) -> ToolOutput {
+        use super::batch_tools::EXECUTE_TOOLS_BATCH;
+
+        let calls = match params.get("calls").and_then(|v| v.as_array()) {
+            Some(c) if !c.is_empty() => c.clone(),
+            Some(_) => {
+                return ToolOutput::error(format!("{EXECUTE_TOOLS_BATCH}: calls array is empty"));
+            }
+            None => {
+                return ToolOutput::error(format!("{EXECUTE_TOOLS_BATCH}: calls is required"));
+            }
+        };
+
+        if calls.len() > 20 {
+            return ToolOutput::error(format!("{EXECUTE_TOOLS_BATCH}: max 20 calls per batch"));
+        }
+        if calls.len() < 2 {
+            return ToolOutput::error(format!(
+                "{EXECUTE_TOOLS_BATCH}: minimum 2 calls (use a single tool call otherwise)"
+            ));
+        }
+
+        let sequential = params
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "sequential")
+            .unwrap_or(false);
+
+        struct Resolved {
+            id: String,
+            call: ToolCall,
+            tool: Arc<dyn Tool>,
+        }
+
+        let mut resolved: Vec<Resolved> = Vec::with_capacity(calls.len());
+        for (i, entry) in calls.iter().enumerate() {
+            let tool_name = match entry
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(n) => n.to_string(),
+                None => {
+                    return ToolOutput::error(format!(
+                        "{EXECUTE_TOOLS_BATCH}: calls[{i}] missing tool name"
+                    ));
+                }
+            };
+            let call_params = entry.get("params").cloned().unwrap_or_else(|| json!({}));
+            let call_id = uuid::Uuid::new_v4().to_string();
+            let call = ToolCall {
+                name: tool_name.clone(),
+                parameters: call_params,
+                call_id: call_id.clone(),
+                harness_run: self.harness_context.clone(),
+                idempotency_key: None,
+            };
+            if let Some(reason) = self.preflight_tool_call(&call) {
+                return ToolOutput::error(format!(
+                    "{EXECUTE_TOOLS_BATCH}: calls[{i}] ({tool_name}): {reason}"
+                ));
+            }
+            let tool = self
+                .tools
+                .get(&tool_name)
+                .expect("preflight ensures exists")
+                .clone();
+            let id = entry
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{tool_name}[{i}]"));
+            resolved.push(Resolved { id, call, tool });
+        }
+
+        let results: Vec<Value> = if sequential {
+            let mut out = Vec::with_capacity(resolved.len());
+            for r in resolved {
+                let full = self.execute(r.call).await;
+                let ok = full.output.success;
+                out.push(json!({
+                    "id": r.id,
+                    "tool": full.call.name,
+                    "ok": ok,
+                    "result": if ok {
+                        full.output.result
+                    } else {
+                        full.output.error.unwrap_or_default()
+                    },
+                    "duration_ms": full.duration_ms,
+                }));
+                if !ok {
+                    break;
+                }
+            }
+            out
+        } else {
+            let futs: Vec<_> = resolved
+                .iter()
+                .map(|r| {
+                    let id = r.id.clone();
+                    let tool = r.tool.clone();
+                    let call = r.call.clone();
+                    async move {
+                        let start = Instant::now();
+                        crate::runtime_control::mark_tool_activity(
+                            &call.name,
+                            &call.call_id,
+                            "start",
+                        );
+                        crate::runtime_control::publish_completion(
+                            crate::runtime_control::CompletionEvent::tool_start_with_input(
+                                &call.name,
+                                &call.call_id,
+                                call.parameters.clone(),
+                                "execute_tools_batch child".to_string(),
+                            ),
+                        );
+
+                        let max_retry = std::env::var("HSM_TOOL_RETRY_MAX")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0)
+                            .min(8);
+                        let backoff_ms = std::env::var("HSM_TOOL_RETRY_MS")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(400)
+                            .min(30_000);
+
+                        let exec_params = super::company_os_tools::prepare_company_tool_params(
+                            &call.name,
+                            call.parameters.clone(),
+                        );
+                        let mut output = tool.execute(exec_params.clone()).await;
+                        let mut retries = 0u32;
+                        while !output.success
+                            && retries < max_retry
+                            && transient_tool_failure(&output)
+                        {
+                            retries += 1;
+                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                            output = tool.execute(exec_params.clone()).await;
+                        }
+
+                        let duration_ms = start.elapsed().as_millis() as u64;
+                        crate::runtime_control::mark_tool_activity(
+                            &call.name,
+                            &call.call_id,
+                            "finish",
+                        );
+                        crate::runtime_control::publish_completion(
+                            crate::runtime_control::CompletionEvent::tool_completion_with_output(
+                                &call.name,
+                                &call.call_id,
+                                output.success,
+                                if output.success {
+                                    "batch child completed".to_string()
+                                } else {
+                                    output
+                                        .error
+                                        .clone()
+                                        .unwrap_or_else(|| "batch child failed".to_string())
+                                },
+                                output.result.len(),
+                            ),
+                        );
+                        (id, call, output, duration_ms)
+                    }
+                })
+                .collect();
+            let outputs = futures::future::join_all(futs).await;
+            let mut out = Vec::with_capacity(outputs.len());
+            for (id, call, output, duration_ms) in outputs {
+                self.update_stats(&call.name, output.success, Duration::from_millis(duration_ms));
+                let ok = output.success;
+                out.push(json!({
+                    "id": id,
+                    "tool": call.name,
+                    "ok": ok,
+                    "result": if ok {
+                        output.result
+                    } else {
+                        output.error.unwrap_or_default()
+                    },
+                    "duration_ms": duration_ms,
+                }));
+            }
+            out
+        };
+
+        let body = serde_json::to_string_pretty(&results).unwrap_or_else(|_| "[]".into());
+        ToolOutput::success(body).with_metadata(json!({
+            "call_count": calls.len(),
+            "mode": if sequential { "sequential" } else { "parallel" },
+            "batch_tool": EXECUTE_TOOLS_BATCH,
+        }))
+    }
+
+    /// Execute multiple tool calls in sequence (full policy path per call).
     pub async fn execute_all(&mut self, calls: Vec<ToolCall>) -> Vec<ToolCallResult> {
         let mut results = Vec::new();
         for call in calls {
@@ -694,6 +927,72 @@ mod tests {
         assert!(registry.has("git_status"), "git_status missing");
         assert!(registry.has("calculator"), "calculator missing");
         assert!(registry.has("system_info"), "system_info missing");
+        assert!(
+            registry.has(super::super::EXECUTE_TOOLS_BATCH),
+            "execute_tools_batch missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_tools_batch_parallel() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(TestTool));
+
+        let out = registry
+            .execute_tools_batch_from_params(json!({
+                "calls": [
+                    {"id": "a", "tool": "test_tool", "params": {"input": "one"}},
+                    {"id": "b", "tool": "test_tool", "params": {"input": "two"}},
+                ]
+            }))
+            .await;
+        assert!(out.success, "{:?}", out.error);
+        assert!(out.result.contains("one"));
+        assert!(out.result.contains("two"));
+        let meta = out.metadata.unwrap();
+        assert_eq!(meta.get("call_count").and_then(|v| v.as_u64()), Some(2));
+    }
+
+    #[tokio::test]
+    async fn test_execute_tools_batch_rejects_nested_meta() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(TestTool));
+        registry.register(Arc::new(super::super::ExecuteToolsBatchTool::new()));
+
+        let out = registry
+            .execute_tools_batch_from_params(json!({
+                "calls": [
+                    {"tool": "test_tool", "params": {"input": "x"}},
+                    {"tool": "execute_tools_batch", "params": {"calls": []}},
+                ]
+            }))
+            .await;
+        assert!(!out.success);
+        assert!(
+            out.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("cannot run inside execute_tools_batch")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_tools_batch_requires_two_calls() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(TestTool));
+
+        let out = registry
+            .execute_tools_batch_from_params(json!({
+                "calls": [{"tool": "test_tool", "params": {"input": "solo"}}]
+            }))
+            .await;
+        assert!(!out.success);
+        assert!(
+            out.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("minimum 2 calls")
+        );
     }
 
     #[tokio::test]

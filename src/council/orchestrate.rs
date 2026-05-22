@@ -85,7 +85,7 @@ impl OrchestratorCouncil {
         let execution_plan = self.create_execution_plan();
 
         self.status = CouncilStatus::Completed {
-            decision: Decision::Approve,
+            decision: Box::new(Decision::Approve),
         };
 
         Ok(CouncilDecision {

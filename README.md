@@ -9,7 +9,7 @@ Most AI agent setups are stateless pipelines. You run a task, it finishes, and e
 
 HSM-II is different. It's a **multi-agent operating system** built in Rust where agents operate under a five-phase control loop, govern each other, track spend, and distill every execution into durable knowledge that gets reused automatically.
 
-**[📄 Paper](./documentation/paper.pdf)** · **[🌐 Live Demo](https://permutationresearch.github.io/HSM-II/)** · **[🔄 Operating Loop](./docs/company-os/operating-loop.md)** · **[📋 Task SOP](./company-files/sop/task_lifecycle_sop.md)**
+**[📄 Paper](./documentation/paper.pdf)** · **[🌐 Live Demo](https://permutationresearch.github.io/HSM-II/)** · **[📖 Docs site (VitePress)](./docs-site/README.md)** · **[🔄 Operating Loop](./docs/company-os/operating-loop.md)** · **[🔓 Open Source + Enterprise](./docs/OPEN_SOURCE_AND_ENTERPRISE.md)** · **[📋 Task SOP](./company-files/sop/task_lifecycle_sop.md)**
 
 ---
 
@@ -40,12 +40,15 @@ Signal → Frame → Execute → Gate → Compound
 | **Signal** | Work enters; DRI assigned; duplicate check | Task has an owner, no duplicate open |
 | **Frame** | Council challenges the approach before any code is written | Framing artifact exists; complexity assessed |
 | **Execute** | Workers run in isolated git worktrees; spend tracked per agent | Deliverable produced; spend within budget |
-| **Gate** | A *different* agent verifies; nothing ships with open approvals | Verifier signed off; `approvals_pending = 0` |
+| **Gate** | A *different* agent verifies; nothing ships with open approvals | Verifier signed off; separate-verifier enforced on handoffs, promotions, email approve, eval review, and self-improvement apply |
 | **Compound** | Successful traces promoted to memory and versioned skills | Skill upserted; task closed as `completed` |
 
 When any phase fails, **Repair** re-hydrates context from Postgres and re-enters with `repair: true`. Two consecutive failures auto-escalate to governance with `escalation_reason` set — visible in the operator console immediately.
 
 Context is rebuilt from durable storage on every entry. The system does not rely on in-memory state surviving between runs.
+
+
+**Note:** Signal/Frame/Execute/Gate/Compound are the **architectural** control phases. Postgres task **lifecycle** states (`open`, `in_progress`, `waiting_admin`, `blocked`, `done`, …) track queue progress — they are not a 1:1 enum of the five phases.
 
 ---
 
@@ -65,13 +68,11 @@ The Company OS is a **Postgres-backed multi-tenant control plane** (~200 REST en
 
 HSM-II ships with **18 pre-built company configurations** from the Paperclip/companies.sh ecosystem — engineering teams, research labs, creative studios, capital groups. Each pack includes agents, skills, SOPs, and a governance structure.
 
-Packs are **auto-updated at point of use**: every time you load a company, HSM-II pulls the latest skill and agent files from the upstream GitHub source before reading the pack.
+Pack **import/sync** into Postgres is supported via `paperclip_sync` (in-process goal/DRI alignment). **Automatic fetch from upstream GitHub on every company load is not implemented today** — refresh packs with your chosen import path (e.g. `paperclip install` or repo sync) before loading the company.
 
 ```
-Signal comes in → company loaded → upstream files fetched → agents read → task runs
+Signal comes in → company loaded → pack snapshot in Postgres → agents read → task runs
 ```
-
-Install a pack, and the next time you run that company it's already up to date. No manual `paperclip install` step needed.
 
 ---
 
@@ -440,10 +441,32 @@ Generated reference: [`ARCHITECTURE.generated.md`](ARCHITECTURE.generated.md) (v
 
 ---
 
+## Statica — Kanban Board & Managed Agents
+
+[`services/statica/`](./services/statica/) ships the full **Statica** platform: a Kanban board
+where you assign issues to AI agents and they execute work autonomously.
+
+```bash
+# Start the stack (Postgres + backend + frontend via Docker)
+cd services/statica && make selfhost
+
+# Install CLI and connect the local daemon
+brew install statica-ai/tap/statica
+statica setup self-host
+
+# Open board
+open http://localhost:3000   # login: any email, code 888888
+```
+
+See **[docs/STATICA.md](./docs/STATICA.md)** for the full guide.
+
+---
+
 ## Documentation
 
 | Doc | What it covers |
 |-----|----------------|
+| [Statica](./docs/STATICA.md) | Kanban board + managed agent platform |
 | [Operating Loop](./docs/company-os/operating-loop.md) | Phase definitions, entry conditions, exit artifacts |
 | [Task Lifecycle SOP](./company-files/sop/task_lifecycle_sop.md) | API-level walkthrough of every phase |
 | [Ops Overview API](./docs/company-os/ops-overview-api.md) | The unified ops endpoint and context recovery |

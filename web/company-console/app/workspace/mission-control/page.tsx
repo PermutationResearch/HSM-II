@@ -42,12 +42,12 @@ export default function WorkspaceMissionControlPage() {
           <CardDescription>Turn autonomous execution on or off, set working hours, and cap how many tasks run at once.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2 text-sm md:grid-cols-2">
-          <div>Agents running: <Badge variant="outline">{boolLabel((policy as any)?.autonomy_enabled)}</Badge></div>
-          <div>Emergency stop: <Badge variant="outline">{boolLabel((policy as any)?.kill_switch)}</Badge></div>
-          <div>Active hours (UTC): {(policy as any)?.quiet_hours_start_utc ?? 0}:00 → {(policy as any)?.quiet_hours_end_utc ?? 0}:00</div>
-          <div>Max tasks at once: {(policy as any)?.max_concurrent_runs ?? 3}</div>
-          <div>Daily spend limit: {(policy as any)?.daily_budget_usd ? `$${(policy as any).daily_budget_usd}` : "No limit set"}</div>
-          <div>Updated by: {(policy as any)?.updated_by ?? "n/a"}</div>
+          <div>Agents running: <Badge variant="outline">{boolLabel(policy?.autonomy_enabled)}</Badge></div>
+          <div>Emergency stop: <Badge variant="outline">{boolLabel(policy?.kill_switch)}</Badge></div>
+          <div>Active hours (UTC): {policy?.quiet_hours_start_utc ?? 0}:00 → {policy?.quiet_hours_end_utc ?? 0}:00</div>
+          <div>Max tasks at once: {policy?.max_concurrent_runs ?? 3}</div>
+          <div>Daily spend limit: {policy?.daily_budget_usd ? `$${policy.daily_budget_usd}` : "No limit set"}</div>
+          <div>Updated by: {policy?.updated_by ?? "n/a"}</div>
         </CardContent>
       </Card>
 
@@ -68,19 +68,19 @@ export default function WorkspaceMissionControlPage() {
 
       <Card className="border-admin-border bg-card/80">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base">KPI Loop</CardTitle>
-          <CardDescription>Latest KPI values and configured targets.</CardDescription>
+          <CardTitle className="text-base">Goals & KPIs</CardTitle>
+          <CardDescription>Your key metrics and their targets.</CardDescription>
         </CardHeader>
         <CardContent>
           {!data?.kpis?.length ? (
-            <p className="text-sm text-muted-foreground">No KPI snapshots yet.</p>
+            <p className="text-sm text-muted-foreground">No goals or KPIs configured yet.</p>
           ) : (
             <div className="space-y-2 text-sm">
               {data.kpis.map((kpi) => (
                 <div key={kpi.kpi_key} className="rounded-lg border border-admin-border p-3">
                   <div className="font-medium">{kpi.kpi_key}</div>
                   <div className="text-muted-foreground">
-                    value={kpi.value} target={kpi.target_value ?? "n/a"} direction={kpi.direction ?? "n/a"}
+                    Current: {kpi.value} · Target: {kpi.target_value ?? "not set"} · Direction: {kpi.direction ?? "not set"}
                   </div>
                 </div>
               ))}

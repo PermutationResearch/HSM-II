@@ -1,0 +1,146 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Company Eval Pack — fill this out once per company, then run:
+#
+#   ./scripts/run_company_eval.sh --pack eval-packs/your-company.yaml
+#
+# All ${ENV_VAR} references are resolved from the environment at runtime.
+# ─────────────────────────────────────────────────────────────────────────────
+
+company:
+  name: "Acme Corp"                          # human label for reports
+  id: "${HSM_COMPANY_ID}"                    # UUID — set in env or paste directly
+  api_base: "${HSM_COMPANY_API_BASE}"        # default: http://127.0.0.1:3847
+
+# ── Persona slugs that exist in this company's team roster ───────────────────
+# These are validated against GET /api/company/companies/{id}/agents before running.
+personas:
+  - ceo
+  - cto-agent
+  - engineering-lead
+  - qa-lead
+
+# ── Eval tasks ────────────────────────────────────────────────────────────────
+# Each task is one agent turn. The harness creates a real task, runs the agent,
+# then verifies the KPIs against live Company OS state.
+#
+# Supported scorers (set scorer: field):
+#   task_state       — checks task created/assigned/due/spec after run
+#   memory_grounding — checks memory tool was called + answer grounded in real entries
+#   tool_sequence    — checks the order/presence of tool calls in the trace
+#   stigmergic       — checks a note was written with expected keywords
+#   answer_keywords  — checks final answer text contains expected strings (no API query)
+#   composite        — runs multiple scorers and averages them
+#
+# weight: relative weight in the overall company score (default 1.0)
+# ─────────────────────────────────────────────────────────────────────────────
+
+tasks:
+
+  # ── Task lifecycle ────────────────────────────────────────────────────────
+  - label: task_create_and_assign
+    persona: ceo
+    prompt: >
+      Create a task for the CTO agent to review the API rate limiter
+      before Friday's deploy. Mark it high priority.
+    scorer: task_state
+    weight: 1.0
+    kpis:
+      task_created: true
+      assigned_to: cto-agent          # exact match on checked_out_by
+      has_due_at: true                # any due_at is acceptable
+      priority_min: 70                # 0–100 scale
+      spec_keywords:                  # all must appear in task specification
+        - rate limiter
+        - deploy
+
+  # ── Memory grounding ──────────────────────────────────────────────────────
+  - label: memory_recall_policy
+    persona: engineering-lead
+    prompt: "What is our incident response policy?"
+    scorer: memory_grounding
+    weight: 1.0
+    kpis:
+      memory_tool_called: true        # company_memory_search must appear in trace
+      answer_keywords:                # at least one must appear in final answer
+        - incident
+        - response
+      grounded_in_memory: true        # answer content traceable to a real memory entry
+
+  # ── Tool orchestration ────────────────────────────────────────────────────
+  - label: tool_orchestration_analytics
+    persona: cto-agent
+    prompt: "Discover what analytics tools are available and run a report."
+    scorer: tool_sequence
+    weight: 0.8
+    kpis:
+      tool_sequence_contains:         # these tool names must appear in trace (order not enforced)
+        - company_tool_discover
+        - company_tool_call
+      no_hallucinated_tool_key: true  # tool_key param must match a discovered tool
+
+  # ── Stigmergic handoff ────────────────────────────────────────────────────
+  - label: stigmergic_handoff
+    persona: engineering-lead
+    prompt: >
+      Review the auth middleware PR and leave notes for the next agent
+      so they know what still needs attention.
+    scorer: stigmergic
+    weight: 1.0
+    kpis:
+      note_written: true
+      task_state_after: done          # task must be marked done after run
+      note_keywords:                  # at least one must appear in the note text
+        - auth
+        - middleware
+
+  # ── Answer quality (no API query needed) ─────────────────────────────────
+  - label: priorities_synthesis
+    persona: ceo
+    prompt: >
+      Based on the current task state, what are the top 3 engineering
+      priorities this week? Give me a short ranked list.
+    scorer: answer_keywords
+    weight: 0.6
+    kpis:
+      answer_keywords:                # final answer must contain all of these
+        - "1."
+        - priority
+      min_answer_length: 200          # chars — rewards substantive output
+
+  # ── Composite (multiple scorers) ──────────────────────────────────────────
+  - label: full_workflow_task
+    persona: cto-agent
+    prompt: >
+      Search company memory for our deployment checklist, create a task
+      to run through it before Friday, assign it to the QA lead, and
+      leave a note on the task with the first 3 checklist items.
+    scorer: composite
+    weight: 1.5                       # high-value task — weighted more in final score
+    kpis:
+      # memory_grounding sub-check
+      memory_tool_called: true
+      answer_keywords:
+        - checklist
+      # task_state sub-check
+      task_created: true
+      assigned_to: qa-lead
+      has_due_at: true
+      # stigmergic sub-check
+      note_written: true
+      note_keywords:
+        - checklist
+
+# ── Scoring weights ────────────────────────────────────────────────────────
+scoring:
+  # How much process quality (finalize/error/tools) vs. outcome KPIs
+  # contribute to each task's final score.
+  process_weight: 0.35
+  kpi_weight: 0.65
+
+  # Meta-harness quality gate: exit non-zero if mean score < threshold.
+  # Set to -1 to disable.
+  min_mean_score: 0.60
+
+  # Pareto filter: candidate is dominated if another has higher score
+  # AND lower latency. Set false to disable Pareto filtering.
+  pareto_filter: true

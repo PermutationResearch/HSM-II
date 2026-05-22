@@ -195,7 +195,7 @@ impl RunnerMetrics {
                 (
                     domain.clone(),
                     DomainMetrics {
-                        domain: domain,
+                        domain,
                         turn_count: turns.len(),
                         avg_keyword_score: keyword_avg,
                         avg_recall_score: recall_avg,
@@ -591,8 +591,8 @@ pub fn print_report(report: &ComparisonReport) {
     );
     if !report.improvement.token_metrics_available {
         println!(
-            "{:<40} {}",
-            "Token accounting", "unavailable (excluded from verdict)"
+            "{:<40} unavailable (excluded from verdict)",
+            "Token accounting"
         );
     }
 

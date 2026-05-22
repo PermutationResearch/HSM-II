@@ -10,6 +10,7 @@ pub mod conductor;
 pub mod consensus;
 pub mod cypher_parser;
 pub mod database;
+pub mod delegation;
 pub mod disk_backed_vector_index;
 pub mod dspy;
 pub mod dspy_session;
@@ -25,6 +26,7 @@ pub mod kuramoto;
 pub mod loop_main;
 pub mod memory;
 pub mod meta_graph;
+pub mod object_storage;
 pub mod optimizer;
 pub mod prolog_embedding_bridge;
 pub mod prolog_engine;
@@ -41,6 +43,7 @@ pub mod transaction_layer;
 pub mod workflow;
 pub mod world_controller;
 pub mod world_guardrails;
+pub mod worker_intent;
 
 // New modules
 pub mod agent_core;
@@ -76,6 +79,9 @@ pub mod flags;
 /// Atomic filesystem writes for config and other small persisted state
 pub mod fs_atomic;
 
+/// In-memory embedding cache (DashMap-backed, SHA-256 key, random eviction).
+pub mod embed_cache;
+
 // Tool system (Rust-native, async)
 pub mod tools;
 
@@ -96,6 +102,7 @@ pub mod gateways;
 
 // Job scheduler for cron and background tasks
 pub mod scheduler;
+pub mod server;
 
 // MiroFish-inspired scenario simulation engine
 pub mod scenario_simulator;
@@ -187,7 +194,11 @@ pub use federation::{
     TrustPolicy,
     VectorClock,
 };
-pub use hyper_stigmergy::{AddBeliefExtras, DecisionRecord, HyperStigmergicMorphogenesis};
+pub use hyper_stigmergy::{
+    AddBeliefExtras, DecisionRecord, HyperStigmergicMorphogenesis, RecordAgentDeliveryParams,
+    RecordAgentTraceParams, RecordDelegationFrameParams, RecordToolExecutionEvidenceParams,
+    ResolveAgentPromiseParams,
+};
 pub use hypergraph::{Hypergraph, HypergraphConv};
 pub use kuramoto::{
     build_adjacency as kuramoto_build_adjacency, confidence_to_phase, KuramotoConfig,
@@ -347,8 +358,8 @@ pub use email::{
 pub use database::{
     CodeAgentMessageRow, CodeAgentSessionRow, CodeAgentToolCallRow, CouncilClaimRow,
     DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow, MessageRow, OuroborosGateAuditRow,
-    OuroborosMemoryEventRow, RewardLogRow, RooDb, RooDbConfig, SkillEvidenceRow, SkillRow,
-    VaultEmbeddingRow,
+    OuroborosMemoryEventRow, RecordCodeAgentToolCallParams, RewardLogRow, RooDb, RooDbConfig,
+    SkillEvidenceRow, SkillRow, VaultEmbeddingRow,
 };
 
 #[allow(deprecated)]
@@ -533,6 +544,7 @@ pub use batch_runner::{BatchConfig, BatchRunner};
 pub use metrics_dks_ext::{DKSMetrics, TrustGraphMetrics};
 
 // Credential security stack: vault → broker → verifier
-pub mod credential_vault;
 pub mod credential_broker;
+pub mod credential_vault;
 pub mod credential_verifier;
+pub mod creds;

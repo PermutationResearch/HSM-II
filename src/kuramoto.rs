@@ -509,14 +509,16 @@ impl KuramotoEngine {
                 .get(&clusters[0][0])
                 .map(|o| o.phase)
                 .unwrap_or(0.0);
-            let last_phase = self
-                .oscillators
-                .get(clusters.last().unwrap().last().unwrap())
+            let last_phase = clusters
+                .last()
+                .and_then(|cluster| cluster.last())
+                .and_then(|agent_id| self.oscillators.get(agent_id))
                 .map(|o| o.phase)
                 .unwrap_or(0.0);
             if phase_distance(first_phase, last_phase) < threshold {
-                let last = clusters.pop().unwrap();
-                clusters[0] = [last, clusters[0].clone()].concat();
+                if let Some(last) = clusters.pop() {
+                    clusters[0] = [last, clusters[0].clone()].concat();
+                }
             }
         }
 
@@ -765,8 +767,8 @@ impl KuramotoEngine {
 /// This ensures all agents oscillate, with higher-energy agents faster.
 fn compute_natural_frequency(jw: f64, curiosity: f64, transcendence: f64) -> f64 {
     let base = 0.5;
-    let jw_contrib = 0.3 * jw.max(0.0).min(10.0);
-    let drive_contrib = 0.1 * curiosity.max(0.0).min(1.0) + 0.1 * transcendence.max(0.0).min(1.0);
+    let jw_contrib = 0.3 * jw.clamp(0.0, 10.0);
+    let drive_contrib = 0.1 * curiosity.clamp(0.0, 1.0) + 0.1 * transcendence.clamp(0.0, 1.0);
     base + jw_contrib + drive_contrib
 }
 
@@ -881,8 +883,8 @@ pub fn confidence_to_phase(confidence: f64, coverage: f64) -> f64 {
     // High confidence → phase near 0 (synchronized target)
     // Low confidence → phase near π (opposition direction)
     // Coverage modulates the spread
-    let base_phase = PI * (1.0 - confidence.max(0.0).min(1.0));
-    let coverage_mod = 0.2 * (1.0 - coverage.max(0.0).min(1.0));
+    let base_phase = PI * (1.0 - confidence.clamp(0.0, 1.0));
+    let coverage_mod = 0.2 * (1.0 - coverage.clamp(0.0, 1.0));
     wrap_phase(base_phase + coverage_mod)
 }
 

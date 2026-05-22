@@ -46,14 +46,67 @@ function mergeOpenRouterFromRepoRootDotenv() {
 
 mergeOpenRouterFromRepoRootDotenv();
 
+function strictSecurityEnabledFromEnv() {
+  const raw = (process.env.HSM_STRICT_SECURITY_MODE ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+function strictExternalRateLimitStoreConfigured() {
+  const upstashUrl = (process.env.UPSTASH_REDIS_REST_URL ?? "").trim();
+  const upstashToken = (process.env.UPSTASH_REDIS_REST_TOKEN ?? "").trim();
+  const explicitStore = (process.env.HSM_STRICT_RATE_LIMIT_STORE ?? "").trim().toLowerCase();
+
+  return Boolean(
+    (upstashUrl && upstashToken) ||
+      (explicitStore === "upstash" && upstashUrl && upstashToken)
+  );
+}
+
+function warnIfStrictSecurityUsesInMemoryRateLimit() {
+  if (!strictSecurityEnabledFromEnv()) return;
+  if (strictExternalRateLimitStoreConfigured()) return;
+  console.warn(
+    "[company-console] HSM_STRICT_SECURITY_MODE is enabled, but no external shared rate-limit store is configured. " +
+      "The current limiter is in-process only and does not protect multi-replica deployments. " +
+      "For production, back strict rate limiting with Redis or Upstash and move enforcement to shared storage."
+  );
+}
+
+warnIfStrictSecurityUsesInMemoryRateLimit();
+
+const securityHeaders = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-XSS-Protection", value: "1; mode=block" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  env: {
+    NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT:
+      process.env.NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT ??
+      process.env.HSM_COMPANY_CONSOLE_PORT ??
+      "3050",
+    NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN:
+      process.env.NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN ??
+      `http://127.0.0.1:${process.env.HSM_COMPANY_CONSOLE_PORT ?? "3050"}`,
+  },
   reactStrictMode: true,
   output: "standalone",
   turbopack: {
     root: __dirname,
   },
   // `/api/company/*` and `/api/console/*` are proxied by App Route handlers (see app/api/company, app/api/console).
+  async headers() {
+    return [
+      {
+        source: "/(.*)",
+        headers: securityHeaders,
+      },
+    ];
+  },
 };
 
 export default nextConfig;

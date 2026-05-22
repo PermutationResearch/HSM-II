@@ -169,8 +169,8 @@ fn write_ephemeral_srt_settings_path() -> io::Result<PathBuf> {
     let path = std::env::temp_dir().join(format!("hsm-srt-settings-{}.json", Uuid::new_v4()));
     let mut f = fs::File::create(&path)?;
     let v = srt_settings_value();
-    let body =
-        serde_json::to_string_pretty(&v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let body = serde_json::to_string_pretty(&v)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     f.write_all(body.as_bytes())?;
     f.flush()?;
     Ok(path)
@@ -210,7 +210,8 @@ pub fn run_srt_bash_blocking(
     command: &str,
     cwd: Option<&Path>,
 ) -> Result<(String, String, i32), String> {
-    let settings_path = write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
+    let settings_path =
+        write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
 
     let mut cmd = Command::new(srt_executable());
     cmd.arg("--settings").arg(&settings_path);
@@ -237,7 +238,8 @@ pub fn run_srt_argv_blocking(
     if argv.is_empty() || argv[0].is_empty() {
         return Err("argv must be non-empty".into());
     }
-    let settings_path = write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
+    let settings_path =
+        write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
 
     let mut cmd = Command::new(srt_executable());
     cmd.arg("--settings").arg(&settings_path);
@@ -266,7 +268,8 @@ pub fn commit_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let from = fs::canonicalize(&tmp).map_err(|e| format!("canonicalize staging file: {e}"))?;
 
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
     let dest_canon = if dest.exists() {
         fs::canonicalize(dest).map_err(|e| format!("canonicalize dest: {e}"))?

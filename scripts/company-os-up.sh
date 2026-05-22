@@ -11,7 +11,7 @@
 #   HSM_COMPANY_CONSOLE_PORT      — default 3050 (next dev)
 #   HSM_COMPANY_OS_SKIP_DOCKER=1  — skip Docker Postgres and prefer local Postgres bootstrap
 #   HSM_COMPANY_OS_SKIP_CONSOLE=1 — do not start hsm_console (Next only); API must already listen on HSM_CONSOLE_PORT
-#   HSM_OPERATOR_CHAT_WORKER_FIRST=1 — force worker-first routing (optional; default is semantic/chat-first)
+#   HSM_OPERATOR_CHAT_WORKER_FIRST=0 — chat-first / heuristic routing only (opt out of agentic-default)
 #   HSM_COMPANY_OS_RELEASE=1      — run `cargo build --release` then target/release/hsm_console
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
 #   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; set `ollama` to use local Ollama chat
@@ -24,6 +24,13 @@
 #                                 (e.g. `docker`); an empty value is treated as unset and defaults to `srt`.
 #   OLLAMA_URL                    — default http://127.0.0.1:11434
 #   OLLAMA_MODEL / HSM_AGENT_CHAT_MODEL — local model tag to use for company-console agent chat
+#   HSM_EMBED_MODEL               — default qwen3-embedding:0.6b (company memory hybrid)
+#   HSM_EMBED_DIM                 — default 768 (pgvector width; truncates Qwen3 1024-d)
+#   HSM_EMBED_BACKEND             — ollama (default) or openai for LM Studio :1234/v1/embeddings
+#   HSM_MEMORY_RERANK_URL         — default http://127.0.0.1:8765/rerank when bridge enabled
+#   HSM_MEMORY_RERANK_BRIDGE=1    — start scripts/memory-rerank-bridge.py (Qwen3-Reranker upstream)
+#   HSM_MEMORY_RERANK_LLAMACPP_URL — upstream rerank API (default http://127.0.0.1:1234/v1/rerank)
+#   See docs/company-os/QWEN3_LOCAL_MEMORY.md
 #
 # ── Claude harness (native claude -p mode) ────────────────────────────────────
 #   HSM_CLAUDE_HARNESS=1          — start the TypeScript claude-harness service (port 3848)
@@ -36,6 +43,9 @@
 #                                   Provides execute(code)/resume(id) tools to the agent.
 #                                   Requires HSM_CLAUDE_HARNESS=1.
 #   HSM_EXECUTOR_PORT             — default 3849
+#   HSM_AGENT_CHAT_HARNESS=1        — start extracted agent-chat harness (Console NDJSON proxy)
+#   HSM_AGENT_CHAT_HARNESS_PORT   — default 3850 (3850 avoids clash with executor on 3849)
+#   HSM_EXTRACTED_HARNESSES=1       — start claude-harness + agent-chat-harness (Ax /run-ax on 3848)
 #   HSM_EXECUTOR_CWD              — working directory for executor sandbox (default: repo root)
 #   HSM_ELICITATION_CALLBACK_URL  — set automatically to harness elicit-notify endpoint
 #
@@ -53,6 +63,101 @@ if [[ -f "$ROOT/.env" ]]; then
   . "$ROOT/.env"
   set +a
 fi
+CC="${CC:-$ROOT/web/company-console}"
+if [[ -f "$CC/.env.local" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$CC/.env.local"
+  set +a
+fi
+
+ollama_model_exists() {
+  local target="$1"
+  [[ -n "$target" ]] || return 1
+  ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fx -- "$target" >/dev/null 2>&1
+}
+
+# Canonical Ollama tags for the Qwen3 local stack (chat / embed / rerank-via-embed).
+HSM_QWEN3_OLLAMA_CHAT="${HSM_QWEN3_OLLAMA_CHAT:-qwen3.5:4b}"
+HSM_QWEN3_OLLAMA_EMBED="${HSM_QWEN3_OLLAMA_EMBED:-qwen3-embedding:0.6b}"
+
+# OpenRouter-style slugs from .env (e.g. google/gemma-4-31b-it:free) are not valid `ollama run` tags.
+looks_like_openrouter_slug() {
+  case "$1" in
+    */*) return 0 ;;
+    *:free) return 0 ;;
+  esac
+  return 1
+}
+
+# Legacy .env.local tags (qwen2.5:*) — remap to the Qwen3 Ollama stack we ship with.
+is_stale_ollama_chat_tag() {
+  case "$1" in
+    qwen2.*|qwen2_*|llama3.2*|llama3.2|phi3*|phi3|gemma2*) return 0 ;;
+  esac
+  return 1
+}
+
+resolve_ollama_chat_model() {
+  local candidate="${1:-}"
+  if [[ -z "$candidate" ]] || looks_like_openrouter_slug "$candidate" || is_stale_ollama_chat_tag "$candidate"; then
+    echo "$HSM_QWEN3_OLLAMA_CHAT"
+    return 0
+  fi
+  if ollama_model_exists "$candidate" 2>/dev/null; then
+    echo "$candidate"
+  else
+    echo "$HSM_QWEN3_OLLAMA_CHAT"
+  fi
+}
+
+apply_qwen3_ollama_stack() {
+  if [[ "${HSM_AGENT_CHAT_PROVIDER}" != "ollama" ]]; then
+    return 0
+  fi
+  local chat
+  chat="$(resolve_ollama_chat_model "${HSM_AGENT_CHAT_MODEL:-${OLLAMA_MODEL:-}}")"
+  export OLLAMA_MODEL="$chat"
+  export HSM_AGENT_CHAT_MODEL="$chat"
+  export DEFAULT_LLM_MODEL="$chat"
+  export HSM_MODEL_ROUTING_JSON="{\"low\":\"$chat\",\"medium\":\"$chat\",\"high\":\"$chat\"}"
+  export_qwen3_memory_defaults
+}
+
+detect_first_ollama_model() {
+  if ollama_model_exists "$HSM_QWEN3_OLLAMA_CHAT" 2>/dev/null; then
+    echo "$HSM_QWEN3_OLLAMA_CHAT"
+    return 0
+  fi
+  local preferred
+  preferred="$(ollama list 2>/dev/null | awk 'NR>1 && $1 != "" {print $1}' | grep -E '^qwen3\.5' | head -1 || true)"
+  if [[ -n "$preferred" ]]; then
+    echo "$preferred"
+    return 0
+  fi
+  ollama list 2>/dev/null | awk 'NR>1 && $1 != "" {print $1; exit}'
+}
+
+export_qwen3_memory_defaults() {
+  local chat
+  chat="$(resolve_ollama_chat_model "${HSM_AGENT_CHAT_MODEL:-${OLLAMA_MODEL:-}}")"
+  export OLLAMA_MODEL="$chat"
+  export HSM_AGENT_CHAT_MODEL="$chat"
+  export DEFAULT_LLM_MODEL="$chat"
+  export HSM_EMBED_MODEL="${HSM_EMBED_MODEL:-$HSM_QWEN3_OLLAMA_EMBED}"
+  export HSM_EMBED_DIM="${HSM_EMBED_DIM:-768}"
+  export HSM_MEMORY_EMBED_ENABLED="${HSM_MEMORY_EMBED_ENABLED:-1}"
+  export HSM_MEMORY_RERANK_BACKEND="${HSM_MEMORY_RERANK_BACKEND:-ollama_embed}"
+  export HSM_MEMORY_RERANK_OLLAMA_MODEL="${HSM_MEMORY_RERANK_OLLAMA_MODEL:-$HSM_QWEN3_OLLAMA_EMBED}"
+  export HSM_MEMORY_RERANK_BRIDGE="${HSM_MEMORY_RERANK_BRIDGE:-1}"
+  if [[ "${HSM_MEMORY_RERANK_BRIDGE:-0}" == "1" && -z "${HSM_MEMORY_RERANK_URL:-}" ]]; then
+    export HSM_MEMORY_RERANK_URL="http://127.0.0.1:8765/rerank"
+  fi
+}
+
+# Remap stale qwen2.5:* (and similar) from .env.local before any subprocess reads model env.
+export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-ollama}"
+apply_qwen3_ollama_stack
 
 # Repo-local Agent Skills: <repo>/skills/**/SKILL.md (e.g. predict-rlm) for hsm_console + import-paperclip-home.
 # Prepend once so `skills_list` / `skill_md_read` see them even when HSMII_HOME is ~/.hsmii.
@@ -67,14 +172,23 @@ if [[ -d "$ROOT/skills" ]]; then
   unset _repo_skills _skill_dirs
 fi
 
+# Quality workspace eval packs (Next /api/eval-run → meta_harness.py)
+if command -v python3 &>/dev/null; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/meta-harness/ensure_venv.sh"
+  meta_harness_python "$ROOT" >/dev/null || true
+fi
+
 HSM_CONSOLE_PORT="${HSM_CONSOLE_PORT:-3847}"
 HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT:-3050}"
 COMPOSE="$ROOT/compose/company-os-postgres.yml"
 DOCKER_DB_URL="postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os"
 CONSOLE_ORIGIN="http://127.0.0.1:${HSM_CONSOLE_PORT}"
 HEALTH_URL="${CONSOLE_ORIGIN}/api/company/health"
-export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
-export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-0}"
+# Local default: Qwen3.5-4B on Ollama (override with HSM_AGENT_CHAT_PROVIDER=openrouter for cloud).
+export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-ollama}"
+# Default ON: operator turns prefer execute-worker (multi-turn tools / MCP / workspace search). Pure chit-chat still uses conversational LLM.
+export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
 export HSM_SRT="${HSM_SRT:-1}"
 export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-srt}"
 # Execution backend:
@@ -88,23 +202,28 @@ if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]; then
   export HSM_EXECUTOR=1
   export HSM_CLAUDE_CLI_REQUIRE_LOCAL=1
 else
-  # Force OpenRouter execution lane; ignore stale shell exports from prior Claude sessions.
-  _free_model="${HSM_OPENROUTER_FREE_MODEL:-qwen/qwen3-32b:free}"
   export HSM_OPERATOR_CLAUDE_CODE_MODE=0
   export HSM_CLAUDE_HARNESS=0
   export HSM_CLAUDE_HARNESS_REQUIRED=0
   export HSM_EXECUTOR=0
   export HSM_CLAUDE_CLI_REQUIRE_LOCAL=0
   export HSM_CLAUDE_HARNESS_URL=""
-  export HSM_LLM_PROVIDER_ORDER="openrouter"
-  # Respect explicit model env (e.g. CLI or .env) when set; otherwise default all bands to $_free_model.
-  export DEFAULT_LLM_MODEL="${DEFAULT_LLM_MODEL:-$_free_model}"
-  export HSM_AGENT_CHAT_MODEL="${HSM_AGENT_CHAT_MODEL:-$_free_model}"
-  if [[ -z "${HSM_MODEL_ROUTING_JSON:-}" ]]; then
-    export HSM_MODEL_ROUTING_JSON="{\"low\":\"$_free_model\",\"medium\":\"$_free_model\",\"high\":\"$_free_model\"}"
-  fi
   export HSM_HERMES_MAX_TURNS="${HSM_HERMES_MAX_TURNS:-8}"
-  unset _free_model
+  if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]; then
+    # Worker + thin harness: Ollama only (see ensure_ollama_chat_backend for model tag).
+    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-ollama}"
+    apply_qwen3_ollama_stack
+  else
+    # Force OpenRouter execution lane; ignore stale shell exports from prior Claude sessions.
+    _free_model="${HSM_OPENROUTER_FREE_MODEL:-openrouter/auto}"
+    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-openrouter}"
+    export DEFAULT_LLM_MODEL="${DEFAULT_LLM_MODEL:-$_free_model}"
+    export HSM_AGENT_CHAT_MODEL="${HSM_AGENT_CHAT_MODEL:-$_free_model}"
+    if [[ -z "${HSM_MODEL_ROUTING_JSON:-}" ]]; then
+      export HSM_MODEL_ROUTING_JSON="{\"low\":\"$_free_model\",\"medium\":\"$_free_model\",\"high\":\"$_free_model\"}"
+    fi
+    unset _free_model
+  fi
 fi
 if [[ -z "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
   _claude_local="$ROOT/external/claude-code-from-npm/package/cli.js"
@@ -260,14 +379,34 @@ postgres_endpoint_reachable() {
   return 2
 }
 
-ollama_model_exists() {
-  local target="$1"
-  [[ -n "$target" ]] || return 1
-  ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fx -- "$target" >/dev/null 2>&1
-}
+MEMORY_RERANK_BRIDGE_PID=""
 
-detect_first_ollama_model() {
-  ollama list 2>/dev/null | awk 'NR>1 && $1 != "" {print $1; exit}'
+start_memory_rerank_bridge() {
+  if [[ "${HSM_MEMORY_RERANK_BRIDGE:-0}" != "1" ]]; then
+    return 0
+  fi
+  if ! command -v python3 &>/dev/null; then
+    echo "warn: HSM_MEMORY_RERANK_BRIDGE=1 but python3 missing — skip rerank bridge" >&2
+    return 0
+  fi
+  local bridge_url="${HSM_MEMORY_RERANK_URL:-http://127.0.0.1:8765/rerank}"
+  local health="${bridge_url%/rerank}/rerank"
+  if curl -sfS -m 1 -X POST "$health" -H 'Content-Type: application/json' -d '{"query":"","candidates":[]}' >/dev/null 2>&1; then
+    echo "memory-rerank-bridge already listening at ${bridge_url}"
+    return 0
+  fi
+  echo "Starting memory-rerank-bridge → ${HSM_MEMORY_RERANK_LLAMACPP_URL:-http://127.0.0.1:1234/v1/rerank} …"
+  python3 "$ROOT/scripts/memory-rerank-bridge.py" >/tmp/hsm-memory-rerank-bridge.log 2>&1 &
+  MEMORY_RERANK_BRIDGE_PID=$!
+  local i
+  for i in $(seq 1 20); do
+    if curl -sfS -m 1 -X POST "$health" -H 'Content-Type: application/json' -d '{"query":"","candidates":[]}' >/dev/null 2>&1; then
+      echo "memory-rerank-bridge ready at ${bridge_url}"
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "warn: memory-rerank-bridge did not respond — see /tmp/hsm-memory-rerank-bridge.log" >&2
 }
 
 ensure_ollama_chat_backend() {
@@ -297,18 +436,15 @@ ensure_ollama_chat_backend() {
     exit 1
   fi
 
-  local resolved_model=""
-  if [[ -n "${HSM_AGENT_CHAT_MODEL:-}" ]]; then
-    resolved_model="${HSM_AGENT_CHAT_MODEL}"
-  elif [[ -n "${OLLAMA_MODEL:-}" ]]; then
-    resolved_model="${OLLAMA_MODEL}"
-  else
+  local resolved_model
+  resolved_model="$(resolve_ollama_chat_model "${HSM_AGENT_CHAT_MODEL:-${OLLAMA_MODEL:-}}")"
+  if [[ -z "$resolved_model" ]]; then
     resolved_model="$(detect_first_ollama_model)"
   fi
 
   if [[ -z "$resolved_model" ]]; then
     echo "error: Ollama is running but no local models are installed." >&2
-    echo "  Pull one first, for example:  ollama pull llama3.2" >&2
+    echo "  Pull the Qwen3 stack:  ollama pull $HSM_QWEN3_OLLAMA_CHAT && ollama pull $HSM_QWEN3_OLLAMA_EMBED" >&2
     exit 1
   fi
   if ! ollama_model_exists "$resolved_model"; then
@@ -317,8 +453,9 @@ ensure_ollama_chat_backend() {
     exit 1
   fi
 
-  export OLLAMA_MODEL="${OLLAMA_MODEL:-$resolved_model}"
-  export HSM_AGENT_CHAT_MODEL="${HSM_AGENT_CHAT_MODEL:-$resolved_model}"
+  export OLLAMA_MODEL="$resolved_model"
+  export HSM_AGENT_CHAT_MODEL="$resolved_model"
+  export DEFAULT_LLM_MODEL="$resolved_model"
 }
 
 # True when Rust `srt_sandbox_enabled()` would be on: HSM_SRT truthy OR HSM_TOOL_SANDBOX=srt.
@@ -375,6 +512,39 @@ start_claude_harness() {
     exit 1
   fi
   return 0  # non-fatal
+}
+
+start_agent_chat_harness() {
+  local harness_dir="$ROOT/services/agent-chat-harness"
+  if [[ ! -d "$harness_dir/node_modules" ]]; then
+    echo "Installing agent-chat-harness npm dependencies…"
+    (cd "$harness_dir" && npm install --silent)
+  fi
+  local harness_port="${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"
+  echo "Starting agent-chat-harness on http://127.0.0.1:${harness_port}…"
+  (cd "$harness_dir" && HSM_AGENT_CHAT_HARNESS_PORT="$harness_port" \
+    HSM_COMPANY_CONSOLE_URL="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}}" \
+    node_modules/.bin/tsx src/index.ts) \
+    >/tmp/hsm-agent-chat-harness.log 2>&1 &
+  AGENT_CHAT_HARNESS_PID=$!
+  local i
+  for i in $(seq 1 20); do
+    if command -v curl &>/dev/null && curl -sfS -m 1 "http://127.0.0.1:${harness_port}/health" &>/dev/null; then
+      export HSM_AGENT_CHAT_HARNESS_URL="http://127.0.0.1:${harness_port}"
+      echo "agent-chat-harness ready at ${HSM_AGENT_CHAT_HARNESS_URL}"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "warning: agent-chat-harness did not respond on port ${harness_port}." >&2
+  export HSM_AGENT_CHAT_HARNESS_URL=""
+  if [[ "${HSM_AGENT_CHAT_HARNESS_REQUIRED:-0}" == "1" ]]; then
+    echo "error: HSM_AGENT_CHAT_HARNESS_REQUIRED=1 and agent-chat-harness is not healthy." >&2
+    echo "  Check: /tmp/hsm-agent-chat-harness.log" >&2
+    tail -n 80 /tmp/hsm-agent-chat-harness.log >&2 || true
+    exit 1
+  fi
+  return 0
 }
 
 start_executor() {
@@ -443,11 +613,16 @@ console_api_reachable() {
 }
 
 export HSM_CONSOLE_URL="${HSM_CONSOLE_URL:-$CONSOLE_ORIGIN}"
-export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-$CONSOLE_ORIGIN}"
+# Empty = same-origin Next proxy (recommended). Set to $CONSOLE_ORIGIN only for direct Rust + CORS.
+export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-}"
+export NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT}"
+export NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN="http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}"
 ensure_srt_runtime
+apply_qwen3_ollama_stack
 ensure_ollama_chat_backend
+start_memory_rerank_bridge
 
-if [[ "${HSM_EXECUTION_BACKEND}" != "claude" ]]; then
+if [[ "${HSM_EXECUTION_BACKEND}" != "claude" && "${HSM_AGENT_CHAT_PROVIDER}" != "ollama" ]]; then
   if [[ -z "${OPENROUTER_API_KEY:-}" && -z "${HSM_OPENROUTER_API_KEY:-}" ]]; then
     echo "warning: HSM_EXECUTION_BACKEND=openrouter but OPENROUTER_API_KEY is not set." >&2
     echo "  execute-worker may fail until you export OPENROUTER_API_KEY." >&2
@@ -455,12 +630,19 @@ if [[ "${HSM_EXECUTION_BACKEND}" != "claude" ]]; then
 fi
 
 # Start claude-harness when HSM_CLAUDE_HARNESS=1
+if [[ "${HSM_EXTRACTED_HARNESSES:-0}" == "1" ]]; then
+  export HSM_CLAUDE_HARNESS=1
+  export HSM_AGENT_CHAT_HARNESS=1
+fi
 if [[ "${HSM_CLAUDE_HARNESS:-0}" == "1" ]]; then
   start_claude_harness
   # Start executor alongside the harness when HSM_EXECUTOR=1
   if [[ "${HSM_EXECUTOR:-0}" == "1" ]]; then
     start_executor
   fi
+fi
+if [[ "${HSM_AGENT_CHAT_HARNESS:-0}" == "1" ]]; then
+  start_agent_chat_harness
 fi
 
 if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" == "1" ]]; then
@@ -491,6 +673,7 @@ fi
 
 HSM_PID=""
 HARNESS_PID=""
+AGENT_CHAT_HARNESS_PID=""
 EXECUTOR_PID=""
 HSM_CONSOLE_FALLBACK_MODE="none"
 stop_console() {
@@ -502,6 +685,10 @@ stop_console() {
     kill "$HARNESS_PID" 2>/dev/null || true
     wait "$HARNESS_PID" 2>/dev/null || true
   fi
+  if [[ -n "${AGENT_CHAT_HARNESS_PID:-}" ]] && kill -0 "$AGENT_CHAT_HARNESS_PID" 2>/dev/null; then
+    kill "$AGENT_CHAT_HARNESS_PID" 2>/dev/null || true
+    wait "$AGENT_CHAT_HARNESS_PID" 2>/dev/null || true
+  fi
   if [[ -n "${EXECUTOR_PID:-}" ]] && kill -0 "$EXECUTOR_PID" 2>/dev/null; then
     kill "$EXECUTOR_PID" 2>/dev/null || true
     wait "$EXECUTOR_PID" 2>/dev/null || true
@@ -509,6 +696,10 @@ stop_console() {
   if [[ "${OLLAMA_STARTED_BY_SCRIPT:-0}" == "1" ]] && [[ -n "${OLLAMA_PID:-}" ]] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
     wait "$OLLAMA_PID" 2>/dev/null || true
+  fi
+  if [[ -n "${MEMORY_RERANK_BRIDGE_PID:-}" ]] && kill -0 "$MEMORY_RERANK_BRIDGE_PID" 2>/dev/null; then
+    kill "$MEMORY_RERANK_BRIDGE_PID" 2>/dev/null || true
+    wait "$MEMORY_RERANK_BRIDGE_PID" 2>/dev/null || true
   fi
 }
 
@@ -611,7 +802,7 @@ echo "   • Exec backend:    ${HSM_EXECUTION_BACKEND}"
 echo "   • Tool sandbox:    HSM_SRT=${HSM_SRT} (${HSM_TOOL_SANDBOX})"
 echo "   • Console launch:  ${HSM_CONSOLE_FALLBACK_MODE}"
 if [[ -n "${HSM_CLAUDE_HARNESS_URL:-}" ]]; then
-  echo "   • Claude harness:  ${HSM_CLAUDE_HARNESS_URL}  (execute-worker → claude -p stream-json)"
+  echo "   • Claude harness:  ${HSM_CLAUDE_HARNESS_URL}  (POST /run, /run-ax, /optimize-ax)"
   if [[ -n "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
     echo "   • Claude CLI:      ${HSM_CLAUDE_CLI_PATH}"
   fi
@@ -621,7 +812,12 @@ if [[ -n "${HSM_CLAUDE_HARNESS_URL:-}" ]]; then
     echo "   • Executor:        off  (HSM_EXECUTOR=1 to enable code-execution model)"
   fi
 else
-  echo "   • Claude harness:  off  (native Rust agent)"
+  echo "   • Claude harness:  off  (HSM_CLAUDE_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)"
+fi
+if [[ -n "${HSM_AGENT_CHAT_HARNESS_URL:-}" ]]; then
+  echo "   • Agent-chat harness: ${HSM_AGENT_CHAT_HARNESS_URL}  (Console NDJSON proxy)"
+else
+  echo "   • Agent-chat harness: off  (HSM_AGENT_CHAT_HARNESS=1 or HSM_EXTRACTED_HARNESSES=1)"
 fi
 if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]; then
   echo "   • Local model:     ${HSM_AGENT_CHAT_MODEL}"

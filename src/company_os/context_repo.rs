@@ -14,6 +14,17 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+type PublishRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    Uuid,
+    Option<Uuid>,
+    Option<String>,
+);
+
 use crate::console::ConsoleState;
 use crate::harness::context_repo::{
     default_manifest_for_session, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE,
@@ -49,19 +60,26 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-async fn fetch_hsmii_home(pool: &PgPool, company_id: Uuid) -> Result<String, (StatusCode, Json<Value>)> {
-    let cell: Option<Option<String>> = sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
-        .bind(company_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+async fn fetch_hsmii_home(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let cell: Option<Option<String>> =
+        sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
     let Some(inner) = cell else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "company not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
     };
     let Some(h) = inner else {
         return Err((
@@ -149,7 +167,7 @@ async fn post_ensure(
             Json(json!({ "error": "session_key required" })),
         ));
     }
-    let _ = company_exists(pool, company_id).await?;
+    company_exists(pool, company_id).await?;
     let home_str = fetch_hsmii_home(pool, company_id).await?;
     let home = PathBuf::from(&home_str);
     let root = repo_root_for_company_home(&home, sk);
@@ -178,7 +196,9 @@ async fn post_ensure(
     }
     let index_path = root.join(INDEX_FILE);
     if !index_path.is_file() {
-        let stub = format!("# Context repository index\n\nSession: `{sk}`\n\nLink key notes under `notes/`.\n");
+        let stub = format!(
+            "# Context repository index\n\nSession: `{sk}`\n\nLink key notes under `notes/`.\n"
+        );
         std::fs::write(&index_path, stub).map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -211,7 +231,10 @@ async fn company_exists(pool: &PgPool, company_id: Uuid) -> Result<(), (StatusCo
         .await
         .map_err(|e| db_err("company_exists", &e))?;
     if !ok {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "company not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
     }
     Ok(())
 }
@@ -257,7 +280,9 @@ async fn post_publish(
     if !manifest_path.is_file() || !index_path.is_file() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "manifest.json and INDEX.md are required under the context repo root" })),
+            Json(
+                json!({ "error": "manifest.json and INDEX.md are required under the context repo root" }),
+            ),
         ));
     }
     let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
@@ -376,12 +401,14 @@ async fn post_publish(
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("publish_edge", &e))?;
-        sqlx::query("UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2")
-            .bind(old_id)
-            .bind(company_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| db_err("publish_deprecate_old", &e))?;
+        sqlx::query(
+            "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
+        )
+        .bind(old_id)
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("publish_deprecate_old", &e))?;
         let _ = eid;
     }
     let publish_id: Uuid = sqlx::query_scalar(
@@ -416,7 +443,9 @@ async fn post_publish(
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err("publish_gov", &e))?;
-    tx.commit().await.map_err(|e| db_err("publish_commit", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("publish_commit", &e))?;
     let pool_e = pool.clone();
     let t = title.clone();
     let b = canonical.clone();
@@ -483,18 +512,22 @@ async fn post_rollback(
         ));
     };
     let mut tx = pool.begin().await.map_err(|e| db_err("rollback_tx", &e))?;
-    sqlx::query("UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2")
-        .bind(new_mem)
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| db_err("rollback_new", &e))?;
-    sqlx::query("UPDATE company_memory_entries SET is_latest = true WHERE id = $1 AND company_id = $2")
-        .bind(old_mem)
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| db_err("rollback_old", &e))?;
+    sqlx::query(
+        "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
+    )
+    .bind(new_mem)
+    .bind(company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("rollback_new", &e))?;
+    sqlx::query(
+        "UPDATE company_memory_entries SET is_latest = true WHERE id = $1 AND company_id = $2",
+    )
+    .bind(old_mem)
+    .bind(company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("rollback_old", &e))?;
     sqlx::query(
         "DELETE FROM memory_edges WHERE company_id = $1 AND from_memory_id = $2 AND to_memory_id = $3 AND relation_type = 'supersedes'",
     )
@@ -526,7 +559,9 @@ async fn post_rollback(
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err("rollback_gov", &e))?;
-    tx.commit().await.map_err(|e| db_err("rollback_commit", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("rollback_commit", &e))?;
     Ok(Json(json!({
         "ok": true,
         "restored_memory_id": old_mem,
@@ -550,36 +585,33 @@ async fn list_publishes(
         ));
     }
     company_exists(pool, company_id).await?;
-    let rows: Vec<(Uuid, String, String, String, String, Uuid, Option<Uuid>, Option<String>)> =
-        sqlx::query_as(
-            r#"SELECT id, session_key, base_rel_path, manifest_sha256, content_sha256, memory_id,
+    let rows: Vec<PublishRow> = sqlx::query_as(
+        r#"SELECT id, session_key, base_rel_path, manifest_sha256, content_sha256, memory_id,
                       previous_publish_id, rolled_back_at::text
                FROM company_context_repo_publishes
                WHERE company_id = $1 AND session_key = $2
                ORDER BY created_at DESC
                LIMIT 50"#,
-        )
-        .bind(company_id)
-        .bind(sk)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| db_err("list_pub", &e))?;
+    )
+    .bind(company_id)
+    .bind(sk)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err("list_pub", &e))?;
     let out: Vec<Value> = rows
         .into_iter()
-        .map(
-            |(id, session_key, base_rel, msha, csha, mem, prev, rb)| {
-                json!({
-                    "id": id,
-                    "session_key": session_key,
-                    "base_rel_path": base_rel,
-                    "manifest_sha256": msha,
-                    "content_sha256": csha,
-                    "memory_id": mem,
-                    "previous_publish_id": prev,
-                    "rolled_back_at": rb,
-                })
-            },
-        )
+        .map(|(id, session_key, base_rel, msha, csha, mem, prev, rb)| {
+            json!({
+                "id": id,
+                "session_key": session_key,
+                "base_rel_path": base_rel,
+                "manifest_sha256": msha,
+                "content_sha256": csha,
+                "memory_id": mem,
+                "previous_publish_id": prev,
+                "rolled_back_at": rb,
+            })
+        })
         .collect();
     Ok(Json(json!({ "publishes": out })))
 }

@@ -24,9 +24,12 @@ use crate::hypergraph::Hypergraph;
 use crate::property_graph::{PropertyGraphSnapshot, PropertyValue};
 use crate::query_engine::{CypherEngine, QueryResultSet};
 use crate::rlm::{BidConfig, Context, RlmAction};
-use crate::social_memory::{DataSensitivity, DelegationCandidate, PromiseStatus, SocialMemory};
+use crate::social_memory::{
+    DataSensitivity, DelegationCandidate, PromiseStatus, RecordDeliveryParams, RecordPromiseParams,
+    ResolvePromiseParams, SocialMemory,
+};
 use crate::stigmergic_policy::{
-    PolicyShift, RoutingDirective, StigmergicMemory, StigmergicTrace, TraceKind,
+    PolicyShift, RecordTraceParams, RoutingDirective, StigmergicMemory, StigmergicTrace, TraceKind,
 };
 
 const EMBEDDING_DIM: usize = 768;
@@ -277,9 +280,12 @@ impl RecursiveRelationKind {
             Self::DerivedFrom => "DERIVED_FROM",
         }
     }
+}
 
-    pub fn from_str(value: &str) -> Self {
-        match value {
+impl std::str::FromStr for RecursiveRelationKind {
+    type Err = std::convert::Infallible;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(match value {
             "CONTAINS" => Self::Contains,
             "CLARIFIES" => Self::Clarifies,
             "EXTENDS" => Self::Extends,
@@ -290,7 +296,7 @@ impl RecursiveRelationKind {
             "FULFILLS" => Self::Fulfills,
             "VIOLATES" => Self::Violates,
             _ => Self::DerivedFrom,
-        }
+        })
     }
 }
 
@@ -571,6 +577,70 @@ pub struct AgentActionStats {
     pub last_cascade_citations: u64,
     #[serde(default)]
     pub last_downstream_successes: u64,
+}
+
+struct AddCompositeFactParams {
+    kind: CompositeFactKind,
+    label: String,
+    details: String,
+    template_id: Option<String>,
+    slots: Vec<FactSlotBinding>,
+    temporal: TemporalSemantics,
+    confidence: f64,
+    tags: Vec<String>,
+    external_ref: Option<String>,
+}
+
+pub struct RecordDelegationFrameParams {
+    pub requester: Option<AgentId>,
+    pub delegated_to: AgentId,
+    pub task_key: String,
+    pub rationale: String,
+    pub confidence: f64,
+    pub promise_id: Option<String>,
+    pub status: DelegationStatus,
+}
+
+pub struct RecordToolExecutionEvidenceParams<'a> {
+    pub actor_id: AgentId,
+    pub tool_name: &'a str,
+    pub authority: &'a str,
+    pub task_key: Option<&'a str>,
+    pub success: bool,
+    pub summary: &'a str,
+    pub promise_id: Option<&'a str>,
+    pub delegated_to: Option<AgentId>,
+    pub output_preview: Option<&'a str>,
+}
+
+pub struct RecordAgentDeliveryParams {
+    pub agent_id: AgentId,
+    pub task_key: String,
+    pub success: bool,
+    pub quality_score: f64,
+    pub on_time: bool,
+    pub safe_for_sensitive_data: bool,
+    pub collaborators: Vec<AgentId>,
+}
+
+pub struct ResolveAgentPromiseParams {
+    pub status: PromiseStatus,
+    pub delivered_by: Option<AgentId>,
+    pub quality_score: Option<f64>,
+    pub met_deadline: Option<bool>,
+    pub safe_for_sensitive_data: Option<bool>,
+    pub collaborators: Vec<AgentId>,
+}
+
+pub struct RecordAgentTraceParams<'a> {
+    pub agent_id: AgentId,
+    pub model_id: &'a str,
+    pub task_key: Option<&'a str>,
+    pub kind: TraceKind,
+    pub summary: &'a str,
+    pub success: Option<bool>,
+    pub outcome_score: Option<f64>,
+    pub sensitivity: DataSensitivity,
 }
 
 // === CONSTRUCTION ===
@@ -931,11 +1001,10 @@ impl HyperStigmergicMorphogenesis {
                         agent_id: get_int(&node.properties, "agent_id").unwrap_or(0) as u64,
                         model_id: get_string(&node.properties, "model_id").unwrap_or_default(),
                         task_key: get_string(&node.properties, "task_key"),
-                        kind: TraceKind::from_str(
-                            get_string(&node.properties, "kind")
-                                .unwrap_or_else(|| "Observation".into())
-                                .as_str(),
-                        ),
+                        kind: get_string(&node.properties, "kind")
+                            .unwrap_or_else(|| "Observation".into())
+                            .parse()
+                            .unwrap_or(TraceKind::Observation),
                         summary: get_string(&node.properties, "summary").unwrap_or_default(),
                         success: get_bool(&node.properties, "success"),
                         outcome_score: get_float(&node.properties, "outcome_score"),
@@ -1090,7 +1159,10 @@ impl HyperStigmergicMorphogenesis {
                         .unwrap_or_else(|| rel.id.clone()),
                     from_fact_id: rel.start_node.trim_start_matches("fact:").to_string(),
                     to_fact_id: rel.end_node.trim_start_matches("fact:").to_string(),
-                    kind: RecursiveRelationKind::from_str(&rel.rel_type),
+                    kind: rel
+                        .rel_type
+                        .parse()
+                        .unwrap_or(RecursiveRelationKind::DerivedFrom),
                     confidence: get_float(&rel.properties, "confidence").unwrap_or(0.5),
                     rationale: get_string(&rel.properties, "rationale").unwrap_or_default(),
                     created_at: get_int(&rel.properties, "created_at").unwrap_or(0) as u64,
@@ -1150,18 +1222,8 @@ impl HyperStigmergicMorphogenesis {
         GraphRuntime::execute(self, input)
     }
 
-    pub fn record_agent_trace(
-        &mut self,
-        agent_id: AgentId,
-        model_id: &str,
-        task_key: Option<&str>,
-        kind: TraceKind,
-        summary: &str,
-        success: Option<bool>,
-        outcome_score: Option<f64>,
-        sensitivity: DataSensitivity,
-    ) -> String {
-        self.stigmergic_memory.record_trace(
+    pub fn record_agent_trace(&mut self, p: RecordAgentTraceParams<'_>) -> String {
+        let RecordAgentTraceParams {
             agent_id,
             model_id,
             task_key,
@@ -1170,11 +1232,21 @@ impl HyperStigmergicMorphogenesis {
             success,
             outcome_score,
             sensitivity,
-            None,
-            Self::current_timestamp(),
-            self.tick_count,
-            HashMap::new(),
-        )
+        } = p;
+        self.stigmergic_memory.record_trace(RecordTraceParams {
+            agent_id,
+            model_id: model_id.to_string(),
+            task_key: task_key.map(|s| s.to_string()),
+            kind,
+            summary: summary.to_string(),
+            success,
+            outcome_score,
+            sensitivity,
+            planned_tool: None,
+            recorded_at: Self::current_timestamp(),
+            tick: self.tick_count,
+            metadata: HashMap::new(),
+        })
     }
 
     pub fn stigmergic_directive_for(
@@ -1207,35 +1279,35 @@ impl HyperStigmergicMorphogenesis {
         let directive_confidence = self
             .stigmergic_directive_for(task_key)
             .map(|d| d.confidence);
-        self.stigmergic_memory.record_trace(
+        self.stigmergic_memory.record_trace(RecordTraceParams {
             agent_id,
-            model_id,
-            Some(task_key),
-            TraceKind::QueryPlanned,
-            format!("planned graph action: {}", plan.rationale),
-            None,
-            directive_confidence,
-            sensitivity.clone(),
-            Some(plan.tool.clone()),
-            Self::current_timestamp(),
-            self.tick_count,
-            HashMap::new(),
-        );
+            model_id: model_id.to_string(),
+            task_key: Some(task_key.to_string()),
+            kind: TraceKind::QueryPlanned,
+            summary: format!("planned graph action: {}", plan.rationale),
+            success: None,
+            outcome_score: directive_confidence,
+            sensitivity: sensitivity.clone(),
+            planned_tool: Some(plan.tool.clone()),
+            recorded_at: Self::current_timestamp(),
+            tick: self.tick_count,
+            metadata: HashMap::new(),
+        });
         let result = GraphRuntime::execute_plan(self, &plan);
-        self.stigmergic_memory.record_trace(
+        self.stigmergic_memory.record_trace(RecordTraceParams {
             agent_id,
-            model_id,
-            Some(task_key),
-            TraceKind::QueryExecuted,
-            result.summary.clone(),
-            Some(true),
-            directive_confidence,
+            model_id: model_id.to_string(),
+            task_key: Some(task_key.to_string()),
+            kind: TraceKind::QueryExecuted,
+            summary: result.summary.clone(),
+            success: Some(true),
+            outcome_score: directive_confidence,
             sensitivity,
-            Some(result.tool.clone()),
-            Self::current_timestamp(),
-            self.tick_count,
-            HashMap::new(),
-        );
+            planned_tool: Some(result.tool.clone()),
+            recorded_at: Self::current_timestamp(),
+            tick: self.tick_count,
+            metadata: HashMap::new(),
+        });
         result
     }
 
@@ -1540,11 +1612,10 @@ impl HyperStigmergicMorphogenesis {
                 agent_id: get_int(&node.properties, "agent_id")? as u64,
                 model_id: get_string(&node.properties, "model_id").unwrap_or_default(),
                 task_key: get_string(&node.properties, "task_key"),
-                kind: TraceKind::from_str(
-                    get_string(&node.properties, "kind")
-                        .unwrap_or_else(|| "Observation".to_string())
-                        .as_str(),
-                ),
+                kind: get_string(&node.properties, "kind")
+                    .unwrap_or_else(|| "Observation".to_string())
+                    .parse()
+                    .unwrap_or(TraceKind::Observation),
                 summary: get_string(&node.properties, "summary").unwrap_or_default(),
                 success: get_bool(&node.properties, "success"),
                 outcome_score: get_float(&node.properties, "outcome_score"),
@@ -1660,44 +1731,40 @@ impl HyperStigmergicMorphogenesis {
     }
 
     fn apply_action_inner(&mut self, action: &Action, creator: Option<AgentId>) {
-        match action {
-            Action::LinkAgents { vertices, weight } => {
-                let mut participants: Vec<u64> =
-                    vertices.iter().copied().map(|v| v as u64).collect();
-                if participants.len() >= 2 {
-                    // Merge-like normalization: binary merge is the canonical syntactic operation.
-                    if participants.len() == 2 {
-                        participants.sort_unstable();
-                    }
-                    let mut tags = HashMap::new();
-                    tags.insert(
-                        "merge".to_string(),
-                        if participants.len() == 2 {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        },
-                    );
-                    tags.insert("merge_arity".to_string(), participants.len().to_string());
-                    self.edges.push(HyperEdge {
-                        participants,
-                        weight: *weight as f64,
-                        emergent: false,
-                        age: 0,
-                        tags,
-                        created_at: self.tick_count,
-                        embedding: None,
-                        creator,
-                        scope: None,
-                        provenance: None,
-                        trust_tags: None,
-                        origin_system: None,
-                        knowledge_layer: None,
-                    });
-                    self.rebuild_adjacency();
+        if let Action::LinkAgents { vertices, weight } = action {
+            let mut participants: Vec<u64> = vertices.iter().copied().map(|v| v as u64).collect();
+            if participants.len() >= 2 {
+                // Merge-like normalization: binary merge is the canonical syntactic operation.
+                if participants.len() == 2 {
+                    participants.sort_unstable();
                 }
+                let mut tags = HashMap::new();
+                tags.insert(
+                    "merge".to_string(),
+                    if participants.len() == 2 {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    },
+                );
+                tags.insert("merge_arity".to_string(), participants.len().to_string());
+                self.edges.push(HyperEdge {
+                    participants,
+                    weight: *weight as f64,
+                    emergent: false,
+                    age: 0,
+                    tags,
+                    created_at: self.tick_count,
+                    embedding: None,
+                    creator,
+                    scope: None,
+                    provenance: None,
+                    trust_tags: None,
+                    origin_system: None,
+                    knowledge_layer: None,
+                });
+                self.rebuild_adjacency();
             }
-            _ => {}
         }
     }
 
@@ -2498,7 +2565,7 @@ impl HyperStigmergicMorphogenesis {
         let proposal_emb = self.get_or_create_embedding(proposal);
 
         let mut max_sim = 0.0f32;
-        for (_idx, meta) in self.vertex_meta.iter().enumerate() {
+        for meta in self.vertex_meta.iter() {
             if let Some(existing_emb) = &meta.embedding {
                 let sim = cosine_similarity(&proposal_emb, existing_emb);
                 max_sim = max_sim.max(sim);
@@ -2763,7 +2830,7 @@ impl HyperStigmergicMorphogenesis {
         let weights = crate::world_guardrails::GuardrailWeights::from_env();
         let mut scored: Vec<(MutationType, f32, f32)> = Vec::with_capacity(candidates.len());
         for mutation in candidates {
-            let sim = self.simulate_mutation(&mutation) as f32;
+            let sim = self.simulate_mutation(&mutation);
             let nov = self.compute_novelty(&format!("{:?}", mutation));
             scored.push((mutation, sim, nov));
         }
@@ -3098,40 +3165,40 @@ impl HyperStigmergicMorphogenesis {
         due_by: Option<u64>,
     ) -> String {
         let now = Self::current_timestamp();
-        let promise_id = self.social_memory.record_promise(
+        let promise_id = self.social_memory.record_promise(RecordPromiseParams {
             promiser,
             beneficiary,
-            task_key,
-            summary,
-            sensitivity.clone(),
-            now,
+            task_key: task_key.to_string(),
+            summary: summary.to_string(),
+            sensitivity: sensitivity.clone(),
+            promised_at: now,
             due_by,
-        );
-        self.stigmergic_memory.record_trace(
-            promiser,
-            "local-agent",
-            Some(task_key),
-            TraceKind::PromiseMade,
-            summary,
-            None,
-            None,
+        });
+        self.stigmergic_memory.record_trace(RecordTraceParams {
+            agent_id: promiser,
+            model_id: "local-agent".to_string(),
+            task_key: Some(task_key.to_string()),
+            kind: TraceKind::PromiseMade,
+            summary: summary.to_string(),
+            success: None,
+            outcome_score: None,
             sensitivity,
-            None,
-            now,
-            self.tick_count,
-            HashMap::new(),
-        );
+            planned_tool: None,
+            recorded_at: now,
+            tick: self.tick_count,
+            metadata: HashMap::new(),
+        });
         let promise_template = self.ensure_memory_template(
             "promise_commitment",
             "{promiser} promises {task} for {beneficiary}",
             vec!["promiser".into(), "task".into(), "beneficiary".into()],
         );
-        self.add_composite_fact(
-            CompositeFactKind::Promise,
-            format!("Promise: {}", task_key),
-            summary,
-            Some(&promise_template),
-            vec![
+        self.add_composite_fact(AddCompositeFactParams {
+            kind: CompositeFactKind::Promise,
+            label: format!("Promise: {}", task_key),
+            details: summary.to_string(),
+            template_id: Some(promise_template),
+            slots: vec![
                 FactSlotBinding {
                     role: "promiser".into(),
                     value: promiser.to_string(),
@@ -3150,7 +3217,7 @@ impl HyperStigmergicMorphogenesis {
                     entity_ref: beneficiary.map(|agent_id| format!("agent:{agent_id}")),
                 },
             ],
-            TemporalSemantics {
+            temporal: TemporalSemantics {
                 discovered_at: now,
                 created_at: now,
                 updated_at: now,
@@ -3158,65 +3225,70 @@ impl HyperStigmergicMorphogenesis {
                 valid_until: due_by,
                 occurred_at: Some(now),
             },
-            0.8,
-            vec!["promise".into(), task_key.to_string()],
-            Some(promise_id.clone()),
-        );
+            confidence: 0.8,
+            tags: vec!["promise".into(), task_key.to_string()],
+            external_ref: Some(promise_id.clone()),
+        });
         promise_id
     }
 
     pub fn resolve_agent_promise(
         &mut self,
         promise_id: &str,
-        status: PromiseStatus,
-        delivered_by: Option<AgentId>,
-        quality_score: Option<f64>,
-        met_deadline: Option<bool>,
-        safe_for_sensitive_data: Option<bool>,
-        collaborators: &[AgentId],
+        p: ResolveAgentPromiseParams,
     ) -> bool {
+        let ResolveAgentPromiseParams {
+            status,
+            delivered_by,
+            quality_score,
+            met_deadline,
+            safe_for_sensitive_data,
+            collaborators,
+        } = p;
         let promise_record = self.social_memory.promises.get(promise_id).cloned();
         let resolved = self
             .social_memory
             .resolve_promise(
                 promise_id,
-                status.clone(),
-                delivered_by,
-                Self::current_timestamp(),
-                quality_score,
-                met_deadline,
-                safe_for_sensitive_data,
-                collaborators,
+                ResolvePromiseParams {
+                    status: status.clone(),
+                    delivered_by,
+                    resolved_at: Self::current_timestamp(),
+                    quality_score,
+                    met_deadline,
+                    safe_for_sensitive_data,
+                    collaborators,
+                },
             )
             .is_some();
         if resolved {
             let now = Self::current_timestamp();
             let agent_id = delivered_by.unwrap_or_default();
-            self.stigmergic_memory.record_trace(
+            self.stigmergic_memory.record_trace(RecordTraceParams {
                 agent_id,
-                "local-agent",
-                None,
-                TraceKind::PromiseResolved,
-                format!("promise {} resolved as {:?}", promise_id, status),
-                Some(matches!(status, PromiseStatus::Kept)),
-                quality_score,
-                DataSensitivity::Internal,
-                None,
-                now,
-                self.tick_count,
-                HashMap::new(),
-            );
+                model_id: "local-agent".to_string(),
+                task_key: None,
+                kind: TraceKind::PromiseResolved,
+                summary: format!("promise {} resolved as {:?}", promise_id, status),
+                success: Some(matches!(status, PromiseStatus::Kept)),
+                outcome_score: quality_score,
+                sensitivity: DataSensitivity::Internal,
+                planned_tool: None,
+                recorded_at: now,
+                tick: self.tick_count,
+                metadata: HashMap::new(),
+            });
             let outcome_template = self.ensure_memory_template(
                 "promise_outcome",
                 "{agent} resolved promise {promise} with outcome {outcome}",
                 vec!["agent".into(), "promise".into(), "outcome".into()],
             );
-            let outcome_fact_id = self.add_composite_fact(
-                CompositeFactKind::Event,
-                format!("Promise outcome: {promise_id}"),
-                format!("promise {} resolved as {:?}", promise_id, status),
-                Some(&outcome_template),
-                vec![
+            let outcome_fact_id = self.add_composite_fact(AddCompositeFactParams {
+                kind: CompositeFactKind::Event,
+                label: format!("Promise outcome: {promise_id}"),
+                details: format!("promise {} resolved as {:?}", promise_id, status),
+                template_id: Some(outcome_template),
+                slots: vec![
                     FactSlotBinding {
                         role: "agent".into(),
                         value: agent_id.to_string(),
@@ -3233,7 +3305,7 @@ impl HyperStigmergicMorphogenesis {
                         entity_ref: None,
                     },
                 ],
-                TemporalSemantics {
+                temporal: TemporalSemantics {
                     discovered_at: now,
                     created_at: now,
                     updated_at: now,
@@ -3241,10 +3313,10 @@ impl HyperStigmergicMorphogenesis {
                     valid_until: None,
                     occurred_at: Some(now),
                 },
-                quality_score.unwrap_or(0.7),
-                vec!["promise-outcome".into()],
-                None,
-            );
+                confidence: quality_score.unwrap_or(0.7),
+                tags: vec!["promise-outcome".into()],
+                external_ref: None,
+            });
             if let Some(promise_fact) = self
                 .composite_facts
                 .iter()
@@ -3278,63 +3350,63 @@ impl HyperStigmergicMorphogenesis {
                     frame.outcome_fact_id = Some(outcome_fact_id.clone());
                 }
                 if delivered_by.is_some() && delivered_by != Some(record.promiser) {
-                    self.record_delegation_frame(
-                        Some(record.promiser),
-                        delivered_by.unwrap_or(record.promiser),
-                        &record.task_key,
-                        "promise outcome implies delegated execution",
-                        quality_score.unwrap_or(0.7),
-                        Some(promise_id.to_string()),
-                        if matches!(status, PromiseStatus::Kept) {
+                    self.record_delegation_frame(RecordDelegationFrameParams {
+                        requester: Some(record.promiser),
+                        delegated_to: delivered_by.unwrap_or(record.promiser),
+                        task_key: record.task_key.clone(),
+                        rationale: "promise outcome implies delegated execution".to_string(),
+                        confidence: quality_score.unwrap_or(0.7),
+                        promise_id: Some(promise_id.to_string()),
+                        status: if matches!(status, PromiseStatus::Kept) {
                             DelegationStatus::Completed
                         } else {
                             DelegationStatus::Failed
                         },
-                    );
+                    });
                 }
             }
         }
         resolved
     }
 
-    pub fn record_agent_delivery(
-        &mut self,
-        agent_id: AgentId,
-        task_key: &str,
-        success: bool,
-        quality_score: f64,
-        on_time: bool,
-        safe_for_sensitive_data: bool,
-        collaborators: &[AgentId],
-    ) {
-        self.social_memory.record_delivery(
+    pub fn record_agent_delivery(&mut self, p: RecordAgentDeliveryParams) {
+        let RecordAgentDeliveryParams {
             agent_id,
             task_key,
             success,
             quality_score,
             on_time,
             safe_for_sensitive_data,
-            Self::current_timestamp(),
             collaborators,
-        );
-        self.stigmergic_memory.record_trace(
+        } = p;
+        self.social_memory.record_delivery(RecordDeliveryParams {
             agent_id,
-            "local-agent",
-            Some(task_key),
-            TraceKind::DeliveryRecorded,
-            format!("delivery recorded for {}", task_key),
-            Some(success),
-            Some(quality_score),
-            if safe_for_sensitive_data {
+            task_key: task_key.clone(),
+            success,
+            quality_score,
+            on_time,
+            safe_for_sensitive_data,
+            observed_at: Self::current_timestamp(),
+            collaborators,
+        });
+        self.stigmergic_memory.record_trace(RecordTraceParams {
+            agent_id,
+            model_id: "local-agent".to_string(),
+            task_key: Some(task_key.clone()),
+            kind: TraceKind::DeliveryRecorded,
+            summary: format!("delivery recorded for {}", task_key),
+            success: Some(success),
+            outcome_score: Some(quality_score),
+            sensitivity: if safe_for_sensitive_data {
                 DataSensitivity::Internal
             } else {
                 DataSensitivity::Confidential
             },
-            None,
-            Self::current_timestamp(),
-            self.tick_count,
-            HashMap::new(),
-        );
+            planned_tool: None,
+            recorded_at: Self::current_timestamp(),
+            tick: self.tick_count,
+            metadata: HashMap::new(),
+        });
     }
 
     pub fn set_agent_share_policy(
@@ -3448,26 +3520,26 @@ impl HyperStigmergicMorphogenesis {
         self.create_fact_template(label, narrative, slot_names)
     }
 
-    pub fn add_composite_fact(
-        &mut self,
-        kind: CompositeFactKind,
-        label: impl Into<String>,
-        details: impl Into<String>,
-        template_id: Option<&str>,
-        slots: Vec<FactSlotBinding>,
-        temporal: TemporalSemantics,
-        confidence: f64,
-        tags: Vec<String>,
-        external_ref: Option<String>,
-    ) -> String {
+    fn add_composite_fact(&mut self, p: AddCompositeFactParams) -> String {
+        let AddCompositeFactParams {
+            kind,
+            label,
+            details,
+            template_id,
+            slots,
+            temporal,
+            confidence,
+            tags,
+            external_ref,
+        } = p;
         let fact_id = format!("fact-{}", self.next_composite_fact_id);
         self.next_composite_fact_id += 1;
         self.composite_facts.push(CompositeFact {
             id: fact_id.clone(),
             kind,
-            label: label.into(),
-            details: details.into(),
-            template_id: template_id.map(|s| s.to_string()),
+            label,
+            details,
+            template_id,
             slots,
             temporal,
             confidence: confidence.clamp(0.0, 1.0),
@@ -3499,25 +3571,25 @@ impl HyperStigmergicMorphogenesis {
         relation_id
     }
 
-    pub fn record_delegation_frame(
-        &mut self,
-        requester: Option<AgentId>,
-        delegated_to: AgentId,
-        task_key: &str,
-        rationale: impl Into<String>,
-        confidence: f64,
-        promise_id: Option<String>,
-        status: DelegationStatus,
-    ) -> String {
+    pub fn record_delegation_frame(&mut self, p: RecordDelegationFrameParams) -> String {
+        let RecordDelegationFrameParams {
+            requester,
+            delegated_to,
+            task_key,
+            rationale,
+            confidence,
+            promise_id,
+            status,
+        } = p;
         let now = Self::current_timestamp();
         let delegation_id = format!("delegation-{}", self.next_delegation_frame_id);
         self.next_delegation_frame_id += 1;
         self.delegation_frames.push(DelegationFrame {
             id: delegation_id.clone(),
-            task_key: task_key.to_string(),
+            task_key,
             requester,
             delegated_to,
-            rationale: rationale.into(),
+            rationale,
             confidence: confidence.clamp(0.0, 1.0),
             promise_id,
             status,
@@ -3530,16 +3602,19 @@ impl HyperStigmergicMorphogenesis {
 
     pub fn record_tool_execution_evidence(
         &mut self,
-        actor_id: AgentId,
-        tool_name: &str,
-        authority: &str,
-        task_key: Option<&str>,
-        success: bool,
-        summary: &str,
-        promise_id: Option<&str>,
-        delegated_to: Option<AgentId>,
-        output_preview: Option<&str>,
+        p: RecordToolExecutionEvidenceParams<'_>,
     ) -> String {
+        let RecordToolExecutionEvidenceParams {
+            actor_id,
+            tool_name,
+            authority,
+            task_key,
+            success,
+            summary,
+            promise_id,
+            delegated_to,
+            output_preview,
+        } = p;
         let now = Self::current_timestamp();
         let template_id = self.ensure_memory_template(
             "tool_execution",
@@ -3555,12 +3630,12 @@ impl HyperStigmergicMorphogenesis {
             Some(preview) if !preview.is_empty() => format!("{summary}\nOutput: {preview}"),
             _ => summary.to_string(),
         };
-        let fact_id = self.add_composite_fact(
-            CompositeFactKind::Event,
-            format!("Tool execution: {tool_name}"),
+        let fact_id = self.add_composite_fact(AddCompositeFactParams {
+            kind: CompositeFactKind::Event,
+            label: format!("Tool execution: {tool_name}"),
             details,
-            Some(&template_id),
-            vec![
+            template_id: Some(template_id),
+            slots: vec![
                 FactSlotBinding {
                     role: "actor".into(),
                     value: actor_id.to_string(),
@@ -3582,7 +3657,7 @@ impl HyperStigmergicMorphogenesis {
                     entity_ref: None,
                 },
             ],
-            TemporalSemantics {
+            temporal: TemporalSemantics {
                 discovered_at: now,
                 created_at: now,
                 updated_at: now,
@@ -3590,8 +3665,8 @@ impl HyperStigmergicMorphogenesis {
                 valid_until: None,
                 occurred_at: Some(now),
             },
-            if success { 0.85 } else { 0.35 },
-            vec![
+            confidence: if success { 0.85 } else { 0.35 },
+            tags: vec![
                 "tool-execution".into(),
                 tool_name.to_string(),
                 if success {
@@ -3600,8 +3675,8 @@ impl HyperStigmergicMorphogenesis {
                     "failure".into()
                 },
             ],
-            None,
-        );
+            external_ref: None,
+        });
 
         if let Some(promise_id) = promise_id {
             if let Some(promise_fact) = self
@@ -3621,19 +3696,19 @@ impl HyperStigmergicMorphogenesis {
         }
 
         if let Some(delegate) = delegated_to {
-            self.record_delegation_frame(
-                Some(actor_id),
-                delegate,
-                task_key.unwrap_or(tool_name),
-                format!("tool execution `{tool_name}` delegated under {authority}"),
-                if success { 0.75 } else { 0.4 },
-                promise_id.map(|value| value.to_string()),
-                if success {
+            self.record_delegation_frame(RecordDelegationFrameParams {
+                requester: Some(actor_id),
+                delegated_to: delegate,
+                task_key: task_key.unwrap_or(tool_name).to_string(),
+                rationale: format!("tool execution `{tool_name}` delegated under {authority}"),
+                confidence: if success { 0.75 } else { 0.4 },
+                promise_id: promise_id.map(|value| value.to_string()),
+                status: if success {
                     DelegationStatus::Completed
                 } else {
                     DelegationStatus::Failed
                 },
-            );
+            });
         }
 
         fact_id

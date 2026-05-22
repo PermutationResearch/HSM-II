@@ -27,7 +27,7 @@ const GROUPS: HubGroup[] = [
     blurb: "Agents, SOPs, and packs",
     links: [
       { href: "/workspace/agents", label: "Agents", hint: "Roster agents, workspace files, memory, skills" },
-      { href: "/workspace/credentials", label: "Credentials", hint: "Company API keys, connectors, and MCP-ready service auth" },
+      { href: "/workspace/credentials", label: "Connectors", hint: "Company API keys, connectors, and MCP-ready service auth" },
       { href: "/workspace/playbooks", label: "Playbooks", hint: "Author SOPs and implement as tasks" },
       { href: "/workspace/marketplace", label: "Marketplace", hint: "Add or install company packs from catalog" },
     ],
@@ -45,6 +45,18 @@ const GROUPS: HubGroup[] = [
   },
 ];
 
+function NoWorkspaceBanner() {
+  return (
+    <p className="rounded border border-[#D4A843]/40 bg-[#D4A843]/10 px-3 py-2 font-mono text-[11px] normal-case tracking-normal text-[#e8e8e8]">
+      No company workspaces yet —{" "}
+      <Link href="/workspace/marketplace" className="font-semibold text-[#79b8ff] underline-offset-2 hover:underline">
+        open Marketplace
+      </Link>{" "}
+      to add one from the catalog.
+    </p>
+  );
+}
+
 function linkActive(pathname: string, href: string): boolean {
   if (pathname === href) return true;
   if (href === "/workspace/dashboard") return false;
@@ -53,66 +65,52 @@ function linkActive(pathname: string, href: string): boolean {
 }
 
 /**
- * Grouped cross-links so every workspace surface can reach the rest without hunting the sidebar.
+ * Compact horizontal pill strip — quick jumps between workspace surfaces.
+ * Shows on all non-dashboard pages so users can hop around without hunting the sidebar.
  */
 export function WorkspaceHubLinks() {
   const pathname = usePathname() ?? "";
   const { companies, postgresOk, companiesLoading } = useWorkspace();
   const needsWorkspace = postgresOk && !companiesLoading && companies.length === 0;
 
-  return (
-    <nav aria-label="Workspace sections" className="mb-5 space-y-3 border-b border-[#222222] pb-4">
-      {needsWorkspace ? (
-        <p className="rounded border border-[#D4A843]/40 bg-[#D4A843]/10 px-3 py-2 font-mono text-[11px] normal-case tracking-normal text-[#e8e8e8]">
-          No company workspaces yet —{" "}
-          <Link href="/workspace/marketplace" className="font-semibold text-[#79b8ff] underline-offset-2 hover:underline">
-            open Marketplace
-          </Link>{" "}
-          to add one from the catalog.
-        </p>
-      ) : null}
+  if (pathname === "/workspace/dashboard") {
+    return needsWorkspace ? (
+      <div className="mb-5 border-b border-[#2c2c2e] pb-4">
+        <NoWorkspaceBanner />
+      </div>
+    ) : null;
+  }
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        {GROUPS.map((g) => (
-          <div
-            key={g.id}
-            className="rounded-lg border border-[#2a2a2a] bg-[#0d0d0d]/80 px-3 py-2.5"
-          >
-            <p className="font-mono text-[9px] font-semibold uppercase tracking-[0.12em] text-[#666666]">{g.label}</p>
-            <p className="mt-0.5 text-[10px] leading-snug text-[#555555]">{g.blurb}</p>
-            <ul className="mt-2 flex flex-col gap-1">
-              {g.links.map((item) => {
-                const active = linkActive(pathname, item.href);
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      title={item.hint}
-                      className={cn(
-                        "block rounded-md border border-transparent px-2 py-1.5 font-sans text-[13px] transition-colors",
-                        active
-                          ? "border-[#333333] bg-white/[0.05] text-white font-medium"
-                          : "text-[#bbbbbb] hover:bg-white/[0.06] hover:text-white",
-                      )}
-                    >
-                      {item.label}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+  return (
+    <nav aria-label="Workspace sections" className="mb-5 border-b border-[#2c2c2e] pb-3">
+      {needsWorkspace ? <div className="mb-3"><NoWorkspaceBanner /></div> : null}
+      <div className="flex flex-wrap items-center gap-1">
+        {GROUPS.map((g, gi) => (
+          <div key={g.id} className="flex items-center gap-1">
+            {gi > 0 ? (
+              <span className="mx-0.5 h-4 w-px bg-[#3a3a3c]" aria-hidden />
+            ) : null}
+            {g.links.map((item) => {
+              const active = linkActive(pathname, item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  title={item.hint}
+                  className={cn(
+                    "whitespace-nowrap rounded-lg px-3 py-1.5 font-sans text-[13px] font-medium",
+                    "transition-colors duration-[130ms]",
+                    active
+                      ? "bg-white/[0.12] text-white"
+                      : "text-[#636366] hover:bg-white/[0.07] hover:text-[#ebebf5]",
+                  )}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
           </div>
         ))}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#1a1a1a] pt-3">
-        <span className="font-mono text-[10px] uppercase tracking-wide text-[#444444]">Other</span>
-        <Link
-          href="/"
-          className="rounded-md px-2 py-1 font-mono text-[11px] text-[#888888] hover:bg-[#1a1a1a] hover:text-[#e8e8e8]"
-        >
-          Legacy console →
-        </Link>
       </div>
     </nav>
   );

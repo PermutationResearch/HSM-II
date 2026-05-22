@@ -1,8 +1,8 @@
 //! High-level client for HSM-II integration
 
 use crate::{
-    BridgeConfig, ExecutionRequest, ExecutionResponse, ExecutionStatus, HermesBridge,
-    HermesHealth, SkillConverter, SkillSyncResult,
+    BridgeConfig, ExecutionRequest, ExecutionResponse, ExecutionStatus, HermesBridge, HermesHealth,
+    SkillConverter, SkillSyncResult,
 };
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
@@ -141,7 +141,7 @@ impl HermesClient {
         .build();
 
         let response = self.bridge.execute(request).await?;
-        
+
         if response.status == ExecutionStatus::Success {
             Ok(())
         } else {

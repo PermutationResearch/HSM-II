@@ -99,7 +99,7 @@ pub fn redact_string(s: &str, patterns: &[String], max_len: usize) -> String {
     }
     if out.len() > max_len {
         out.truncate(max_len);
-        out.push_str("…");
+        out.push('…');
     }
     out
 }
@@ -239,7 +239,7 @@ pub fn styles_for_failure_code(code: &str) -> Vec<&'static str> {
         "semantic_fail" | "low_score" | "unknown" => {
             vec!["NotebookFirst", "LateInteraction", "SystemRephrase"]
         }
-        "ok" | _ => vec![],
+        _ => vec![],
     }
 }
 

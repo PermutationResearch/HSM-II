@@ -11,8 +11,8 @@ use teloxide::Bot;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace};
 
-use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 use crate::personal::gateway::redact_secrets;
+use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 
 fn looks_like_reaction_emoji(text: &str) -> bool {
     let t = text.trim();
@@ -20,7 +20,9 @@ fn looks_like_reaction_emoji(text: &str) -> bool {
         return false;
     }
     // Keep simple and safe: no whitespace or command characters, and no alnum words.
-    if t.chars().any(|c| c.is_whitespace() || c.is_ascii_alphanumeric()) {
+    if t.chars()
+        .any(|c| c.is_whitespace() || c.is_ascii_alphanumeric())
+    {
         return false;
     }
     true
@@ -283,9 +285,9 @@ async fn handle_telegram_message(
         Ok(response) => {
             if !response.is_empty() {
                 // Try to send with Markdown, fall back to plain text
-                if let Err(_) =
-                    RealTelegramBot::send_reply(&bot, msg.chat.id, &response, config.parse_mode)
-                        .await
+                if RealTelegramBot::send_reply(&bot, msg.chat.id, &response, config.parse_mode)
+                    .await
+                    .is_err()
                 {
                     // Fallback: try without escaping
                     let plain = response;

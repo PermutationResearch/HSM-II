@@ -66,9 +66,10 @@ impl Default for ContextRepoManifest {
 }
 
 pub fn default_manifest_for_session(session_key: &str) -> ContextRepoManifest {
-    let mut m = ContextRepoManifest::default();
-    m.session_key = Some(session_key.to_string());
-    m
+    ContextRepoManifest {
+        session_key: Some(session_key.to_string()),
+        ..ContextRepoManifest::default()
+    }
 }
 
 pub fn expected_relative_paths() -> Vec<&'static str> {

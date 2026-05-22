@@ -108,6 +108,7 @@ impl Default for GenerationParams {
 }
 
 /// Streaming generator
+#[derive(Default)]
 pub struct StreamingGenerator {
     buffer: String,
 }

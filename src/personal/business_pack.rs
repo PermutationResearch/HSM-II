@@ -138,13 +138,7 @@ impl BusinessPack {
     /// Pack root for a standalone `pack.yaml` file (for CLI validate).
     pub fn pack_root_for_yaml_file(yaml_path: &Path) -> PathBuf {
         let parent = yaml_path.parent().unwrap_or_else(|| Path::new("."));
-        if yaml_path.file_name().and_then(|n| n.to_str()) == Some("pack.yaml")
-            && parent.file_name().and_then(|n| n.to_str()) == Some("business")
-        {
-            parent.to_path_buf()
-        } else {
-            parent.to_path_buf()
-        }
+        parent.to_path_buf()
     }
 
     /// Parse YAML from disk (sync). Does not load attached file bodies.
@@ -254,7 +248,7 @@ impl BusinessPack {
 
     /// Policy + knowledge + optional persona `extra_files` basenames (for logging only).
     pub fn bound_asset_paths(&self, persona_id: Option<&str>) -> Vec<String> {
-        let mut v: Vec<String> = self.policy_files.iter().cloned().collect();
+        let mut v: Vec<String> = self.policy_files.to_vec();
         v.extend(self.knowledge_files.iter().cloned());
         if let Some(pid) = persona_id.filter(|s| !s.trim().is_empty()) {
             if let Some(p) = self.personas.get(pid) {

@@ -16,12 +16,21 @@ RUN apt-get update && apt-get install -y \
 COPY Cargo.toml Cargo.lock ./
 COPY external_integrations/hermes/hermes-bridge/Cargo.toml external_integrations/hermes/hermes-bridge/
 
-# Copy source code
+# Copy source code + migrations (sqlx `migrate!` + runtime)
+COPY migrations ./migrations
 COPY src ./src
 COPY external_integrations/hermes/hermes-bridge/src ./external_integrations/hermes/hermes-bridge/src
 
-# Build release binary
-RUN cargo build --release
+# Build all Company OS binaries in one pass
+RUN cargo build --release \
+    --bin hyper-stigmergy \
+    --bin hsm_console \
+    --bin hsm-api \
+    --bin hsm_a2a_adapter \
+    --bin hsm_cc_orchestrate \
+    --bin hsm_daemon \
+    --bin batch_experiment \
+    --bin investigate
 
 # Runtime stage
 FROM debian:bookworm-slim
@@ -39,8 +48,13 @@ RUN apt-get update && apt-get install -y \
 # Create non-root user
 RUN groupadd -r hsm && useradd -r -g hsm hsm
 
-# Copy binary from builder
+# Copy binaries from builder — all Company OS entry points
 COPY --from=builder /build/target/release/hyper-stigmergy /usr/local/bin/
+COPY --from=builder /build/target/release/hsm_console /usr/local/bin/
+COPY --from=builder /build/target/release/hsm-api /usr/local/bin/
+COPY --from=builder /build/target/release/hsm_a2a_adapter /usr/local/bin/
+COPY --from=builder /build/target/release/hsm_cc_orchestrate /usr/local/bin/
+COPY --from=builder /build/target/release/hsm_daemon /usr/local/bin/
 COPY --from=builder /build/target/release/batch_experiment /usr/local/bin/
 COPY --from=builder /build/target/release/investigate /usr/local/bin/
 
@@ -56,10 +70,10 @@ RUN mkdir -p /app/data /app/logs /app/experiments && \
 USER hsm
 
 # Expose ports
-# 8080: HTTP API
+# 8080: hyper-stigmergy / hsm-api HTTP
+# 3847: hsm_console Company OS API
 # 9000: Prometheus metrics
-# 9090: gRPC (future)
-EXPOSE 8080 9000 9090
+EXPOSE 8080 3847 9000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \

@@ -101,10 +101,7 @@ impl Trajectory {
         context_bytes: usize,
     ) -> Self {
         Self {
-            id: format!(
-                "traj_{}",
-                uuid::Uuid::new_v4().to_string()[..16].to_string()
-            ),
+            id: format!("traj_{}", &uuid::Uuid::new_v4().to_string()[..16]),
             timestamp: chrono::Utc::now(),
             query: query.into(),
             context_source: context_source.into(),
@@ -241,7 +238,7 @@ impl TrajectoryStore {
 
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
-            if path.extension().map_or(false, |e| e == "json") {
+            if path.extension().is_some_and(|e| e == "json") {
                 if let Ok(json) = tokio::fs::read_to_string(&path).await {
                     if let Ok(traj) = serde_json::from_str::<Trajectory>(&json) {
                         summaries.push(TrajectorySummary::from(&traj));

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::eval::autoreason::{run_autoreason, AutoreasonConfig};
+use hyper_stigmergy::eval::init_eval_env;
 use hyper_stigmergy::llm::client::LlmClient;
 
 #[derive(Parser, Debug)]
@@ -88,6 +89,7 @@ fn extract_prompt(row: &JsonlRow, fields: &[&str]) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_eval_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()

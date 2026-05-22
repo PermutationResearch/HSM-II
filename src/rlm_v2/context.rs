@@ -33,20 +33,15 @@ pub struct ContextMetadata {
 }
 
 /// Type of content loaded
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentType {
     File,
     Directory,
     Url,
+    #[default]
     Text,
     Multiple,
-}
-
-impl Default for ContentType {
-    fn default() -> Self {
-        ContentType::Text
-    }
 }
 
 /// A chunk of context for sub-query processing
@@ -132,18 +127,19 @@ impl Context {
         let mut file_count = 0;
         let mut total_bytes = 0;
 
-        for entry in glob(pattern).map_err(|e| RlmError::StorageError(e.to_string()))? {
-            if let Ok(path) = entry {
-                if path.is_file() {
-                    match tokio::fs::read_to_string(&path).await {
-                        Ok(content) => {
-                            combined.push_str(&format!("\n\n=== {} ===\n\n", path.display()));
-                            combined.push_str(&content);
-                            file_count += 1;
-                            total_bytes += content.len();
-                        }
-                        Err(_) => continue, // Skip binary files
+        for path in glob(pattern)
+            .map_err(|e| RlmError::StorageError(e.to_string()))?
+            .flatten()
+        {
+            if path.is_file() {
+                match tokio::fs::read_to_string(&path).await {
+                    Ok(content) => {
+                        combined.push_str(&format!("\n\n=== {} ===\n\n", path.display()));
+                        combined.push_str(&content);
+                        file_count += 1;
+                        total_bytes += content.len();
                     }
+                    Err(_) => continue, // Skip binary files
                 }
             }
         }

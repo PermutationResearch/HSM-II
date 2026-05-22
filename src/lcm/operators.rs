@@ -191,7 +191,6 @@ impl AgenticMap {
             let schema = output_schema.clone();
             let max_retries = self.config.max_retries;
             let timeout_secs = self.config.timeout_secs;
-            let read_only = read_only;
 
             let handle = tokio::spawn(async move {
                 let start = std::time::Instant::now();

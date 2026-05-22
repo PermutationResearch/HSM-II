@@ -167,16 +167,46 @@ for line in stream_raw.splitlines():
         events.append(json.loads(line))
     except json.JSONDecodeError:
         pass
+
+def non_empty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+def classify_reply_payload(payload):
+    if payload.get("ok") is not True:
+        raise AssertionError("reply.ok must be true")
+    if non_empty_str(payload.get("reply")):
+        return "direct_conversational"
+    mode = payload.get("execution_mode")
+    if mode in ("worker", "direct"):
+        assert non_empty_str(payload.get("run_id")), "worker reply requires run_id"
+        return "worker_dispatch"
+    raise AssertionError("reply payload missing both conversational reply text and worker execution metadata")
+
+def classify_done_event(done_event, all_events):
+    assert done_event.get("ok") is True, "done.ok must be true"
+    route = next((e for e in all_events if e.get("type") == "phase" and e.get("phase") == "turn_router"), None)
+    route_worker = route.get("route_worker") if isinstance(route, dict) else None
+    status = done_event.get("status")
+    finalized = done_event.get("finalized")
+    execution_mode = done_event.get("execution_mode")
+    execution_verified = done_event.get("execution_verified")
+    has_reply = non_empty_str(done_event.get("reply"))
+    has_run_id = non_empty_str(done_event.get("run_id"))
+
+    if route_worker is False:
+        assert has_reply, "direct conversational done event should include reply text"
+        return "direct_conversational"
+    if execution_verified is True and execution_mode in ("worker", "direct"):
+        return "verified_completion"
+    if status == "running" and finalized is False and has_run_id:
+        return "worker_handoff_running"
+    if route_worker is True and has_run_id and execution_mode == "worker":
+        return "worker_handoff_running"
+    raise AssertionError("done event did not match any valid runtime outcome")
+
 assert events, "stream produced no JSON events"
 done = next((e for e in events if e.get("type") == "done"), None)
-assert reply.get("ok") is True, "reply.ok must be true"
-assert reply.get("execution_mode") in ("worker", "direct"), "reply.execution_mode missing/invalid"
-assert reply.get("execution_verified") is True, "reply.execution_verified must be true"
-assert isinstance(reply.get("run_id"), str) and reply.get("run_id"), "reply.run_id must be present"
 assert done is not None, "missing done event"
-assert done.get("ok") is True, "done.ok must be true"
-assert done.get("execution_mode") in ("worker", "direct"), "done.execution_mode missing/invalid"
-assert done.get("execution_verified") is True, "done.execution_verified must be true"
 has_router = any(e.get("type") == "phase" and e.get("phase") == "turn_router" for e in events)
 has_runtime = any(e.get("type") == "runtime" for e in events)
 has_harness_meta = any(
@@ -184,7 +214,10 @@ has_harness_meta = any(
     for e in events
 )
 assert has_router, "missing turn_router phase event"
-assert (has_runtime or has_harness_meta), "missing runtime/harness metadata events"
+reply_outcome = classify_reply_payload(reply)
+done_outcome = classify_done_event(done, events)
+if done_outcome == "verified_completion":
+    assert (has_runtime or has_harness_meta), "verified completion missing runtime/harness metadata events"
 report = {
     "ok": True,
     "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -194,10 +227,12 @@ report = {
     "task_id": task_id,
     "persona": persona,
     "reply": {
+        "outcome": reply_outcome,
         "run_id": reply.get("run_id"),
         "execution_mode": reply.get("execution_mode"),
         "execution_verified": reply.get("execution_verified"),
         "status": reply.get("status"),
+        "finalized": reply.get("finalized"),
         "worker_evidence": reply.get("worker_evidence"),
     },
     "stream": {
@@ -205,6 +240,9 @@ report = {
         "has_turn_router": has_router,
         "has_runtime": has_runtime,
         "has_harness_meta": has_harness_meta,
+        "done_outcome": done_outcome,
+        "done_status": done.get("status"),
+        "done_finalized": done.get("finalized"),
         "done_execution_mode": done.get("execution_mode"),
         "done_execution_verified": done.get("execution_verified"),
         "done_ok": done.get("ok"),

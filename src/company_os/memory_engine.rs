@@ -21,11 +21,25 @@ use tokio::fs;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+type MemSearchRow = (
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
 use crate::console::ConsoleState;
 use crate::tools::security::validate_outbound_url;
 
 use super::company_memory_hybrid::{
     self as hybrid, HybridMatch, HybridSearchOptions, SupportingChunk,
+};
+use super::memory_retrieval::{
+    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type,
+    text_for_embedding_l0_l1, RetrievalPath, RetrievalSurface,
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
@@ -370,6 +384,14 @@ struct RetrievalDebugQuery {
     event_date_to: Option<DateTime<Utc>>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    context_key: Option<String>,
+    #[serde(default)]
+    artifact_type: Option<String>,
+    #[serde(default)]
+    surface: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -424,8 +446,10 @@ fn email_re() -> &'static Regex {
 
 fn secret_re() -> &'static Regex {
     SECRET_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,}|api[_-]?key\s*[:=]\s*[a-z0-9_\-]{10,})\b")
-            .unwrap()
+        Regex::new(
+            r"(?i)\b(?:sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,}|api[_-]?key\s*[:=]\s*[a-z0-9_\-]{10,})\b",
+        )
+        .unwrap()
     })
 }
 
@@ -481,6 +505,161 @@ fn chunk_text(text: &str, chunk_size: usize, overlap: usize) -> Vec<(usize, usiz
         }
     }
     chunks
+}
+
+/// Sentence-aware semantic chunker.
+///
+/// Algorithm:
+/// 1. Split `text` into sentences (period/question/exclamation boundary, min 20 chars per sentence).
+/// 2. Embed each sentence via the in-process embedding cache (Ollama).
+/// 3. Compute cosine similarity between adjacent sentence embeddings.
+/// 4. Open a new chunk whenever similarity drops below `threshold` **or** the
+///    accumulated chunk would exceed `max_chars`.
+/// 5. Enforce a `min_chars` floor — short trailing sentences are merged into the
+///    previous chunk rather than emitted as stubs.
+///
+/// Falls back to the character-boundary `chunk_text` when:
+/// - Ollama is unavailable (embed returns an error).
+/// - The text has fewer than 2 sentences.
+/// - The result would produce 0 chunks (shouldn't happen, but defensive).
+///
+/// Enabled via env var `HSM_MEMORY_SEMANTIC_CHUNKING=true`.
+async fn semantic_chunk_text(
+    text: &str,
+    min_chars: usize,
+    max_chars: usize,
+    overlap: usize,
+    threshold: f32,
+) -> Vec<(usize, usize, String)> {
+    use crate::company_os::company_memory_hybrid::cached_embed_text;
+
+    // ── 1. Sentence split ─────────────────────────────────────────────────
+    // Simple regex-free split: look for sentence-ending punctuation followed
+    // by whitespace. We keep a minimum sentence length to avoid splitting on
+    // abbreviations like "U.S.".
+    let mut sentences: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let chars: Vec<char> = text.chars().collect();
+    for i in 0..chars.len().saturating_sub(1) {
+        let ch = chars[i];
+        let next = chars[i + 1];
+        if (ch == '.' || ch == '!' || ch == '?') && (next == ' ' || next == '\n') {
+            let snippet: String = chars[start..=i].iter().collect();
+            if snippet.trim().len() >= 20 {
+                sentences.push(
+                    &text[text.char_indices().nth(start).map(|(b, _)| b).unwrap_or(0)
+                        ..text
+                            .char_indices()
+                            .nth(i + 1)
+                            .map(|(b, _)| b)
+                            .unwrap_or(text.len())],
+                );
+                start = i + 1;
+            }
+        }
+    }
+    // Flush remainder.
+    if start < chars.len() {
+        let byte_start = text
+            .char_indices()
+            .nth(start)
+            .map(|(b, _)| b)
+            .unwrap_or(text.len());
+        let tail = text[byte_start..].trim();
+        if !tail.is_empty() {
+            sentences.push(&text[byte_start..]);
+        }
+    }
+
+    if sentences.len() < 2 {
+        // Too short to apply semantic splitting — fall back.
+        return chunk_text(text, max_chars, overlap);
+    }
+
+    // ── 2. Embed sentences ────────────────────────────────────────────────
+    let client = reqwest::Client::new();
+    let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(sentences.len());
+    for s in &sentences {
+        match cached_embed_text(&client, s.trim()).await {
+            Ok(e) => embeddings.push(e),
+            Err(_) => {
+                // Any embed failure → fall back to character chunking.
+                return chunk_text(text, max_chars, overlap);
+            }
+        }
+    }
+
+    // ── 3+4. Build chunks based on cosine similarity ──────────────────────
+    fn cosine(a: &[f32], b: &[f32]) -> f32 {
+        let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if na == 0.0 || nb == 0.0 {
+            0.0
+        } else {
+            (dot / (na * nb)).clamp(-1.0, 1.0)
+        }
+    }
+
+    let mut chunks: Vec<(usize, usize, String)> = Vec::new();
+    // Track byte offsets within `text` for (start_offset, end_offset).
+    let sentence_byte_starts: Vec<usize> = sentences
+        .iter()
+        .map(|s| s.as_ptr() as usize - text.as_ptr() as usize)
+        .collect();
+
+    let mut chunk_start_byte = sentence_byte_starts[0];
+    let mut chunk_start_char = text[..chunk_start_byte].chars().count();
+    let mut chunk_buf = String::new();
+
+    for i in 0..sentences.len() {
+        chunk_buf.push_str(sentences[i]);
+
+        let boundary = if i + 1 < sentences.len() {
+            let sim = cosine(&embeddings[i], &embeddings[i + 1]);
+            sim < threshold || chunk_buf.len() >= max_chars
+        } else {
+            true // Always flush on last sentence.
+        };
+
+        if boundary && chunk_buf.len() >= min_chars {
+            let end_byte = sentence_byte_starts
+                .get(i + 1)
+                .copied()
+                .unwrap_or(text.len());
+            let chunk_text_str = chunk_buf.trim().to_string();
+            let end_char = chunk_start_char + text[chunk_start_byte..end_byte].chars().count();
+            if !chunk_text_str.is_empty() {
+                chunks.push((chunk_start_char, end_char, chunk_text_str));
+            }
+            // New chunk starts at next sentence.
+            if let Some(&next_byte) = sentence_byte_starts.get(i + 1) {
+                chunk_start_byte = next_byte;
+                chunk_start_char = text[..next_byte].chars().count();
+            }
+            chunk_buf = String::new();
+        } else if boundary {
+            // chunk_buf too short — keep accumulating into next chunk.
+        }
+    }
+
+    // If chunk_buf has a non-empty remainder that never flushed (e.g. fell short of min_chars),
+    // append it to the last chunk or emit as its own if no prior chunks exist.
+    if !chunk_buf.trim().is_empty() {
+        if let Some(last) = chunks.last_mut() {
+            last.2.push('\n');
+            last.2.push_str(chunk_buf.trim());
+        } else {
+            let end_char = text.chars().count();
+            chunks.push((0, end_char, chunk_buf.trim().to_string()));
+        }
+    }
+
+    if chunks.is_empty() {
+        chunk_text(text, max_chars, overlap)
+    } else {
+        chunks
+    }
 }
 
 fn estimate_tokens(text: &str) -> i32 {
@@ -561,7 +740,10 @@ async fn verify_company(pool: &PgPool, company_id: Uuid) -> Result<(), (StatusCo
     if exists {
         Ok(())
     } else {
-        Err((StatusCode::NOT_FOUND, Json(json!({ "error": "company not found" }))))
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ))
     }
 }
 
@@ -598,7 +780,10 @@ async fn company_home(pool: &PgPool, company_id: Uuid) -> Result<Option<String>,
         .await
 }
 
-fn resolve_company_file_path(company_home: Option<&str>, raw_path: &str) -> Result<PathBuf, &'static str> {
+fn resolve_company_file_path(
+    company_home: Option<&str>,
+    raw_path: &str,
+) -> Result<PathBuf, &'static str> {
     let raw = raw_path.trim();
     if raw.is_empty() {
         return Err("path required");
@@ -749,10 +934,13 @@ async fn extract_text_from_file(
     override_text: Option<&str>,
 ) -> anyhow::Result<(String, Vec<u8>, String)> {
     if let Some(text) = override_text.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok((raw_path.to_string(), Vec::new(), truncate_chars(text, max_ingest_chars())));
+        return Ok((
+            raw_path.to_string(),
+            Vec::new(),
+            truncate_chars(text, max_ingest_chars()),
+        ));
     }
-    let resolved = resolve_company_file_path(company_home, raw_path)
-        .map_err(anyhow::Error::msg)?;
+    let resolved = resolve_company_file_path(company_home, raw_path).map_err(anyhow::Error::msg)?;
     let bytes = fs::read(&resolved).await?;
     let extension = resolved
         .extension()
@@ -785,7 +973,12 @@ async fn extract_text_from_file(
 }
 
 fn build_artifact_title(payload: &IngestArtifactPayload, fallback_text: &str) -> String {
-    if let Some(title) = payload.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(title) = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return title.to_string();
     }
     if let Some(source_uri) = payload.source_uri.as_deref() {
@@ -794,7 +987,11 @@ fn build_artifact_title(payload: &IngestArtifactPayload, fallback_text: &str) ->
             return truncate_chars(last, 140);
         }
     }
-    let first_line = fallback_text.lines().next().unwrap_or("Imported memory").trim();
+    let first_line = fallback_text
+        .lines()
+        .next()
+        .unwrap_or("Imported memory")
+        .trim();
     if first_line.is_empty() {
         "Imported memory".to_string()
     } else {
@@ -818,18 +1015,50 @@ async fn persist_memory_from_artifact(
     let retrieval_body = redacted.as_deref().unwrap_or(&cleaned);
     let summary_source = truncate_chars(retrieval_body, 8_000);
     let (summary_l0, summary_l1) = derive_summary_l0_l1(&title, &summary_source);
-    let chunks = chunk_text(&summary_source, max_chunk_chars(), chunk_overlap_chars());
+    // Semantic chunking splits on embedding-similarity boundaries instead of
+    // character positions.  Enable via HSM_MEMORY_SEMANTIC_CHUNKING=true.
+    // Falls back to character-boundary chunking on any Ollama error.
+    let semantic_threshold: f32 = std::env::var("HSM_MEMORY_SEMANTIC_THRESHOLD")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0.7);
+    let chunks = if std::env::var("HSM_MEMORY_SEMANTIC_CHUNKING")
+        .map(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+    {
+        semantic_chunk_text(
+            &summary_source,
+            DEFAULT_CHUNK_CHARS / 4, // min_chars — avoid tiny orphan chunks
+            max_chunk_chars(),
+            chunk_overlap_chars(),
+            semantic_threshold,
+        )
+        .await
+    } else {
+        chunk_text(&summary_source, max_chunk_chars(), chunk_overlap_chars())
+    };
+
+    let context_key = context_key_from_tags(&payload.tags);
+    let artifact_type =
+        artifact_type_from_tags(&payload.tags).unwrap_or_else(|| "general".to_string());
 
     let mut tx = pool.begin().await?;
     let memory_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_memory_entries (
                company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind,
                source_type, source_uri, document_date, event_date, valid_from, valid_to,
-               entity_type, entity_id, contains_pii, redacted_body, source_artifact_count, chunk_count
+               entity_type, entity_id, contains_pii, redacted_body, source_artifact_count, chunk_count,
+               context_key, artifact_type
            ) VALUES (
                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                $11, $12, $13, $14, $15, $16,
-               $17, $18, $19, $20, 1, $21
+               $17, $18, $19, $20, 1, $21,
+               $22, $23
            )
            RETURNING id"#,
     )
@@ -854,6 +1083,8 @@ async fn persist_memory_from_artifact(
     .bind(contains_pii)
     .bind(redacted.as_deref())
     .bind(i32::try_from(chunks.len()).unwrap_or(i32::MAX))
+    .bind(context_key.as_deref())
+    .bind(&artifact_type)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -896,17 +1127,20 @@ async fn persist_memory_from_artifact(
         if chunk_text.is_empty() {
             continue;
         }
-        let (chunk_l0, chunk_l1) = derive_summary_l0_l1(&title, &truncate_chars(&chunk_text, 2_500));
+        let (chunk_l0, chunk_l1) =
+            derive_summary_l0_l1(&title, &truncate_chars(&chunk_text, 2_500));
         let chunk_pii = redact_sensitive_text(&chunk_text);
         let chunk_row_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO memory_chunks (
                    company_id, artifact_id, memory_id, chunk_index, text, summary_l0, summary_l1,
                    token_count, modality, start_offset, end_offset, document_date, event_date,
-                   valid_from, valid_to, entity_type, entity_id, source_range, contains_pii, redacted_text
+                   valid_from, valid_to, entity_type, entity_id, source_range, contains_pii, redacted_text,
+                   context_key, artifact_type
                ) VALUES (
                    $1, $2, $3, $4, $5, $6, $7,
                    $8, $9, $10, $11, $12, $13,
-                   $14, $15, $16, $17, $18::jsonb, $19, $20
+                   $14, $15, $16, $17, $18::jsonb, $19, $20,
+                   $21, $22
                )
                RETURNING id"#,
         )
@@ -915,8 +1149,8 @@ async fn persist_memory_from_artifact(
         .bind(memory_id)
         .bind(i32::try_from(idx).unwrap_or(i32::MAX))
         .bind(&chunk_text)
-        .bind(chunk_l0)
-        .bind(chunk_l1)
+        .bind(&chunk_l0)
+        .bind(&chunk_l1)
         .bind(estimate_tokens(&chunk_text))
         .bind(&modality)
         .bind(i32::try_from(start_offset).ok())
@@ -933,17 +1167,24 @@ async fn persist_memory_from_artifact(
         })))
         .bind(chunk_pii.0)
         .bind(chunk_pii.1.as_deref())
+        .bind(context_key.as_deref())
+        .bind(&artifact_type)
         .fetch_one(&mut *tx)
         .await?;
-        embed_queue.push((
-            chunk_row_id,
-            chunk_pii
+        let embed_source = match RetrievalSurface::from_param_and_env(None) {
+            RetrievalSurface::L0L1 => {
+                text_for_embedding_l0_l1(&title, chunk_l0.as_deref(), chunk_l1.as_deref())
+            }
+            RetrievalSurface::Full => chunk_pii
                 .1
                 .unwrap_or_else(|| chunk_text.clone())
                 .chars()
                 .take(6_000)
                 .collect(),
-        ));
+        };
+        if !embed_source.trim().is_empty() {
+            embed_queue.push((chunk_row_id, embed_source));
+        }
     }
 
     sqlx::query(
@@ -973,7 +1214,11 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("url required"))?;
                 let (bytes, text) = extract_text_from_web(source_uri).await?;
-                Ok((Some(bytes_checksum(&bytes)), Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)), text))
+                Ok((
+                    Some(bytes_checksum(&bytes)),
+                    Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+                    text,
+                ))
             }
             IngestSourceKind::File => {
                 let path = payload
@@ -981,15 +1226,23 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("file path required"))?;
                 let home = company_home(pool, artifact.company_id).await?;
-                let (resolved, bytes, text) =
-                    extract_text_from_file(home.as_deref(), path, payload.extracted_text.as_deref()).await?;
+                let (resolved, bytes, text) = extract_text_from_file(
+                    home.as_deref(),
+                    path,
+                    payload.extracted_text.as_deref(),
+                )
+                .await?;
                 sqlx::query("UPDATE memory_artifacts SET storage_uri = $2 WHERE id = $1")
                     .bind(artifact_id)
                     .bind(&resolved)
                     .execute(pool)
                     .await?;
                 Ok((
-                    if bytes.is_empty() { None } else { Some(bytes_checksum(&bytes)) },
+                    if bytes.is_empty() {
+                        None
+                    } else {
+                        Some(bytes_checksum(&bytes))
+                    },
                     if bytes.is_empty() {
                         None
                     } else {
@@ -1005,7 +1258,11 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| anyhow::anyhow!("extracted_text required for this modality"))?;
-                Ok((None, Some(i64::try_from(text.len()).unwrap_or(i64::MAX)), truncate_chars(text, max_ingest_chars())))
+                Ok((
+                    None,
+                    Some(i64::try_from(text.len()).unwrap_or(i64::MAX)),
+                    truncate_chars(text, max_ingest_chars()),
+                ))
             }
         }
     }
@@ -1116,7 +1373,10 @@ async fn post_ingest_web(
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let url = body.url.trim();
     if url.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "url required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "url required" })),
+        ));
     }
     create_and_enqueue(
         &st,
@@ -1152,7 +1412,10 @@ async fn post_ingest_file(
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let raw_path = body.path.trim();
     if raw_path.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "path required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "path required" })),
+        ));
     }
     let media_type = StdPath::new(raw_path)
         .extension()
@@ -1315,7 +1578,10 @@ async fn get_memory_artifact(
     .await
     .map_err(|e| ingest_db_err("get_memory_artifact", &e))?;
     let Some(artifact) = artifact else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "artifact not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "artifact not found" })),
+        ));
     };
     let chunks = sqlx::query_as::<_, MemoryChunkRow>(
         r#"SELECT id, artifact_id, memory_id, chunk_index, text, summary_l0, summary_l1, token_count,
@@ -1387,7 +1653,10 @@ async fn get_memory_inspect(
     .await
     .map_err(|e| ingest_db_err("get_memory_inspect", &e))?;
     let Some(memory) = memory else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "memory entry not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "memory entry not found" })),
+        ));
     };
     let artifacts = sqlx::query_as::<_, MemoryArtifactRow>(
         r#"SELECT id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
@@ -1448,12 +1717,19 @@ async fn get_memory_inspect(
         "artifacts": artifacts,
         "chunks": chunks,
         "lineage": lineage,
+        "jsonld": {
+            "context": super::memory_jsonld::CONTEXT_IRI,
+            "export_path": format!(
+                "/api/company/companies/{company_id}/memory/{memory_id}/export-jsonld"
+            ),
+        },
     })))
 }
 
 fn build_search_options(q: &RetrievalDebugQuery) -> HybridSearchOptions {
     let scope = q.scope.as_deref().unwrap_or("shared");
-    let mut opts = HybridSearchOptions::for_scope(scope, q.company_agent_id.unwrap_or_else(Uuid::nil));
+    let mut opts =
+        HybridSearchOptions::for_scope(scope, q.company_agent_id.unwrap_or_else(Uuid::nil));
     opts.latest_only = q.latest_only.unwrap_or(false);
     opts.entity_type = q.entity_type.clone();
     opts.entity_id = q.entity_id.clone();
@@ -1462,6 +1738,19 @@ fn build_search_options(q: &RetrievalDebugQuery) -> HybridSearchOptions {
     opts.document_date_to = q.document_date_to;
     opts.event_date_from = q.event_date_from;
     opts.event_date_to = q.event_date_to;
+    opts.context_key = q
+        .context_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(ref at) = q.artifact_type {
+        if let Ok(n) = normalize_artifact_type(Some(at.as_str())) {
+            opts.artifact_type = Some(n);
+        }
+    }
+    opts.surface = RetrievalSurface::from_param_and_env(q.surface.as_deref());
+    opts.path = RetrievalPath::from_param_and_env(q.path.as_deref());
     opts.limit = q.limit.unwrap_or(24).clamp(1, 100);
     opts
 }
@@ -1473,7 +1762,8 @@ pub async fn build_memory_context_addon(
     options: &HybridSearchOptions,
     heading: &str,
 ) -> Result<MemoryContextAddon, sqlx::Error> {
-    let (matches, _meta) = hybrid::hybrid_search_memory_debug(pool, company_id, query, options).await?;
+    let (matches, _meta) =
+        hybrid::hybrid_search_memory_debug(pool, company_id, query, options).await?;
     if matches.is_empty() {
         return Ok(MemoryContextAddon {
             markdown: String::new(),
@@ -1482,15 +1772,7 @@ pub async fn build_memory_context_addon(
         });
     }
     let ids: Vec<Uuid> = matches.iter().map(|m| m.id).collect();
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<DateTime<Utc>>,
-        Option<DateTime<Utc>>,
-    )> =
+    let rows: Vec<MemSearchRow> =
         sqlx::query_as(
             r#"SELECT e.id, e.title, COALESCE(e.redacted_body, e.body), e.summary_l1, e.entity_type, e.event_date, e.document_date
                FROM company_memory_entries e
@@ -1503,7 +1785,9 @@ pub async fn build_memory_context_addon(
     let row_map: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0, row)).collect();
     let mut markdown = format!("## {heading}\n\n");
     for matched in &matches {
-        let Some((_, title, body, summary_l1, entity_type, event_date, document_date)) = row_map.get(&matched.id) else {
+        let Some((_, title, body, summary_l1, entity_type, event_date, document_date)) =
+            row_map.get(&matched.id)
+        else {
             continue;
         };
         markdown.push_str(&format!("### {title}\n"));
@@ -1521,7 +1805,10 @@ pub async fn build_memory_context_addon(
         } else if let Some(document_date) = document_date {
             markdown.push_str(&format!("- document date: {document_date}\n"));
         }
-        let body_use = summary_l1.as_ref().filter(|s| !s.trim().is_empty()).unwrap_or(body);
+        let body_use = summary_l1
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(body);
         markdown.push_str(&format!("{}\n", truncate_chars(body_use, 600)));
         if !matched.supporting_chunks.is_empty() {
             markdown.push_str("Supporting chunks:\n");
@@ -1533,10 +1820,7 @@ pub async fn build_memory_context_addon(
             } in matched.supporting_chunks.iter().take(2)
             {
                 let label = source_label.as_deref().unwrap_or(modality);
-                markdown.push_str(&format!(
-                    "- [{label}] {}\n",
-                    truncate_chars(text, 180)
-                ));
+                markdown.push_str(&format!("- [{label}] {}\n", truncate_chars(text, 180)));
             }
         }
         markdown.push('\n');
@@ -1558,7 +1842,10 @@ async fn get_retrieval_debug(
     };
     let q = query.q.trim();
     if q.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "q required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "q required" })),
+        ));
     }
     let options = build_search_options(&query);
     let (matches, meta) = hybrid::hybrid_search_memory_debug(pool, company_id, q, &options)

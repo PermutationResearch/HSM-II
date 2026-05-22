@@ -37,6 +37,13 @@ use hyper_stigmergy::{
 };
 use uuid::Uuid;
 
+type WorldState = (
+    HyperStigmergicMorphogenesis,
+    VecDeque<String>,
+    HashMap<String, String>,
+    VecDeque<MessageRecord>,
+);
+
 #[derive(Parser, Debug)]
 #[command(name = "hypergraphd", about = "HSM-II Hypergraph Service")]
 struct Args {
@@ -259,15 +266,7 @@ fn now_ts() -> u64 {
         .as_secs()
 }
 
-fn load_world(
-    persistence: &Persistence,
-    agent_count: usize,
-) -> anyhow::Result<(
-    HyperStigmergicMorphogenesis,
-    VecDeque<String>,
-    HashMap<String, String>,
-    VecDeque<MessageRecord>,
-)> {
+fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<WorldState> {
     let world = if persistence.world_path.exists() {
         let bytes = fs::read(&persistence.world_path)?;
         let mut world: HyperStigmergicMorphogenesis = bincode::deserialize(&bytes)?;
@@ -330,7 +329,7 @@ fn append_event(persistence: &Persistence, line: &str) {
             "ts": now_ts(),
             "line": line,
         });
-        let _ = writeln!(file, "{}", payload.to_string());
+        let _ = writeln!(file, "{}", payload);
     }
 }
 

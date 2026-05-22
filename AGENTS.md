@@ -17,11 +17,11 @@ HSM-II loads **Agent Skills** from `<HSMII_HOME>/skills` and **`HSM_SKILL_EXTERN
 
 ## Company OS — intelligence layer vs ledger
 
-When working on **`hsm_console`**, Postgres Company OS, or DRIs: canonical graph and integration patterns are in **`docs/company-os/world-model-and-intelligence.md`**. For DRI / “composer vs ledger vs edge” alignment (external intelligence services, governance, escalation), see **`docs/company-os/intelligence-layer-dri-alignment.md`**.
+When working on **`hsm_console`**, Postgres Company OS, or DRIs: canonical graph and integration patterns are in **`docs/company-os/world-model-and-intelligence.md`**. For DRI / “composer vs ledger vs edge” alignment (external intelligence services, governance, escalation), see **`docs/company-os/intelligence-layer-dri-alignment.md`**. **One-command workspace + agent-chat:** **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (`bash scripts/company-os-up.sh` from repo root). **Paperclip-style operator overview (capabilities, Company OS, agent-chat):** **`docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`**. **Hosted handbook (build your own):** **`docs-site/`** — `cd docs-site && npm install && npm run dev` (see **`docs-site/README.md`**). **`sync-manifest.json`** + **`sync-docs.mjs`** mirror selected `docs/**/*.md` as VitePress pages under **`/guide/reference/…`** and identical plain files under **`/llm/*.md`** for LLM `GET`.
 
 ## Eval and meta-harness
 
-Canonical guide: **`docs/EVAL_AND_META_HARNESS.md`** — `hsm-eval` vs `hsm_meta_harness` vs `hsm_outer_loop`, artifact paths, smoke recipes. Promoted **`HsmRunnerConfig`** / `best_config.json` applies to **eval binaries** until explicitly wired into the live agent runtime.
+Canonical guide: **`docs/EVAL_AND_META_HARNESS.md`** — `hsm-eval` vs `hsm_meta_harness` vs `hsm_outer_loop`, artifact paths, smoke recipes. Promoted **`HsmRunnerConfig`** / `best_config.json` applies to **eval binaries** until explicitly wired into the live agent runtime. The same doc’s **Company OS agent-chat (Python `scripts/meta-harness`)** section covers live Next + `hsm_console` checks; smoke: **`bash scripts/company-os-agent-chat-meta-harness-smoke.sh`**.
 
 ## Agent OS program (long-horizon operating discipline)
 
@@ -30,9 +30,37 @@ Portable **file pack** for the “principal architect” protocol: operating sum
 - **Start here:** `docs/agent-os-program/OPERATING_SUMMARY.md`
 - **M1 smoke:** `bash scripts/agent-os-milestone1-smoke.sh` (requires `hsm_console` or `HSM_CONSOLE_URL`)
 
+## Rust / Cargo (Cursor sandbox)
+
+The agent terminal often sets `CARGO_TARGET_DIR` to a temp cache; combined with `zstd-sys` (from `mysql_async` → `mysql_common`), `std::fs::copy` in its build script can fail with **PermissionDenied** on macOS in restricted environments. **`bash scripts/cargo-reliable.sh <cargo args>`** resets the target dir to `./target` and, when Homebrew’s `zstd` + `pkg-config` are available, sets **`ZSTD_SYS_USE_PKG_CONFIG=1`** so the bundled zstd copy step is skipped. If builds still fail, run Cargo with **full permissions** (non-sandboxed) or install **`pkgconf`** and **`zstd`** (`brew install pkgconf zstd`).
+
 ## Execution discipline (team default)
 
 Use these defaults for Company OS engineering work:
+
+### Preflight (mandatory before every non-trivial task)
+
+Before running a single tool or writing a single line, write this block — then act:
+
+```
+Goal:    [one sentence — measurable completion condition]
+Risk 1:  [failure mode] → if this happens: [specific response]
+Risk 2:  [failure mode] → if this happens: [specific response]
+Risk 3:  [failure mode] → if this happens: [specific response]
+Abort if: [one condition — when to stop and escalate]
+```
+
+Maximum 3 risks. Each risk needs a concrete if-then response, not a vague note. Store it in the task trail, then execute without further analysis.
+
+For Company OS tasks: `company_update_task(notes="PREFLIGHT: goal=… risks=… abort=…")`.
+
+**For high-risk tasks** (destructive, multi-system, expensive, hard to roll back) — add:
+- `Rollback:` how to undo mid-execution failure
+- `Confirmation gate:` call `company_task_requires_human` before any destructive action
+
+> *The value is not the essay — it's the if-then. Implementation-intention research shows that specific cue-response plans improve initiation and persistence more than open-ended reflection. Cap the analysis, commit to the responses, execute.*
+
+### Remaining defaults
 
 - Plan first for non-trivial tasks (3+ steps, architecture, migrations): track plan in `tasks/todo.md`.
 - Re-plan immediately when runtime evidence contradicts the current plan.

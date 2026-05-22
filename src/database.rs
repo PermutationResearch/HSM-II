@@ -84,6 +84,51 @@ impl RooDbConfig {
     }
 }
 
+type SessionRow = (
+    String,
+    String,
+    String,
+    u64,
+    Option<u64>,
+    Option<f64>,
+    i32,
+    String,
+    String,
+);
+type ToolCallRow = (
+    i32,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    u64,
+    Option<String>,
+);
+type VaultEmbRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    u64,
+);
+
+/// Parameters for recording a code agent tool call.
+pub struct RecordCodeAgentToolCallParams<'a> {
+    pub session_id: &'a str,
+    pub turn_number: i32,
+    pub tool_name: &'a str,
+    pub arguments: &'a serde_json::Value,
+    pub result: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub execution_time_ms: u64,
+    pub file_path: Option<&'a str>,
+}
+
 /// Handle to a RooDB connection pool.
 pub struct RooDb {
     pool: Pool,
@@ -851,15 +896,18 @@ impl RooDb {
     /// Record a tool call execution.
     pub async fn record_code_agent_tool_call(
         &self,
-        session_id: &str,
-        turn_number: i32,
-        tool_name: &str,
-        arguments: &serde_json::Value,
-        result: Option<&str>,
-        error: Option<&str>,
-        execution_time_ms: u64,
-        file_path: Option<&str>,
+        p: RecordCodeAgentToolCallParams<'_>,
     ) -> anyhow::Result<()> {
+        let RecordCodeAgentToolCallParams {
+            session_id,
+            turn_number,
+            tool_name,
+            arguments,
+            result,
+            error,
+            execution_time_ms,
+            file_path,
+        } = p;
         let mut conn = self.pool.get_conn().await?;
         let executed_at = HyperStigmergicMorphogenesis::current_timestamp();
         let args_json = arguments.to_string();
@@ -943,17 +991,7 @@ impl RooDb {
             )
         };
 
-        let rows: Vec<(
-            String,
-            String,
-            String,
-            u64,
-            Option<u64>,
-            Option<f64>,
-            i32,
-            String,
-            String,
-        )> = conn.query(&sql).await?;
+        let rows: Vec<SessionRow> = conn.query(&sql).await?;
 
         Ok(rows
             .into_iter()
@@ -1036,16 +1074,7 @@ impl RooDb {
             .collect();
 
         // Get tool calls
-        let tool_calls: Vec<(
-            i32,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            u64,
-            Option<String>,
-        )> = conn
+        let tool_calls: Vec<ToolCallRow> = conn
             .exec(
                 "SELECT turn_number, tool_name, arguments, result, error, \
                  execution_time_ms, executed_at, file_path \
@@ -1134,7 +1163,7 @@ impl RooDb {
 
     pub async fn fetch_vault_embeddings(&self) -> anyhow::Result<Vec<VaultEmbeddingRow>> {
         let mut conn = self.pool.get_conn().await?;
-        let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, String, String, Option<String>, u64)> = conn.exec(
+        let rows: Vec<VaultEmbRow> = conn.exec(
             "SELECT note_id, title, tags, path, preview, content_hash, embedding, metadata, updated_at FROM vault_embeddings",
             (),
         ).await?;
@@ -1181,7 +1210,7 @@ impl RooDb {
         note_id: &str,
     ) -> anyhow::Result<Option<VaultEmbeddingRow>> {
         let mut conn = self.pool.get_conn().await?;
-        let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, String, String, Option<String>, u64)> = conn.exec(
+        let rows: Vec<VaultEmbRow> = conn.exec(
             "SELECT note_id, title, tags, path, preview, content_hash, embedding, metadata, updated_at FROM vault_embeddings WHERE note_id = ? LIMIT 1",
             (note_id,),
         ).await?;

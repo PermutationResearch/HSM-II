@@ -65,18 +65,22 @@ pub struct RunManifest {
     pub artifact_paths: ArtifactPaths,
 }
 
+pub struct RunManifestParams {
+    pub harness: String,
+    pub run_dir: std::path::PathBuf,
+    pub suites: Vec<String>,
+    pub suite_weights: Option<Vec<f64>>,
+    pub tasks_filter: Option<String>,
+    pub task_count: usize,
+    pub turn_count: usize,
+    pub parent_run_id: Option<String>,
+    pub rel_paths: ArtifactPaths,
+}
+
 impl RunManifest {
-    pub fn new(
-        harness: &str,
-        run_dir: &Path,
-        suites: Vec<String>,
-        suite_weights: Option<Vec<f64>>,
-        tasks_filter: Option<String>,
-        task_count: usize,
-        turn_count: usize,
-        parent_run_id: Option<String>,
-        rel_paths: ArtifactPaths,
-    ) -> Self {
+    pub fn new(p: RunManifestParams) -> Self {
+        let harness = p.harness.as_str();
+        let run_dir = &p.run_dir;
         let run_id = run_dir
             .file_name()
             .and_then(|s| s.to_str())
@@ -87,13 +91,13 @@ impl RunManifest {
             created_unix: unix_now(),
             git_commit: try_git_head(),
             harness: harness.to_string(),
-            suites,
-            suite_weights,
-            tasks_filter,
-            task_count,
-            turn_count,
-            parent_run_id,
-            artifact_paths: rel_paths,
+            suites: p.suites,
+            suite_weights: p.suite_weights,
+            tasks_filter: p.tasks_filter,
+            task_count: p.task_count,
+            turn_count: p.turn_count,
+            parent_run_id: p.parent_run_id,
+            artifact_paths: p.rel_paths,
         }
     }
 }

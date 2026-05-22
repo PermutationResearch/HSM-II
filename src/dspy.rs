@@ -119,6 +119,7 @@ pub struct TraceResult {
 
 /// In-memory cache of resolved signatures. Refreshed from RooDB periodically.
 /// Maps signature_name → ResolvedSignature with demonstrations.
+#[derive(Default)]
 pub struct SignatureStore {
     cache: HashMap<String, ResolvedSignature>,
     last_refresh: u64,
@@ -630,13 +631,10 @@ pub async fn bootstrap_demonstrations(
     // Persist to DB
     let mut persisted = Vec::new();
     for demo in &selected {
-        match db.insert_dspy_demonstration(demo).await {
-            Ok(id) => {
-                let mut d = demo.clone();
-                d.id = id;
-                persisted.push(d);
-            }
-            Err(_) => {} // skip failures silently
+        if let Ok(id) = db.insert_dspy_demonstration(demo).await {
+            let mut d = demo.clone();
+            d.id = id;
+            persisted.push(d);
         }
     }
 
@@ -772,16 +770,16 @@ pub async fn optimize_signature(
         .unwrap_or_default();
 
     // Score current config on eval set
-    let current_score = evaluate_config(
+    let current_score = evaluate_config(EvaluateConfigParams {
         ollama,
         model,
-        &current_system,
-        &current_prompt,
-        &demos,
-        &current_demo_ids,
+        system: &current_system,
+        prompt_template: &current_prompt,
+        all_demos: &demos,
+        demo_ids: &current_demo_ids,
         eval_traces,
         sig,
-    )
+    })
     .await;
 
     let mut best_score = current_score;
@@ -898,16 +896,16 @@ pub async fn optimize_signature(
             }
         };
 
-        let trial_score = evaluate_config(
+        let trial_score = evaluate_config(EvaluateConfigParams {
             ollama,
             model,
-            &trial_system,
-            &trial_prompt,
-            &demos,
-            &trial_demo_ids,
+            system: &trial_system,
+            prompt_template: &trial_prompt,
+            all_demos: &demos,
+            demo_ids: &trial_demo_ids,
             eval_traces,
             sig,
-        )
+        })
         .await;
 
         if trial_score > best_score {
@@ -956,19 +954,31 @@ pub async fn optimize_signature(
     })
 }
 
+struct EvaluateConfigParams<'a> {
+    ollama: &'a Ollama,
+    model: &'a str,
+    system: &'a str,
+    prompt_template: &'a str,
+    all_demos: &'a [DspyDemonstrationRow],
+    demo_ids: &'a [i64],
+    eval_traces: &'a [DspyTraceRow],
+    sig: &'a DspySignature,
+}
+
 /// Evaluate a config variant on the eval set.
 /// Runs the signature with the given system/prompt/demos on each eval trace's question,
 /// then scores outputs by checking if they match the expected format.
-async fn evaluate_config(
-    ollama: &Ollama,
-    model: &str,
-    system: &str,
-    prompt_template: &str,
-    all_demos: &[DspyDemonstrationRow],
-    demo_ids: &[i64],
-    eval_traces: &[DspyTraceRow],
-    sig: &DspySignature,
-) -> f64 {
+async fn evaluate_config(p: EvaluateConfigParams<'_>) -> f64 {
+    let EvaluateConfigParams {
+        ollama,
+        model,
+        system,
+        prompt_template,
+        all_demos,
+        demo_ids,
+        eval_traces,
+        sig,
+    } = p;
     if eval_traces.is_empty() {
         return 0.0;
     }
@@ -1234,9 +1244,10 @@ pub async fn optimize_all_signatures(
             continue;
         }
         if let Some(tmpl) = get_template_by_name(name) {
-            match optimize_signature(ollama, model, db, &tmpl, max_trials_per_sig, None).await {
-                Ok(result) => results.push(result),
-                Err(_) => {} // skip failures
+            if let Ok(result) =
+                optimize_signature(ollama, model, db, &tmpl, max_trials_per_sig, None).await
+            {
+                results.push(result);
             }
         }
     }

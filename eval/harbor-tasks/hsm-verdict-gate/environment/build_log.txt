@@ -1,0 +1,11 @@
+=== CI run 2026-05-21T14:00:00Z ===
+cargo check --lib
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 38.32s
+
+cargo test worker_intent --lib
+running 8 tests
+test worker_intent::tests::meta_question_on_short_operator_text ... ok
+test result: ok. 8 passed; 0 failed
+
+=== summary ===
+status: success

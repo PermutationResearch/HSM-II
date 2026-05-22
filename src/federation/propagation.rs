@@ -35,7 +35,7 @@ pub struct PropagationEnvelope {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PropagationPayload {
     BeliefUpdate(Belief),
-    SkillUpdate(Skill),
+    SkillUpdate(Box<Skill>),
     TrustUpdate {
         from: SystemId,
         to: SystemId,

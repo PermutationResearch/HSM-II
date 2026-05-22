@@ -13,9 +13,9 @@ use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::eval::{
     append_runs_index, compare, default_runs_index, eval_tasks_for_suite, filter_tasks,
-    parse_weighted_suites, sync_index_line_to_sqlite, write_jsonl, write_manifest,
+    init_eval_env, parse_weighted_suites, sync_index_line_to_sqlite, write_jsonl, write_manifest,
     write_turn_metrics_jsonl, ArtifactPaths, BaselineRunner, HsmRunner, HsmRunnerConfig,
-    RunManifest, RunnerMetrics, WeightedEvalSuite,
+    RunManifest, RunManifestParams, RunnerMetrics, WeightedEvalSuite,
 };
 use hyper_stigmergy::llm::client::LlmClient;
 
@@ -138,7 +138,7 @@ struct CandidateResult {
     per_suite: Vec<PerSuiteEvalSummary>,
 }
 
-fn objective_score(
+struct ObjectiveScoreParams {
     keyword_delta: f64,
     recall_delta: f64,
     rubric_delta: f64,
@@ -147,7 +147,19 @@ fn objective_score(
     recall_w: f64,
     rubric_w: f64,
     latency_penalty_w: f64,
-) -> f64 {
+}
+
+fn objective_score(p: ObjectiveScoreParams) -> f64 {
+    let ObjectiveScoreParams {
+        keyword_delta,
+        recall_delta,
+        rubric_delta,
+        latency_ratio_vs_baseline,
+        kw_w,
+        recall_w,
+        rubric_w,
+        latency_penalty_w,
+    } = p;
     let latency_penalty = (latency_ratio_vs_baseline - 1.0).max(0.0);
     (kw_w * keyword_delta) + (recall_w * recall_delta) + (rubric_w * rubric_delta)
         - (latency_penalty_w * latency_penalty)
@@ -211,6 +223,11 @@ fn sample_config(rng: &mut StdRng) -> HsmRunnerConfig {
         max_belief_snippet_chars: rng.gen_range(180..=450),
         max_summary_snippet_chars: rng.gen_range(220..=500),
         max_session_summaries: rng.gen_range(1..=4),
+        max_beliefs_per_session: if rng.gen_bool(0.15) {
+            None
+        } else {
+            Some(rng.gen_range(1..=6))
+        },
         query_overlap_weight: rng.gen_range(0.05..=0.3),
         domain_match_bonus: rng.gen_range(0.1..=0.7),
         same_task_bonus: rng.gen_range(0.1..=0.9),
@@ -254,6 +271,7 @@ fn promote(from: &Path, to: &Path) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_eval_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -281,18 +299,16 @@ async fn main() -> anyhow::Result<()> {
 fn resolve_eval_suites(cli: &SearchArgs) -> anyhow::Result<Vec<WeightedEvalSuite>> {
     let mut out = if let Some(ref spec) = cli.suites {
         parse_weighted_suites(spec).map_err(anyhow::Error::msg)?
+    } else if let Some(name) = cli.suite.as_deref() {
+        let tasks = eval_tasks_for_suite(name).map_err(anyhow::Error::msg)?;
+        vec![WeightedEvalSuite {
+            name: name.to_string(),
+            weight: 1.0,
+            tasks,
+        }]
     } else {
-        if let Some(name) = cli.suite.as_deref() {
-            let tasks = eval_tasks_for_suite(name).map_err(anyhow::Error::msg)?;
-            vec![WeightedEvalSuite {
-                name: name.to_string(),
-                weight: 1.0,
-                tasks,
-            }]
-        } else {
-            // Safer default for harness search: evaluate transfer across multiple suites.
-            parse_weighted_suites("memory:1,tool:1,council:1").map_err(anyhow::Error::msg)?
-        }
+        // Safer default for harness search: evaluate transfer across multiple suites.
+        parse_weighted_suites("memory:1,tool:1,council:1").map_err(anyhow::Error::msg)?
     };
     for s in &mut out {
         filter_tasks(&mut s.tasks, cli.tasks.as_deref(), cli.limit);
@@ -429,16 +445,16 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
                 let report = compare(baseline, &hsm, &ws.tasks);
                 let baseline_latency = baseline.avg_latency_ms().max(1.0);
                 let latency_ratio_vs_baseline = hsm.avg_latency_ms() / baseline_latency;
-                let obj = objective_score(
-                    report.improvement.keyword_score_delta,
-                    report.improvement.recall_score_delta,
-                    report.improvement.rubric_composite_delta,
+                let obj = objective_score(ObjectiveScoreParams {
+                    keyword_delta: report.improvement.keyword_score_delta,
+                    recall_delta: report.improvement.recall_score_delta,
+                    rubric_delta: report.improvement.rubric_composite_delta,
                     latency_ratio_vs_baseline,
-                    cli.objective_keyword_weight,
-                    cli.objective_recall_weight,
-                    cli.objective_rubric_weight,
-                    cli.objective_latency_penalty,
-                );
+                    kw_w: cli.objective_keyword_weight,
+                    recall_w: cli.objective_recall_weight,
+                    rubric_w: cli.objective_rubric_weight,
+                    latency_penalty_w: cli.objective_latency_penalty,
+                });
 
                 let w = ws.weight;
                 w_sum += w;
@@ -699,16 +715,16 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
         }
     }
 
-    let manifest = RunManifest::new(
-        "hsm_meta_harness",
-        &run_dir,
-        suite_names.clone(),
-        Some(suite_weights.clone()),
-        cli.tasks.clone(),
-        total_tasks,
-        total_turns,
-        std::env::var("HSM_PARENT_RUN_ID").ok(),
-        ArtifactPaths {
+    let manifest = RunManifest::new(RunManifestParams {
+        harness: "hsm_meta_harness".to_string(),
+        run_dir: run_dir.clone(),
+        suites: suite_names.clone(),
+        suite_weights: Some(suite_weights.clone()),
+        tasks_filter: cli.tasks.clone(),
+        task_count: total_tasks,
+        turn_count: total_turns,
+        parent_run_id: std::env::var("HSM_PARENT_RUN_ID").ok(),
+        rel_paths: ArtifactPaths {
             manifest: "manifest.json".into(),
             turns_baseline_jsonl: Some("<candidate>/<suite>/turns_baseline.jsonl".into()),
             turns_hsm_jsonl: Some("<candidate>/<suite>/turns_hsm.jsonl".into()),
@@ -720,7 +736,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
             comparison_json: Some("<candidate>/<suite>/comparison_report.json".into()),
             per_suite_json: Some("<candidate>/per_suite.json".into()),
         },
-    );
+    });
     write_manifest(&run_dir, &manifest)?;
 
     if cli.write_runs_index {

@@ -17,10 +17,11 @@
 //! - [`posix_sandbox`] — optional Firejail / `unshare` wrapper for local bash (`HSM_BASH_ISOLATE`).
 //! - [`coordinator`] — coordinator delegation tracing (`coordinator_step_span`, `HarnessRunEnvelope::subagent_delegate`).
 
-mod anti_sycophancy;
 mod agent_capabilities;
+mod anti_sycophancy;
 mod approval;
 mod cc_orchestrator;
+pub mod context_repo;
 mod context_tier;
 mod control_plane;
 mod coordinator;
@@ -41,18 +42,22 @@ mod srt_sandbox;
 mod store;
 mod thread_workspace;
 mod tool_checkpoint;
-pub mod context_repo;
 pub mod types;
 
+pub use agent_capabilities::baseline_coding_agent_contract;
 pub use anti_sycophancy::{
     run_anti_sycophancy_loop, sycophancy_heuristic, AntiSycophancyConfig, AntiSycophancyRoundLog,
     AntiSycophancyRunResult, CriticParse, CriticVerdict,
 };
-pub use agent_capabilities::baseline_coding_agent_contract;
 pub use approval::{ApprovalOutcome, ApprovalService, ApprovalStore, PendingApproval};
 pub use cc_orchestrator::{
     CcAgentSlot, CcCrossReviewMode, CcDraft, CcOrchestrator, CcOrchestratorConfig, CcReview,
     CcRunResult, CcTask,
+};
+pub use context_repo::{
+    default_manifest_for_session, repo_root_for_company_home, repo_root_for_thread,
+    sanitize_session_key, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE,
+    MANIFEST_FILE, NOTES_DIR, SNAPSHOTS_DIR, THREAD_REPO_DIR,
 };
 pub use context_tier::{ContextStreamKind, ContextTier, TierBudget, TierPolicy};
 pub use control_plane::{ApprovalConfig, PluginConfig, ResumeConfig, RuntimeConfig};
@@ -62,7 +67,7 @@ pub use council_socratic::{
 };
 pub use deeplink::{parse_hsm_deeplink, DeepLinkAction};
 pub use docker_bash::{docker_bash_enabled, run_in_docker};
-pub use events::HarnessEvent;
+pub use events::{HarnessEvent, TransitionParams};
 pub use lh_contract::{
     HarnessRunEnvelope, LhActorRole, LhArtifactRef, LhContextScope, LhToolInvocationEnvelope,
     LhUploadRef, RunIdentity,
@@ -82,14 +87,8 @@ pub use srt_sandbox::{
 pub use store::HarnessStore;
 pub use thread_workspace::{
     activate_thread_workspace, activate_thread_workspace_at, appliance_home, current_root,
-    deactivate_thread_workspace,
-    ensure_thread_workspace_on_disk, resolve_tool_fs_path, sanitize_thread_id,
-    thread_workspace_enabled, workspace_dirs, HarnessTurnCleanup,
-};
-pub use context_repo::{
-    default_manifest_for_session, repo_root_for_company_home, repo_root_for_thread,
-    sanitize_session_key, ContextRepoManifest, CONTEXT_REPO_FORMAT_VERSION, INDEX_FILE, MANIFEST_FILE,
-    NOTES_DIR, SNAPSHOTS_DIR, THREAD_REPO_DIR,
+    deactivate_thread_workspace, ensure_thread_workspace_on_disk, resolve_tool_fs_path,
+    sanitize_thread_id, thread_workspace_enabled, workspace_dirs, HarnessTurnCleanup,
 };
 pub use tool_checkpoint::append_tool_checkpoint;
 pub use types::{ErrorClass, HarnessState, HarnessStepKey, ResumeToken, TaskOutcome};

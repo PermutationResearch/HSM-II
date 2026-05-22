@@ -33,10 +33,11 @@ impl PairingStore {
     }
 
     pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .map(|g| g.len())
-            .unwrap_or_default()
+        self.inner.read().map(|g| g.len()).unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.read().map(|g| g.is_empty()).unwrap_or(true)
     }
 }
 

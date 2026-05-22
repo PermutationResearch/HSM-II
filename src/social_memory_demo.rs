@@ -6,8 +6,7 @@
 mod tests {
     use crate::agent::AgentId;
     use crate::social_memory::{
-        CollaborationStats, DataSensitivity, PromiseRecord,
-        PromiseStatus, SocialMemory,
+        CollaborationStats, DataSensitivity, PromiseRecord, PromiseStatus, SocialMemory,
     };
 
     /// Test 1: New agent cold start with JW
@@ -474,8 +473,8 @@ mod tests {
             scores.push((agent, score));
 
             println!(
-                "{} ({} exp, {} reliability): score = {:.3}",
-                agent.name, agent.experience, agent.reliability, score
+                "{} [{}] ({} exp, {} reliability): score = {:.3}",
+                agent.name, agent.skill, agent.experience, agent.reliability, score
             );
         }
 

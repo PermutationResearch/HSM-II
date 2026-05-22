@@ -21,7 +21,7 @@ use hyper_stigmergy::eval::{
     build_proposer_context, ingest_jsonl, open_run_store, query_best_objective, query_by_harness,
     query_by_run_dir_contains, query_recent, rebuild_fts, run_external_batch_sync,
     run_external_sync, search_fts, try_git_head, write_manifest, ArtifactPaths,
-    ExternalBenchmarkBatch, ExternalBenchmarkSpec, ProposerOptions, RunManifest,
+    ExternalBenchmarkBatch, ExternalBenchmarkSpec, ProposerOptions, RunManifest, RunManifestParams,
 };
 
 #[derive(Parser)]
@@ -346,16 +346,16 @@ fn main() -> anyhow::Result<()> {
                 run_dir.join("loop_manifest.json"),
                 serde_json::to_string_pretty(&manifest)?,
             )?;
-            let rm = RunManifest::new(
-                "hsm_outer_loop",
-                &run_dir,
-                vec![format!("outer_{}", label)],
-                None,
-                None,
-                0,
-                0,
-                std::env::var("HSM_PARENT_RUN_ID").ok(),
-                ArtifactPaths {
+            let rm = RunManifest::new(RunManifestParams {
+                harness: "hsm_outer_loop".to_string(),
+                run_dir: run_dir.clone(),
+                suites: vec![format!("outer_{}", label)],
+                suite_weights: None,
+                tasks_filter: None,
+                task_count: 0,
+                turn_count: 0,
+                parent_run_id: std::env::var("HSM_PARENT_RUN_ID").ok(),
+                rel_paths: ArtifactPaths {
                     manifest: "manifest.json".into(),
                     turns_baseline_jsonl: None,
                     turns_hsm_jsonl: None,
@@ -363,7 +363,7 @@ fn main() -> anyhow::Result<()> {
                     comparison_json: None,
                     per_suite_json: None,
                 },
-            );
+            });
             write_manifest(&run_dir, &rm)?;
             println!("Wrote {} and manifest.json", run_dir.display());
         }

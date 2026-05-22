@@ -1,0 +1,338 @@
+//! Coverage + enforcement for ship / promote / audit / metric-gate product rules.
+//!
+//! Four invariants (see `docs/agent-os-program/OPERATING_SUMMARY.md`):
+//! 1. Ship paths use typed, verifier-checkable artifacts (not prose-only).
+//! 2. Promotion requires trace + re-test + distinct verifier.
+//! 3. Decision-affecting actions append `governance_events` (Postgres audit chain).
+//! 4. Promotion only when metrics improve; regressions auto-revert (see `run_auto_revert_checks`).
+
+use axum::http::StatusCode;
+use axum::Json;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::separate_verifier;
+
+pub const ARTIFACT_SCHEMA_VERSION: &str = "1";
+
+/// Allowed `meta.artifact_kind` / `meta.kind` values for ship surfaces.
+pub const SHIP_ARTIFACT_KINDS: &[&str] = &[
+    "harness_overlay",
+    "harness_policy_delta",
+    "improvement_patch",
+    "eval_pack_candidate",
+    "policy_snippet",
+    "playbook",
+];
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(s) => {
+            let t = s.trim().to_ascii_lowercase();
+            matches!(t.as_str(), "1" | "true" | "yes" | "on")
+        }
+        Err(_) => default,
+    }
+}
+
+/// When false, validators log and allow (escape hatch for local dev only).
+pub fn strict_enforcement_enabled() -> bool {
+    env_bool("HSM_PROMOTION_GATES_STRICT", true)
+}
+
+pub fn gate_error(code: &str, message: &str, details: Value) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": code,
+            "message": message,
+            "details": details,
+        })),
+    )
+}
+
+fn meta_str(meta: &Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(s) = meta.get(*k).and_then(|v| v.as_str()) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Typed ship artifact: requires kind + schema + trace/run provenance.
+pub fn validate_ship_artifact_meta(meta: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+    if !strict_enforcement_enabled() {
+        return Ok(());
+    }
+    let obj = meta.as_object().ok_or_else(|| {
+        gate_error(
+            "typed_artifact_required",
+            "Ship artifacts must include a JSON meta object (not prose-only)",
+            json!({ "hint": "meta: { artifact_kind, schema_version, source_trace_id | source_run_id }" }),
+        )
+    })?;
+
+    let kind = meta_str(meta, &["artifact_kind", "kind"]).ok_or_else(|| {
+        gate_error(
+            "typed_artifact_required",
+            "meta.artifact_kind (or meta.kind) is required",
+            json!({ "allowed": SHIP_ARTIFACT_KINDS }),
+        )
+    })?;
+    let kind_norm = kind.to_ascii_lowercase();
+    if !SHIP_ARTIFACT_KINDS.contains(&kind_norm.as_str()) {
+        return Err(gate_error(
+            "typed_artifact_invalid_kind",
+            "meta.artifact_kind is not in the allowed ship taxonomy",
+            json!({ "artifact_kind": kind_norm, "allowed": SHIP_ARTIFACT_KINDS }),
+        ));
+    }
+
+    let schema = meta_str(meta, &["schema_version", "artifact_schema_version"]).unwrap_or_default();
+    if schema != ARTIFACT_SCHEMA_VERSION {
+        return Err(gate_error(
+            "typed_artifact_schema",
+            "meta.schema_version must match the supported artifact schema",
+            json!({ "expected": ARTIFACT_SCHEMA_VERSION, "got": schema }),
+        ));
+    }
+
+    let has_trace = meta_str(
+        meta,
+        &[
+            "source_trace_id",
+            "trace_id",
+            "source_run_id",
+            "run_id",
+            "agent_run_id",
+        ],
+    )
+    .is_some();
+    if !has_trace {
+        return Err(gate_error(
+            "typed_artifact_provenance",
+            "Ship artifacts must cite trace or run provenance in meta",
+            json!({ "required_one_of": ["source_trace_id", "source_run_id", "trace_id", "run_id"] }),
+        ));
+    }
+
+    // Promotion intent on overlay/policy artifacts needs a distinct verifier when specified.
+    if obj.get("promote").and_then(|v| v.as_bool()) == Some(true) {
+        let proposer = meta_str(meta, &["proposed_by", "author", "actor"]);
+        let verifier = meta_str(meta, &["verified_by", "reviewer", "approved_by"]);
+        match (&proposer, &verifier) {
+            (Some(p), Some(v)) => {
+                separate_verifier::require_distinct_verifier(v, p, "harness_artifact_promote")?;
+            }
+            _ if verifier.is_none() => {
+                return Err(gate_error(
+                    "promotion_verifier_required",
+                    "meta.promote=true requires meta.verified_by (distinct from proposer)",
+                    json!({}),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Improvement-run / harness promotion bundle: trace + re-test + metric movement.
+pub fn require_promotion_evidence(
+    baseline: &Value,
+    candidate: &Value,
+    metrics: &Value,
+    gate: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !strict_enforcement_enabled() {
+        return Ok(());
+    }
+
+    let allow_without_retest = gate
+        .get("allow_without_retest")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let retest_passed = metrics
+        .get("retest_passed")
+        .and_then(|v| v.as_bool())
+        .or_else(|| metrics.get("replay_passed").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    if !allow_without_retest && !retest_passed {
+        return Err(gate_error(
+            "promotion_retest_required",
+            "Promotion requires metrics_meta.retest_passed (or replay_passed) after re-test",
+            json!({ "allow_without_retest": allow_without_retest }),
+        ));
+    }
+
+    let has_trace = meta_str(
+        metrics,
+        &["trace_id", "source_trace_id", "eval_pack_run_id"],
+    )
+    .or_else(|| {
+        meta_str(
+            candidate,
+            &["trace_id", "source_trace_id", "source_run_id", "run_id"],
+        )
+    })
+    .is_some();
+    if !has_trace {
+        return Err(gate_error(
+            "promotion_trace_required",
+            "Promotion requires trace provenance in metrics_meta or candidate_meta",
+            json!({ "required_one_of": ["trace_id", "source_trace_id", "source_run_id"] }),
+        ));
+    }
+
+    if !metric_improved(baseline, candidate, metrics, gate) {
+        return Err(gate_error(
+            "promotion_metric_gate",
+            "Promotion requires primary metric improvement vs baseline (or metrics.improved=true with metric_delta)",
+            json!({
+                "primary_metric": primary_metric_key(gate),
+                "baseline": baseline.get(primary_metric_key(gate)),
+                "candidate": candidate.get(primary_metric_key(gate)),
+                "metric_delta": metrics.get("metric_delta"),
+                "improved": metrics.get("improved"),
+            }),
+        ));
+    }
+
+    Ok(())
+}
+
+pub fn primary_metric_key(gate: &Value) -> &str {
+    gate.get("primary_metric")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("score")
+}
+
+fn metric_number(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_i64().map(|n| n as f64))
+        .or_else(|| v.as_u64().map(|n| n as f64))
+}
+
+pub fn metric_improved(baseline: &Value, candidate: &Value, metrics: &Value, gate: &Value) -> bool {
+    if metrics.get("improved").and_then(|v| v.as_bool()) == Some(true) {
+        if let Some(delta) = metrics.get("metric_delta").and_then(metric_number) {
+            return delta > 0.0;
+        }
+        return true;
+    }
+    let key = primary_metric_key(gate);
+    let allow_flat = gate
+        .get("allow_flat_promotion")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match (
+        baseline.get(key).and_then(metric_number),
+        candidate.get(key).and_then(metric_number),
+    ) {
+        (Some(b), Some(c)) if c > b => true,
+        (Some(b), Some(c)) if (c - b).abs() < f64::EPSILON => allow_flat,
+        _ => false,
+    }
+}
+
+/// Append-only governance audit row (decision-affecting actions).
+pub async fn record_governance_event(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    decision: Option<&str>,
+    severity: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+    )
+    .bind(company_id)
+    .bind(actor.trim())
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(sqlx::types::Json(payload))
+    .bind(decision)
+    .bind(severity)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Post-promotion health: true when automation should revert a promoted run.
+pub fn should_auto_revert(metrics: &Value, threshold_pct: f64) -> Option<String> {
+    if metrics.get("improved").and_then(|v| v.as_bool()) == Some(false) {
+        return Some("auto-revert: metrics.improved=false".to_string());
+    }
+    let current = metrics
+        .get("current_regression_pct")
+        .and_then(metric_number)
+        .unwrap_or(0.0);
+    if current > threshold_pct {
+        return Some(format!(
+            "auto-revert: regression {current:.2}% > {threshold_pct:.2}%"
+        ));
+    }
+    if metrics.get("retest_passed").and_then(|v| v.as_bool()) == Some(false) {
+        return Some("auto-revert: post-promotion retest failed".to_string());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ship_artifact_requires_kind_schema_trace() {
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
+        let bad = json!({ "kind": "note" });
+        assert!(validate_ship_artifact_meta(&bad).is_err());
+        let ok = json!({
+            "artifact_kind": "harness_policy_delta",
+            "schema_version": "1",
+            "source_run_id": "550e8400-e29b-41d4-a716-446655440000",
+            "proposed_by": "worker-a",
+            "promote": true,
+            "verified_by": "reviewer-b"
+        });
+        assert!(validate_ship_artifact_meta(&ok).is_ok());
+        std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn promotion_requires_retest_trace_and_delta() {
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
+        let gate = json!({ "primary_metric": "score" });
+        let baseline = json!({ "score": 0.5 });
+        let candidate = json!({ "score": 0.6, "source_run_id": "r1" });
+        let metrics_fail = json!({ "retest_passed": false });
+        assert!(require_promotion_evidence(&baseline, &candidate, &metrics_fail, &gate).is_err());
+        let metrics_ok = json!({
+            "retest_passed": true,
+            "trace_id": "t1",
+            "improved": true,
+            "metric_delta": 0.1
+        });
+        assert!(require_promotion_evidence(&baseline, &candidate, &metrics_ok, &gate).is_ok());
+        std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn auto_revert_on_regression() {
+        let m = json!({ "current_regression_pct": 12.0 });
+        assert!(should_auto_revert(&m, 5.0).is_some());
+    }
+}

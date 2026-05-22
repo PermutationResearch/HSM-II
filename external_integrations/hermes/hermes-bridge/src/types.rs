@@ -9,22 +9,22 @@ pub struct ExecutionRequest {
     /// Unique task identifier (generated if not provided)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
-    
+
     /// The prompt/task to execute
     pub prompt: String,
-    
+
     /// Toolsets to enable for this execution
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toolsets: Option<Vec<String>>,
-    
+
     /// Maximum turns (tool calls) allowed
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u32>,
-    
+
     /// HSM-II context to pass to Hermes
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<HSMIIContext>,
-    
+
     /// System prompt override
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -35,10 +35,10 @@ pub struct ExecutionRequest {
 pub struct HSMIIContext {
     /// Memory state from HSM-II
     pub memory: HashMap<String, String>,
-    
+
     /// User profile information
     pub user_profile: UserProfile,
-    
+
     /// Serialized HSM-II state
     pub hsmii_state: serde_json::Value,
 }

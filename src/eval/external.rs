@@ -79,8 +79,7 @@ fn tail(s: &str, max_bytes: usize) -> String {
     format!("...{}", &s[slice..])
 }
 
-fn finish_result(
-    spec: &ExternalBenchmarkSpec,
+struct FinishResultArgs {
     stdout: String,
     stderr: String,
     exit: Option<i32>,
@@ -88,7 +87,18 @@ fn finish_result(
     timed_out: bool,
     setup_commands_run: usize,
     failed_phase: Option<String>,
-) -> ExternalBenchmarkResult {
+}
+
+fn finish_result(spec: &ExternalBenchmarkSpec, args: FinishResultArgs) -> ExternalBenchmarkResult {
+    let FinishResultArgs {
+        stdout,
+        stderr,
+        exit,
+        success,
+        timed_out,
+        setup_commands_run,
+        failed_phase,
+    } = args;
     let (passed, score_from_json) = if timed_out {
         (false, None)
     } else {
@@ -249,13 +259,15 @@ pub fn run_external_sync(spec: &ExternalBenchmarkSpec) -> std::io::Result<Extern
         if run.timed_out || !run.success {
             return Ok(finish_result(
                 spec,
-                stdout,
-                stderr,
-                run.exit_code,
-                run.success,
-                run.timed_out,
-                setup_commands_run,
-                Some(format!("setup[{idx}]")),
+                FinishResultArgs {
+                    stdout,
+                    stderr,
+                    exit: run.exit_code,
+                    success: run.success,
+                    timed_out: run.timed_out,
+                    setup_commands_run,
+                    failed_phase: Some(format!("setup[{idx}]")),
+                },
             ));
         }
         setup_commands_run += 1;
@@ -264,22 +276,25 @@ pub fn run_external_sync(spec: &ExternalBenchmarkSpec) -> std::io::Result<Extern
     let run = run_command_with_timeout(&spec.command, spec.cwd.as_ref(), &spec.env, timeout)?;
     append_phase_output(&mut stdout, "main", &spec.command, &run.stdout);
     append_phase_output(&mut stderr, "main", &spec.command, &run.stderr);
+    let failed_phase = if run.success || run.timed_out {
+        if run.timed_out {
+            Some("main".to_string())
+        } else {
+            None
+        }
+    } else {
+        Some("main".to_string())
+    };
     Ok(finish_result(
         spec,
-        stdout,
-        stderr,
-        run.exit_code,
-        run.success,
-        run.timed_out,
-        setup_commands_run,
-        if run.success || run.timed_out {
-            if run.timed_out {
-                Some("main".to_string())
-            } else {
-                None
-            }
-        } else {
-            Some("main".to_string())
+        FinishResultArgs {
+            stdout,
+            stderr,
+            exit: run.exit_code,
+            success: run.success,
+            timed_out: run.timed_out,
+            setup_commands_run,
+            failed_phase,
         },
     ))
 }

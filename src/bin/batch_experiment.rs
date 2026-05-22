@@ -312,31 +312,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    let mut config = BatchConfig::default();
-    config.num_runs = positional_args
-        .get(0)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20);
-    config.ticks_per_run = positional_args
-        .get(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1000);
-    config.agent_count = 10;
-    config.output_dir = positional_args
-        .get(2)
-        .cloned()
-        .unwrap_or_else(|| "experiments".to_string());
-    config.enable_dks = true;
-    config.enable_federation = true;
-    config.enable_llm_deliberation = true;
-    config.enable_stigmergic_entities = true;
-    config.llm_latency_budget_ms = 10000; // 10 second timeout per LLM call
-    config.ollama_model = hyper_stigmergy::ollama_client::resolve_model_from_env(
-        "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
-    );
-    config.use_real_llm = use_real_llm; // Enable via --real-llm flag
-    config.enable_credit_assignment = enable_credit;
-    config.seed_base = seed_base;
+    let mut config = BatchConfig {
+        num_runs: positional_args
+            .first()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(20),
+        ticks_per_run: positional_args
+            .get(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1000),
+        agent_count: 10,
+        output_dir: positional_args
+            .get(2)
+            .cloned()
+            .unwrap_or_else(|| "experiments".to_string()),
+        enable_dks: true,
+        enable_federation: true,
+        enable_llm_deliberation: true,
+        enable_stigmergic_entities: true,
+        llm_latency_budget_ms: 10000,
+        ollama_model: hyper_stigmergy::ollama_client::resolve_model_from_env(
+            "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
+        ),
+        use_real_llm,
+        enable_credit_assignment: enable_credit,
+        seed_base,
+        ..Default::default()
+    };
     if let Some(samples) = credit_samples {
         config.credit_replay_samples = samples;
     }

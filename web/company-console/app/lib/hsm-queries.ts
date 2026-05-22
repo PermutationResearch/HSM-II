@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getConsoleApiBase } from "./console-api-base";
 import { companyOsUrl } from "./company-api-url";
 import { asArray, asObject } from "./runtime-contract";
@@ -14,6 +14,13 @@ import type {
   HsmCompanyConnector,
   HsmCompanyProfile,
   HsmConnectorTemplate,
+  HsmConnectorAccount,
+  HsmConnectorCatalogResponse,
+  HsmConnectorSession,
+  HsmConnectorSessionTemplate,
+  HsmTriggerSubscription,
+  HsmTriggerDelivery,
+  HsmExecutorStatus,
   HsmEmailOperatorQueueItem,
   HsmGoalRow,
   HsmIntelligenceSummary,
@@ -603,5 +610,213 @@ export function useMissionControl(apiBase: string, companyId: string | null) {
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
+  });
+}
+
+export function useConnectorAccounts(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "connector-accounts", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-accounts`));
+      const j = await readJsonObject(r);
+      if (r.status === 404) return [];
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector-accounts ${r.status}`));
+      return asArray(j.accounts) as HsmConnectorAccount[];
+    },
+    enabled: !!companyId,
+  });
+}
+
+export function useConnectorCatalog(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "connector-catalog", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connectors/catalog`));
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connectors/catalog ${r.status}`));
+      return j as HsmConnectorCatalogResponse;
+    },
+    enabled: !!companyId,
+  });
+}
+
+export function useConnectorSessions(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "connector-sessions", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-sessions`));
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector-sessions ${r.status}`));
+      return asArray(j.sessions) as HsmConnectorSession[];
+    },
+    enabled: !!companyId,
+  });
+}
+
+export function useConnectorSessionTemplates(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "connector-session-templates", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-session-templates`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector-session-templates ${r.status}`));
+      return asArray(j.templates) as HsmConnectorSessionTemplate[];
+    },
+    enabled: !!companyId,
+  });
+}
+
+export function useTriggerSubscriptions(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "trigger-subscriptions", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/trigger-subscriptions`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `trigger-subscriptions ${r.status}`));
+      return asArray(j.subscriptions) as HsmTriggerSubscription[];
+    },
+    enabled: !!companyId,
+  });
+}
+
+export function useTriggerDeliveryLog(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "trigger-delivery-log", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/trigger-delivery-log?limit=80`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `trigger-delivery-log ${r.status}`));
+      return asArray(j.deliveries) as HsmTriggerDelivery[];
+    },
+    enabled: !!companyId,
+    refetchInterval: 15_000,
+  });
+}
+
+export function useDiscoverConnectorsMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connectors/discover`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connectors/discover ${r.status}`));
+      return j as { results: Record<string, unknown>[] };
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-catalog", apiBase, companyId] });
+    },
+  });
+}
+
+export function usePutConnectorAccountMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-accounts`), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector-accounts PUT ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-accounts", apiBase, companyId] });
+    },
+  });
+}
+
+export function usePutSessionTemplateMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { roleKey: string; body: Record<string, unknown> }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/connector-session-templates/${encodeURIComponent(args.roleKey)}`,
+        ),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(args.body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `session template ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-session-templates", apiBase, companyId] });
+    },
+  });
+}
+
+export function useApplyRoleTemplateMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/connector-sessions/apply-role-template`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `apply-role-template ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-sessions", apiBase, companyId] });
+    },
+  });
+}
+
+export function useCreateTriggerSubscriptionMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/trigger-subscriptions`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `trigger-subscriptions POST ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "trigger-subscriptions", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "trigger-delivery-log", apiBase, companyId] });
+    },
+  });
+}
+
+export function useExecutorStatus(apiBase: string, enabled = true) {
+  return useQuery({
+    queryKey: ["hsm", "executor-status", apiBase],
+    queryFn: async () => {
+      const r = await fetch(companyOsUrl(apiBase, "/api/company/connectors/executor/status"));
+      const j = await readJsonObject(r);
+      return j as HsmExecutorStatus;
+    },
+    enabled,
+    staleTime: 10_000,
+    retry: false,
   });
 }

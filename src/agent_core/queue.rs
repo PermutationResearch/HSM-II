@@ -1,32 +1,29 @@
 //! Message Queue - Two modes: one-at-a-time or all-at-once
 
+use std::collections::VecDeque;
+
 use super::Message;
 
 /// Queue mode for message handling
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum QueueMode {
     /// Process one message at a time
+    #[default]
     OneAtATime,
     /// Process all queued messages at once
     AllAtOnce,
 }
 
-impl Default for QueueMode {
-    fn default() -> Self {
-        QueueMode::OneAtATime
-    }
-}
-
 /// Message queue
 pub struct MessageQueue {
-    messages: Vec<Message>,
+    messages: VecDeque<Message>,
     mode: QueueMode,
 }
 
 impl MessageQueue {
     pub fn new() -> Self {
         Self {
-            messages: Vec::new(),
+            messages: VecDeque::new(),
             mode: QueueMode::default(),
         }
     }
@@ -38,7 +35,7 @@ impl MessageQueue {
 
     /// Add message to queue
     pub fn push(&mut self, msg: Message) {
-        self.messages.push(msg);
+        self.messages.push_back(msg);
     }
 
     /// Add multiple messages
@@ -50,20 +47,20 @@ impl MessageQueue {
     pub fn drain(&mut self) -> Vec<Message> {
         match self.mode {
             QueueMode::OneAtATime => {
-                if self.messages.is_empty() {
-                    Vec::new()
+                if let Some(msg) = self.messages.pop_front() {
+                    vec![msg]
                 } else {
-                    vec![self.messages.remove(0)]
+                    Vec::new()
                 }
             }
-            QueueMode::AllAtOnce => std::mem::take(&mut self.messages),
+            QueueMode::AllAtOnce => self.messages.drain(..).collect(),
         }
     }
 
     /// Peek at next message(s) without removing
     pub fn peek(&self) -> Vec<&Message> {
         match self.mode {
-            QueueMode::OneAtATime => self.messages.first().into_iter().collect(),
+            QueueMode::OneAtATime => self.messages.front().into_iter().collect(),
             QueueMode::AllAtOnce => self.messages.iter().collect(),
         }
     }
@@ -113,6 +110,7 @@ mod tests {
             tool_call_id: None,
             attachments: Vec::new(),
             timestamp: now(),
+            cache_control: None,
         }
     }
 

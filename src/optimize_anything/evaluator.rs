@@ -139,6 +139,7 @@ impl Evaluator for KeywordEvaluator {
 }
 
 /// Composite evaluator combining multiple evaluators
+#[derive(Default)]
 pub struct CompositeEvaluator {
     evaluators: Vec<(Box<dyn Evaluator>, f64)>,
 }

@@ -1,0 +1,160 @@
+# Canonical operating configuration for this Company OS instance.
+#
+# This file is the executable twin of docs/company-os/operating-loop.md.
+# Changes here are changes to the live operating loop — commit, review via PR.
+# Loaded by: src/personal/ops_config.rs::load_ops_config()
+# Schema:    OperationsConfig (schema_version: 1)
+
+schema_version: 1
+company_id: "0b1aeb33-4f4e-4c70-8d83-a66d087e24c5"
+display_name: "HSM-II Company OS"
+
+# ── Goals ────────────────────────────────────────────────────────────────────
+# Corresponds to: Frame phase — "Is this the right problem?"
+# Every goal here is challengeable by the Council before a task can advance.
+
+goals:
+  - id: g-parity
+    title: "Claude-harness parity"
+    period: "Q2-2026"
+    key_results:
+      - metric: mean_score
+        target: 0.90
+      - metric: finalize_rate
+        target: 1.0
+      - metric: error_rate
+        target: 0.05
+
+  - id: g-canonicalization
+    title: "Operational knowledge lives in git, not chat"
+    period: "Q2-2026"
+    key_results:
+      - metric: decisions_committed_to_docs
+        target: 10
+      - metric: shared_memory_canonical_rate
+        target: 0.8
+
+  - id: g-self-improvement
+    title: "Self-improvement loop closes on repeated failures"
+    period: "Q2-2026"
+    key_results:
+      - metric: repeat_failure_rate_7d
+        target: 0.10
+      - metric: proposals_applied_7d
+        target: 5
+
+# ── Org chart ────────────────────────────────────────────────────────────────
+# DRI structure. Agent personas map to company_agents rows.
+# Changes here should be mirrored via POST .../sync/paperclip-dris
+
+org:
+  root_role: operator
+  roles:
+    - id: operator
+      title: "Operator"
+      delegates_to: [engineering, intelligence, governance]
+
+    - id: engineering
+      title: "Engineering DRI"
+      agent_persona: "codex"
+      delegates_to: [worker]
+
+    - id: intelligence
+      title: "Intelligence DRI"
+      agent_persona: "paperclip"
+      delegates_to: []
+
+    - id: governance
+      title: "Governance DRI"
+      agent_persona: "gate-agent"
+      delegates_to: []
+
+    - id: worker
+      title: "Worker"
+      agent_persona: "hermes"
+      delegates_to: []
+
+# ── Budgets ───────────────────────────────────────────────────────────────────
+# hard_stop: true means the task checkout API will reject new runs above the cap.
+
+budgets:
+  - scope: company
+    id: b-company-llm
+    kind: llm_usd
+    cap_monthly: 200.00
+    hard_stop: true
+
+  - scope: role
+    id: b-worker-llm
+    role_id: worker
+    kind: llm_usd
+    cap_monthly: 50.00
+    hard_stop: true
+
+  - scope: role
+    id: b-engineering-llm
+    role_id: engineering
+    kind: llm_usd
+    cap_monthly: 80.00
+    hard_stop: false
+
+# ── Governance ────────────────────────────────────────────────────────────────
+# Approval-required prefixes: any tool call matching these requires a
+# governance_event before the run can finalize.
+# promote_to_canonical always requires a governance event (see canonical_promotion.rs).
+
+governance:
+  default_tool_allow:
+    - "read_file"
+    - "list_files"
+    - "search_memory"
+    - "get_task"
+    - "get_llm_context"
+  approval_required_prefixes:
+    - "git_push"
+    - "delete_"
+    - "promote_to_canonical"
+    - "apply_proposal"
+    - "patch_company"
+
+# ── Heartbeats ────────────────────────────────────────────────────────────────
+# Triggers that fire on a schedule and enter the Signal phase as tasks.
+# action: the task template / skill slug to instantiate.
+
+heartbeats:
+  - id: hb-self-improvement-nudge
+    interval_minutes: 10080        # weekly
+    action: "self_improvement_weekly_nudge"
+
+  - id: hb-memory-canonicalization-review
+    interval_minutes: 1440         # daily
+    action: "review_uncanonical_shared_memory"
+
+  - id: hb-operations-yaml-drift-check
+    interval_minutes: 2880         # every 2 days
+    action: "check_operations_yaml_drift"
+
+# ── Tickets ───────────────────────────────────────────────────────────────────
+# Open work items tracked here as the executable form of the issue backlog.
+# Corresponds to: Signal phase entry artifacts.
+
+tickets:
+  - id: t-compound-to-git
+    title: "Compound phase: write decisions to docs/company-os/decisions/ via git"
+    state: in_progress
+    owner_role: engineering
+    requester_role: operator
+    budget_ticket_usd: 5.00
+
+  - id: t-memory-intake-gate
+    title: "Memory promote-to-canonical endpoint with governance gate"
+    state: in_progress
+    owner_role: engineering
+    requester_role: operator
+    budget_ticket_usd: 5.00
+
+  - id: t-operations-yaml-canonical
+    title: "operations.yaml exists and is loaded by the operating loop"
+    state: done
+    owner_role: engineering
+    requester_role: operator

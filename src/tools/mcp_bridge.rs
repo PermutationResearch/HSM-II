@@ -13,11 +13,11 @@ use serde_json::{json, Map, Value};
 use tracing::{info, warn};
 
 use super::{Tool, ToolOutput, ToolRegistry};
-use crate::tools::connector_runtime::{auth_header, enforce_policy};
 use crate::coder_assistant::plugin_lifecycle::PluginManager;
 use crate::coder_assistant::schemas::{
     ObjectSchema, ParameterType, ToolProviderKind, ToolProviderRuntime, ToolSchema,
 };
+use crate::tools::connector_runtime::{auth_header, enforce_policy};
 
 fn unix_now() -> u128 {
     SystemTime::now()
@@ -359,7 +359,8 @@ pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
                 continue;
             }
             registry.register(Arc::new(
-                McpHttpTool::new(&endpoint, tool).with_connector_ref(Some(manifest.provider.id.clone())),
+                McpHttpTool::new(&endpoint, tool)
+                    .with_connector_ref(Some(manifest.provider.id.clone())),
             ));
             registered_from_manifest += 1;
         }

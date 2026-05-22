@@ -101,7 +101,8 @@ impl Gateway {
         }
 
         // Start Matrix if configured
-        if self.config.matrix_homeserver_url.is_some() && self.config.matrix_access_token.is_some() {
+        if self.config.matrix_homeserver_url.is_some() && self.config.matrix_access_token.is_some()
+        {
             let matrix_cfg = MatrixConfig {
                 homeserver_url: self.config.matrix_homeserver_url.clone(),
                 access_token: self.config.matrix_access_token.clone(),

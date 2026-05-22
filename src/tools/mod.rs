@@ -57,8 +57,8 @@ pub mod registry;
 pub mod scored_tool_router;
 pub mod secret_scanner;
 pub mod security;
-pub mod subprocess_env;
 pub mod shell_tools;
+pub mod subprocess_env;
 pub mod tool_permissions;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
@@ -143,13 +143,17 @@ pub mod mcp_bridge;
 pub mod ops_tools;
 pub use ops_tools::register_personal_ops_tools;
 
+/// Pi-codemode-style multi-tool batch dispatch (registry-backed).
+pub mod batch_tools;
+pub use batch_tools::{ExecuteToolsBatchTool, EXECUTE_TOOLS_BATCH};
+
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_os_tools;
 pub use company_os_tools::{
     CompanyAgentRunFeedbackTool, CompanyCreateTaskTool, CompanyListTasksTool,
     CompanyMemoryAppendTool, CompanyMemorySearchTool, CompanyPromoteFeedbackToTaskTool,
     CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
-    CompanyToolDiscoverTool, CompanyUpdateTaskTool,
+    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -304,6 +308,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(BashTool));
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
+    registry.register(Arc::new(ExecuteToolsBatchTool::new()));
 
     // Browser tools
     registry.register(Arc::new(BrowserNavigateTool::new()));
@@ -333,6 +338,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyToolDiscoverTool::new()));
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
+    registry.register(Arc::new(CompanyToolsBatchTool::new()));
     registry.register(Arc::new(CompanyMemorySearchTool::new()));
     registry.register(Arc::new(CompanyMemoryAppendTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));

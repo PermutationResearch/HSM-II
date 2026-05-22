@@ -64,7 +64,8 @@ fn parse_script_message(raw: &str) -> Option<String> {
         return None;
     }
     // Harden against command injection: no spaces/args, no path traversal, conservative charset.
-    if script.contains(' ') || script.contains('\t') || script.contains(';') || script.contains('|') {
+    if script.contains(' ') || script.contains('\t') || script.contains(';') || script.contains('|')
+    {
         return None;
     }
     if script.contains("..") || script.starts_with('/') {

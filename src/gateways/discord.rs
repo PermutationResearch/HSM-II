@@ -13,8 +13,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
-use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 use crate::personal::gateway::{redact_secrets, sanitize_media_url};
+use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 
 /// Discord bot configuration
 #[derive(Clone, Debug)]
@@ -200,7 +200,10 @@ impl EventHandler for DiscordEventHandler {
                         id: a.id.to_string(),
                         filename: a.filename.clone(),
                         url: safe,
-                        content_type: a.content_type.clone().unwrap_or_else(|| "application/octet-stream".to_string()),
+                        content_type: a
+                            .content_type
+                            .clone()
+                            .unwrap_or_else(|| "application/octet-stream".to_string()),
                         size: a.size as usize,
                     })
                 })

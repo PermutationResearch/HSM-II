@@ -41,18 +41,30 @@ impl CodexTheme {
 
 // ── Main Layout ──────────────────────────────────────────────────────────
 
+/// Parameters for drawing the complete Codex-style interface.
+pub struct DrawCodexParams<'p> {
+    pub area: Rect,
+    pub agent_name: &'p str,
+    pub version: &'p str,
+    pub model: &'p str,
+    pub current_dir: &'p str,
+    pub input_text: &'p str,
+    pub messages: &'p [(String, String)],
+    pub state: Option<&'p CodexState>,
+}
+
 /// Draw the complete Codex-style interface
-pub fn draw_codex_interface<'a>(
-    f: &mut Frame<'a>,
-    area: Rect,
-    agent_name: &str,
-    version: &str,
-    model: &str,
-    current_dir: &str,
-    input_text: &str,
-    messages: &[(String, String)], // (role, content)
-    state: Option<&CodexState>,
-) {
+pub fn draw_codex_interface<'a>(f: &mut Frame<'a>, p: DrawCodexParams<'_>) {
+    let DrawCodexParams {
+        area,
+        agent_name,
+        version,
+        model,
+        current_dir,
+        input_text,
+        messages,
+        state,
+    } = p;
     let theme = CodexTheme::codex_dark();
 
     // Clear background
@@ -467,7 +479,7 @@ pub fn draw_autocomplete_popup<'a>(
     let popup_height = (visible_count + 2) as u16; // +2 for borders
 
     // Position popup above the input area, use full width
-    let popup_width = area.width.min(60).max(40);
+    let popup_width = area.width.clamp(40, 60);
     let popup_area = Rect {
         x: area.x,
         y: area.y.saturating_sub(popup_height),

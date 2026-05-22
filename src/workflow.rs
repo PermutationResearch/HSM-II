@@ -332,7 +332,7 @@ impl WorkflowBuilder {
 
     /// Parallel execution: `.parallel([step1, step2, step3])`
     pub fn parallel(mut self, steps: Vec<Arc<dyn WorkflowStepFn>>) -> Self {
-        let nodes = steps.into_iter().map(|s| WorkflowNode::Step(s)).collect();
+        let nodes = steps.into_iter().map(WorkflowNode::Step).collect();
         self.nodes.push(WorkflowNode::Parallel(nodes));
         self
     }

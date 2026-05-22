@@ -9,6 +9,22 @@
 //! - **Episodic** — session slices and cross-session summary artifacts (boundaries).
 //! - **Semantic** — durable beliefs and their sources.
 //! - **Procedural** — skill catalog and usage/evidence links.
+//!
+//! # Bitemporal Model
+//!
+//! Every [`ReifiedFact`] (edge) carries two independent time axes:
+//!
+//! - **Valid-time** (`valid_from_unix` / `valid_to_unix`): when the relationship was *true in the world*.
+//!   `valid_to_unix = None` means the fact is still currently true.
+//! - **Transaction-time** (`tx_time_unix`): when the agent *first recorded* this fact. Immutable.
+//!
+//! This is the minimal bitemporal model needed for:
+//! - `as_of(t)` queries: “what did we believe was true at time T?”
+//! - correction detection: “was B a replacement for A, or an addition?”
+//! - expiry: “which contracts / preferences / assignments are currently valid?”
+//! - [`MemoryDiff`]: “what changed about this entity since I last looked?”
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +44,89 @@ impl MemoryLayer {
             MemoryLayer::Semantic => "semantic",
             MemoryLayer::Procedural => "procedural",
         }
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Bitemporal primitives
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// A closed-open valid-time interval `[from, to)` in Unix seconds.
+///
+/// `to = None` means "currently valid with no known end."
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemporalRange {
+    /// Valid-time start (Unix seconds). `None` = no known start / timeless.
+    pub from_unix: Option<u64>,
+    /// Valid-time end (Unix seconds). `None` = currently valid / open-ended.
+    pub to_unix: Option<u64>,
+}
+
+impl TemporalRange {
+    pub fn open(from: u64) -> Self {
+        Self {
+            from_unix: Some(from),
+            to_unix: None,
+        }
+    }
+
+    pub fn closed(from: u64, to: u64) -> Self {
+        Self {
+            from_unix: Some(from),
+            to_unix: Some(to),
+        }
+    }
+
+    pub fn timeless() -> Self {
+        Self {
+            from_unix: None,
+            to_unix: None,
+        }
+    }
+
+    /// Returns `true` if `ts` falls within `[from, to)`.
+    pub fn contains(&self, ts: u64) -> bool {
+        let after_start = self.from_unix.is_none_or(|f| ts >= f);
+        let before_end = self.to_unix.is_none_or(|t| ts < t);
+        after_start && before_end
+    }
+
+    pub fn is_currently_valid(&self) -> bool {
+        self.contains(now_unix())
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// MemoryDiff — what changed about an entity since a checkpoint
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// Changes to facts touching a specific entity since a checkpoint timestamp.
+///
+/// This is the primitive that lets an agent ask "what changed about this entity
+/// since I last looked" instead of re-reading the entire graph.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MemoryDiff {
+    pub entity_id: String,
+    /// The checkpoint timestamp used to compute this diff.
+    pub since_unix: u64,
+    /// Facts first recorded (tx_time_unix) after `since_unix`.
+    pub added_facts: Vec<ReifiedFact>,
+    /// Facts whose valid-time window closed (valid_to_unix was set) after `since_unix`.
+    pub expired_facts: Vec<ReifiedFact>,
+    /// Facts that were superseded (a newer fact with the same relation covers the same entity)
+    /// after `since_unix`.
+    pub superseded_facts: Vec<ReifiedFact>,
+}
+
+impl MemoryDiff {
+    pub fn is_empty(&self) -> bool {
+        self.added_facts.is_empty()
+            && self.expired_facts.is_empty()
+            && self.superseded_facts.is_empty()
+    }
+
+    pub fn total_changes(&self) -> usize {
+        self.added_facts.len() + self.expired_facts.len() + self.superseded_facts.len()
     }
 }
 
@@ -112,6 +211,64 @@ pub struct MemoryEntity {
     pub properties: serde_json::Value,
 }
 
+impl ReifiedFact {
+    /// Construct a timeless, untracked fact (tx_time = 0, valid = timeless).
+    /// Use the builder-style setters to attach temporal data.
+    pub fn new(
+        id: impl Into<String>,
+        layer: MemoryLayer,
+        relation: impl Into<String>,
+        properties: serde_json::Value,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            layer,
+            relation: relation.into(),
+            properties,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_tx_time(mut self, tx: u64) -> Self {
+        self.tx_time_unix = tx;
+        self
+    }
+
+    pub fn with_valid(mut self, range: TemporalRange) -> Self {
+        self.valid = range;
+        self
+    }
+
+    pub fn with_supersedes(mut self, older_id: impl Into<String>) -> Self {
+        self.supersedes_fact_id = Some(older_id.into());
+        self
+    }
+}
+
+/// Default for `ReifiedFact` — used with `..Default::default()` in struct literals.
+impl Default for ReifiedFact {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            layer: MemoryLayer::Semantic,
+            relation: String::new(),
+            properties: serde_json::Value::Object(Default::default()),
+            valid: TemporalRange::timeless(),
+            tx_time_unix: 0,
+            supersedes_fact_id: None,
+        }
+    }
+}
+
+/// A reified edge (statement-node) in the bipartite memory graph.
+///
+/// Carries the full bitemporal model: valid-time (`valid`) says when the
+/// relationship was true in the world; `tx_time_unix` (immutable) records when
+/// the agent first wrote this fact.
+///
+/// The key design rule: **temporal data lives on the edge, not the node**.
+/// Entities are identity-stable across time. What changes is when their
+/// relationships hold.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReifiedFact {
     pub id: String,
@@ -120,6 +277,21 @@ pub struct ReifiedFact {
     pub relation: String,
     #[serde(default)]
     pub properties: serde_json::Value,
+
+    // ── Bitemporal fields ────────────────────────────────────────────────────
+    /// Valid-time interval: when this relationship was/is true in the world.
+    /// Defaults to `TemporalRange::timeless()` for facts with no known temporal scope.
+    #[serde(default)]
+    pub valid: TemporalRange,
+
+    /// Transaction-time: Unix seconds when this fact was first written by the agent.
+    /// Immutable after creation — never update this field.
+    #[serde(default)]
+    pub tx_time_unix: u64,
+
+    /// If this fact supersedes an older one, records its ID so the chain is queryable.
+    #[serde(default)]
+    pub supersedes_fact_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -230,6 +402,7 @@ impl BipartiteMemoryGraph {
                 layer: MemoryLayer::Procedural,
                 relation: "expertise_for_domain".into(),
                 properties: serde_json::json!({}),
+                ..Default::default()
             });
             g.incidence.push(Incidence {
                 entity_id: sid,
@@ -300,8 +473,12 @@ impl BipartiteMemoryGraph {
                 properties: serde_json::json!({
                     "confidence": b.confidence,
                     "source_turn": b.source_turn,
-                    "created_at": b.created_at,
                 }),
+                // tx_time = when the agent recorded this belief
+                tx_time_unix: b.created_at,
+                // valid-time is open-ended unless superseded later
+                valid: TemporalRange::open(b.created_at),
+                supersedes_fact_id: None,
             });
             g.incidence.push(Incidence {
                 entity_id: bid,
@@ -354,6 +531,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Semantic,
                     relation: "belief_supports_keyword".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_belief(b.index),
@@ -381,12 +559,24 @@ impl BipartiteMemoryGraph {
                         }),
                     },
                 );
+
+                // Close the valid-time window on the older belief_asserted fact.
+                // The older fact was valid up until this belief was recorded.
+                let older_fact_id = format!("fact:belief_asserted:{superseded_index}");
+                if let Some(older_fact) = g.facts.iter_mut().find(|f| f.id == older_fact_id) {
+                    older_fact.valid.to_unix = Some(b.created_at);
+                }
+
                 let fs = format!("fact:belief_supersedes:{}:{}", b.index, superseded_index);
                 g.facts.push(ReifiedFact {
                     id: fs.clone(),
                     layer: MemoryLayer::Semantic,
                     relation: "belief_supersedes_belief".into(),
                     properties: serde_json::json!({}),
+                    tx_time_unix: b.created_at,
+                    valid: TemporalRange::open(b.created_at),
+                    // The supersession fact itself points to the older assertion fact
+                    supersedes_fact_id: Some(older_fact_id),
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_belief(b.index),
@@ -423,6 +613,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Semantic,
                     relation: "belief_supported_by_belief".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_belief(b.index),
@@ -458,6 +649,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Semantic,
                     relation: "belief_supported_by_evidence".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_belief(b.index),
@@ -490,6 +682,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Semantic,
                     relation: "belief_flagged_by_contradiction".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_belief(b.index),
@@ -557,6 +750,7 @@ impl BipartiteMemoryGraph {
                 layer: MemoryLayer::Episodic,
                 relation: "session_summarized_at_boundary".into(),
                 properties: serde_json::json!({ "session": ss.session }),
+                ..Default::default()
             });
             g.incidence.push(Incidence {
                 entity_id: sid,
@@ -577,6 +771,7 @@ impl BipartiteMemoryGraph {
                 layer: MemoryLayer::Episodic,
                 relation: "summary_indexes_session_slice".into(),
                 properties: serde_json::json!({ "session": ss.session }),
+                ..Default::default()
             });
             g.incidence.push(Incidence {
                 entity_id: summary_id.clone(),
@@ -609,6 +804,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Episodic,
                     relation: "session_slice_supports_keyword".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: entity_session(&ss.task_id, ss.session),
@@ -646,6 +842,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Episodic,
                     relation: "summary_indexes_decision".into(),
                     properties: serde_json::json!({}),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: summary_id.clone(),
@@ -666,6 +863,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Episodic,
                     relation: "decision_recorded_in_session".into(),
                     properties: serde_json::json!({ "session": ss.session }),
+                    ..Default::default()
                 });
                 g.incidence.push(Incidence {
                     entity_id: decision_id,
@@ -752,6 +950,7 @@ impl BipartiteMemoryGraph {
                     "requires_recall": tr.requires_recall,
                     "injected_char_len": tr.injected_char_len,
                 }),
+                ..Default::default()
             });
 
             self.incidence.push(Incidence {
@@ -816,6 +1015,7 @@ impl BipartiteMemoryGraph {
                         "score": br.score,
                         "rank": rank,
                     }),
+                    ..Default::default()
                 });
                 self.incidence.push(Incidence {
                     entity_id: bid,
@@ -851,6 +1051,7 @@ impl BipartiteMemoryGraph {
                     layer: MemoryLayer::Episodic,
                     relation: "injected_session_context_at_turn".into(),
                     properties: serde_json::json!({ "session": sess }),
+                    ..Default::default()
                 });
                 self.incidence.push(Incidence {
                     entity_id: ses_ent,
@@ -865,6 +1066,157 @@ impl BipartiteMemoryGraph {
             }
         }
     }
+
+    // ── Temporal query API ───────────────────────────────────────────────────
+
+    /// Return facts whose valid-time interval contains `ts`.
+    ///
+    /// Use this for "what was true in the world at time T" — valid-time queries.
+    pub fn facts_valid_at(&self, ts: u64) -> impl Iterator<Item = &ReifiedFact> {
+        self.facts.iter().filter(move |f| f.valid.contains(ts))
+    }
+
+    /// Return facts that are currently valid (valid_to is None or in the future).
+    pub fn facts_valid_now(&self) -> impl Iterator<Item = &ReifiedFact> {
+        self.facts.iter().filter(|f| f.valid.is_currently_valid())
+    }
+
+    /// Return facts recorded by the agent on or before `ts` — transaction-time query.
+    ///
+    /// Use this for "what did the agent know at time T" regardless of when the fact
+    /// was true in the world.
+    pub fn facts_known_at_tx(&self, ts: u64) -> impl Iterator<Item = &ReifiedFact> {
+        self.facts.iter().filter(move |f| f.tx_time_unix <= ts)
+    }
+
+    /// Return facts that were valid at `valid_ts` and known by `tx_ts`.
+    ///
+    /// This is the full bitemporal `AS OF` query: "what did we know was true
+    /// at valid-time V, as recorded by transaction-time T?"
+    pub fn facts_as_of(&self, valid_ts: u64, tx_ts: u64) -> impl Iterator<Item = &ReifiedFact> {
+        self.facts
+            .iter()
+            .filter(move |f| f.valid.contains(valid_ts) && f.tx_time_unix <= tx_ts)
+    }
+
+    /// Return the IDs of all entities that participate in facts touching `entity_id`.
+    ///
+    /// One hop outward from the entity through the incidence table.
+    pub fn neighbors(&self, entity_id: &str) -> Vec<String> {
+        let fact_ids: std::collections::HashSet<&str> = self
+            .incidence
+            .iter()
+            .filter(|i| i.entity_id == entity_id)
+            .map(|i| i.fact_id.as_str())
+            .collect();
+
+        self.incidence
+            .iter()
+            .filter(|i| fact_ids.contains(i.fact_id.as_str()) && i.entity_id != entity_id)
+            .map(|i| i.entity_id.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Compute a [`MemoryDiff`] for `entity_id` — all changes since `since_unix`.
+    ///
+    /// This is the primitive for agents that watch long-running processes:
+    /// "what changed about this entity since I last looked?"
+    ///
+    /// A fact is **added** if its `tx_time_unix > since_unix`.
+    /// A fact is **expired** if its `valid.to_unix` was set and is > `since_unix`
+    ///   (i.e. the closure happened after the checkpoint).
+    /// A fact is **superseded** if it has a `supersedes_fact_id` and
+    ///   `tx_time_unix > since_unix`.
+    pub fn entity_diff_since(&self, entity_id: &str, since_unix: u64) -> MemoryDiff {
+        let fact_ids_for_entity: std::collections::HashSet<&str> = self
+            .incidence
+            .iter()
+            .filter(|i| i.entity_id == entity_id)
+            .map(|i| i.fact_id.as_str())
+            .collect();
+
+        let relevant: Vec<&ReifiedFact> = self
+            .facts
+            .iter()
+            .filter(|f| fact_ids_for_entity.contains(f.id.as_str()))
+            .collect();
+
+        let mut added = Vec::new();
+        let mut expired = Vec::new();
+        let mut superseded = Vec::new();
+
+        for fact in relevant {
+            // Added: newly recorded after checkpoint
+            if fact.tx_time_unix > since_unix {
+                if fact.supersedes_fact_id.is_some() {
+                    superseded.push(fact.clone());
+                } else {
+                    added.push(fact.clone());
+                }
+            }
+            // Expired: valid window closed after checkpoint
+            if let Some(to) = fact.valid.to_unix {
+                if to > since_unix {
+                    expired.push(fact.clone());
+                }
+            }
+        }
+
+        MemoryDiff {
+            entity_id: entity_id.to_string(),
+            since_unix,
+            added_facts: added,
+            expired_facts: expired,
+            superseded_facts: superseded,
+        }
+    }
+
+    /// Resolve the supersession chain for a fact — returns the chain of fact IDs
+    /// from oldest to newest. Stops at depth 32 to prevent cycles.
+    pub fn supersession_chain(&self, fact_id: &str) -> Vec<String> {
+        let by_id: std::collections::HashMap<&str, &ReifiedFact> =
+            self.facts.iter().map(|f| (f.id.as_str(), f)).collect();
+
+        // Walk the supersedes_fact_id pointers backwards (old → new)
+        let mut chain = vec![fact_id.to_string()];
+        let mut current = fact_id;
+        for _ in 0..32 {
+            // Find any fact that supersedes `current`
+            if let Some(newer) = self
+                .facts
+                .iter()
+                .find(|f| f.supersedes_fact_id.as_deref() == Some(current))
+            {
+                chain.push(newer.id.clone());
+                current = &newer.id;
+            } else {
+                break;
+            }
+        }
+        // Also walk backwards from start if it has a supersedes pointer
+        let mut backward = Vec::new();
+        let mut cur = fact_id;
+        for _ in 0..32 {
+            if let Some(older_id) = by_id.get(cur).and_then(|f| f.supersedes_fact_id.as_deref()) {
+                backward.push(older_id.to_string());
+                cur = older_id;
+            } else {
+                break;
+            }
+        }
+        backward.reverse();
+        backward.extend(chain);
+        backward
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {

@@ -17,6 +17,7 @@
 import { NextRequest } from "next/server";
 import { OR_BASE, CHAT_MODEL, readOpenRouterApiKey } from "@/app/lib/agent-chat-server";
 import { asObject } from "@/app/lib/runtime-contract";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 interface CouncilAgent {
   name: string;
@@ -122,6 +123,9 @@ function agentLabel(a: CouncilAgent): string {
 }
 
 export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("ndjson");
+  }
   const raw = await req.json().catch(() => null);
   const body = parseBody(raw);
 

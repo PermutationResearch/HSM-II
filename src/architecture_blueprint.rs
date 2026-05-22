@@ -118,7 +118,7 @@ pub fn blueprint_markdown(bp: &ArchitectureBlueprint) -> String {
         o.push_str(&format!("- `{}`\n", a));
     }
 
-    o.push_str("\n");
+    o.push('\n');
     o.push_str(&mermaid_system_overview());
     o
 }

@@ -195,19 +195,19 @@ fn compute_transition_weights(motif: &DetectedMotif) -> Vec<f64> {
     let mut weights = vec![0.0; n_transitions];
     let n_members = motif.member_windows.len() as f64;
 
-    for t in 0..n_transitions {
+    for (t, w) in weights.iter_mut().enumerate() {
         let expected_from = motif.trace_sequence[t].as_str();
         let expected_to = motif.trace_sequence[t + 1].as_str();
         let matches = motif
             .member_windows
             .iter()
-            .filter(|w| {
-                w.elements.len() > t + 1
-                    && w.elements[t].trace_kind.as_str() == expected_from
-                    && w.elements[t + 1].trace_kind.as_str() == expected_to
+            .filter(|win| {
+                win.elements.len() > t + 1
+                    && win.elements[t].trace_kind.as_str() == expected_from
+                    && win.elements[t + 1].trace_kind.as_str() == expected_to
             })
             .count();
-        weights[t] = matches as f64 / n_members.max(1.0);
+        *w = matches as f64 / n_members.max(1.0);
     }
     weights
 }

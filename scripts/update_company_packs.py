@@ -25,6 +25,7 @@ Exit codes (--fetch mode):
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -117,6 +118,9 @@ def locked_at() -> str:
 
 def fetch_pack(slug: str) -> int:
     """Pull latest files from upstream into the local pack.  Always returns 0 (non-fatal)."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+        print(f"fetch {slug!r}: invalid pack slug", file=sys.stderr)
+        return 0
     upstream = UPSTREAM.get(slug)
     if not upstream:
         print(f"fetch {slug}: no upstream tracked, skipping", file=sys.stderr)
@@ -179,6 +183,9 @@ def main() -> int:
         return fetch_pack(sys.argv[2])
 
     filter_company = sys.argv[1] if len(sys.argv) > 1 else ""
+    if filter_company and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", filter_company):
+        print(f"ERROR: invalid company slug {filter_company!r}", file=sys.stderr)
+        return 2
 
     if not PACKS_ROOT.exists():
         print(f"ERROR: packs root not found: {PACKS_ROOT}", file=sys.stderr)

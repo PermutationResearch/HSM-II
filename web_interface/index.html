@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HSM-II — Emergent Collective Intelligence for AI Agents</title>
-  <meta name="description" content="HSM-II is a federated multi-agent hypergraph system. Swarms of LLM-powered agents that think together, learn from each other, and grow smarter over time. Built in Rust.">
-  <meta property="og:title" content="HSM-II — Emergent Collective Intelligence">
-  <meta property="og:description" content="Federated multi-agent hypergraph system. Agents that think together, learn from each other, and grow smarter over time.">
+  <title>HSM-II — Run Your Company with Durable Agents</title>
+  <meta name="description" content="Run execution with durable agents: assign work, supervise runs, and review auditable outcomes from one operator workflow.">
+  <meta property="og:title" content="HSM-II — Run Your Company with Durable Agents">
+  <meta property="og:description" content="Run your company with durable agents. Delegate execution, track every run, and keep a clear audit trail of what was done.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#000000">
 
@@ -451,6 +451,53 @@
       to   { transform: translateX(-25%); }
     }
 
+    /* ── TRUSTED BY BUILDERS ── */
+    .trusted-strip {
+      background: var(--surface);
+      padding: 2.75rem 0 2.25rem;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .trusted-label {
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 0.6rem;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin: 0 0 1.75rem;
+    }
+    .trusted-overflow {
+      overflow: hidden;
+      width: 100%;
+    }
+    .trusted-track {
+      display: flex;
+      align-items: center;
+      white-space: nowrap;
+      width: max-content;
+      animation: trusted-scroll 28s linear infinite;
+      will-change: transform;
+    }
+    .trusted-track:hover { animation-play-state: paused; }
+    .trusted-name {
+      font-family: var(--font-body);
+      font-size: 0.875rem;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      color: var(--text-secondary);
+      padding: 0 2.75rem;
+    }
+    .trusted-dot {
+      color: var(--border-strong);
+      font-size: 0.5rem;
+      flex-shrink: 0;
+    }
+    @keyframes trusted-scroll {
+      from { transform: translateX(0); }
+      to   { transform: translateX(-50%); }
+    }
+
     /* ── CARD TILT (fixed) ── */
     .tilt-card {
       will-change: transform;
@@ -484,7 +531,7 @@
       min-height: 100svh;
       display: flex;
       flex-direction: column;
-      justify-content: flex-end;
+      justify-content: center;
       overflow: hidden;
       background: var(--coral);
     }
@@ -545,7 +592,7 @@
       position: relative;
       z-index: 3;
       width: 100%;
-      padding-top: 8rem;
+      margin-top: -6rem;
     }
 
     .hero-pre {
@@ -631,10 +678,12 @@
 
     /* Hero metadata strip */
     .hero-meta-strip {
-      position: relative;
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
       z-index: 3;
-      margin-top: 4rem;
-      padding: 1.25rem 0;
+      padding: 1.25rem var(--container-px, 2rem);
       border-top: 1px solid rgba(0,0,0,0.18);
       display: flex;
       align-items: center;
@@ -2903,10 +2952,10 @@
   <div class="nav-inner">
     <a href="#" class="nav-logo">HSM<span>-</span>II</a>
     <ul class="nav-links">
-      <li><a href="#protocol">Protocol</a></li>
-      <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#protocol">Durable Agents</a></li>
+      <li><a href="#architecture">Execution Stack</a></li>
       <li><a href="#deploy">Deploy</a></li>
-      <li><a href="#tools">Tooling</a></li>
+      <li><a href="#tools">Action Layer</a></li>
       <li><a href="docs/">Documentation</a></li>
       <li><a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener">Github</a></li>
     </ul>
@@ -2914,7 +2963,7 @@
       <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
       <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
     </button>
-    <a href="https://github.com/PermutationResearch/HSM-II" class="btn btn-ghost nav-cta" target="_blank" rel="noopener">Get Started</a>
+    <a href="docs/guide/operator-handbook.html" class="btn btn-ghost nav-cta">Operator Guide</a>
   </div>
 </nav>
 
@@ -2934,16 +2983,15 @@
       <span class="t-label" style="font-family:var(--font-mono);font-size:0.6rem;text-transform:uppercase;letter-spacing:0.12em;color:rgba(0,0,0,0.55)"><span class="status-dot live"></span>Open Protocol &mdash; v0.9.4-beta</span>
     </div>
     <h1 class="hero-headline">
-      <span class="hero-hl-sans">Collective</span>
-      <span class="hero-hl-serif">intelligence</span>
-      <span class="hero-hl-sub">for AI agents</span>
+      <span class="hero-hl-sans">Run your company</span>
+      <span class="hero-hl-serif">with agents.</span>
     </h1>
     <p class="hero-sub">
-      A federated multi-agent hypergraph system. Swarms of LLM-powered agents that think together, learn from each other, and grow smarter over time. Built in Rust.
+      Assign work through chat. Agents execute, track progress, and report back — every run logged and auditable.
     </p>
     <div class="hero-actions">
-      <a href="docs/" class="btn btn-primary">Read the Docs</a>
-      <a href="https://github.com/PermutationResearch/HSM-II" class="btn btn-ghost" target="_blank" rel="noopener">View on Github</a>
+      <a href="docs/guide/operator-handbook.html" class="btn btn-primary">See how it works</a>
+      <a href="docs/" class="btn btn-ghost">Read the Docs</a>
     </div>
   </div>
 
@@ -2951,22 +2999,22 @@
   <div class="hero-meta-strip container">
     <div class="hero-meta-strip-item">
       <span class="hero-meta-num t-doto" data-target="1000" data-suffix="+">000+</span>
-      <span class="hero-meta-label">Concurrent agents</span>
+      <span class="hero-meta-label">Delegated work units</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
       <span class="hero-meta-num t-doto" data-target="12" data-suffix="ms">&lt;12ms</span>
-      <span class="hero-meta-label">Pheromone propagation</span>
+      <span class="hero-meta-label">Task routing latency</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
       <span class="hero-meta-num t-doto" data-target="99.9" data-suffix="%">00.0%</span>
-      <span class="hero-meta-label">Uptime SLA</span>
+      <span class="hero-meta-label">Audit-visible runs</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
       <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#000">Rust</span>
-      <span class="hero-meta-label">Language</span>
+      <span class="hero-meta-label">Core runtime</span>
     </div>
   </div>
 </section>
@@ -3083,8 +3131,8 @@
 
     <div class="section-header reveal">
       <div class="section-header-row">
-        <h2 class="t-h1">Built different,<br>by design</h2>
-        <p class="t-body-lg" style="max-width:380px">Everything emerges from a core set of primitive operations — no orchestration framework required.</p>
+        <h2 class="t-h1">Built for operators,<br>not demos</h2>
+        <p class="t-body-lg" style="max-width:380px">Everything here is about running real work reliably: assignment, execution, approvals, memory, and accountable outcomes.</p>
       </div>
     </div>
 
@@ -3094,8 +3142,8 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Core</span></div>
-        <h3 class="feature-title">Pheromone Signaling</h3>
-        <p class="feature-desc">Agents deposit and read stigmergic signals on the hypergraph, creating emergent coordination without central orchestration.</p>
+        <h3 class="feature-title">Task-native Coordination</h3>
+        <p class="feature-desc">Agents coordinate through shared task state, signals, and run telemetry so work keeps moving without micromanagement.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-1">
@@ -3103,8 +3151,8 @@
           <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Core</span></div>
-        <h3 class="feature-title">Hypergraph Memory</h3>
-        <p class="feature-desc">Knowledge encoded in typed hyperedges allows n-ary relationships that flat graphs cannot represent. Context persists across agent lifecycles.</p>
+        <h3 class="feature-title">Persistent Company Memory</h3>
+        <p class="feature-desc">Context survives across sessions and agents, so teams do not restart from zero every turn.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-2">
@@ -3112,8 +3160,8 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6M9 12h6M9 15h4"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Protocol</span></div>
-        <h3 class="feature-title">Council Consensus</h3>
-        <p class="feature-desc">Disagreements resolved through structured multi-agent deliberation. Minority positions are preserved, not discarded, for future evaluation.</p>
+        <h3 class="feature-title">Human-Gated Decisions</h3>
+        <p class="feature-desc">Escalate when confidence is low or risk is high. Operators stay in control for approval-heavy actions.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-3">
@@ -3121,8 +3169,8 @@
           <svg viewBox="0 0 24 24"><path d="M12 3v5"/><path d="M6 8h12"/><path d="M6 8v5"/><path d="M18 8v5"/><path d="M12 8v5"/><circle cx="12" cy="3" r="1.5"/><circle cx="6" cy="13" r="1.5"/><circle cx="12" cy="13" r="1.5"/><circle cx="18" cy="13" r="1.5"/><path d="M6 15v3"/><path d="M12 15v3"/><path d="M18 15v3"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Runtime</span></div>
-        <h3 class="feature-title">Dynamic Skill Trees</h3>
-        <p class="feature-desc">Agents discover and load skills at runtime from the shared hypergraph. No restart required. Capability spreads laterally across the swarm.</p>
+        <h3 class="feature-title">Dynamic Skill Execution</h3>
+        <p class="feature-desc">Route work to the right capabilities at runtime and expand behavior without rebuilding the whole system.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-4">
@@ -3130,8 +3178,8 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Network</span></div>
-        <h3 class="feature-title">Federated Clusters</h3>
-        <p class="feature-desc">Multiple HSM-II nodes federate via the L5 protocol. Knowledge and agents migrate between clusters with cryptographic identity guarantees.</p>
+        <h3 class="feature-title">Model and Runtime Flexibility</h3>
+        <p class="feature-desc">Use local or hosted models, mix providers, and keep routing policy in your hands.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-5">
@@ -3139,8 +3187,8 @@
           <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Ops</span></div>
-        <h3 class="feature-title">Full Observability</h3>
-        <p class="feature-desc">Every agent decision, pheromone trail, and council vote is traced. OpenTelemetry export, Prometheus metrics, structured JSON logs.</p>
+        <h3 class="feature-title">Audit-Ready Traceability</h3>
+        <p class="feature-desc">Every meaningful action is logged so you can explain what happened, why it happened, and what changed.</p>
       </div>
     </div>
   </div>
@@ -3156,11 +3204,11 @@
         <span class="demo-eyebrow-dot"></span>
         Live coordination
       </div>
-      <h2 class="demo-headline">The swarm that<br>thinks for you.</h2>
-      <p class="demo-sub">Spawn hundreds of agents with a single command. Watch them coordinate, share knowledge, and return results — without you lifting a finger.</p>
+      <h2 class="demo-headline">Durable agents that<br>actually ship work.</h2>
+      <p class="demo-sub">Tell the system what outcome you need. It decomposes, assigns, runs tools, and returns results with verifiable proof.</p>
       <div class="demo-actions">
-        <a href="https://github.com/PermutationResearch/HSM-II" class="demo-btn-primary" target="_blank" rel="noopener">Get started <span>→</span></a>
-        <a href="docs/" class="demo-btn-ghost">Read the docs</a>
+        <a href="docs/guide/operator-handbook.html" class="demo-btn-primary">Open operator handbook <span>→</span></a>
+        <a href="docs/" class="demo-btn-ghost">Read reference docs</a>
       </div>
     </div>
 
@@ -3229,8 +3277,8 @@
   <div class="container">
     <div class="section-header reveal">
       <div class="section-header-row">
-        <h2 class="t-h1">Five-layer<br>protocol stack</h2>
-        <p class="t-body-lg" style="max-width:380px">Separation of concerns from individual cognition through federated network coordination.</p>
+      <h2 class="t-h1">Durable agent<br>execution stack</h2>
+      <p class="t-body-lg" style="max-width:380px">A practical control plane: operator intent in, delegated execution out, with memory and governance in the middle.</p>
       </div>
     </div>
 
@@ -3465,11 +3513,11 @@
     </div>
 
     <div class="section-header reveal">
-      <h2 class="t-h1">What teams build<br>with HSM-II</h2>
-      <p class="company-intro-text">HSM-II becomes the intelligence layer beneath your team's existing tools — a Company OS that coordinates specialized agent swarms across every workflow. Ship research, code review, and data intelligence at swarm speed.</p>
+      <h2 class="t-h1">What teams run<br>with durable agents</h2>
+      <p class="company-intro-text">Goals, tasks, runs, memory, and approvals in one workflow. Assign work, inspect outcomes, and keep every action traceable.</p>
     </div>
 
-    <!-- Company OS workspace UI -->
+    <!-- Durable agents workspace UI -->
     <div class="cos-window reveal">
       <div class="cos-chrome">
         <div class="cos-chrome-left">
@@ -3748,27 +3796,27 @@
 <section class="section" style="padding-top:0">
   <div class="container">
     <div class="section-header reveal">
-      <h2 class="t-h1">From prompt to<br>collective answer</h2>
+      <h2 class="t-h1">From operator intent<br>to verified delivery</h2>
     </div>
 
     <div class="steps-grid reveal">
       <div class="step-cell">
         <span class="step-num">1</span>
         <div class="step-label"><span class="ascii-tag">Spawn</span></div>
-        <h3 class="step-title">Define the task and spawn your swarm</h3>
-        <p class="step-desc">Declare the goal, the agent roles, and the LLM backends. HSM-II spawns agents and initializes a shared hypergraph namespace for this task.</p>
+        <h3 class="step-title">Define the objective and delegate execution</h3>
+        <p class="step-desc">The operator states what needs to happen. Durable agents translate intent into tracked tasks and execution context.</p>
       </div>
       <div class="step-cell">
         <span class="step-num">2</span>
         <div class="step-label"><span class="ascii-tag">Converge</span></div>
-        <h3 class="step-title">Agents explore, signal, and cross-pollinate</h3>
-        <p class="step-desc">Each agent reasons independently, deposits pheromone signals on the hypergraph, and reads signals from peers. Emergent coordination follows gradient descent over stigmergic fields.</p>
+        <h3 class="step-title">Agents execute with tools under policy</h3>
+        <p class="step-desc">Workers use one action layer for file ops, web calls, and runtime tools while the system records telemetry, spend, notes, and state transitions.</p>
       </div>
       <div class="step-cell">
         <span class="step-num">3</span>
         <div class="step-label"><span class="ascii-tag">Deliver</span></div>
-        <h3 class="step-title">Council convenes and delivers a verified result</h3>
-        <p class="step-desc">When convergence is detected, the Council layer convenes to resolve any remaining disagreements. The final answer, with full provenance, is written back to the hypergraph.</p>
+        <h3 class="step-title">Operator reviews and closes the loop</h3>
+        <p class="step-desc">The system returns outcomes with audit evidence. Operators can approve, redirect, escalate, or spawn follow-up work without losing context.</p>
       </div>
     </div>
   </div>
@@ -4052,7 +4100,7 @@
     </div>
 
     <div class="section-header reveal">
-      <h2 class="t-h1">How HSM-II differs</h2>
+      <h2 class="t-h1">Why this beats<br>chat-only agents</h2>
     </div>
 
     <div class="compare-wrap reveal">
@@ -4270,32 +4318,53 @@
 <section id="cta">
   <div class="container">
     <div class="cta-inner">
-      <div class="cta-label">Ready to deploy</div>
-      <h2 class="cta-title">Start building<br>with the swarm</h2>
+      <div class="cta-label">Ready to operate</div>
+      <h2 class="cta-title">Run your company<br>with durable agents</h2>
       <div class="cta-actions">
-        <a href="https://github.com/PermutationResearch/HSM-II" class="btn btn-primary" target="_blank" rel="noopener">Get Started →</a>
-        <a href="https://github.com/PermutationResearch/HSM-II" class="btn btn-outline" target="_blank" rel="noopener">Read the Spec</a>
+        <a href="docs/guide/operator-handbook.html" class="btn btn-primary">Start with operator guide →</a>
+        <a href="docs/" class="btn btn-outline">Read docs</a>
       </div>
     </div>
   </div>
 </section>
+
+<!-- ── TRUSTED BY BUILDERS ── -->
+<div class="trusted-strip" aria-label="Trusted by builders">
+  <p class="trusted-label">Trusted by builders</p>
+  <div class="trusted-overflow">
+    <div class="trusted-track">
+      <span class="trusted-name">Replicate</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Scale AI</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Vercel</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">AI21 Labs</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Cohere</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Perplexity</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Replicate</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Scale AI</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Vercel</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">AI21 Labs</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Cohere</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Perplexity</span><span class="trusted-dot">●</span>
+    </div>
+  </div>
+</div>
 
 <!-- ── FOOTER ── -->
 <footer>
   <div class="container">
 
     <div class="footer-cta-band">
-      <h2 class="footer-cta-headline">Build the future<br>of <em>collective</em> intelligence.</h2>
+      <h2 class="footer-cta-headline">Turn operator intent into<br><em>auditable execution</em>.</h2>
       <div class="footer-cta-actions">
-        <a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener" class="footer-cta-primary">Get Started →</a>
-        <a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener" class="footer-cta-secondary">★ Star on GitHub</a>
+        <a href="docs/guide/operator-handbook.html" class="footer-cta-primary">Open handbook →</a>
+        <a href="docs/" class="footer-cta-secondary">Documentation</a>
       </div>
     </div>
 
     <div class="footer-top">
       <div class="footer-brand-col">
         <span class="footer-logo">HSM<span>-</span>II</span>
-        <p class="footer-tagline">Federated multi-agent hypergraph system. Emergent collective intelligence for AI agents.</p>
+        <p class="footer-tagline">Run your company with durable agents across goals, tasks, runs, memory, and governance, with clear proof of what was executed.</p>
         <span class="footer-mit">MIT License · v2.4.1</span>
       </div>
       <div>

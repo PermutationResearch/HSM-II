@@ -16,9 +16,9 @@ export default {
         "nd-elevate": "0 8px 32px rgb(0 0 0 / 0.55)",
       },
       fontFamily: {
-        sans: ["var(--font-space-grotesk)", "DM Sans", "system-ui", "sans-serif"],
-        mono: ["var(--font-space-mono)", "JetBrains Mono", "ui-monospace", "monospace"],
-        serif: ["var(--font-lora)", "Lora", "Georgia", "ui-serif", "serif"],
+        sans: ["var(--font-sans)", "Inter", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "Geist Mono", "ui-monospace", "monospace"],
+        serif: ["var(--font-serif)", "Instrument Serif", "Georgia", "ui-serif", "serif"],
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -60,18 +60,18 @@ export default {
           foreground: "var(--destructive-foreground)",
         },
         /* HSM / Nothing aliases (legacy class names in console) */
-        panel: "#111111",
-        ink: "#000000",
-        line: "#222222",
+        panel: "var(--panel)",
+        ink: "var(--ink)",
+        line: "var(--line)",
         ok: "#4A9E5C",
         warn: "#D4A843",
         accentSignal: "#D71921",
         /** GitHub-dark admin chrome */
         admin: {
-          bg: "#010409",
-          panel: "#0d1117",
-          border: "#30363d",
-          muted: "#8b949e",
+          bg: "var(--admin-bg)",
+          panel: "var(--admin-panel)",
+          border: "var(--admin-border)",
+          muted: "var(--admin-muted)",
         },
       },
       keyframes: {

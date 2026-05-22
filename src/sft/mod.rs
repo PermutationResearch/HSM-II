@@ -197,7 +197,10 @@ impl SftCapture {
         content: impl Into<String>,
         success: bool,
     ) {
-        self.0.lock().await.push_tool_result(tool_name, content, success);
+        self.0
+            .lock()
+            .await
+            .push_tool_result(tool_name, content, success);
     }
 
     /// Finalise and return a clone of the completed trace.

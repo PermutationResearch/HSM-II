@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 /** Proxy [companies.sh](https://companies.sh/) open directory JSON (avoids browser CORS),
  *  then merge local HSM companies so custom packs (like apex-systems) also appear. */
@@ -20,7 +21,8 @@ type CatalogItem = {
   founded?: string;
 };
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   /* ── 1. Fetch the public companies.sh directory ── */
   let catalogItems: CatalogItem[] = [];
   try {

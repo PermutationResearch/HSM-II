@@ -117,7 +117,7 @@ impl Tool for SkillMdReadTool {
                         "path": meta.map(|m| m.path.to_string_lossy()),
                         "body": body,
                     }))
-                    .unwrap_or_else(|_| body),
+                    .unwrap_or(body),
                 )
             }
             Err(e) => ToolOutput::error(e.to_string()),
@@ -170,7 +170,7 @@ impl Tool for SkillResourceReadTool {
                     "relative_path": rel,
                     "content": content,
                 }))
-                .unwrap_or_else(|_| content),
+                .unwrap_or(content),
             ),
             Err(e) => ToolOutput::error(e.to_string()),
         }

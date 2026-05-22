@@ -303,7 +303,7 @@ impl super::Tool for UpdateRolloutTool {
             return super::ToolOutput::error("Flag key is required");
         }
 
-        if percentage < 0.0 || percentage > 100.0 {
+        if !(0.0..=100.0).contains(&percentage) {
             return super::ToolOutput::error("Rollout percentage must be between 0 and 100");
         }
 
@@ -311,10 +311,12 @@ impl super::Tool for UpdateRolloutTool {
         let existing = self.flag_store.get_stats(key).await;
 
         if existing.is_none() {
-            return super::ToolOutput::error(&format!("Flag '{}' not found", key));
+            return super::ToolOutput::error(format!("Flag '{}' not found", key));
         }
 
-        let existing_flag = existing.unwrap().flag;
+        let Some(existing_flag) = existing.map(|stats| stats.flag) else {
+            return super::ToolOutput::error(format!("Flag '{}' not found", key));
+        };
         let updated_flag = FeatureFlag {
             enabled: percentage > 0.0,
             rollout_percentage: percentage,
@@ -391,7 +393,7 @@ impl super::Tool for EmergencyRollbackTool {
                 key, reason
             ))
         } else {
-            super::ToolOutput::error(&format!("Flag '{}' not found", key))
+            super::ToolOutput::error(format!("Flag '{}' not found", key))
         }
     }
 }
@@ -461,7 +463,7 @@ impl super::Tool for FlagStatsTool {
                     stats.flag.metadata.description
                 ))
             }
-            None => super::ToolOutput::error(&format!("Flag '{}' not found or has no stats", key)),
+            None => super::ToolOutput::error(format!("Flag '{}' not found or has no stats", key)),
         }
     }
 }

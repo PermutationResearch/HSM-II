@@ -27,6 +27,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/app/compo
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import {
   callResolveRunInteraction,
@@ -56,8 +57,13 @@ import {
   AnthropicToolUseWireAssembler,
   extractAnthropicStreamTextEffect,
 } from "@/app/lib/claude-stream-shape";
+import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
+import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeouts";
 import { AgentChatTurnHarness, type HarnessToolEvent, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
+import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
 import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
+import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
+import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 
 /** Routing / dispatch lines in context_notes — not the roster persona's substantive chat reply. */
 function isWorkerDispatchRoutingStubText(text: string): boolean {
@@ -219,13 +225,6 @@ type ChatTranscriptItem =
   | { kind: "tool"; key: string; event: RuntimeToolEvent }
   | { kind: "status"; key: string; text: string };
 
-const AGENT_CHAT_QUICK_COMMANDS: Array<{ label: string; text: string }> = [
-  { label: "Summarize", text: "Summarize current task status and blockers." },
-  { label: "Test", text: "Run relevant tests and report failures with likely root causes." },
-  { label: "Diff", text: "Show what changed and why." },
-  { label: "Sentinel", text: "/sentinel-reputation example.com" },
-];
-
 function formatTurnOrdinal(n: number): string {
   return `#${Math.max(1, Math.trunc(n))}`;
 }
@@ -279,6 +278,32 @@ function applyOperationalEventToLiveRun(prev: LiveRun, event: RuntimeToolEvent):
   return next;
 }
 
+function extractTouchedPathsFromToolEvent(event: RuntimeToolEvent): string[] {
+  const tool = (event.tool_name ?? "").toLowerCase();
+  const input = asObject(event.input);
+  const normalize = (p: string): string => p.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  const out = new Set<string>();
+
+  if (tool === "applypatch") {
+    const raw = typeof event.input === "string" ? event.input : "";
+    const re = /^\*\*\* (?:Add|Update) File:\s+(.+)$/gm;
+    let m: RegExpExecArray | null = null;
+    while ((m = re.exec(raw)) !== null) {
+      const p = normalize(m[1] ?? "");
+      if (p) out.add(p);
+    }
+  }
+  if (tool === "editnotebook") {
+    const p = typeof input?.target_notebook === "string" ? normalize(input.target_notebook) : "";
+    if (p) out.add(p);
+  }
+  if (tool === "delete") {
+    const p = typeof input?.path === "string" ? normalize(input.path) : "";
+    if (p) out.add(p);
+  }
+  return Array.from(out);
+}
+
 function runFailureHint(summary: string | null | undefined): string | null {
   const s = (summary ?? "").trim();
   if (!s) return null;
@@ -314,58 +339,46 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
       : null;
   const cid = shortCallId(event.call_id);
   return (
-    <div className="border-t border-[#1a1a1a] py-1.5">
-      <div className="flex min-w-0 items-start gap-2">
-        <span
-          className={cn(
-            "mt-0.5 size-1.5 shrink-0 rounded-full",
-            isErr ? "bg-[#8a3030]" : "bg-[#2d4a33]",
+    <div className={cn("chat-tool-row", isErr && "chat-tool-row--error")}>
+      <span
+        className={cn(
+          "mt-1 size-1.5 shrink-0 rounded-full",
+          isErr ? "bg-[#8a3030]" : "bg-[#333333]",
+        )}
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1">
+        <p className="font-mono text-[11px] leading-tight">
+          {event.tool_name ? (
+            <span className="text-[#999999]">{event.tool_name}</span>
+          ) : (
+            <span>{phase}</span>
           )}
-          aria-hidden
-        />
-        <div className="min-w-0 flex-1">
-          <p className="font-mono text-[10px] leading-tight text-[#5a5a5a]">
-            <span className="text-[#666666]">{phase}</span>
-            {event.tool_name ? (
-              <>
-                <span className="mx-1 text-[#333333]">·</span>
-                <span className="text-[#888888]">{event.tool_name}</span>
-              </>
-            ) : null}
-            {cid ? (
-              <>
-                <span className="mx-1 text-[#333333]">·</span>
-                <span className="text-[#555555]" title={event.call_id ?? undefined}>
-                  {cid}
-                </span>
-              </>
-            ) : null}
+        </p>
+        {event.message ? (
+          <p
+            className={cn(
+              "mt-0.5 line-clamp-2 font-sans text-[11px] leading-snug",
+              isErr ? "text-[#c45a5a]" : "text-[#666666]",
+            )}
+            title={event.message}
+          >
+            {event.message}
           </p>
-          {event.message ? (
-            <p
-              className={cn(
-                "mt-0.5 line-clamp-2 font-mono text-[10px] leading-snug text-[#a8a8a8]",
-                isErr && "text-[#c45a5a]",
-              )}
-              title={event.message}
-            >
-              {event.message}
-            </p>
-          ) : null}
-          {inputJson ? (
-            <details className="mt-1 group/payload">
-              <summary className="cursor-pointer list-none font-mono text-[9px] text-[#4a4a4a] hover:text-[#777777] [&::-webkit-details-marker]:hidden">
-                <span className="inline-flex items-center gap-0.5">
-                  <ChevronRight className="size-2.5 shrink-0 transition-transform group-open/payload:rotate-90" />
-                  input
-                </span>
-              </summary>
-              <pre className="mt-1 max-h-24 overflow-auto rounded border border-[#1f1f1f] bg-black/60 px-1.5 py-1 font-mono text-[9px] leading-snug text-[#6a6a6a]">
-                {inputJson.length > 1200 ? `${inputJson.slice(0, 1200)}…` : inputJson}
-              </pre>
-            </details>
-          ) : null}
-        </div>
+        ) : null}
+        {inputJson ? (
+          <details className="mt-1 group/payload">
+            <summary className="cursor-pointer list-none font-sans text-[10px] text-[#444444] hover:text-[#777777] [&::-webkit-details-marker]:hidden">
+              <span className="inline-flex items-center gap-0.5">
+                <ChevronRight className="size-2.5 shrink-0 transition-transform group-open/payload:rotate-90" />
+                input
+              </span>
+            </summary>
+            <pre className="mt-1 max-h-24 overflow-auto rounded-md bg-[#0a0a0c] px-2 py-1.5 font-mono text-[10px] leading-snug text-[#666666]">
+              {inputJson.length > 1200 ? `${inputJson.slice(0, 1200)}…` : inputJson}
+            </pre>
+          </details>
+        ) : null}
       </div>
     </div>
   );
@@ -380,48 +393,37 @@ function OperatorHarnessTurnCard({
   thinking: boolean;
   chatPersona: string;
 }) {
+  const renderText = useCallback((raw: string) => formatLiveAgentTranscriptText(raw), []);
   return (
-    <div className="rounded-md border border-[#262626] bg-[#080808] px-2.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-      <div className="mb-2 flex items-center gap-2 border-b border-[#1a1a1a] pb-1.5">
-        <Bot className="size-3.5 shrink-0 text-[#5c7a9a]" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#8a8a8a]">Assistant</p>
-          <p className="truncate font-mono text-[9px] text-[#555555]">{chatPersona} · tools + reply (Claude Code harness)</p>
+    <div className="flex flex-col items-start gap-2">
+      {items.length === 0 && thinking ? (
+        <div className="flex items-center gap-2 px-1">
+          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[#555555]" aria-hidden />
+          <p className="font-sans text-[13px] text-[#666666]">{chatPersona} is thinking…</p>
         </div>
-      </div>
-      <div className="space-y-1">
-        {items.length === 0 && thinking ? (
-          <p className="font-mono text-[10px] text-[#555555]">Preparing agent runtime…</p>
-        ) : null}
-        {items.map((it, idx) => {
-          if (it.kind === "tool") {
-            if (shouldSuppressToolEvent(it.event as RuntimeToolEvent)) return null;
-            return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event as RuntimeToolEvent} />;
-          }
-          const isLast = idx === items.length - 1;
-          const streamCaret = thinking && isLast;
-          return (
-            <div key={`h-txt-${it.seq}`} className="text-xs leading-snug">
-              <div className="nd-stream-assistant__body">
-                <div className="min-w-0 flex-1">
-                  <WorkspaceMarkdownStreamBody
-                    text={it.text}
-                    className={cn(
-                      "text-[#e8e8e8]",
-                      "[&_a]:text-[#999999] hover:[&_a]:text-[#e8e8e8]",
-                      "[&_blockquote]:border-[#333333] [&_blockquote]:text-[#999999]",
-                      "[&_code]:text-[#e8e8e8]",
-                    )}
-                  />
-                </div>
-                {streamCaret ? (
-                  <span className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse" aria-hidden />
-                ) : null}
+      ) : null}
+      {items.map((it, idx) => {
+        if (it.kind === "tool") {
+          if (shouldSuppressToolEvent(it.event as RuntimeToolEvent)) return null;
+          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event as RuntimeToolEvent} />;
+        }
+        const isLast = idx === items.length - 1;
+        const streamCaret = thinking && isLast;
+        return (
+          <div key={`h-txt-${it.seq}`} className="chat-bubble chat-bubble--agent">
+            <div className="nd-stream-assistant__body">
+              <div className="min-w-0 flex-1">
+                <WorkspaceMarkdownStreamBody
+                  text={renderText(it.text)}
+                />
               </div>
+              {streamCaret ? (
+                <span className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse" aria-hidden />
+              ) : null}
             </div>
-          );
-        })}
-      </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -527,7 +529,7 @@ function rowSubtitle(row: AgentRow): string {
   if (t && r && t.toLowerCase() !== r.toLowerCase()) return `${t} · ${r}`;
   if (t) return t;
   if (r) return r;
-  return row.registryId ? "Workforce roster" : "From task assignees";
+  return "";
 }
 
 function isoToMs(value: string): number {
@@ -705,12 +707,30 @@ function isUnderRecycle(relPath: string): boolean {
   return p === ".recycle" || p.startsWith(".recycle/");
 }
 
+function baseName(path: string): string {
+  const p = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!p) return path;
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.slice(i + 1) : p;
+}
+
+function dirName(path: string): string {
+  const p = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!p) return "";
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.slice(0, i) : "";
+}
+
 function WorkspaceRailFileBrowser({
   apiBase,
   companyId,
+  focusPath,
+  onFocusHandled,
 }: {
   apiBase: string;
   companyId: string;
+  focusPath?: string | null;
+  onFocusHandled?: () => void;
 }) {
   const [cwd, setCwd] = useState("");
   const [entries, setEntries] = useState<WorkspaceListEntry[]>([]);
@@ -811,6 +831,23 @@ function WorkspaceRailFileBrowser({
     },
     [apiBase, companyId],
   );
+
+  useEffect(() => {
+    if (!focusPath) return;
+    const p = focusPath.trim().replace(/^\/+/, "");
+    if (!p) {
+      onFocusHandled?.();
+      return;
+    }
+    const file = baseName(p);
+    void openFile(p, file)
+      .catch(() => {
+        setCwd(dirName(p));
+      })
+      .finally(() => {
+        onFocusHandled?.();
+      });
+  }, [focusPath, onFocusHandled, openFile]);
 
   const saveFile = useCallback(async () => {
     if (!selected || selected.kind !== "text") return;
@@ -1306,6 +1343,7 @@ export function WorkspaceRightRail() {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [liveRuntime, setLiveRuntime] = useState<{ label: string; demoLine?: string; smallModelDemo?: boolean } | null>(null);
   /** Token / partial assistant text from NDJSON stream (OpenRouter deltas or future worker tokens). */
   const [streamAssistantBuf, setStreamAssistantBuf] = useState("");
   const [typeoutNote, setTypeoutNote] = useState<StigNote | null>(null);
@@ -1322,6 +1360,7 @@ export function WorkspaceRightRail() {
   const [runActionErr, setRunActionErr] = useState<string | null>(null);
   const [interactionDrafts, setInteractionDrafts] = useState<Record<string, string>>({});
   const [railTab, setRailTab] = useState<"agents" | "files">("agents");
+  const [fileBrowserFocusPath, setFileBrowserFocusPath] = useState<string | null>(null);
   /** Set when the server compacted the note history on the last send. */
   const [compactionBanner, setCompactionBanner] = useState<{
     notesCompacted: number;
@@ -1329,6 +1368,14 @@ export function WorkspaceRightRail() {
   } | null>(null);
   /** Run summary / timeline / task actions — collapsed by default; transcript carries stream + tools. */
   const [runHarnessOpen, setRunHarnessOpen] = useState(false);
+  /** Credentials detected as missing from tool-error events in the current turn. */
+  const [missingCredentials, setMissingCredentials] = useState<{ provider: string; toolName: string; id: string }[]>([]);
+  /** Specialist invite pending confirmation — set when agent emits @invite: or operator types "invite <persona>". */
+  const [pendingInvite, setPendingInvite] = useState<{ persona: string; reason: string } | null>(null);
+  /** Whether a second specialist stream is currently running. */
+  const [specialistRunning, setSpecialistRunning] = useState(false);
+  /** Label shown while specialist is streaming (the invited persona name). */
+  const [specialistPersona, setSpecialistPersona] = useState<string | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -1349,11 +1396,6 @@ export function WorkspaceRightRail() {
   const toolWireAssemblerRef = useRef(new AnthropicToolUseWireAssembler());
   /** Skip duplicate harness rows when both Anthropic wire + `runtime` carry the same tool. */
   const harnessToolDedupeRef = useRef<Set<string>>(new Set());
-
-  const appendQuickCommand = useCallback((text: string) => {
-    setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${text}` : text));
-    chatInputRef.current?.focus();
-  }, []);
 
   useEffect(() => {
     liveToolEventsRef.current = liveToolEvents;
@@ -1433,16 +1475,41 @@ export function WorkspaceRightRail() {
         role: a.role?.trim() || null,
       });
     }
+
+    // Build a slug→template lookup for ghost enrichment
+    const templateBySlug = new Map(
+      AGENT_TEMPLATES.map((t) => [t.name.toLowerCase(), t]),
+    );
+    // Also index by common slug variants: "marketing-agent" → "maya" etc.
+    // We match on normalized slug (strip hyphens/underscores, lowercase)
+    const templateByNorm = new Map(
+      AGENT_TEMPLATES.map((t) => [t.name.toLowerCase().replace(/[-_]/g, ""), t]),
+    );
+
     for (const t of tasks) {
       const id = (t.owner_persona ?? t.checked_out_by ?? "").trim();
       if (!id) continue;
       if (!m.has(id)) {
-        m.set(id, { persona: id, registryId: null, liveCount: 0, title: null, role: null });
+        // Try to match against known templates
+        const slug = id.toLowerCase();
+        const norm = slug.replace(/[-_]/g, "");
+        const tpl = templateBySlug.get(slug) ?? templateByNorm.get(norm) ?? null;
+        m.set(id, {
+          persona: id,
+          registryId: null,
+          liveCount: 0,
+          title: tpl?.title ?? null,
+          role: tpl?.role ?? null,
+        });
       }
       const row = m.get(id)!;
       if (t.checked_out_by || /progress|doing|active/i.test(t.state)) row.liveCount += 1;
     }
-    return [...m.values()].sort((a, b) => a.persona.localeCompare(b.persona));
+
+    // Only show roster agents — ghost task-assignee slugs have no chat endpoint
+    return [...m.values()]
+      .filter((r) => r.registryId !== null)
+      .sort((a, b) => a.persona.localeCompare(b.persona));
   }, [agents, tasks]);
 
   /** Canonical roster name — must match `rows[].persona` / `saveChannel` keys (UUID id alone would orphan session notes). */
@@ -1982,7 +2049,7 @@ export function WorkspaceRightRail() {
     ) => {
       if (pollingRef.current) clearInterval(pollingRef.current);
       let elapsed = 0;
-      const MAX_MS = 120_000;
+      const MAX_MS = OPERATOR_CHAT_CLIENT_POLL_MAX_MS;
       const INTERVAL = 2_000;
 
       pollingRef.current = setInterval(async () => {
@@ -2132,8 +2199,11 @@ export function WorkspaceRightRail() {
       }
 
       setDraft("");
+      setMissingCredentials([]);
+      setPendingInvite(null);
 
       // Step 2: NDJSON stream — runtime/tool events + model token deltas (same-origin for Electron reliability)
+      setLiveRuntime(null);
       setThinking(true);
       setSending(false);
       resetStreamAppend();
@@ -2165,6 +2235,16 @@ export function WorkspaceRightRail() {
         const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
         if (runtimeSeenRef.current.has(key)) return;
         runtimeSeenRef.current.add(key);
+        // Detect missing credentials from tool errors
+        if (parsed.success === false || parsed.event_type === "tool_error") {
+          const cred = detectMissingCredential(parsed.tool_name, parsed.message);
+          if (cred) {
+            const credId = `${cred.provider}:${cred.toolName}`;
+            setMissingCredentials((prev) =>
+              prev.some((c) => c.id === credId) ? prev : [...prev, { ...cred, id: credId }],
+            );
+          }
+        }
         setLiveToolEvents((prev) => [parsed, ...prev].slice(0, 24));
         if (typeof parsed.tool_name === "string" && parsed.tool_name.trim().length > 0) {
           const hk = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
@@ -2262,8 +2342,25 @@ export function WorkspaceRightRail() {
             continue;
           }
           const t = typeof ev.type === "string" ? ev.type : "";
-          if (t === "runtime" && ev.payload) {
-            ingestRuntimeFromPayload(ev.payload);
+          if (t === "runtime") {
+            if (ev.payload) {
+              ingestRuntimeFromPayload(ev.payload);
+            } else if (ev.kind === "agent_chat_config" || typeof ev.label === "string") {
+              const lbl = typeof ev.label === "string" ? ev.label : "";
+              if (lbl) {
+                setLiveRuntime({
+                  label: lbl,
+                  demoLine: typeof ev.demo_line === "string" ? ev.demo_line : undefined,
+                  smallModelDemo: ev.small_model_demo === true,
+                });
+              }
+            }
+          } else if (t === "phase" && ev.phase === "thin_harness" && typeof ev.model === "string") {
+            setLiveRuntime((prev) => ({
+              label: prev?.label ? `${prev.label} · thin harness` : `Thin harness · ${ev.model}`,
+              demoLine: prev?.demoLine,
+              smallModelDemo: true,
+            }));
           } else if (t === "stream_event") {
             const inner = ev.event;
             const completed = toolWireAssemblerRef.current.consume(inner);
@@ -2349,6 +2446,14 @@ export function WorkspaceRightRail() {
       let companionFingerprintForPoll: string | null = null;
       const streamedFinal = streamAppendAccRef.current.trim();
       const suppressCompanionNarration = isLikelyCompanionNarration(streamedFinal);
+
+      // Detect agent invite signal in the final streamed text
+      if (streamedFinal) {
+        const invite = detectAgentInviteSignal(streamedFinal);
+        if (invite && invite.persona && invite.persona !== persona) {
+          setPendingInvite(invite);
+        }
+      }
       const allowCompanionPersist =
         replyJ.worker_evidence === true || replyJ.execution_verified === true;
       if (
@@ -2534,6 +2639,78 @@ export function WorkspaceRightRail() {
     void refreshWorkspace();
   }, [apiBase, companyId, qc, refreshWorkspace]);
 
+  // ─── Specialist second-stream launcher ─────────────────────────────────────
+
+  const launchSpecialistStream = useCallback(async (invitedPersona: string, reason: string) => {
+    const activePersona = chatPersona;
+    const activeTaskId =
+      channels[activePersona]?.taskId ?? findBestTaskForPersona(tasks, activePersona) ?? null;
+    if (!companyId || !activeTaskId || specialistRunning) return;
+    setPendingInvite(null);
+    setSpecialistRunning(true);
+    setSpecialistPersona(invitedPersona);
+
+    const streamUrl = getAgentChatReplyStreamUrl();
+    const priming = reason
+      ? `You've been brought in to help. Context: ${reason}`
+      : `You've been brought in to help with this task. Please review the thread context and contribute.`;
+
+    try {
+      const res = await fetch(streamUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId: activeTaskId,
+          persona: invitedPersona,
+          companyId,
+          notes: [{ at: new Date().toISOString(), actor: "operator", text: priming }],
+        }),
+      });
+      if (!res.ok || !res.body) {
+        setSpecialistRunning(false);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let specialistText = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        for (;;) {
+          const nl = buf.indexOf("\n");
+          if (nl < 0) break;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let ev: Record<string, unknown>;
+          try { ev = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+          const t = typeof ev.type === "string" ? ev.type : "";
+          if (t === "stream_event") {
+            const inner = ev.event;
+            const eff = extractAnthropicStreamTextEffect(inner);
+            if (eff && eff !== "reset" && "append" in eff) specialistText += eff.append;
+          } else if (t === "done" && typeof ev.reply === "string" && ev.reply.trim()) {
+            specialistText = ev.reply.trim();
+          }
+        }
+      }
+
+      if (specialistText.trim()) {
+        const note: StigNote = { at: new Date().toISOString(), actor: invitedPersona, text: specialistText.trim() };
+        persistNotes(activePersona, activeTaskId, [
+          ...(channels[activePersona]?.notes ?? []),
+          note,
+        ]);
+        void postTaskStigmergicNote(apiBase, activeTaskId, { text: specialistText.trim(), actor: invitedPersona }).catch(() => {});
+      }
+    } catch { /* silent */ } finally {
+      setSpecialistRunning(false);
+    }
+  }, [companyId, chatPersona, tasks, apiBase, specialistRunning, channels, persistNotes]);
+
   const escalateRunToHuman = useCallback(async () => {
     if (!companyId || !liveRun?.taskId) return;
     setRunActionBusy(true);
@@ -2702,6 +2879,21 @@ export function WorkspaceRightRail() {
   const activeSessionState = liveRun?.status ?? (thinking || sending ? "running" : "idle");
   const currentTurnNumber = Math.max(1, threadNotes.filter((n) => n.actor === "operator").length);
   const activeToolCount = mergeRuntimeToolEventsByCallId(liveToolEvents).length;
+  const sessionTouchedPaths = useMemo(() => {
+    const ch = chatPersona ? channels[chatPersona] : undefined;
+    const persistedTools: RuntimeToolEvent[] = ch?.toolEvents && ch.toolEvents.length > 0 ? ch.toolEvents : [];
+    const merged = mergeRuntimeToolEventsByCallId(mergeToolEventLists(persistedTools, liveToolEvents));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const ev of merged) {
+      for (const p of extractTouchedPathsFromToolEvent(ev)) {
+        if (!p || seen.has(p)) continue;
+        seen.add(p);
+        out.push(p);
+      }
+    }
+    return out.slice(0, 24);
+  }, [channels, chatPersona, liveToolEvents]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -2721,61 +2913,54 @@ export function WorkspaceRightRail() {
   }, [showChat, chatPersona]);
 
   const headerBar = (
-    <div className="flex shrink-0 flex-col gap-2 border-b border-[#222222] px-3 py-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex rounded-md border border-[#333333] bg-black p-0.5">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#1a1a1a] px-4 py-2.5">
+      <div className="flex items-center gap-1">
+        <div className="flex rounded-lg bg-[#111113] p-0.5">
           <button
             type="button"
             title="Agents and chat"
             onClick={() => setRailTab("agents")}
             className={cn(
-              "rounded px-2.5 py-1 font-mono text-[10px] uppercase tracking-wide transition-colors",
-              railTab === "agents" ? "bg-white/[0.1] text-[#e8e8e8]" : "text-[#666666] hover:text-[#999999]",
+              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
+              railTab === "agents" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
             )}
           >
             Agents
           </button>
           <button
             type="button"
-            title="Workspace files under company hsmii_home"
+            title="Workspace files"
             onClick={() => setRailTab("files")}
             className={cn(
-              "rounded px-2.5 py-1 font-mono text-[10px] uppercase tracking-wide transition-colors",
-              railTab === "files" ? "bg-white/[0.1] text-[#e8e8e8]" : "text-[#666666] hover:text-[#999999]",
+              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
+              railTab === "files" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
             )}
           >
             Files
           </button>
         </div>
+      </div>
+      <div className="flex items-center gap-1">
         <button
           type="button"
-          title="Refresh roster"
+          title="Refresh"
           onClick={() => onRefreshList()}
-          className="flex size-8 items-center justify-center rounded-md text-[#666666] transition-colors hover:bg-white/[0.06] hover:text-[#e8e8e8]"
+          className="flex size-7 items-center justify-center rounded-lg text-[#444444] transition-colors hover:bg-white/[0.06] hover:text-[#999999]"
         >
-          <RefreshCw className="size-3.5" strokeWidth={1.5} />
+          <RefreshCw className="size-3" strokeWidth={1.5} />
         </button>
       </div>
-      {railTab === "agents" ? (
-        <span className="font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-[#777777]">
-          Roster ({rows.length}) · say <span className="font-mono text-[#999999]">run [skill-slug]</span> to dispatch
-        </span>
-      ) : (
-        <span className="font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-[#777777]">
-          Company workspace (hsmii_home)
-        </span>
-      )}
     </div>
   );
 
   /** Single collapsible run harness — tools + tokens live in the transcript (NDJSON stream_event + runtime). */
   const renderRunHarnessFooter = (edge: "top" | "bottom") => {
     if (!liveRun || !companyId) return null;
-    const borderClass = edge === "top" ? "border-b border-[#222222]" : "border-t border-[#222222]";
+    const borderClass = edge === "top" ? "border-b border-[#1a1a1a]" : "border-t border-[#1a1a1a]";
     return (
-      <Collapsible open={runHarnessOpen} onOpenChange={setRunHarnessOpen} className={cn("shrink-0 bg-[#0d0d0d]", borderClass)}>
-        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-2 text-left outline-none hover:bg-white/[0.04] [&[data-state=open]>svg:first-child]:rotate-180">
-          <ChevronDown className="size-3.5 shrink-0 text-[#555555] transition-transform" aria-hidden />
+      <Collapsible open={runHarnessOpen} onOpenChange={setRunHarnessOpen} className={cn("shrink-0 bg-[#0a0a0c]", borderClass)}>
+        <CollapsibleTrigger className="flex w-full items-center gap-2 px-4 py-2 text-left outline-none hover:bg-white/[0.03] [&[data-state=open]>svg:first-child]:rotate-180">
+          <ChevronDown className="size-3.5 shrink-0 text-[#444444] transition-transform" aria-hidden />
           <Badge
             variant="outline"
             className={cn(
@@ -2915,78 +3100,183 @@ export function WorkspaceRightRail() {
       {!showChat ? renderRunHarnessFooter("top") : null}
 
       {propertiesSelection?.kind === "task" ? (
-        <div className="shrink-0 space-y-2 border-b border-[#222222] px-3 py-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#999999]">Task</p>
-          <p className="line-clamp-2 font-sans text-sm font-medium text-[#e8e8e8]">
-            {propertiesSelection.title ?? propertiesSelection.id}
-          </p>
-          <p className="break-all font-mono text-[10px] text-[#666666]">{propertiesSelection.id}</p>
+        <div className="shrink-0 overflow-y-auto border-b border-[#2c2c2e] px-4 py-4" style={{ maxHeight: "60%" }}>
+          {/* Header */}
+          <div className="mb-3 flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Task</p>
+              <p className="mt-1 font-sans text-[14px] font-semibold leading-snug text-[#ebebf5]">
+                {propertiesSelection.title ?? propertiesSelection.id}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPropertiesSelection(null)}
+              className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-[#636366] transition-colors hover:bg-white/[0.08] hover:text-[#ebebf5]"
+              title="Close"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+
           {selectedTask ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {isPlanTask(selectedTask) ? (
-                isDoneTask(selectedTask) ? (
+            <>
+              {/* State row */}
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                {(() => {
+                  const s = (selectedTask.state ?? "").toLowerCase();
+                  const isDone = s === "done" || s === "completed";
+                  const isActive = s === "active" || s === "in_progress" || s === "running";
+                  const isFailed = s === "failed" || s === "error" || s === "cancelled";
+                  const dotCn = isDone
+                    ? "bg-[#30d158]"
+                    : isActive
+                      ? "bg-[#0a84ff] nd-agent-status-dot--busy"
+                      : isFailed
+                        ? "bg-[#ff453a]"
+                        : "bg-[#636366]";
+                  return (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={cn("size-2 shrink-0 rounded-full", dotCn)} />
+                      <span className="font-sans text-[12px] font-medium text-[#8e8e93]">{selectedTask.state}</span>
+                    </span>
+                  );
+                })()}
+                {selectedTask.owner_persona ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5">
+                    <Bot className="size-3 text-[#636366]" />
+                    <span className="font-sans text-[12px] text-[#8e8e93]">{selectedTask.owner_persona}</span>
+                  </span>
+                ) : null}
+                {isPlanTask(selectedTask) ? (
+                  <span className="rounded-md border border-violet-500/40 px-1.5 py-0.5 font-sans text-[11px] text-violet-400">
+                    plan
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Run outcome */}
+              {selectedTask.run ? (
+                <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] p-3">
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Run outcome</p>
+                  <div className="space-y-1.5">
+                    {/* Tool calls */}
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-[12px] text-[#636366]">Tool calls</span>
+                      <span className={cn(
+                        "font-sans text-[13px] font-medium",
+                        (selectedTask.run.tool_calls ?? 0) > 0 ? "text-[#ebebf5]" : "text-[#636366]"
+                      )}>
+                        {(selectedTask.run.tool_calls ?? 0) > 0
+                          ? `${selectedTask.run.tool_calls} executed`
+                          : "No tool calls executed"}
+                      </span>
+                    </div>
+                    {/* Status */}
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-[12px] text-[#636366]">Status</span>
+                      <span className={cn(
+                        "font-sans text-[12px] font-medium",
+                        selectedTask.run.status === "done" || selectedTask.run.status === "completed"
+                          ? "text-[#30d158]"
+                          : selectedTask.run.status === "failed" || selectedTask.run.status === "error"
+                            ? "text-[#ff453a]"
+                            : "text-[#8e8e93]"
+                      )}>
+                        {selectedTask.run.status}
+                      </span>
+                    </div>
+                    {/* Finished at */}
+                    {selectedTask.run.finished_at ? (
+                      <div className="flex items-center justify-between">
+                        <span className="font-sans text-[12px] text-[#636366]">Finished</span>
+                        <span className="font-sans text-[12px] text-[#8e8e93]">
+                          {new Date(selectedTask.run.finished_at).toLocaleString(undefined, {
+                            month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                    ) : null}
+                    {/* Log tail */}
+                    {selectedTask.run.log_tail?.trim() ? (
+                      <div className="mt-2 border-t border-[#2c2c2e] pt-2">
+                        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#636366]">Outcome</p>
+                        <p className="line-clamp-4 font-sans text-[12px] leading-relaxed text-[#8e8e93]">
+                          {selectedTask.run.log_tail.trim()}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] px-3 py-2.5">
+                  <p className="font-sans text-[12px] text-[#636366]">No run data yet</p>
+                </div>
+              )}
+
+              {/* Specification */}
+              {selectedTask.specification?.trim() ? (
+                <div className="mb-3">
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Objective</p>
+                  <p className="line-clamp-4 font-sans text-[13px] leading-relaxed text-[#8e8e93]">
+                    {selectedTask.specification.trim()}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Plan → Build action */}
+              {isPlanTask(selectedTask) && isDoneTask(selectedTask) ? (
+                <div className="mb-3">
                   <Button
                     variant="outline"
                     size="xs"
-                    className="border-violet-500/50 bg-transparent font-mono text-[10px] text-violet-300 hover:bg-violet-500/10"
+                    className="border-violet-500/50 bg-transparent font-sans text-[12px] text-violet-300 hover:bg-violet-500/10"
                     disabled={buildIssue.isPending}
                     onClick={() => buildIssue.mutate(selectedTask)}
                   >
-                    {buildIssue.isPending ? "Building…" : "Build"}
+                    {buildIssue.isPending ? "Building…" : "Build issue from plan"}
                   </Button>
-                ) : (
-                  <Badge
-                    variant="outline"
-                    className="border-violet-500/40 bg-transparent font-mono text-[9px] text-violet-300"
-                  >
-                    plan
-                  </Badge>
-                )
+                  {buildIssue.isError ? (
+                    <p className="mt-1 text-[11px] text-red-400">
+                      {buildIssue.error instanceof Error ? buildIssue.error.message : String(buildIssue.error)}
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
-              {selectedTask.state ? (
-                <Badge variant="outline" className="border-[#333333] bg-transparent font-mono text-[9px] text-[#999999]">
-                  {selectedTask.state}
-                </Badge>
-              ) : null}
+            </>
+          ) : (
+            <div className="mb-3 rounded-lg border border-[#2c2c2e] bg-[#1c1c1e] px-3 py-2.5">
+              <p className="font-mono text-[11px] text-[#636366]">{propertiesSelection.id}</p>
             </div>
-          ) : null}
-          {buildIssue.isError ? (
-            <p className="text-xs text-red-300">
-              {buildIssue.error instanceof Error ? buildIssue.error.message : String(buildIssue.error)}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              size="xs"
-              className="border-[#333333] bg-transparent font-mono text-[11px] hover:bg-white/[0.06]"
-              onClick={() => setPropertiesSelection(null)}
+          )}
+
+          {/* Footer actions */}
+          <div className="flex items-center gap-2">
+            <Link
+              href={`/workspace/issues?focus=${encodeURIComponent(propertiesSelection.id)}`}
+              className="flex-1 rounded-lg border border-[#3a3a3c] bg-transparent px-3 py-1.5 text-center font-sans text-[13px] font-medium text-[#8e8e93] transition-colors duration-[130ms] hover:bg-white/[0.06] hover:text-[#ebebf5]"
             >
-              Clear
-            </Button>
-            <Button
-              variant="outline"
-              size="xs"
-              asChild
-              className="border-[#333333] bg-transparent font-mono text-[11px] hover:bg-white/[0.06]"
-            >
-              <Link href="/workspace/issues">Issues</Link>
-            </Button>
+              View in Issues
+            </Link>
           </div>
         </div>
       ) : null}
 
       {railTab === "files" ? (
-        <WorkspaceRailFileBrowser apiBase={apiBase} companyId={companyId} />
+        <WorkspaceRailFileBrowser
+          apiBase={apiBase}
+          companyId={companyId}
+          focusPath={fileBrowserFocusPath}
+          onFocusHandled={() => setFileBrowserFocusPath(null)}
+        />
       ) : !showChat ? (
         <>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
             {agentsLoading || tasksLoading ? (
-              <p className="px-1 py-3 font-mono text-[10px] uppercase tracking-wide text-[#666666]">[LOADING…]</p>
+              <p className="px-2 py-4 font-sans text-[13px] text-[#555555]">Loading agents…</p>
             ) : rows.length === 0 ? (
-              <p className="px-1 py-3 text-xs leading-relaxed text-[#666666]">
-                No agents yet — add roster rows or assign tasks with{" "}
-                <span className="font-mono text-[11px]">owner_persona</span>.
+              <p className="px-2 py-4 font-sans text-[13px] leading-relaxed text-[#555555]">
+                No agents yet. Add one from the Marketplace or assign a task with an owner.
               </p>
             ) : (
               <ul className="space-y-0.5">
@@ -2997,8 +3287,8 @@ export function WorkspaceRightRail() {
                     <li key={row.persona}>
                       <div
                         className={cn(
-                          "group flex w-full items-stretch gap-0.5 rounded-md transition-colors duration-200 ease-out",
-                          active ? "bg-white/[0.08]" : "hover:bg-white/[0.05]",
+                          "group flex w-full items-stretch rounded-xl transition-colors duration-150",
+                          active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]",
                         )}
                       >
                         <button
@@ -3010,37 +3300,34 @@ export function WorkspaceRightRail() {
                               : `Chat with ${row.persona}`
                           }
                           onClick={() => selectPersona(row)}
-                          className="flex min-w-0 flex-1 items-start gap-3 py-3 pl-2 pr-1 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left"
                         >
                           <span
                             className={cn(
-                              "mt-1 size-2 shrink-0 rounded-full bg-[#4A9E5C]",
-                              busy && "nd-agent-status-dot--busy",
+                              "size-2 shrink-0 rounded-full",
+                              busy ? "bg-[#4A9E5C] nd-agent-status-dot--busy" : "bg-[#333333]",
                             )}
                             aria-hidden
                           />
                           <div className="min-w-0 flex-1">
-                            <span className="block font-mono text-[13px] leading-tight tracking-tight text-[#e8e8e8]">
+                            <span className="block font-sans text-[14px] font-medium leading-tight text-[#e0e0e0]">
                               {row.persona}
                             </span>
-                            <p className="mt-1.5 line-clamp-2 font-sans text-[11px] leading-snug text-[#999999]">
+                            <p className="mt-0.5 line-clamp-1 font-sans text-[12px] leading-snug text-[#666666]">
                               {rowSubtitle(row)}
                             </p>
                           </div>
                         </button>
-                        <div className="flex shrink-0 items-center self-center">
+                        <div className="flex shrink-0 items-center self-center pr-1">
                           {row.registryId ? (
                             <Link
                               href={`/workspace/agents/${row.registryId}?tab=workspace`}
-                              className={cn(
-                                "flex size-10 items-center justify-center rounded-md transition-colors",
-                                "text-[#666666] hover:bg-white/[0.06] hover:text-[#e8e8e8]",
-                              )}
-                              title="Open agent page (workspace files, memory, skills)"
+                              className="flex size-9 items-center justify-center rounded-lg text-[#444444] transition-colors hover:bg-white/[0.06] hover:text-[#999999]"
+                              title="Open agent page"
                               aria-label={`Open full page for ${row.persona}`}
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <FolderOpen className="size-4" strokeWidth={1.5} aria-hidden />
+                              <FolderOpen className="size-3.5" strokeWidth={1.5} aria-hidden />
                             </Link>
                           ) : null}
                           <button
@@ -3049,13 +3336,13 @@ export function WorkspaceRightRail() {
                             aria-label={`Open message chat with ${row.persona}`}
                             onClick={() => selectPersona(row)}
                             className={cn(
-                              "flex size-10 shrink-0 items-center justify-center rounded-md transition-colors",
+                              "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                               active
                                 ? "text-[#e8e8e8]"
-                                : "text-[#666666] hover:bg-white/[0.06] hover:text-[#e8e8e8] group-hover:text-[#999999]",
+                                : "text-[#444444] hover:bg-white/[0.06] hover:text-[#999999]",
                             )}
                           >
-                            <MessageSquare className="size-4" strokeWidth={1.5} aria-hidden />
+                            <MessageSquare className="size-3.5" strokeWidth={1.5} aria-hidden />
                           </button>
                         </div>
                       </div>
@@ -3065,107 +3352,86 @@ export function WorkspaceRightRail() {
               </ul>
             )}
           </div>
-          <div className="shrink-0 border-t border-[#222222] px-3 py-3">
-            <p className="text-center text-xs leading-relaxed text-[#666666]">
-              Tap a row or the message icon to open chat. Use the folder icon to open the full agent page (files,
-              memory, skills). Messages create or update tasks for that assignee.
-            </p>
-            <p className="mt-2 text-center font-mono text-[10px] uppercase tracking-[0.06em] text-[#555555]">
-              Palette <kbd className="rounded border border-[#333333] bg-black px-1 text-[#999999]">⌘K</kbd>
+          <div className="shrink-0 border-t border-[#1a1a1a] px-4 py-3">
+            <p className="text-center font-sans text-[12px] leading-relaxed text-[#444444]">
+              Select an agent to start chatting
             </p>
           </div>
         </>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="shrink-0 border-b border-[#222222] px-3 pb-3 pt-2">
-            <div className="flex items-center gap-2">
-              <span
-                className={cn(
-                  "size-2 shrink-0 rounded-full bg-[#4A9E5C]",
-                  workingPersonas.has(chatPersona) && "nd-agent-status-dot--busy",
-                )}
-                aria-hidden
-              />
-              <Bot className="size-4 shrink-0 text-[#666666]" strokeWidth={1.5} />
-              <p className="min-w-0 flex-1 truncate font-mono text-sm text-[#e8e8e8]">{chatPersona}</p>
-              <span
-                className="hidden max-w-[9rem] truncate rounded border border-[#333333] px-2 py-1 font-mono text-[9px] font-medium uppercase tracking-[0.06em] text-[#e8e8e8] sm:inline-block"
-                title={rolePillText(selectedRow)}
-              >
-                {rolePillText(selectedRow)}
-              </span>
-              <button
-                type="button"
-                title="Reset agent chat session cache"
-                onClick={resetAgentSessionCache}
-                className="flex size-8 shrink-0 items-center justify-center rounded-md text-[#666666] hover:bg-white/[0.06] hover:text-[#e8e8e8]"
-              >
-                <RefreshCw className="size-4" strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                title="Close"
-                onClick={clearAgent}
-                className="flex size-8 shrink-0 items-center justify-center rounded-md border border-transparent text-[#70805f] hover:border-[#2d3a25] hover:bg-[#10170c] hover:text-[#e8f7d5]"
-              >
-                <X className="size-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              <div className="nd-agent-cockpit__stat">
-                <span>Session</span>
-                <strong>{activeSessionState}</strong>
-              </div>
-              <div className="nd-agent-cockpit__stat">
-                <span>Turns</span>
-                <strong>{formatTurnOrdinal(Math.max(1, currentTurnNumber))}</strong>
-              </div>
-              <div className="nd-agent-cockpit__stat">
-                <span>Tools</span>
-                <strong>{activeToolCount}</strong>
-              </div>
-              <div className="nd-agent-cockpit__stat">
-                <span>Runtime</span>
-                <strong>SmolVM</strong>
-              </div>
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="rounded-full border border-[#314025] bg-[#10170c] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#9db88a]">
-                VM overlay staged
-              </span>
-              <span className="rounded-full border border-[#314025] bg-[#10170c] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#9db88a]">
-                Apply after review
-              </span>
-              {selectedRow?.registryId ? (
-                <Link
-                  href={`/workspace/agents/${selectedRow.registryId}?tab=workspace`}
-                  className="rounded-full border border-[#314025] bg-[#10170c] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#d7e8bd] hover:border-[#607a42]"
-                >
-                  Workspace files
-                </Link>
+          {/* ── Chat header ── */}
+          <div className="chat-header">
+            <span
+              className={cn(
+                "size-2.5 shrink-0 rounded-full bg-[#4A9E5C]",
+                workingPersonas.has(chatPersona) && "nd-agent-status-dot--busy",
+              )}
+              aria-hidden
+            />
+            <div className="min-w-0 flex-1">
+              <p className="chat-header__name">{chatPersona}</p>
+              {selectedRow?.role ? (
+                <p className="chat-header__status">{selectedRow.role}</p>
               ) : null}
             </div>
-
-            <span
-              className="mt-2 inline-block max-w-full truncate rounded border border-[#34422a] bg-[#0b1008] px-2 py-1 font-mono text-[9px] font-medium uppercase tracking-[0.08em] text-[#d7e8bd] sm:hidden"
-              title={rolePillText(selectedRow)}
+            {(activeSessionState !== "idle" || activeToolCount > 0) ? (
+              <span className="shrink-0 rounded-full bg-[#1a1a1e] px-2.5 py-0.5 font-sans text-[11px] text-[#888888]">
+                {activeSessionState === "running" ? `Running · ${activeToolCount} tool${activeToolCount === 1 ? "" : "s"}` : `Turn ${formatTurnOrdinal(Math.max(1, currentTurnNumber))}`}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              title="Reset session"
+              onClick={resetAgentSessionCache}
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[#555555] transition-colors hover:bg-white/[0.06] hover:text-[#aaaaaa]"
             >
-              {rolePillText(selectedRow)}
-            </span>
+              <RefreshCw className="size-3.5" strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              title="Close"
+              onClick={clearAgent}
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[#555555] transition-colors hover:bg-white/[0.06] hover:text-[#aaaaaa]"
+            >
+              <X className="size-3.5" strokeWidth={1.5} />
+            </button>
           </div>
 
-          {/* Compaction banner — shown once after context was compacted server-side */}
+          <AgentChatRuntimeBadge live={liveRuntime} />
+
+          {/* Session files — collapsed into a subtle expandable strip */}
+          {sessionTouchedPaths.length > 0 ? (
+            <details className="shrink-0 border-b border-[#1a1a1a] group/files">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-1.5 font-sans text-[11px] text-[#555555] hover:text-[#888888] [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="size-3 shrink-0 transition-transform group-open/files:rotate-90" aria-hidden />
+                {sessionTouchedPaths.length} file{sessionTouchedPaths.length === 1 ? "" : "s"} modified
+              </summary>
+              <div className="flex flex-wrap gap-1 px-4 pb-2">
+                {sessionTouchedPaths.slice(0, 8).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => { setRailTab("files"); setFileBrowserFocusPath(p); }}
+                    title={p}
+                    className="max-w-full truncate rounded-md bg-[#141416] px-2 py-0.5 font-mono text-[10px] text-[#777777] hover:bg-[#1c1c1e] hover:text-[#aaaaaa]"
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </details>
+          ) : null}
+
           {compactionBanner ? (
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#1e2a1e] bg-[#0d1a0d] px-3 py-1.5">
-              <p className="font-mono text-[9px] leading-tight text-emerald-400/80">
-                ↑ {compactionBanner.notesCompacted} older message{compactionBanner.notesCompacted === 1 ? "" : "s"} compacted into context · {compactionBanner.notesKept} recent kept · summary saved to memory
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#1a1a1a] bg-[#0c0c0e] px-4 py-2">
+              <p className="font-sans text-[11px] text-[#666666]">
+                {compactionBanner.notesCompacted} earlier message{compactionBanner.notesCompacted === 1 ? "" : "s"} summarized · {compactionBanner.notesKept} recent kept
               </p>
               <button
                 type="button"
                 title="Dismiss"
-                className="shrink-0 font-mono text-[9px] text-[#666666] hover:text-[#aaaaaa]"
+                className="shrink-0 text-[11px] text-[#444444] hover:text-[#888888]"
                 onClick={() => setCompactionBanner(null)}
               >
                 ✕
@@ -3173,28 +3439,34 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
+          <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
             {transcriptItems.length === 0 && !harnessLayoutActive ? (
-              <p className="px-1 text-center text-sm text-[#666666]">
-                No messages yet. Send one to create a task for {chatPersona}.
-              </p>
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+                <Bot className="size-8 text-[#333333]" strokeWidth={1} aria-hidden />
+                <p className="max-w-[220px] font-sans text-[14px] leading-relaxed text-[#555555]">
+                  Send a message to start a conversation with {chatPersona}.
+                </p>
+              </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {transcriptItems.map((item) => {
                   if (item.kind === "note") {
                     const n = item.note;
                     const isUser = n.actor === "operator" || n.actor === "operator_resume";
+                    const renderedNoteText = isUser ? n.text : formatLiveAgentTranscriptText(n.text);
                     return (
-                      <div key={item.key} className="text-xs leading-snug">
-                        <span className="font-mono text-[10px] uppercase tracking-wide text-[#666666]">
-                          {noteActorTranscriptLabel(n.actor)}
-                          {n.at ? ` · ${n.at.slice(0, 19)}` : ""}
-                        </span>
-                        <div className="mt-1">
+                      <div key={item.key} className={cn("flex flex-col", isUser ? "items-end" : "items-start")}>
+                        <div className={cn("chat-bubble", isUser ? "chat-bubble--user" : "chat-bubble--agent")}>
                           {item.typing && typeoutNote ? (
                             <div className="nd-stream-assistant__body">
                               <div className="min-w-0 flex-1">
-                                <WorkspaceMarkdownBody text={typeoutNote.text.slice(0, typeoutIdx)} />
+                                <WorkspaceMarkdownBody
+                                  text={
+                                    isUser
+                                      ? typeoutNote.text.slice(0, typeoutIdx)
+                                      : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
+                                  }
+                                />
                               </div>
                               {typeoutIdx < typeoutNote.text.length ? (
                                 <span
@@ -3204,9 +3476,14 @@ export function WorkspaceRightRail() {
                               ) : null}
                             </div>
                           ) : (
-                            <WorkspaceMarkdownBody text={n.text} />
+                            <WorkspaceMarkdownBody text={renderedNoteText} />
                           )}
                         </div>
+                        {n.at ? (
+                          <p className={cn("chat-bubble__time", isUser && "chat-bubble__time--right")}>
+                            {n.at.slice(11, 16)}
+                          </p>
+                        ) : null}
                       </div>
                     );
                   }
@@ -3214,9 +3491,9 @@ export function WorkspaceRightRail() {
                     return <OperatorTranscriptToolRow key={item.key} event={item.event} />;
                   }
                   return (
-                    <div key={item.key} className="border-t border-[#222222] py-2">
-                      <p className="nd-label">RUNTIME</p>
-                      <p className="mt-1 font-mono text-[11px] leading-snug text-[#999999]">{item.text}</p>
+                    <div key={item.key} className="flex items-center gap-2 px-1 py-1">
+                      <span className="size-1 shrink-0 rounded-full bg-[#333333]" aria-hidden />
+                      <p className="font-sans text-[12px] text-[#666666]">{item.text}</p>
                     </div>
                   );
                 })}
@@ -3242,30 +3519,89 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <div className="nd-agent-composer shrink-0 border-t border-[#26321f] p-3">
-            {sendErr ? (
-              <p className="mb-2 font-mono text-[10px] uppercase tracking-wide text-[#D4A843]">
-                [ERROR: {sendErr}]
-              </p>
-            ) : null}
-            <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.12em] text-[#758267]">
-                Commands
-              </span>
-              {AGENT_CHAT_QUICK_COMMANDS.map((cmd) => (
-                <button
-                  key={cmd.label}
-                  type="button"
-                  disabled={sending}
-                  onClick={() => appendQuickCommand(cmd.text)}
-                  className="rounded border border-[#2f3b27] bg-[#0b1008] px-2 py-1 font-mono text-[10px] text-[#b8d59b] transition-colors hover:border-[#5d783e] hover:bg-[#151f0f] disabled:cursor-not-allowed disabled:opacity-50"
-                  title={cmd.text}
-                >
-                  {cmd.label}
-                </button>
+          {/* ── Missing credential banners ──────────────────────────────── */}
+          {missingCredentials.length > 0 ? (
+            <div className="shrink-0 space-y-1 border-t border-amber-500/20 bg-amber-500/5 px-4 py-3">
+              {missingCredentials.map((cred) => (
+                <div key={cred.id} className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
+                    <p className="truncate font-sans text-[12px] text-amber-200">
+                      <span className="font-semibold">{cred.provider}</span> key missing
+                      {cred.toolName !== "tool" ? (
+                        <span className="ml-1 text-amber-300/70">· {cred.toolName}</span>
+                      ) : null}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <a
+                      href="/workspace/connectors"
+                      className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-sans text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
+                    >
+                      Add key →
+                    </a>
+                    <button
+                      type="button"
+                      className="text-[11px] text-amber-400/50 hover:text-amber-400"
+                      onClick={() => setMissingCredentials((prev) => prev.filter((c) => c.id !== cred.id))}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
-            <div className="flex gap-2">
+          ) : null}
+
+          {/* ── Specialist invite banner ─────────────────────────────────── */}
+          {pendingInvite ? (
+            <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[#0a84ff]/20 bg-[#0a84ff]/8 px-4 py-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="size-1.5 shrink-0 rounded-full bg-[#0a84ff]" />
+                <p className="truncate font-sans text-[12px] text-[#a0c4ff]">
+                  <span className="font-semibold capitalize">{pendingInvite.persona}</span> wants to join
+                  {pendingInvite.reason ? (
+                    <span className="ml-1 text-[#7aabee]">· {pendingInvite.reason.slice(0, 60)}</span>
+                  ) : null}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={specialistRunning}
+                  className="rounded-md border border-[#0a84ff]/30 bg-[#0a84ff]/15 px-2.5 py-1 font-sans text-[11px] font-medium text-[#60aaff] transition-colors hover:bg-[#0a84ff]/25 disabled:opacity-50"
+                  onClick={() => void launchSpecialistStream(pendingInvite.persona, pendingInvite.reason)}
+                >
+                  {specialistRunning ? "Connecting…" : "Bring in →"}
+                </button>
+                <button
+                  type="button"
+                  className="text-[11px] text-[#4a6a8f] hover:text-[#7aabee]"
+                  onClick={() => setPendingInvite(null)}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* ── Specialist active indicator ──────────────────────────────── */}
+          {specialistRunning && specialistPersona ? (
+            <div className="shrink-0 flex items-center gap-2 border-t border-[#2c2c2e] bg-[#161618] px-4 py-2">
+              <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[#0a84ff]" />
+              <p className="font-sans text-[11px] text-[#4a84c4]">
+                <span className="capitalize">{specialistPersona}</span> is responding…
+              </p>
+            </div>
+          ) : null}
+
+          <div className="chat-composer">
+            {sendErr ? (
+              <p className="mb-2 font-sans text-[12px] text-[#c45a5a]">
+                {sendErr}
+              </p>
+            ) : null}
+            <div className="relative">
               <Textarea
                 ref={chatInputRef}
                 value={draft}
@@ -3277,27 +3613,29 @@ export function WorkspaceRightRail() {
                   e.preventDefault();
                   void sendHandoff();
                 }}
-                placeholder={`Message ${chatPersona}… (Enter send · Shift+Enter new line)`}
-                rows={2}
+                placeholder={`Message ${chatPersona}…`}
+                rows={1}
                 disabled={sending}
-                className="min-h-[48px] flex-1 resize-none border-[#36432d] bg-[#050805] font-sans text-sm text-[#edf5e5] placeholder:text-[#6f7b64] focus-visible:border-[#8fb95d] focus-visible:ring-1 focus-visible:ring-[#4f682f]"
+                className="chat-composer__input min-h-[44px] max-h-[160px] pr-12"
               />
-              <Button
+              <button
                 type="button"
-                variant="outline"
-                size="icon"
-                disabled={sending}
+                disabled={sending || !draft.trim()}
                 title="Send"
-                className="size-12 shrink-0 border-[#4a5d35] bg-[#11190b] text-[#e6ffd0] hover:bg-[#1b2812]"
+                className={cn(
+                  "absolute bottom-2.5 right-3 flex size-8 items-center justify-center rounded-lg transition-colors",
+                  draft.trim()
+                    ? "bg-white text-black hover:bg-[#e0e0e0]"
+                    : "text-[#444444]",
+                )}
                 onClick={() => void sendHandoff()}
               >
                 <Send className="size-4" strokeWidth={1.5} />
-              </Button>
+              </button>
             </div>
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-[0.08em] text-[#657159]">
-              <span>Enter send · Shift+Enter newline</span>
-              <span>Plan → Act → Verify → Apply/Discard</span>
-            </div>
+            <p className="chat-composer__hint">
+              <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
+            </p>
           </div>
         </div>
       )}

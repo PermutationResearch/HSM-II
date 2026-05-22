@@ -1,0 +1,25 @@
+# Temporary baseline for legacy docs with unlabeled opening code fences.
+# New files should not be added here; shrink this list as docs are cleaned up.
+docs/bugs/BUGS-e2e-2026-04-25.md
+documentation/README.md
+documentation/references/EXPERIMENTS.md
+documentation/references/RUST_TOOLS.md
+documentation/references/INVESTIGATION_SYSTEM.md
+documentation/integrations/TELEGRAM_OLLAMA_EXAMPLE.md
+documentation/integrations/HERMES_INTEGRATION.md
+documentation/integrations/TELEGRAM_SETUP.md
+documentation/integrations/SCHEDULER.md
+documentation/integrations/HERMES_BRIDGE_STATUS.md
+documentation/integrations/HERMES_INTEGRATION_QUICKSTART.md
+documentation/architecture/ANTIFRAGILE_ARCHITECTURE.md
+documentation/architecture/GROUNDED_HSMII_VISION.md
+documentation/architecture/MODES_DIAGRAM.md
+documentation/guides/COMMANDS_GUIDE.md
+documentation/guides/PERSONAL_AGENT_README.md
+documentation/reports/IMPLEMENTATION_STATUS.md
+documentation/reports/PRODUCTION_FIXES.md
+documentation/reports/JW_SOCIAL_MEMORY_DEEP_DIVE.md
+documentation/reports/JW_SOCIAL_MEMORY_TEST_RESULTS.md
+documentation/reports/ANTIFRAGILE_IMPLEMENTATION_SUMMARY.md
+documentation/reports/TRANSFORMATION_SUMMARY.md
+documentation/reports/ABLITERATED_TEST_REPORT.md

@@ -463,7 +463,7 @@ export function Dashboard({
       return (
         <EmptyState
           icon={LayoutDashboard}
-          message="Welcome to HSM Console. Set up PostgreSQL Company OS and create a company to get started."
+          message="Welcome to HSM Console. Hosted SDK quickstarts require hosted Company OS API access (URL + bearer token). Set up PostgreSQL Company OS and create a company to get started."
           action={onOpenOnboarding ? "Get started" : undefined}
           onAction={onOpenOnboarding}
         />

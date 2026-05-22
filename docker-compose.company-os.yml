@@ -1,0 +1,54 @@
+# Company OS Local / Enterprise Self-Hosted — Postgres + API (hsm_console includes automation workers).
+#
+# Usage from repo root:
+#   cp .env.example .env   # then set HSM_COMPANY_OS_DATABASE_URL, OPENROUTER_API_KEY, HSM_COMPANY_API_TOKEN, etc.
+#   docker compose -f docker-compose.company-os.yml up --build
+#
+# API: http://127.0.0.1:3847  — health: GET /api/company/health
+# Smoke: HSM_COMPANY_API_URL=http://127.0.0.1:3847 HSM_COMPANY_API_TOKEN=… python3 examples/python_quickstart.py
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hsm
+      POSTGRES_PASSWORD: hsm
+      POSTGRES_DB: hsm_company_os
+    ports:
+      - "55432:5432"
+    volumes:
+      - company-os-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hsm -d hsm_company_os"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  company-os-api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile
+    command: ["hsm_console", "--host", "0.0.0.0", "--port", "3847"]
+    ports:
+      - "3847:3847"
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      HSM_DATA_DIR: /app/data
+      HSM_LOG_DIR: /app/logs
+      HSM_COMPANY_OS_DATABASE_URL: ${HSM_COMPANY_OS_DATABASE_URL:-postgres://hsm:hsm@postgres:5432/hsm_company_os}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_API_BASE: ${OPENROUTER_API_BASE:-https://openrouter.ai/api/v1}
+      DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-openai/gpt-4o-mini}
+      HSM_COMPANY_API_BEARER_TOKEN: ${HSM_COMPANY_API_TOKEN:-}
+      HSM_COMPANY_LLM_MAX_CONCURRENT: ${HSM_COMPANY_LLM_MAX_CONCURRENT:-4}
+    volumes:
+      - company-os-data:/app/data
+      - company-os-logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  company-os-pg:
+  company-os-data:
+  company-os-logs:

@@ -99,12 +99,10 @@ impl SemanticGraph {
         // Get the embedding for this skill first
         let skill_embedding = self.nodes.get(skill_id).map(|node| node.embedding.clone());
 
-        if skill_embedding.is_some() {
+        if let Some(skill_emb) = skill_embedding {
             // Remove old edges involving this skill
             self.edges
                 .retain(|e| e.source != skill_id && e.target != skill_id);
-
-            let skill_emb = skill_embedding.unwrap();
 
             // Add new edges based on current embeddings
             for (other_id, other_emb) in embeddings {
@@ -296,7 +294,7 @@ impl SemanticGraph {
         for _ in 0..iterations {
             let mut new_ranks = HashMap::new();
 
-            for (id, _node) in &self.nodes {
+            for id in self.nodes.keys() {
                 let mut rank = (1.0 - damping) / n;
 
                 // Sum contributions from incoming edges

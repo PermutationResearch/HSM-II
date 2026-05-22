@@ -1,0 +1,25 @@
+//! Shared request/response types for Company OS REST endpoints.
+//!
+//! # Why this crate exists
+//!
+//! Before this crate, every internal caller of the Company OS HTTP surface
+//! (the `hsm_daemon` binary, the agent-chat servers, future SDKs, internal
+//! scripts) hand-rolled its own `serde_json::json!({…})` payloads. That meant
+//! a typo in a field name would compile fine and only manifest at runtime as
+//! silently-dropped data — exactly what bit the daemon's `stigmergic-note`
+//! (`note` vs `text`), `checkout` (`ttl_minutes` vs `ttl_sec`), and `release`
+//! (`agent_ref` vs `actor`) calls in the May 2026 audit.
+//!
+//! Both the handler (in `hyper-stigmergy::company_os`) and every caller
+//! deserialize/serialize through the **same** struct defined here. A typo now
+//! fails the build, not production.
+//!
+//! # Scope
+//!
+//! Start small: only the endpoints that have been observed to drift in
+//! practice. As more callers are added, move the next-most-touched endpoint's
+//! types here.
+
+pub mod tasks;
+
+pub use tasks::*;

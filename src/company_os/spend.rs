@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 /// Fire-and-forget insert into `spend_events` when:
 /// - `HSM_COMPANY_OS_DATABASE_URL` is set
-/// - `HSM_COMPANY_ID` is a valid UUID (company must exist)
+/// - `company_id_override` is set **or** `HSM_COMPANY_ID` is a valid UUID (company must exist)
 ///
 /// Optional: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_AGENT_REF` (default `llm`).
 /// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (default `0`) × (completion_tokens / 1000).
@@ -17,6 +17,7 @@ pub fn spawn_record_llm_spend(
     latency_ms: u64,
     timed_out: bool,
     cached: bool,
+    company_id_override: Option<Uuid>,
 ) {
     if timed_out || text.trim_start().starts_with("[FALLBACK:") {
         return;
@@ -28,12 +29,17 @@ pub fn spawn_record_llm_spend(
     if url.is_empty() {
         return;
     }
-    let Ok(cid) = std::env::var("HSM_COMPANY_ID") else {
-        return;
-    };
-    let Ok(company_id) = Uuid::parse_str(cid.trim()) else {
-        tracing::warn!(target: "hsm_company_spend", "HSM_COMPANY_ID is not a valid UUID");
-        return;
+    let company_id = if let Some(id) = company_id_override {
+        id
+    } else {
+        let Ok(cid) = std::env::var("HSM_COMPANY_ID") else {
+            return;
+        };
+        let Ok(id) = Uuid::parse_str(cid.trim()) else {
+            tracing::warn!(target: "hsm_company_spend", "HSM_COMPANY_ID is not a valid UUID");
+            return;
+        };
+        id
     };
     let task_id = std::env::var("HSM_COMPANY_TASK_ID")
         .ok()

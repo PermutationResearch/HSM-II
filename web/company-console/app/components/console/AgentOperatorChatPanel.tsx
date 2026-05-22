@@ -6,6 +6,7 @@ import { Check, Copy, MessageSquare } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/app/components/ui/collapsible";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useAgentOperatorThread } from "@/app/lib/hsm-queries";
@@ -21,6 +22,7 @@ type Props = {
 export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDisplayName }: Props) {
   const { data, isLoading, error, refetch, isFetching } = useAgentOperatorThread(apiBase, companyId, agentId);
   const [copied, setCopied] = useState(false);
+  const [technicalOpen, setTechnicalOpen] = useState(false);
 
   const conversationKey = `${companyId}:${agentId}`;
 
@@ -47,7 +49,7 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
     return (
       <Card className="border-admin-border">
         <CardHeader>
-          <CardTitle className="text-base">Operator chat &amp; thread</CardTitle>
+          <CardTitle className="text-base">Messages with this agent</CardTitle>
         </CardHeader>
         <CardContent className="text-sm text-destructive">
           {error instanceof Error ? error.message : String(error)}
@@ -66,50 +68,16 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
         <CardHeader className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <MessageSquare className="size-4 text-muted-foreground" aria-hidden />
-            <CardTitle className="text-base">Operator messaging</CardTitle>
+            <CardTitle className="text-base">Messages with this agent</CardTitle>
           </div>
           <CardDescription className="leading-relaxed">
-            Chat messages from the right rail are appended to task{" "}
-            <span className="font-mono text-[11px] text-foreground/90">context_notes</span> (stigmergic
-            handoffs). This page shows the stable IDs and a server-built compact digest for LLM / handoff.
+            New replies land in the workspace right rail when <span className="font-medium text-foreground">{agentDisplayName}</span> is selected. Below is the rolled-up thread the system uses for handoffs.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
-          <div className="rounded-lg border border-border/80 bg-muted/30 p-4">
-            <p className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Conversation anchor
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="break-all font-mono text-xs text-foreground" title="Workforce agent UUID">
-                {agentId}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 font-mono text-[10px]"
-                onClick={() => copyId(agentId)}
-              >
-                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {copied ? "Copied" : "Copy agent id"}
-              </Button>
-            </div>
-            <p className="mt-3 font-mono text-[10px] text-muted-foreground">
-              Composite key (company:agent):{" "}
-              <button
-                type="button"
-                className="break-all text-left text-foreground/80 hover:underline"
-                onClick={() => copyId(conversationKey)}
-                title="Copy"
-              >
-                {conversationKey}
-              </button>
-            </p>
-          </div>
-
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Badge variant="secondary" className="font-mono text-[10px]">
-              {totalTasks} task{totalTasks === 1 ? "" : "s"} with thread data
+              {totalTasks} task{totalTasks === 1 ? "" : "s"} linked
             </Badge>
             {flatLen > 0 ? (
               <Badge variant="outline" className="font-mono text-[10px]">
@@ -124,24 +92,57 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
               disabled={isFetching}
               onClick={() => void refetch()}
             >
-              {isFetching ? "Refreshing…" : "Refresh digest"}
+              {isFetching ? "Refreshing…" : "Refresh"}
             </Button>
           </div>
 
-          <p className="text-muted-foreground">
-            To send a new message, use the{" "}
-            <span className="text-foreground/90">right-hand rail</span> (header toggle), select{" "}
-            <span className="font-medium text-foreground">{agentDisplayName}</span>, and type in the thread.
-          </p>
+          <Collapsible open={technicalOpen} onOpenChange={setTechnicalOpen}>
+            <CollapsibleTrigger className="flex w-full items-center justify-between rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-muted/35 [&[data-state=open]]:text-foreground">
+              <span>IDs &amp; API details</span>
+              <span className="font-mono text-[10px] text-muted-foreground/80">{technicalOpen ? "Hide" : "Show"}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-3 space-y-3 data-[state=closed]:pointer-events-none">
+              <p className="text-xs text-muted-foreground">
+                Operator messages attach to task <span className="font-mono text-[11px] text-foreground/90">context_notes</span> for stigmergic handoffs.
+              </p>
+              <div className="rounded-lg border border-border/80 bg-muted/30 p-4">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Agent id
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-xs text-foreground">{agentId}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 font-mono text-[10px]"
+                    onClick={() => copyId(agentId)}
+                  >
+                    {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    {copied ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+                <p className="mt-3 font-mono text-[10px] text-muted-foreground">
+                  company:agent —{" "}
+                  <button
+                    type="button"
+                    className="break-all text-left text-foreground/80 hover:underline"
+                    onClick={() => copyId(conversationKey)}
+                    title="Copy"
+                  >
+                    {conversationKey}
+                  </button>
+                </p>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         </CardContent>
       </Card>
 
       <Card className={cn("border-admin-border", !digest && "border-dashed")}>
         <CardHeader className="space-y-1 pb-2">
-          <CardTitle className="text-base">Compact context (server)</CardTitle>
-          <CardDescription>
-            Rolled-up operator notes across tasks — same field the API uses for handoffs and LLM context.
-          </CardDescription>
+          <CardTitle className="text-base">Thread digest</CardTitle>
+          <CardDescription>Rolled-up operator notes the worker sees for this agent.</CardDescription>
         </CardHeader>
         <CardContent>
           {digest ? (
@@ -152,8 +153,7 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
             </ScrollArea>
           ) : (
             <p className="text-sm leading-relaxed text-muted-foreground">
-              No operator notes yet. Open the right rail, pick this agent, and send a message (or assign a task
-              and add stigmergic notes). Then refresh this digest.
+              No thread yet. Select this agent in the right rail and send a message, or assign a task—then hit Refresh.
             </p>
           )}
           <div className="mt-4 flex flex-wrap gap-2">

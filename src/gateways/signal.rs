@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
-use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 use crate::personal::gateway::sanitize_media_url;
+use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
 
 #[derive(Clone, Debug, Default)]
 pub struct SignalConfig {

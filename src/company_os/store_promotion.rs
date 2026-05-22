@@ -161,7 +161,9 @@ async fn promote_roodb_skills(
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "Provide `skills` array (fetched from RooDB) in the request body." })),
+                Json(
+                    json!({ "error": "Provide `skills` array (fetched from RooDB) in the request body." }),
+                ),
             ));
         }
     };
@@ -169,7 +171,9 @@ async fn promote_roodb_skills(
     if skills.len() > MAX_BATCH_SIZE {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("Batch size {} exceeds maximum {MAX_BATCH_SIZE}", skills.len()) })),
+            Json(
+                json!({ "error": format!("Batch size {} exceeds maximum {MAX_BATCH_SIZE}", skills.len()) }),
+            ),
         ));
     }
 
@@ -287,7 +291,9 @@ async fn import_ladybug_bundle(
     if body.beliefs.len() > MAX_BATCH_SIZE {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("Batch size {} exceeds maximum {MAX_BATCH_SIZE}", body.beliefs.len()) })),
+            Json(
+                json!({ "error": format!("Batch size {} exceeds maximum {MAX_BATCH_SIZE}", body.beliefs.len()) }),
+            ),
         ));
     }
 
@@ -491,7 +497,21 @@ async fn list_promotions(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
 
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, Value, String, Option<Uuid>, String, String, String)>(
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Uuid,
+            String,
+            String,
+            Value,
+            String,
+            Option<Uuid>,
+            String,
+            String,
+            String,
+        ),
+    >(
         r#"SELECT id, company_id, source_store, source_id, source_snapshot,
                   target_table, target_id, promoted_by, status, created_at::text
            FROM store_promotions
@@ -512,7 +532,18 @@ async fn list_promotions(
     let promotions: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, cid, source_store, source_id, snapshot, target_table, target_id, promoted_by, status, created_at)| {
+            |(
+                id,
+                cid,
+                source_store,
+                source_id,
+                snapshot,
+                target_table,
+                target_id,
+                promoted_by,
+                status,
+                created_at,
+            )| {
                 json!({
                     "id": id,
                     "company_id": cid,

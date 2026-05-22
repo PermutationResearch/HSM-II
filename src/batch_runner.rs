@@ -357,6 +357,29 @@ impl Default for KuramotoPolicyState {
     }
 }
 
+struct RunAgentBiddingParams<'a> {
+    world: &'a mut HyperStigmergicMorphogenesis,
+    tick: usize,
+    enable_credit: bool,
+    base_context: Option<Arc<TickContext>>,
+    decision_events: &'a mut Vec<DecisionEvent>,
+    decision_counter: &'a mut u64,
+    seed: u64,
+    run_idx: usize,
+}
+
+struct ApplyKuramotoParams<'a> {
+    kuramoto: &'a mut KuramotoEngine,
+    world: &'a mut HyperStigmergicMorphogenesis,
+    feedback_gain: f64,
+    config: &'a BatchConfig,
+    policy: &'a mut KuramotoPolicyState,
+    tick: usize,
+    seed: u64,
+    run_idx: usize,
+    total_ticks: usize,
+}
+
 /// Runs a batch of experiments
 pub struct BatchRunner;
 
@@ -530,33 +553,33 @@ impl BatchRunner {
             };
 
             // Agent bidding and actions
-            let _ = Self::run_agent_bidding(
-                &mut world,
+            let _ = Self::run_agent_bidding(RunAgentBiddingParams {
+                world: &mut world,
                 tick,
-                config.enable_credit_assignment,
-                tick_context.clone(),
-                &mut decision_events,
-                &mut decision_counter,
+                enable_credit: config.enable_credit_assignment,
+                base_context: tick_context.clone(),
+                decision_events: &mut decision_events,
+                decision_counter: &mut decision_counter,
                 seed,
                 run_idx,
-            );
+            });
 
             // World tick
             world.tick();
 
             let mut disable_kuramoto = false;
             if let Some(ref mut km) = kuramoto {
-                let guard_tripped = Self::apply_kuramoto_treatment(
-                    km,
-                    &mut world,
-                    config.kuramoto_feedback_gain,
-                    &config,
-                    &mut kuramoto_policy,
+                let guard_tripped = Self::apply_kuramoto_treatment(ApplyKuramotoParams {
+                    kuramoto: km,
+                    world: &mut world,
+                    feedback_gain: config.kuramoto_feedback_gain,
+                    config: &config,
+                    policy: &mut kuramoto_policy,
                     tick,
                     seed,
                     run_idx,
-                    config.ticks_per_run,
-                );
+                    total_ticks: config.ticks_per_run,
+                });
                 if guard_tripped {
                     km.quality_degrade_streak = km.quality_degrade_streak.saturating_add(1);
                     if km.quality_degrade_streak >= config.kuramoto_disable_after_trips {
@@ -661,9 +684,12 @@ impl BatchRunner {
             // Federation updates (periodic)
             if tick % 10 == 0 && config.enable_federation {
                 let kura_snap_fed = kuramoto.as_ref().map(|km| km.snapshot());
-                if let Some(event) =
-                    Self::simulate_federation_update(trust_graph.as_mut(), tick, run_idx, kura_snap_fed.as_ref())
-                {
+                if let Some(event) = Self::simulate_federation_update(
+                    trust_graph.as_mut(),
+                    tick,
+                    run_idx,
+                    kura_snap_fed.as_ref(),
+                ) {
                     collector.record_federation_event(event.clone());
                     if let Some(ctx) = tick_context.clone() {
                         decision_counter += 1;
@@ -720,17 +746,18 @@ impl BatchRunner {
         Ok(())
     }
 
-    fn apply_kuramoto_treatment(
-        kuramoto: &mut KuramotoEngine,
-        world: &mut HyperStigmergicMorphogenesis,
-        feedback_gain: f64,
-        config: &BatchConfig,
-        policy: &mut KuramotoPolicyState,
-        tick: usize,
-        seed: u64,
-        run_idx: usize,
-        total_ticks: usize,
-    ) -> bool {
+    fn apply_kuramoto_treatment(p: ApplyKuramotoParams<'_>) -> bool {
+        let ApplyKuramotoParams {
+            kuramoto,
+            world,
+            feedback_gain,
+            config,
+            policy,
+            tick,
+            seed,
+            run_idx,
+            total_ticks,
+        } = p;
         use std::collections::HashSet;
         use std::f64::consts::PI;
 
@@ -893,7 +920,8 @@ impl BatchRunner {
         if quality_safe && decayed_gain > 0.0 && !in_late_stage {
             let sync_support = (0.015 * r - 0.008 * (1.0 - r)).clamp(-0.01, 0.01);
             let entropy_term = (0.01 * (entropy - 0.5)).clamp(-0.005, 0.005);
-            let decay_factor = (1.0 - decayed_gain * (sync_support + entropy_term)).clamp(0.98, 1.02);
+            let decay_factor =
+                (1.0 - decayed_gain * (sync_support + entropy_term)).clamp(0.98, 1.02);
             world.decay_rate = (world.decay_rate * decay_factor).clamp(0.001, 0.08);
         }
 
@@ -1139,16 +1167,17 @@ impl BatchRunner {
     }
 
     /// Simulate agent bidding and edge creation
-    fn run_agent_bidding(
-        world: &mut HyperStigmergicMorphogenesis,
-        tick: usize,
-        enable_credit: bool,
-        base_context: Option<Arc<TickContext>>,
-        decision_events: &mut Vec<DecisionEvent>,
-        decision_counter: &mut u64,
-        seed: u64,
-        run_idx: usize,
-    ) -> Vec<BiddingAction> {
+    fn run_agent_bidding(p: RunAgentBiddingParams<'_>) -> Vec<BiddingAction> {
+        let RunAgentBiddingParams {
+            world,
+            tick,
+            enable_credit,
+            base_context,
+            decision_events,
+            decision_counter,
+            seed,
+            run_idx,
+        } = p;
         let mut rng = Self::base_rng(seed, run_idx, tick, 1);
         let actions = Self::generate_bidding_actions_with_rng(world, tick, &mut rng);
         let actions_arc = Arc::new(actions.clone());
@@ -1619,8 +1648,8 @@ impl BatchRunner {
             0.0
         };
 
-        let approval_probability = (base_approval + 0.15 * confidence + kura_adjustment)
-            .clamp(0.05, 0.95);
+        let approval_probability =
+            (base_approval + 0.15 * confidence + kura_adjustment).clamp(0.05, 0.95);
         let outcome = if rng.gen_bool(approval_probability) {
             "Approve"
         } else if rng.gen_bool(0.55) {
@@ -2150,7 +2179,10 @@ impl BatchRunner {
             //
             // Empirical ranges from federation.csv: 0.665 → 0.100 over 100 ticks.
             // Kuramoto coupling modulates decay/growth rate by ±30%.
-            let r = kura_snap.map(|s| s.order_parameter).unwrap_or(0.5).clamp(0.0, 1.0);
+            let r = kura_snap
+                .map(|s| s.order_parameter)
+                .unwrap_or(0.5)
+                .clamp(0.0, 1.0);
             let coupling_factor = 0.7 + 0.6 * r; // [0.7, 1.3]
 
             let new_trust = if peer_id == "adversarial_peer" {
@@ -2368,12 +2400,7 @@ impl BatchRunner {
             .copied()
             .unwrap_or(0.0);
         let mut skill_bias = skill_delta * 2.0;
-        if skill_bias > 0.2 {
-            skill_bias = 0.2;
-        }
-        if skill_bias < -0.2 {
-            skill_bias = -0.2;
-        }
+        skill_bias = skill_bias.clamp(-0.2, 0.2);
         feedback.skill_promotion_bias = skill_bias;
 
         let path = output_path.join("credit_feedback.json");

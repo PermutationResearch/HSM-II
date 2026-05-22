@@ -486,7 +486,11 @@ impl BatchAggregator {
 
         let coh_mean = Self::mean(&final_coherences);
         let coh_std = Self::std(&final_coherences);
-        let final_coherence_cv = if coh_mean > 0.0 { coh_std / coh_mean } else { 0.0 };
+        let final_coherence_cv = if coh_mean > 0.0 {
+            coh_std / coh_mean
+        } else {
+            0.0
+        };
 
         Ok(AggregatedStats {
             coherence_trajectories: all_coherence_trajectories,

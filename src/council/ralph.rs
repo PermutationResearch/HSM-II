@@ -166,23 +166,28 @@ impl RalphCouncil {
     }
 
     fn ollama_config_for_agent(&self, agent: &AgentConfig) -> OllamaConfig {
-        let mut cfg = OllamaConfig::default();
-        cfg.model = agent.model.clone();
-        cfg.temperature = agent.temperature;
-        // Ralph phases can be long-running; honor council timeout (default 600s).
-        cfg.latency_budget_ms = self
-            .config
-            .phase_timeout_secs
-            .saturating_mul(1000)
-            .clamp(5_000, 3_600_000);
-        cfg
+        OllamaConfig {
+            model: agent.model.clone(),
+            temperature: agent.temperature,
+            // Ralph phases can be long-running; honor council timeout (default 600s).
+            latency_budget_ms: self
+                .config
+                .phase_timeout_secs
+                .saturating_mul(1000)
+                .clamp(5_000, 3_600_000),
+            ..OllamaConfig::default()
+        }
     }
 
     /// Worker/reviewer LLM: thin conductor — prefers OpenRouter when `OPENROUTER_API_KEY` or
     /// `HSM_OPENROUTER_API_KEY` is set (optional `RALPH_OPENROUTER_MODEL` overrides `CLOUD_MODEL_ID`);
     /// otherwise `OllamaClient::chat` (Ollama + cloud fallback). Loop state stays on disk under
     /// `state_dir`, not in the harness.
-    async fn chat_with_agent(&self, agent: &AgentConfig, user_prompt: &str) -> anyhow::Result<String> {
+    async fn chat_with_agent(
+        &self,
+        agent: &AgentConfig,
+        user_prompt: &str,
+    ) -> anyhow::Result<String> {
         let system = agent
             .system_prompt
             .replace("{STATE_DIR}", &self.state_dir.to_string_lossy());

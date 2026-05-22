@@ -304,8 +304,7 @@ impl RlmRuntime {
                                 .and_then(|q| q.as_array())
                                 .map(|arr| {
                                     arr.iter()
-                                        .enumerate()
-                                        .filter_map(|(_i, v)| {
+                                        .filter_map(|v| {
                                             let mut query: SubQuery =
                                                 serde_json::from_value(v.clone()).ok()?;
                                             if query.id.is_empty() {

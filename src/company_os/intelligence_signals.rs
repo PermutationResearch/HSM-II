@@ -18,9 +18,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use crate::paperclip::intelligence::{
-    BudgetOverrunRef, CompanyOsSnapshot, FailedTaskRef, Signal,
-};
+use crate::paperclip::intelligence::{BudgetOverrunRef, CompanyOsSnapshot, FailedTaskRef, Signal};
 
 use super::no_db;
 
@@ -183,11 +181,7 @@ pub async fn build_snapshot(
     let failed_task_refs: Vec<FailedTaskRef> = failed_rows
         .into_iter()
         .map(|(task_id, title, cap_refs)| {
-            let capability_refs = cap_refs
-                .0
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let capability_refs = cap_refs.0.as_array().cloned().unwrap_or_default();
             FailedTaskRef {
                 task_id,
                 title,

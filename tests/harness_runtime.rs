@@ -1,9 +1,11 @@
 //! HarnessV1 turn lifecycle + JSONL store smoke tests.
 
-use std::time::Instant;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
-use hyper_stigmergy::harness::{HarnessEvent, HarnessRuntime, HarnessState, HarnessStore};
+use hyper_stigmergy::harness::{
+    HarnessEvent, HarnessRuntime, HarnessState, HarnessStore, TransitionParams,
+};
 
 fn env_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -32,18 +34,18 @@ fn store_appends_jsonl_events() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = dir.path().join("events.jsonl");
     let store = HarnessStore::new(log.clone(), None).expect("store");
-    let ev = HarnessEvent::transition(
-        "trace-a",
-        "agent-1",
-        "unit",
-        "task-9",
-        3,
-        HarnessState::Queued,
-        HarnessState::Running,
-        None,
-        None,
-        None,
-    );
+    let ev = HarnessEvent::transition(TransitionParams {
+        trace_id: "trace-a".to_string(),
+        agent_id: "agent-1".to_string(),
+        runner_name: "unit".to_string(),
+        task_id: "task-9".to_string(),
+        turn_index: 3,
+        from_state: HarnessState::Queued,
+        to_state: HarnessState::Running,
+        duration_ms: None,
+        outcome: None,
+        detail: None,
+    });
     store.append_event(&ev).expect("append");
     let txt = std::fs::read_to_string(&log).expect("read");
     assert!(txt.contains("trace-a"));

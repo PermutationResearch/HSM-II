@@ -7,6 +7,8 @@
 
 pub mod agent;
 pub mod attachments;
+pub mod checkpoint;
+pub mod context_cache;
 pub mod events;
 pub mod loop_core;
 pub mod queue;
@@ -14,6 +16,8 @@ pub mod transport;
 
 pub use agent::{Agent, AgentBuilder};
 pub use attachments::{Attachment, AttachmentType};
+pub use checkpoint::{CheckpointStore, InMemoryCheckpointStore};
+pub use context_cache::ContextCache;
 pub use events::{AgentEvent, EventBus, EventHandler};
 pub use loop_core::{AgentError, AgentLoop};
 pub use queue::{MessageQueue, QueueMode};
@@ -33,6 +37,15 @@ pub struct AgentState {
     pub is_processing: bool,
     pub turn_count: u32,
     pub metadata: std::collections::HashMap<String, serde_json::Value>,
+    /// Stable identifier linking this state to a logical thread (e.g. thread_id from the LLM API).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Run identifier used for checkpoint save/load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Replay guard: maps tool_call_id → result string so resumed runs skip re-execution.
+    #[serde(default)]
+    pub executed_tool_calls: std::collections::HashMap<String, String>,
 }
 
 impl AgentState {
@@ -43,6 +56,9 @@ impl AgentState {
             is_processing: false,
             turn_count: 0,
             metadata: std::collections::HashMap::new(),
+            thread_id: None,
+            run_id: None,
+            executed_tool_calls: std::collections::HashMap::new(),
         }
     }
 
@@ -85,6 +101,10 @@ pub struct Message {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub attachments: Vec<Attachment>,
     pub timestamp: u64,
+    /// Prompt-cache hint forwarded to the LLM API (e.g. `"ephemeral"` for Anthropic caching).
+    /// Set automatically by [`ContextCache`]; do not set manually.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<String>,
 }
 
 impl Message {
@@ -96,6 +116,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             timestamp: now(),
+            cache_control: None,
         }
     }
 
@@ -107,6 +128,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             timestamp: now(),
+            cache_control: None,
         }
     }
 
@@ -118,6 +140,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             timestamp: now(),
+            cache_control: None,
         }
     }
 
@@ -129,6 +152,7 @@ impl Message {
             tool_call_id: Some(tool_call_id.into()),
             attachments: Vec::new(),
             timestamp: now(),
+            cache_control: None,
         }
     }
 

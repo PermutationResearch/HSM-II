@@ -40,8 +40,14 @@ pub fn routes() -> Router<ApiState> {
         .route("/api/agent-skills/install", post(install_skill_zip))
         .route("/api/mcp/oauth/pkce/start", post(mcp_oauth_pkce_start))
         .route("/api/mcp/oauth/pkce/callback", get(mcp_oauth_pkce_callback))
-        .route("/api/mcp/oauth/pkce/exchange", post(mcp_oauth_pkce_exchange))
-        .route("/api/mcp/oauth/pkce/state/:state_id", get(mcp_oauth_pkce_state))
+        .route(
+            "/api/mcp/oauth/pkce/exchange",
+            post(mcp_oauth_pkce_exchange),
+        )
+        .route(
+            "/api/mcp/oauth/pkce/state/:state_id",
+            get(mcp_oauth_pkce_state),
+        )
         .route(
             "/api/gateways/compatibility-matrix",
             get(gateway_compatibility_matrix),
@@ -121,7 +127,10 @@ fn pkce_state_dir(home: &StdPath) -> std::path::PathBuf {
 }
 
 fn pkce_state_path(home: &StdPath, state_id: &str) -> std::path::PathBuf {
-    pkce_state_dir(home).join(format!("{}.json", crate::harness::sanitize_thread_id(state_id)))
+    pkce_state_dir(home).join(format!(
+        "{}.json",
+        crate::harness::sanitize_thread_id(state_id)
+    ))
 }
 
 async fn save_pkce_state(home: &StdPath, value: &PersistedPkceState) -> Result<(), StatusCode> {
@@ -140,7 +149,8 @@ async fn load_pkce_state(home: &StdPath, state_id: &str) -> Result<PersistedPkce
     let raw = tokio::fs::read(pkce_state_path(home, state_id))
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    serde_json::from_slice::<PersistedPkceState>(&raw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    serde_json::from_slice::<PersistedPkceState>(&raw)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn mcp_oauth_pkce_start(
@@ -168,7 +178,10 @@ async fn mcp_oauth_pkce_start(
     let mut params = vec![
         ("response_type".to_string(), "code".to_string()),
         ("client_id".to_string(), body.client_id.trim().to_string()),
-        ("redirect_uri".to_string(), body.redirect_uri.trim().to_string()),
+        (
+            "redirect_uri".to_string(),
+            body.redirect_uri.trim().to_string(),
+        ),
         ("state".to_string(), oauth_state.clone()),
         ("code_challenge".to_string(), code_challenge.clone()),
         ("code_challenge_method".to_string(), "S256".to_string()),
@@ -186,7 +199,11 @@ async fn mcp_oauth_pkce_start(
         .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
         .collect::<Vec<_>>()
         .join("&");
-    let join = if body.auth_url.contains('?') { "&" } else { "?" };
+    let join = if body.auth_url.contains('?') {
+        "&"
+    } else {
+        "?"
+    };
     let persisted = PersistedPkceState {
         state_id: state_id.clone(),
         state: oauth_state.clone(),
@@ -229,7 +246,9 @@ async fn mcp_oauth_pkce_callback(
         return Err(StatusCode::BAD_REQUEST);
     }
     let dir = pkce_state_dir(&state.appliance_home);
-    let mut rd = tokio::fs::read_dir(&dir).await.map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut rd = tokio::fs::read_dir(&dir)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
     let now = chrono::Utc::now().timestamp_millis();
     while let Ok(Some(entry)) = rd.next_entry().await {
         let path = entry.path();
@@ -243,7 +262,9 @@ async fn mcp_oauth_pkce_callback(
             if now > s.expires_at_ms {
                 s.callback_error = Some("expired".to_string());
                 let _ = save_pkce_state(&state.appliance_home, &s).await;
-                return Ok(Json(json!({ "ok": false, "state_id": s.state_id, "error": "expired" })));
+                return Ok(Json(
+                    json!({ "ok": false, "state_id": s.state_id, "error": "expired" }),
+                ));
             }
             s.callback_verified = true;
             s.callback_code = q.code.clone();
@@ -272,10 +293,14 @@ async fn mcp_oauth_pkce_exchange(
         return Ok(Json(json!({ "ok": false, "error": "pkce state expired" })));
     }
     if persisted.consumed {
-        return Ok(Json(json!({ "ok": false, "error": "pkce state already consumed" })));
+        return Ok(Json(
+            json!({ "ok": false, "error": "pkce state already consumed" }),
+        ));
     }
     if !persisted.callback_verified {
-        return Ok(Json(json!({ "ok": false, "error": "pkce callback not verified yet" })));
+        return Ok(Json(
+            json!({ "ok": false, "error": "pkce callback not verified yet" }),
+        ));
     }
     if let Some(err) = persisted.callback_error.clone() {
         return Ok(Json(json!({ "ok": false, "error": err })));
@@ -314,7 +339,8 @@ async fn mcp_oauth_pkce_exchange(
             "error": text,
         })));
     }
-    let parsed = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    let parsed =
+        serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
     persisted.consumed = true;
     persisted.token_response_meta = Some(json!({
         "token_type": parsed.get("token_type").cloned(),

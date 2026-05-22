@@ -125,6 +125,7 @@ fn collect_text_and_attachments(
 
 // --- read_eml ---
 
+#[derive(Default)]
 pub struct ReadEmlTool;
 
 impl ReadEmlTool {
@@ -174,6 +175,7 @@ impl Tool for ReadEmlTool {
 
 // --- maildir_list ---
 
+#[derive(Default)]
 pub struct MaildirListTool;
 
 impl MaildirListTool {
@@ -275,6 +277,7 @@ impl Tool for MaildirListTool {
 
 // --- maildir_read ---
 
+#[derive(Default)]
 pub struct MaildirReadTool;
 
 impl MaildirReadTool {

@@ -280,19 +280,18 @@ impl ScenarioSimulator {
             let upper = trimmed.to_uppercase();
             if upper.starts_with("PREDICTION:") {
                 current_section = "prediction";
-                let rest = trimmed.splitn(2, ':').nth(1).unwrap_or("").trim();
+                let rest = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
                 if !rest.is_empty() {
                     prediction = rest.to_string();
                 }
             } else if upper.starts_with("CONFIDENCE:") {
                 current_section = "confidence";
-                let rest = trimmed.splitn(2, ':').nth(1).unwrap_or("").trim();
-                if let Some(val) = rest
+                let rest = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
+                if let Ok(val) = rest
                     .chars()
                     .take_while(|c| c.is_ascii_digit() || *c == '.')
                     .collect::<String>()
                     .parse::<f64>()
-                    .ok()
                 {
                     confidence = val.clamp(0.0, 1.0);
                 }
@@ -309,18 +308,10 @@ impl ScenarioSimulator {
                         prediction.push_str(trimmed);
                     }
                     "factors" if trimmed.starts_with('-') || trimmed.starts_with('•') => {
-                        key_factors.push(
-                            trimmed
-                                .trim_start_matches(|c: char| c == '-' || c == '•' || c == ' ')
-                                .to_string(),
-                        );
+                        key_factors.push(trimmed.trim_start_matches(['-', '•', ' ']).to_string());
                     }
                     "risks" if trimmed.starts_with('-') || trimmed.starts_with('•') => {
-                        risks.push(
-                            trimmed
-                                .trim_start_matches(|c: char| c == '-' || c == '•' || c == ' ')
-                                .to_string(),
-                        );
+                        risks.push(trimmed.trim_start_matches(['-', '•', ' ']).to_string());
                     }
                     _ => {}
                 }

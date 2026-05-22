@@ -5,7 +5,8 @@
       "name": "company-console",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
-      "port": 3050
+      "port": 3050,
+      "autoPort": false
     }
   ]
 }

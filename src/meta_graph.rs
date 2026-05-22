@@ -29,8 +29,10 @@ pub struct MetaGraph {
 
 impl MetaGraph {
     pub fn new(config: &FederationConfig) -> Self {
-        let mut trust_graph = TrustGraph::default();
-        trust_graph.default_trust = config.trust_threshold;
+        let mut trust_graph = TrustGraph {
+            default_trust: config.trust_threshold,
+            ..TrustGraph::default()
+        };
 
         // Bootstrap trust for known peers
         for peer in &config.known_peers {
@@ -177,7 +179,11 @@ impl MetaGraph {
 
             // Conflict detection against existing edges
             let conflicts = ConflictMediator::detect_conflicts(
-                &[&self.shared_edges[..], &[shared_edge.clone()]].concat(),
+                &[
+                    self.shared_edges.as_slice(),
+                    std::slice::from_ref(&shared_edge),
+                ]
+                .concat(),
             );
 
             if !conflicts.is_empty() {
@@ -345,7 +351,7 @@ impl MetaGraph {
                 .push((i, edge.contributing_systems.clone()));
         }
 
-        for (_vertices, entries) in &vertex_system_map {
+        for entries in vertex_system_map.values() {
             if entries.len() < 2 {
                 continue;
             }

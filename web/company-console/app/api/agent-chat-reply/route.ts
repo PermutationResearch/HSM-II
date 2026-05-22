@@ -9,6 +9,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import {
   buildStrictToolFlowTrace,
   buildCompactedContextBundle,
@@ -30,12 +31,39 @@ import {
   readAgentChatBackend,
   resolveAgentForPersona,
   saveCompactionToMemory,
+  isThinHarnessModel,
   UPSTREAM,
   upsertThreadSessionState,
 } from "@/app/lib/agent-chat-server";
+import {
+  buildTimelineCorpus,
+  looksLikeTemporalQuestion,
+  temporalCorpusBigEnough,
+  temporalTwoPassEnabled,
+  tryTemporalTwoPassReplyNonStreaming,
+} from "@/app/lib/agent-chat-temporal";
+import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-continual-stack";
 import { evaluateStrictActionPolicy, rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { asObject } from "@/app/lib/runtime-contract";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
+
+/** Allow long worker turns (skill dispatch + execute-worker telemetry). */
+export const maxDuration = 360;
+
+function logBestEffortFailure(context: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.warn(`[agent-chat-reply] ${context}: ${detail}`);
+}
+
+async function fetchJsonOrNull(url: string, context: string): Promise<unknown | null> {
+  try {
+    const res = await fetch(url);
+    return await res.json();
+  } catch (error) {
+    logBestEffortFailure(context, error);
+    return null;
+  }
+}
 
 type StigNote = { at: string; actor: string; text: string };
 
@@ -46,20 +74,31 @@ interface RequestBody {
   title?: string;
   role?: string;
   notes: StigNote[];
+  forceWorkerDispatch?: boolean;
 }
 
+const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
+  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? "300000", 10) || 300000, 300_000),
+  300_000,
+);
 const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
   Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? "120000", 10) || 120000, 5000),
-  300_000,
+  OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
   Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS ?? "30000", 10) || 30000, 5000),
-  300_000,
+  OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 
+/** Maximum number of notes accepted per request (guards against memory exhaustion). */
+const MAX_NOTES = 500;
+
 export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json") as NextResponse;
+  }
   if (strictSecurityEnabled()) {
-    const rl = rateLimitFromRequest(req, "agent-chat-reply");
+    const rl = await rateLimitFromRequest(req, "agent-chat-reply");
     if (!rl.ok) {
       return NextResponse.json(
         { error: "Rate limit exceeded in strict security mode", retry_after_ms: rl.retryAfterMs ?? 0 },
@@ -77,10 +116,14 @@ export async function POST(req: NextRequest) {
         title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
         role: typeof bodyObj.role === "string" ? bodyObj.role : undefined,
         notes: Array.isArray(bodyObj.notes) ? (bodyObj.notes as StigNote[]) : [],
+        forceWorkerDispatch: serverForceWorkerDispatch(bodyObj.forceWorkerDispatch === true),
       }
     : null;
   if (!body || !body.taskId || !body.persona) {
     return NextResponse.json({ error: "taskId and persona required" }, { status: 400 });
+  }
+  if (body.notes.length > MAX_NOTES) {
+    return NextResponse.json({ error: `notes array exceeds maximum length (${MAX_NOTES})` }, { status: 400 });
   }
 
   const { taskId, persona, companyId, notes } = body;
@@ -108,8 +151,9 @@ export async function POST(req: NextRequest) {
       reply: `Sentinel reputation for "${sentinelCommand.query}" retrieved.`,
       at: new Date().toISOString(),
       sentinel,
-      execution_mode: "worker",
-      worker_evidence: true,
+      execution_mode: "server_tool",
+      tool_evidence: true,
+      tool_name: "sentinel_reputation",
       execution_verified: true,
     });
   }
@@ -298,7 +342,7 @@ export async function POST(req: NextRequest) {
             },
           },
         }),
-      }).catch(() => {});
+      }).catch((error) => logBestEffortFailure("optimize run metadata patch", error));
       await finalizeAgentRun(companyId, optimizeRunId, optimizeReply, "success");
       await upsertThreadSessionState({
         companyId,
@@ -336,6 +380,7 @@ export async function POST(req: NextRequest) {
       operatorChatShouldRouteWorker({
         lastOperatorText,
         hasChatBackend: !!chatBackend,
+        forceWorkerDispatch: body.forceWorkerDispatch === true,
       });
     if (routeWorker) {
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
@@ -417,8 +462,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Match streaming route: OpenRouter `:free` and small local models use thin system prompts + tighter enrichment.
+  const thin = isThinHarnessModel(chatBackend.model);
+
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat"),
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin),
     new Promise<string>((resolve) =>
       setTimeout(() => resolve(`You are ${persona}, an AI agent. Be concise and in-character.`), 7000),
     ),
@@ -426,18 +474,21 @@ export async function POST(req: NextRequest) {
   let enrichedSystem = system;
   if (companyId) {
     const [taskCtxData, threadData] = await Promise.all([
-      fetch(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`).then((r) => r.json()).catch(() => null),
+      fetchJsonOrNull(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`, "task llm-context fetch"),
       agentRegistryId
-        ? fetch(`${UPSTREAM}/api/company/companies/${companyId}/agents/${agentRegistryId}/operator-thread`)
-            .then((r) => r.json())
-            .catch(() => null)
+        ? fetchJsonOrNull(
+            `${UPSTREAM}/api/company/companies/${companyId}/agents/${agentRegistryId}/operator-thread`,
+            "operator thread fetch",
+          )
         : Promise.resolve(null),
     ]);
     const addon = (taskCtxData as { combined_system_addon?: string } | null)?.combined_system_addon ?? "";
     const compactDigest = (threadData as { compact_digest?: string } | null)?.compact_digest ?? "";
+    const addonCap = thin ? 600 : 2800;
+    const digestCap = thin ? 400 : 1800;
     const compact = [
-      compactDigest ? `## Operator Thread Digest\n${compactDigest.slice(0, 1800)}` : "",
-      addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, 2800)}` : "",
+      compactDigest ? `## Operator Thread Digest\n${compactDigest.slice(0, digestCap)}` : "",
+      addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, addonCap)}` : "",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -449,9 +500,12 @@ export async function POST(req: NextRequest) {
   // Compact the note history so long threads don't overflow the context window.
   const compaction = compactNotesForLlm(notes);
   if (compaction.compacted && compaction.compactionSummary) {
-    enrichedSystem = `${enrichedSystem}\n\n${compaction.compactionSummary}`;
+    const summaryToInject = thin ? compaction.compactionSummary.slice(0, 600) : compaction.compactionSummary;
+    enrichedSystem = `${enrichedSystem}\n\n${summaryToInject}`;
     if (companyId) {
-      saveCompactionToMemory(companyId, taskId, persona, compaction.compactionSummary).catch(() => {});
+      saveCompactionToMemory(companyId, taskId, persona, compaction.compactionSummary).catch((error) =>
+        logBestEffortFailure("compaction memory save", error),
+      );
     }
   }
 
@@ -459,6 +513,57 @@ export async function POST(req: NextRequest) {
 
   if (messages.length === 0 || messages[messages.length - 1].role !== "user") {
     return NextResponse.json({ error: "No operator message to respond to" }, { status: 400 });
+  }
+
+  const corpus = buildTimelineCorpus(notes, compaction.compactionSummary);
+  const tryTemporal =
+    temporalTwoPassEnabled() &&
+    !thin &&
+    !detectedSkill &&
+    looksLikeTemporalQuestion(lastOperatorText) &&
+    temporalCorpusBigEnough(corpus);
+
+  let replyPrebuilt: string | null = null;
+  if (tryTemporal) {
+    try {
+      replyPrebuilt = await tryTemporalTwoPassReplyNonStreaming({
+        backend: chatBackend,
+        enrichedSystem,
+        corpus,
+        lastOperatorText,
+        maxTokens: detectedSkill ? 1024 : 768,
+        temperature: detectedSkill ? 0.35 : 0.55,
+      });
+    } catch {
+      replyPrebuilt = null;
+    }
+  }
+
+  if (replyPrebuilt !== null) {
+    const reply = replyPrebuilt.trim();
+    if (!reply) {
+      return NextResponse.json({ error: "Empty response from LLM" }, { status: 502 });
+    }
+    if (runId && companyId && detectedSkill) {
+      await finalizeAgentRun(companyId, runId, reply.slice(0, 1000), "success");
+    }
+    const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: reply, actor: persona }),
+    });
+    const noteRaw = await noteRes.json().catch(() => ({}));
+    const noteObj = asObject(noteRaw);
+    return NextResponse.json({
+      ok: true,
+      reply,
+      at: new Date().toISOString(),
+      run_id: runId ?? undefined,
+      skill: detectedSkill ?? undefined,
+      context_notes: noteObj?.context_notes,
+      execution_mode: "conversational_llm_temporal_two_pass",
+      finalized: true,
+    });
   }
 
   const llmRes = await fetch(

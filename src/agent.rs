@@ -20,8 +20,9 @@ pub struct Agent {
     pub jw: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Role {
+    #[default]
     Architect,
     Catalyst,
     Chronicler,
@@ -36,12 +37,6 @@ pub enum Role {
 impl Role {
     /// Total number of distinct roles (for diversity calculations)
     pub const COUNT: usize = 6;
-}
-
-impl Default for Role {
-    fn default() -> Self {
-        Role::Architect
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,7 +84,7 @@ impl Agent {
 
         // JW = E × η × W (normalized to [0, 1])
         let raw_jw = e * eta * w;
-        raw_jw.min(1.0).max(0.0)
+        raw_jw.clamp(0.0, 1.0)
     }
 
     pub fn calculate_bid(&self, context: &str, temperature: f64) -> f64 {

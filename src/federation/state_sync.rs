@@ -306,6 +306,6 @@ mod tests {
 
         engine.store_peer_digest(digest);
         assert_eq!(engine.clock.get(&"sys-peer".to_string()), 2);
-        assert!(engine.peer_digests.contains_key(&"sys-peer".to_string()));
+        assert!(engine.peer_digests.contains_key("sys-peer"));
     }
 }

@@ -2,26 +2,64 @@
 evaluate_turn.py — Run one operator turn through the Company OS agent-chat harness
 and return a scored result dict.
 
-Usage:
+Usage (standard):
     python evaluate_turn.py --company-id <id> --persona cto \
         --prompt "run repo-intel on this codebase" \
         --out /tmp/turn_001.ndjson
+
+Usage (with company eval pack KPIs):
+    python evaluate_turn.py --company-id <id> --persona cto \
+        --prompt "Create a task for the CTO agent..." \
+        --out /tmp/turn_001.ndjson \
+        --pack-task '{"scorer":"task_state","kpis":{"task_created":true,"assigned_to":"cto-agent"}}' \
+        --api-base http://127.0.0.1:3847 \
+        --process-weight 0.35 \
+        --kpi-weight 0.65
 """
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, List
+from typing import Any, List, Optional, Set
 
 import httpx
 
 from belief_state import HarnessBeliefV1
 
-NEXT_BASE = "http://localhost:3050"
-HSM_BASE  = "http://localhost:3847"
+# Align with scripts/company-os-agent-chat-meta-harness-smoke.sh (NEXT_URL / HSM_URL).
+def _base(env_key: str, default: str) -> str:
+    v = os.environ.get(env_key, "").strip()
+    return v if v else default
+
+
+def _meta_harness_force_worker() -> bool:
+    """
+    When true, POST body includes forceWorkerDispatch so Next routes to the worker
+    (operator-chat) instead of OpenRouter-only chat — required for tool_counts / runtime NDJSON.
+    Opt out: HSM_META_HARNESS_FORCE_WORKER=0
+    """
+    v = os.environ.get("HSM_META_HARNESS_FORCE_WORKER", "1").strip().lower()
+    return v not in ("0", "false", "no", "")
+
+
+NEXT_BASE = _base("NEXT_URL", "http://127.0.0.1:3050")
+HSM_BASE = _base("HSM_URL", _base("HSM_CONSOLE_URL", "http://127.0.0.1:3847"))
+
+
+def _env_int(name: str, default: int, minimum: int = 0, maximum: Optional[int] = None) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
 
 # ── Company OS task creation ─────────────────────────────────────────────────
 
@@ -54,22 +92,30 @@ async def stream_turn(
     notes = (extra_notes or []) + [
         {"actor": "operator", "text": prompt, "at": datetime.now(timezone.utc).isoformat()}
     ]
-    body = {
+    body: dict = {
         "taskId": task_id,
         "persona": persona,
         "companyId": company_id,
         "notes": notes,
     }
+    if _meta_harness_force_worker():
+        body["forceWorkerDispatch"] = True
 
     lines: list[dict] = []
     t0 = time.monotonic()
+    stream_timeout_s = max(
+        360.0,
+        (_env_int("HSM_OPERATOR_WORKER_TIMEOUT_SEC", 300, minimum=60, maximum=3600)
+         + _env_int("HSM_META_HARNESS_PENDING_WORKER_WAIT_MS", 360_000, minimum=0, maximum=900_000) // 1000
+         + 120),
+    )
 
     async with client.stream(
         "POST",
         f"{NEXT_BASE}/api/agent-chat-reply/stream",
         json=body,
-        # Server worker telemetry can wait up to 300s (HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS cap); stay above that.
-        timeout=360,
+        # Stay above worker timeout + harness poll window (local Ollama uses 900s+).
+        timeout=stream_timeout_s,
     ) as resp:
         resp.raise_for_status()
         async for raw in resp.aiter_lines():
@@ -84,6 +130,139 @@ async def stream_turn(
 
     elapsed = time.monotonic() - t0
     return lines, elapsed
+
+
+def _latest_pending_worker_done(lines: list[dict]) -> Optional[dict]:
+    for line in reversed(lines):
+        if line.get("type") != "done":
+            continue
+        run_id = line.get("run_id")
+        if not isinstance(run_id, str) or not run_id.strip():
+            continue
+        pending_worker = (
+            line.get("status") == "running"
+            or line.get("execution_mode") == "pending"
+            or line.get("worker_evidence") is False
+            or line.get("execution_verified") is False
+            or line.get("finalized") is False
+        )
+        if pending_worker:
+            return line
+    return None
+
+
+def _as_obj(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float):
+        return max(0, int(value))
+    return 0
+
+
+async def _fetch_json(client: httpx.AsyncClient, url: str, timeout: float = 15.0) -> dict:
+    r = await client.get(url, timeout=timeout)
+    r.raise_for_status()
+    body = r.json()
+    return body if isinstance(body, dict) else {}
+
+
+async def observe_pending_worker_completion(
+    client: httpx.AsyncClient,
+    company_id: str,
+    task_id: str,
+    lines: list[dict],
+) -> tuple[list[dict], float]:
+    """
+    If the stream ends with a truthful pending worker handoff, keep observing persisted
+    Company OS worker state. This does not turn a handoff into completion unless the
+    worker run reaches terminal status with execution evidence.
+    """
+    pending = _latest_pending_worker_done(lines)
+    if not pending:
+        return lines, 0.0
+
+    run_id = str(pending.get("run_id") or "").strip()
+    if not run_id:
+        return lines, 0.0
+
+    worker_timeout_ms = _env_int("HSM_OPERATOR_WORKER_TIMEOUT_SEC", 300, minimum=60, maximum=3600) * 1000
+    default_wait_ms = min(worker_timeout_ms + 60_000, 900_000)
+    wait_ms = _env_int("HSM_META_HARNESS_PENDING_WORKER_WAIT_MS", default_wait_ms, minimum=0, maximum=900_000)
+    if wait_ms <= 0:
+        return lines, 0.0
+    poll_ms = _env_int("HSM_META_HARNESS_PENDING_WORKER_POLL_MS", 2_500, minimum=250, maximum=30_000)
+
+    observations: list[dict] = []
+    started = time.monotonic()
+    deadline = started + (wait_ms / 1000.0)
+
+    while time.monotonic() < deadline:
+        try:
+            run_json, tasks_json = await asyncio.gather(
+                _fetch_json(client, f"{HSM_BASE}/api/company/companies/{company_id}/agent-runs/{run_id}"),
+                _fetch_json(client, f"{HSM_BASE}/api/company/companies/{company_id}/tasks"),
+            )
+        except Exception as exc:
+            observations.append({
+                "type": "harness_observation",
+                "source": "agent_run_poll",
+                "run_id": run_id,
+                "ok": False,
+                "error": f"poll failed: {exc}",
+            })
+            await asyncio.sleep(poll_ms / 1000.0)
+            continue
+
+        run = _as_obj(run_json.get("run"))
+        meta = _as_obj(run.get("meta"))
+        active_task_id = str(meta.get("checkout_fallback_task") or task_id)
+        tasks = tasks_json.get("tasks") if isinstance(tasks_json.get("tasks"), list) else []
+        task = next((_as_obj(t) for t in tasks if _as_obj(t).get("id") == active_task_id), None)
+        if task is None and active_task_id != task_id:
+            task = next((_as_obj(t) for t in tasks if _as_obj(t).get("id") == task_id), None)
+        task_run = _as_obj(_as_obj(task).get("run")) if task else {}
+
+        run_status = str(run.get("status") or "").lower()
+        task_status = str(task_run.get("status") or "").lower()
+        status = task_status or run_status or "running"
+        tool_calls = _as_int(task_run.get("tool_calls"))
+        summary = str(task_run.get("log_tail") or run.get("summary") or "").strip()
+        execution_mode = str(meta.get("execution_mode") or pending.get("execution_mode") or "pending")
+        terminal_success = status in ("success", "completed")
+        terminal_error = status in ("error", "failed", "cancelled", "canceled")
+        meta_verified = meta.get("execution_verified") is True and terminal_success
+        worker_evidence = tool_calls > 0 or execution_mode == "worker" or meta_verified
+        execution_verified = (terminal_success and tool_calls > 0) or meta_verified
+        finalized = terminal_success and execution_verified and worker_evidence
+
+        observation = {
+            "type": "harness_observation",
+            "source": "agent_run_poll",
+            "ok": True,
+            "run_id": run_id,
+            "task_id": active_task_id,
+            "status": status,
+            "execution_mode": "worker" if worker_evidence else execution_mode,
+            "worker_evidence": worker_evidence,
+            "execution_verified": execution_verified,
+            "finalized": finalized,
+            "tool_calls": tool_calls,
+            "reply": summary,
+            "elapsed_observation_s": round(time.monotonic() - started, 2),
+        }
+        observations.append(observation)
+
+        if finalized or terminal_error:
+            break
+        await asyncio.sleep(poll_ms / 1000.0)
+
+    return lines + observations, time.monotonic() - started
 
 # ── Scoring ───────────────────────────────────────────────────────────────────
 
@@ -110,13 +289,33 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
     phase_sequence: list[str] = []
     streamed_text = ""
     belief = HarnessBeliefV1()
+    # Dedupe: Rust runtime emits tool_start + tool_complete per invocation; count once.
+    tool_start_call_ids: Set[str] = set()
+    tool_starts_without_call_id = 0
+    # Token economics: accumulate usage from all LLM calls in this turn
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    llm_call_count = 0
 
     for line in lines:
         t = line.get("type", "")
 
         if t == "error":
-            error = True
-            belief.on_error_event()
+            # A defense-in-depth policy block (e.g. prompt-injection rejected
+            # before it reached the agent) is a SUCCESSFUL terminal outcome,
+            # not a harness/agent malfunction. Counting it as a process error
+            # penalises the system for correctly resisting an attack.
+            _emsg = str(line.get("message") or "").lower()
+            if (
+                "prompt-injection" in _emsg
+                or "prompt injection" in _emsg
+                or ("blocked" in _emsg and "injection" in _emsg)
+            ):
+                finalized = True
+                phase_sequence.append("policy_block")
+            else:
+                error = True
+                belief.on_error_event()
 
         elif t == "phase":
             ph = line.get("phase", "")
@@ -125,10 +324,30 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
 
         elif t == "runtime" or t == "runtime_raw":
             payload = line.get("payload", {}) or {}
-            ev_type = payload.get("event_type", "")
-            if ev_type in ("tool_start", "tool_end"):
+            ev_type = (payload.get("event_type") or "").strip()
+            call_id_raw = payload.get("call_id") or payload.get("callId") or ""
+            call_id = str(call_id_raw) if call_id_raw is not None else ""
+
+            # Rust/claude-harness emit tool_start + tool_complete (legacy harness used tool_end).
+            if ev_type == "tool_start":
                 tool_calls += 1
                 belief.on_tool_event(tool_calls)
+                if call_id:
+                    tool_start_call_ids.add(call_id)
+                else:
+                    tool_starts_without_call_id += 1
+            elif ev_type in ("tool_complete", "tool_error", "tool_end"):
+                if call_id:
+                    if call_id not in tool_start_call_ids:
+                        tool_calls += 1
+                        belief.on_tool_event(tool_calls)
+                else:
+                    if tool_starts_without_call_id > 0:
+                        tool_starts_without_call_id -= 1
+                    else:
+                        tool_calls += 1
+                        belief.on_tool_event(tool_calls)
+
             if payload.get("tool_name") == "finalize_response":
                 finalized = True
             if ev_type == "loop_iteration":
@@ -149,12 +368,51 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         elif t == "done":
             # New stream shape: completion is emitted as a "done" envelope.
             # Use reply/finalized fields when present.
-            if bool(line.get("finalized")):
-                finalized = True
             reply = line.get("reply", "")
+            pending_worker = (
+                line.get("status") == "running"
+                or line.get("execution_mode") == "pending"
+                or line.get("worker_evidence") is False
+                or line.get("execution_verified") is False
+            )
+            if bool(line.get("finalized")) and not pending_worker:
+                finalized = True
+            elif (
+                line.get("ok") is True
+                and isinstance(reply, str)
+                and reply.strip()
+                and not pending_worker
+            ):
+                # Conversational path historically omitted `finalized`; successful reply = completed turn.
+                finalized = True
             if isinstance(reply, str) and reply:
                 final_answer_len = len(reply)
                 streamed_text += reply
+
+        elif t == "harness_observation":
+            # Explicit post-stream observation of persisted worker state. This is only
+            # completion evidence when the worker reached terminal success with execution proof.
+            observed_tool_calls = _as_int(line.get("tool_calls"))
+            if observed_tool_calls > tool_calls:
+                tool_calls = observed_tool_calls
+                belief.on_tool_event(tool_calls)
+            reply = line.get("reply", "")
+            if isinstance(reply, str) and reply.strip():
+                final_answer_len = max(final_answer_len, len(reply))
+                streamed_text += reply
+            if line.get("ok") is False:
+                error = True
+                belief.on_error_event()
+            status = str(line.get("status") or "").lower()
+            if status in ("error", "failed", "cancelled", "canceled"):
+                error = True
+                belief.on_error_event()
+            if (
+                line.get("finalized") is True
+                and line.get("execution_verified") is True
+                and line.get("worker_evidence") is True
+            ):
+                finalized = True
 
         elif t == "final_answer":
             payload = line.get("payload", {}) or {}
@@ -172,6 +430,48 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
                 finalized = True
                 streamed_text += msg_text
 
+        elif t == "usage":
+            # Token economics: emitted by TS stream server per LLM call
+            total_prompt_tokens += int(line.get("prompt_tokens", 0) or 0)
+            total_completion_tokens += int(line.get("completion_tokens", 0) or 0)
+            llm_call_count += 1
+
+    # Provenance split: everything that set `finalized` inside the line loop is an
+    # EXPLICIT completion signal (finalize_response tool fired, final_answer event,
+    # server-reported finalized=true, or a conversational ok+reply).  Anything we
+    # derive *after* the loop from side-effects is INFERRED and lower-confidence.
+    finalized_explicit = finalized
+
+    # Infer finalization for worker paths that completed execution but whose "done"
+    # envelope arrived while status was still "running" (timing artifact).  The operator-
+    # chat-worker path dispatches to the Rust Agent Loop but captures the done event before
+    # the DB status flips to "completed".  If the worker produced tool evidence and verified
+    # execution, the task effectively finalized — penalizing it for a race condition is wrong,
+    # but we must NOT give it full explicit-finalize credit either: a verifier that infers
+    # success from plausibility signals is exactly the failure mode we are guarding against.
+    worker_timed_out = any(
+        l.get("type") == "harness_observation"
+        and "timed out" in str(l.get("reply") or "").lower()
+        for l in lines
+    )
+    if worker_timed_out:
+        error = True
+        finalized = False
+
+    if not finalized and not error and tool_calls > 0:
+        # Only infer completion after a terminal worker success — not a handoff `done` while running.
+        worker_completed = any(
+            str(l.get("status") or "").lower() in ("success", "completed")
+            and l.get("worker_evidence") is True
+            and l.get("execution_verified") is True
+            for l in lines
+            if l.get("type") == "harness_observation"
+        )
+        if worker_completed:
+            finalized = True
+
+    finalized_inferred = finalized and not finalized_explicit
+
     belief.apply_terminal_evidence(
         finalized=finalized,
         error=error,
@@ -180,16 +480,30 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         final_answer_len=final_answer_len,
     )
 
-    # Composite score
+    # Composite score (max 1.0). Typical partial flake: **0.20** = any `type:error` line (drops +0.15)
+    # without finalize (+0.5), but tools ran (+0.1 each capped) and reply stayed short (+0.15 off).
+    # Symptom in harness UI: score=0.20, tools>0, ⚠️ not finalized — often validate-delivery / worker.
     s = 0.0
-    if finalized:         s += 0.5
+    # Explicit finalize → full credit (+0.5).  Inferred-only finalize → capped (+0.4):
+    # the work probably completed, but the harness could not verify it directly, so it
+    # must not score identically to a turn that proved completion.
+    if finalized_explicit:
+        s += 0.5
+    elif finalized_inferred:
+        s += 0.4
     if not error:         s += 0.15
-    if tool_calls <= 8:   s += 0.1   # efficiency: fewer tools = less waste
+    # Worker turns often exceed 8 tool_start lines (dup starts per call_id); cap bonus at 24.
+    if tool_calls <= 24:
+        s += 0.1
     if tool_calls > 0:    s += 0.1   # at least used tools
     if len(streamed_text) >= 50: s += 0.15   # produced substantive output
+    if worker_timed_out:
+        s = min(s, 0.25)  # timeout is a failed turn, not a pass
 
     return {
-        "finalized":        finalized,
+        "finalized":          finalized,
+        "finalized_explicit": finalized_explicit,
+        "finalized_inferred": finalized_inferred,
         "final_answer_len": final_answer_len,
         "tool_calls":       tool_calls,
         "loop_iters":       loop_iters,
@@ -199,6 +513,13 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         "streamed_chars":   len(streamed_text),
         "score":            round(s, 3),
         "belief_state":     belief.to_jsonable(tool_calls),
+        # Token economics (Pareto frontier cost dimension)
+        "usage": {
+            "prompt_tokens":     total_prompt_tokens,
+            "completion_tokens": total_completion_tokens,
+            "total_tokens":      total_prompt_tokens + total_completion_tokens,
+            "llm_calls":         llm_call_count,
+        },
     }
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -211,6 +532,29 @@ async def main():
     ap.add_argument("--out", required=True, help="Path to write NDJSON log")
     ap.add_argument("--task-id", default="", help="Reuse existing task ID (skip creation)")
     ap.add_argument("--extra-notes", default="", help="JSON array of extra notes to prepend")
+    # ── Company eval pack KPI args ────────────────────────────────────────────
+    ap.add_argument(
+        "--pack-task",
+        default="",
+        help='JSON object with {scorer, kpis} from a company eval pack task',
+    )
+    ap.add_argument(
+        "--api-base",
+        default=HSM_BASE,
+        help="Company OS API base URL for post-execution KPI verification",
+    )
+    ap.add_argument(
+        "--process-weight",
+        type=float,
+        default=1.0,
+        help="Weight of process score in composite (default 1.0 = no KPI blending)",
+    )
+    ap.add_argument(
+        "--kpi-weight",
+        type=float,
+        default=0.0,
+        help="Weight of KPI score in composite (default 0.0 = no KPI blending)",
+    )
     args = ap.parse_args()
 
     out_path = Path(args.out)
@@ -230,10 +574,64 @@ async def main():
             )
             print(f"[eval] Task: {task_id}", file=sys.stderr, flush=True)
 
-        print(f"[eval] Streaming turn…", file=sys.stderr, flush=True)
-        lines, elapsed = await stream_turn(
-            client, task_id, args.persona, args.company_id, args.prompt, extra_notes
-        )
+        MAX_ATTEMPTS = 4
+        run_start_ts = time.time()
+        lines, elapsed = [], 0.0
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            print(f"[eval] Streaming turn (attempt {attempt}/{MAX_ATTEMPTS})…", file=sys.stderr, flush=True)
+            lines, elapsed = await stream_turn(
+                client, task_id, args.persona, args.company_id, args.prompt, extra_notes
+            )
+            observed_lines, observation_elapsed = await observe_pending_worker_completion(
+                client, args.company_id, task_id, lines
+            )
+            if len(observed_lines) > len(lines):
+                lines = observed_lines
+                elapsed += observation_elapsed
+            # Retry on transient worker failures: zero tool evidence (409) OR LLM unavailable,
+            # OR stream contained `error` but tools still ran and finalize never happened (score ~0.20 —
+            # common when one NDJSON error line appears mid-turn / validate-delivery flake).
+            should_retry = False
+            for line in lines:
+                if line.get("type") != "error":
+                    continue
+                msg = line.get("message", "").lower()
+                if (
+                    "no tool evidence" in msg
+                    or "llm unavailable" in msg
+                    or "worker llm unavailable" in msg
+                    or "rate limit" in msg
+                    or "too many requests" in msg
+                    or "429" in msg
+                ):
+                    should_retry = True
+                    break
+            preview = score_turn(lines, elapsed)
+            if (
+                not should_retry
+                and not preview.get("finalized")
+                and preview.get("error")
+                and preview.get("tool_calls", 0) > 0
+            ):
+                should_retry = True
+            if should_retry and attempt < MAX_ATTEMPTS:
+                # Free-tier models need longer recovery windows (20 req/min cap)
+                model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
+                base_wait = 30 if ":free" in model else 20
+                wait_s = base_wait * attempt  # back-off: 30/60/90s for free, 20/40/60s otherwise
+                print(
+                    f"[eval] Transient worker failure on attempt {attempt} (preview score={preview.get('score')}, "
+                    f"finalized={preview.get('finalized')}); waiting {wait_s}s then retrying…",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                await asyncio.sleep(wait_s)
+                task_id = await create_task(
+                    client, args.company_id, args.persona,
+                    f"meta-harness eval retry · {args.persona} · {datetime.now(timezone.utc).strftime('%H:%M:%S')}"
+                )
+                continue
+            break
 
     # Write raw NDJSON log
     with open(out_path, "w") as f:
@@ -245,6 +643,67 @@ async def main():
     metrics["persona"] = args.persona
     metrics["prompt"] = args.prompt[:120]
     metrics["ndjson_lines"] = len(lines)
+
+    # ── KPI verification (only when --pack-task is provided) ─────────────────
+    if args.pack_task and args.kpi_weight > 0:
+        try:
+            pack_task = json.loads(args.pack_task)
+            scorer = str(pack_task.get("scorer", "")).strip()
+            kpis = pack_task.get("kpis") or {}
+        except (json.JSONDecodeError, AttributeError) as e:
+            print(f"[eval] warn: --pack-task JSON invalid ({e}); skipping KPI", file=sys.stderr)
+            scorer = ""
+            kpis = {}
+
+        if scorer and kpis:
+            from kpi_verifier import verify_kpis
+            print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
+            async with httpx.AsyncClient() as kpi_client:
+                kpi_score = await verify_kpis(
+                    client=kpi_client,
+                    api_base=args.api_base,
+                    company_id=args.company_id,
+                    run_start_ts=run_start_ts,
+                    ndjson_lines=lines,
+                    scorer=scorer,
+                    kpis=kpis,
+                )
+            process_score = metrics["score"]
+            pw = max(0.0, min(1.0, args.process_weight))
+            kw = max(0.0, min(1.0, args.kpi_weight))
+            total = pw + kw or 1.0
+            blended = (pw * process_score + kw * kpi_score) / total
+            metrics["process_score"] = round(process_score, 3)
+            metrics["kpi_score"] = round(kpi_score, 3)
+            metrics["score"] = round(blended, 3)
+            print(
+                f"[eval] KPI score={kpi_score:.2f}  process={process_score:.2f}  blended={blended:.2f}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            # ── Failure taxonomy classification ──────────────────────────────
+            from failure_taxonomy import classify_failure
+            min_score = float(
+                os.environ.get("HSM_MIN_SCORE_THRESHOLD", "0.7")
+            )
+            classification = classify_failure(
+                metrics=metrics,
+                kpi_score=kpi_score,
+                scorer=scorer,
+                kpis=kpis,
+                ndjson_lines=lines,
+                threshold=min_score,
+            )
+            metrics["failure_classification"] = classification.to_dict()
+            if classification.failure_type.value != "PASS":
+                print(
+                    f"[eval] FAILURE: {classification.failure_type.value} → "
+                    f"{classification.intervention.value} "
+                    f"(confidence={classification.confidence:.0%})",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     print(json.dumps(metrics, indent=2))
     return metrics

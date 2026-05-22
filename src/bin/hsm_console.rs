@@ -80,8 +80,10 @@ async fn main() -> anyhow::Result<()> {
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
     if let Some(pool) = state.company_db.clone() {
-        hyper_stigmergy::company_os::start_automation_worker(pool, home.clone());
+        hyper_stigmergy::company_os::start_automation_worker(pool.clone(), home.clone());
         tracing::info!("Company OS automation worker started");
+        hyper_stigmergy::company_os::start_oauth_refresh_worker(pool);
+        tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
     }
     let app = console_router(state);
 

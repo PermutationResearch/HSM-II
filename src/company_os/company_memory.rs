@@ -17,6 +17,10 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::company_memory_hybrid as hybrid;
+use super::memory_retrieval::{
+    artifact_type_from_tags, context_key_from_tags, normalize_artifact_type, RetrievalPath,
+    RetrievalSurface,
+};
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
 
@@ -50,6 +54,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/memory/:memory_id/neighborhood",
             get(get_memory_neighborhood),
+        )
+        .route(
+            "/api/company/companies/:company_id/memory/:memory_id/export-jsonld",
+            get(export_memory_jsonld_handler),
         )
         .route(
             "/api/company/companies/:company_id/memory-edges/:edge_id",
@@ -98,6 +106,17 @@ struct MemoryListQuery {
     event_date_from: Option<DateTime<Utc>>,
     #[serde(default)]
     event_date_to: Option<DateTime<Utc>>,
+    /// Business context partition (e.g. `sales`, `finance`).
+    #[serde(default)]
+    context_key: Option<String>,
+    #[serde(default)]
+    artifact_type: Option<String>,
+    /// `l0_l1` (default) or `full` body/chunk text in retrieval index.
+    #[serde(default)]
+    surface: Option<String>,
+    /// `auto` | `fast` | `deep` retrieval path.
+    #[serde(default)]
+    path: Option<String>,
 }
 
 fn hybrid_search_env_enabled() -> bool {
@@ -165,6 +184,20 @@ async fn list_memory(
     search_options.document_date_to = q.document_date_to;
     search_options.event_date_from = q.event_date_from;
     search_options.event_date_to = q.event_date_to;
+    search_options.context_key = q
+        .context_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(ref at) = q.artifact_type {
+        search_options.artifact_type = Some(
+            normalize_artifact_type(Some(at.as_str()))
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?,
+        );
+    }
+    search_options.surface = RetrievalSurface::from_param_and_env(q.surface.as_deref());
+    search_options.path = RetrievalPath::from_param_and_env(q.path.as_deref());
     search_options.limit = 200;
 
     let q_raw =
@@ -184,7 +217,14 @@ async fn list_memory(
     };
 
     if !q_search.is_empty() && hybrid_search_env_enabled() {
-        match hybrid::hybrid_search_memory_ids_with_options(pool, company_id, &q_search, &search_options).await {
+        match hybrid::hybrid_search_memory_ids_with_options(
+            pool,
+            company_id,
+            &q_search,
+            &search_options,
+        )
+        .await
+        {
             Ok((ids, meta)) if !ids.is_empty() => {
                 let rows = fetch_memory_rows_ordered(pool, &ids).await.map_err(|e| {
                     (
@@ -200,10 +240,14 @@ async fn list_memory(
                         "channels": meta.channels,
                         "reranked": meta.reranked,
                         "expansion_terms": meta.expansion_terms,
+                        "retrieval_path": meta.retrieval_path,
+                        "retrieval_surface": meta.retrieval_surface,
                         "filters": {
                             "latest_only": search_options.latest_only,
                             "entity_type": search_options.entity_type,
                             "entity_id": search_options.entity_id,
+                            "context_key": search_options.context_key,
+                            "artifact_type": search_options.artifact_type,
                             "valid_at": search_options.valid_at,
                             "document_date_from": search_options.document_date_from,
                             "document_date_to": search_options.document_date_to,
@@ -222,7 +266,8 @@ async fn list_memory(
         }
     }
 
-    let rows: Vec<CompanyMemoryRow> = sqlx::query_as::<_, CompanyMemoryRow>(
+    let surface_full = matches!(search_options.surface, RetrievalSurface::Full);
+    let fallback_sql = if surface_full {
         r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
                   summary_l0, summary_l1, kind, created_at::text, updated_at::text
            FROM company_memory_entries
@@ -236,12 +281,14 @@ async fn list_memory(
              AND ($6::bool = false OR is_latest = true)
              AND ($7::text IS NULL OR entity_type = $7)
              AND ($8::text IS NULL OR entity_id = $8)
-             AND ($9::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $9)
-             AND ($9::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $9)
-             AND ($10::timestamptz IS NULL OR document_date >= $10)
-             AND ($11::timestamptz IS NULL OR document_date <= $11)
-             AND ($12::timestamptz IS NULL OR event_date >= $12)
-             AND ($13::timestamptz IS NULL OR event_date <= $13)
+             AND ($9::text IS NULL OR context_key = $9)
+             AND ($10::text IS NULL OR artifact_type = $10)
+             AND ($11::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $11)
+             AND ($11::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $11)
+             AND ($12::timestamptz IS NULL OR document_date >= $12)
+             AND ($13::timestamptz IS NULL OR document_date <= $13)
+             AND ($14::timestamptz IS NULL OR event_date >= $14)
+             AND ($15::timestamptz IS NULL OR event_date <= $15)
              AND (
                trim(coalesce($2::text, '')) = ''
                OR to_tsvector(
@@ -265,29 +312,77 @@ async fn list_memory(
              END DESC,
              CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END,
              updated_at DESC
-           LIMIT 200"#,
-    )
-    .bind(company_id)
-    .bind(&q_search)
-    .bind(&like_pat)
-    .bind(mode_key)
-    .bind(agent_bind)
-    .bind(search_options.latest_only)
-    .bind(search_options.entity_type.as_deref())
-    .bind(search_options.entity_id.as_deref())
-    .bind(search_options.valid_at)
-    .bind(search_options.document_date_from)
-    .bind(search_options.document_date_to)
-    .bind(search_options.event_date_from)
-    .bind(search_options.event_date_to)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+           LIMIT 200"#
+    } else {
+        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+                  summary_l0, summary_l1, kind, created_at::text, updated_at::text
+           FROM company_memory_entries
+           WHERE company_id = $1
+             AND CASE $4::text
+               WHEN 'all' THEN true
+               WHEN 'shared' THEN scope = 'shared'
+               WHEN 'agent' THEN scope = 'agent' AND company_agent_id = $5
+               ELSE false
+             END
+             AND ($6::bool = false OR is_latest = true)
+             AND ($7::text IS NULL OR entity_type = $7)
+             AND ($8::text IS NULL OR entity_id = $8)
+             AND ($9::text IS NULL OR context_key = $9)
+             AND ($10::text IS NULL OR artifact_type = $10)
+             AND ($11::timestamptz IS NULL OR valid_from IS NULL OR valid_from <= $11)
+             AND ($11::timestamptz IS NULL OR valid_to IS NULL OR valid_to >= $11)
+             AND ($12::timestamptz IS NULL OR document_date >= $12)
+             AND ($13::timestamptz IS NULL OR document_date <= $13)
+             AND ($14::timestamptz IS NULL OR event_date >= $14)
+             AND ($15::timestamptz IS NULL OR event_date <= $15)
+             AND (
+               trim(coalesce($2::text, '')) = ''
+               OR to_tsvector(
+                    'english',
+                    coalesce(title, '') || ' ' || coalesce(summary_l1, '') || ' ' || coalesce(summary_l0, '')
+                  ) @@ plainto_tsquery('english', trim($2::text))
+               OR title ILIKE $3 ESCAPE '\'
+               OR COALESCE(summary_l1, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(summary_l0, '') ILIKE $3 ESCAPE '\'
+             )
+           ORDER BY
+             CASE WHEN trim(coalesce($2::text, '')) = '' THEN 0::real
+                  ELSE ts_rank_cd(
+                    to_tsvector(
+                      'english',
+                      coalesce(title, '') || ' ' || coalesce(summary_l1, '') || ' ' || coalesce(summary_l0, '')
+                    ),
+                    plainto_tsquery('english', trim($2::text))
+                  )
+             END DESC,
+             CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END,
+             updated_at DESC
+           LIMIT 200"#
+    };
+    let rows: Vec<CompanyMemoryRow> = sqlx::query_as::<_, CompanyMemoryRow>(fallback_sql)
+        .bind(company_id)
+        .bind(&q_search)
+        .bind(&like_pat)
+        .bind(mode_key)
+        .bind(agent_bind)
+        .bind(search_options.latest_only)
+        .bind(search_options.entity_type.as_deref())
+        .bind(search_options.entity_id.as_deref())
+        .bind(search_options.context_key.as_deref())
+        .bind(search_options.artifact_type.as_deref())
+        .bind(search_options.valid_at)
+        .bind(search_options.document_date_from)
+        .bind(search_options.document_date_to)
+        .bind(search_options.event_date_from)
+        .bind(search_options.event_date_to)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
 
     Ok(Json(json!({ "entries": rows, "scope_filter": mode })))
 }
@@ -312,6 +407,10 @@ struct CreateMemoryBody {
     /// `general` or `broadcast` (shared pool: merged first in llm-context).
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    context_key: Option<String>,
+    #[serde(default)]
+    artifact_type: Option<String>,
 }
 
 fn normalize_memory_kind(raw: Option<&str>) -> Result<String, &'static str> {
@@ -407,10 +506,25 @@ async fn create_memory(
         s1 = b;
     }
 
+    let context_key = body
+        .context_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .or_else(|| context_key_from_tags(&body.tags));
+    let artifact_type = normalize_artifact_type(
+        body.artifact_type
+            .as_deref()
+            .or(artifact_type_from_tags(&body.tags).as_deref()),
+    )
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
     let row = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"INSERT INTO company_memory_entries
-           (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind,
+            context_key, artifact_type)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
                      summary_l0, summary_l1, kind, created_at::text, updated_at::text"#,
     )
@@ -424,6 +538,8 @@ async fn create_memory(
     .bind(s0)
     .bind(s1)
     .bind(&kind)
+    .bind(context_key.as_deref())
+    .bind(&artifact_type)
     .fetch_one(pool)
     .await
     .map_err(|e| {
@@ -650,7 +766,7 @@ pub fn company_memory_llm_context_entry_limit() -> i64 {
     std::env::var("HSM_COMPANY_MEMORY_LLM_CONTEXT_ENTRY_LIMIT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .filter(|&n| n >= 1 && n <= 50)
+        .filter(|&n| (1..=50).contains(&n))
         .unwrap_or(1)
 }
 
@@ -723,11 +839,34 @@ struct MemoryEdgeRow {
     created_at: String,
 }
 
+/// `GET …/memory/{memory_id}/export-jsonld` — canonical JSON-LD for memory + incident edges.
+async fn export_memory_jsonld_handler(
+    State(st): State<ConsoleState>,
+    Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    match super::memory_jsonld::export_memory_jsonld(pool, company_id, memory_id).await {
+        Ok(doc) if doc.is_null() => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "memory entry not found" })),
+        )),
+        Ok(doc) => Ok(Json(doc)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
+}
+
 async fn list_memory_edges(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else { return Err(no_db()); };
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
     let rows = sqlx::query_as::<_, MemoryEdgeRow>(
         r#"SELECT id, company_id, from_memory_id, to_memory_id, relation_type,
                   confidence, metadata, created_at::text
@@ -735,9 +874,16 @@ async fn list_memory_edges(
            WHERE company_id = $1 AND (from_memory_id = $2 OR to_memory_id = $2)
            ORDER BY created_at DESC LIMIT 200"#,
     )
-    .bind(company_id).bind(memory_id)
-    .fetch_all(pool).await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+    .bind(company_id)
+    .bind(memory_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     Ok(Json(json!({ "edges": rows })))
 }
 
@@ -750,14 +896,18 @@ struct CreateEdgeBody {
     #[serde(default)]
     metadata: Option<Value>,
 }
-fn default_confidence() -> f32 { 1.0 }
+fn default_confidence() -> f32 {
+    1.0
+}
 
 async fn create_memory_edge(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<CreateEdgeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else { return Err(no_db()); };
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
     let meta = body.metadata.unwrap_or(json!({}));
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
@@ -772,8 +922,13 @@ async fn create_memory_edge(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
     if body.relation_type == "supersedes" {
-        let _ = sqlx::query("UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2")
-            .bind(body.to_memory_id).bind(company_id).execute(pool).await;
+        let _ = sqlx::query(
+            "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
+        )
+        .bind(body.to_memory_id)
+        .bind(company_id)
+        .execute(pool)
+        .await;
     }
     Ok(Json(json!({ "id": id })))
 }
@@ -782,10 +937,20 @@ async fn delete_memory_edge(
     State(st): State<ConsoleState>,
     Path((company_id, edge_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else { return Err(no_db()); };
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
     sqlx::query("DELETE FROM memory_edges WHERE id = $1 AND company_id = $2")
-        .bind(edge_id).bind(company_id).execute(pool).await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+        .bind(edge_id)
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -793,7 +958,9 @@ async fn get_memory_lineage(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else { return Err(no_db()); };
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
     let rows = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"WITH RECURSIVE chain AS (
              SELECT *, 0 AS depth FROM company_memory_entries WHERE id = $2 AND company_id = $1
@@ -819,14 +986,18 @@ struct NeighborhoodQuery {
     #[serde(default)]
     relation_types: Option<String>,
 }
-fn default_hops() -> u32 { 1 }
+fn default_hops() -> u32 {
+    1
+}
 
 async fn get_memory_neighborhood(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
     Query(q): Query<NeighborhoodQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else { return Err(no_db()); };
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
     let max_hops = q.hops.min(3) as i32;
     let type_filter = q.relation_types.as_deref().unwrap_or("");
 
@@ -848,15 +1019,28 @@ async fn get_memory_neighborhood(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
     let node_ids: Vec<Uuid> = neighbor_ids.iter().map(|(id, _)| *id).collect();
-    let memories = if node_ids.is_empty() { Vec::new() } else {
+    let memories = if node_ids.is_empty() {
+        Vec::new()
+    } else {
         sqlx::query_as::<_, CompanyMemoryRow>(
             r#"SELECT id, company_id, scope, company_agent_id, title, body,
                       tags, source, summary_l0, summary_l1, kind, created_at::text, updated_at::text
                FROM company_memory_entries WHERE company_id = $1 AND id = ANY($2)"#,
-        ).bind(company_id).bind(&node_ids).fetch_all(pool).await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
+        )
+        .bind(company_id)
+        .bind(&node_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?
     };
-    let edges = if node_ids.is_empty() { Vec::new() } else {
+    let edges = if node_ids.is_empty() {
+        Vec::new()
+    } else {
         sqlx::query_as::<_, MemoryEdgeRow>(
             r#"SELECT id, company_id, from_memory_id, to_memory_id, relation_type,
                       confidence, metadata, created_at::text
@@ -879,13 +1063,20 @@ pub async fn expand_via_graph(
     seed_ids: &[Uuid],
     max_hops: i32,
 ) -> Result<Vec<(Uuid, f64)>, sqlx::Error> {
-    if seed_ids.is_empty() { return Ok(Vec::new()); }
+    if seed_ids.is_empty() {
+        return Ok(Vec::new());
+    }
 
     fn relation_weight(rt: &str) -> f64 {
         match rt {
-            "extends" => 0.9, "updates" => 0.85, "derives" => 0.8,
-            "supports" => 0.75, "supersedes" => 0.7, "related" => 0.6,
-            "contradicts" => 0.4, _ => 0.5,
+            "extends" => 0.9,
+            "updates" => 0.85,
+            "derives" => 0.8,
+            "supports" => 0.75,
+            "supersedes" => 0.7,
+            "related" => 0.6,
+            "contradicts" => 0.4,
+            _ => 0.5,
         }
     }
 
@@ -908,20 +1099,29 @@ pub async fn expand_via_graph(
     let seed_set: std::collections::HashSet<Uuid> = seed_ids.iter().copied().collect();
     let mut scored: std::collections::HashMap<Uuid, f64> = std::collections::HashMap::new();
     for (nid, rel, depth) in &rows {
-        if seed_set.contains(nid) { continue; }
+        if seed_set.contains(nid) {
+            continue;
+        }
         let score = (1.0 / (1.0 + *depth as f64)) * relation_weight(rel);
         let entry = scored.entry(*nid).or_insert(0.0);
-        if score > *entry { *entry = score; }
+        if score > *entry {
+            *entry = score;
+        }
     }
 
     let candidate_ids: Vec<Uuid> = scored.keys().copied().collect();
-    if candidate_ids.is_empty() { return Ok(Vec::new()); }
+    if candidate_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let latest_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM company_memory_entries WHERE company_id = $1 AND id = ANY($2) AND is_latest = true",
     ).bind(company_id).bind(&candidate_ids).fetch_all(pool).await?;
 
     let latest_set: std::collections::HashSet<Uuid> = latest_ids.into_iter().collect();
-    let mut result: Vec<(Uuid, f64)> = scored.into_iter().filter(|(id, _)| latest_set.contains(id)).collect();
+    let mut result: Vec<(Uuid, f64)> = scored
+        .into_iter()
+        .filter(|(id, _)| latest_set.contains(id))
+        .collect();
     result.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     Ok(result)
 }

@@ -1,4 +1,7 @@
 use async_trait::async_trait;
+mod bg_event;
+mod snapshots;
+
 use std::collections::HashMap;
 use std::env;
 use std::io;
@@ -39,7 +42,7 @@ use tokio_stream::StreamExt;
 use hyper_stigmergy::consensus::{BayesianConfidence, SkillStatus};
 use hyper_stigmergy::database::{
     CouncilClaimRow, MessageRow, OuroborosGateAuditRow, OuroborosMemoryEventRow, PlanStepRow,
-    RewardLogRow, SkillEvidenceRow, SkillHireRow, SkillRow,
+    RecordCodeAgentToolCallParams, RewardLogRow, SkillEvidenceRow, SkillHireRow, SkillRow,
 };
 use hyper_stigmergy::dspy::{
     optimize_all_signatures, persist_trace, run_signature, run_signature_traced,
@@ -52,9 +55,13 @@ use hyper_stigmergy::dspy::{
 use hyper_stigmergy::dspy_session::{DspySession, DspySessionAdapter, SessionTurn, TurnRole};
 use hyper_stigmergy::federation::server::FederationState;
 use hyper_stigmergy::hyper_stigmergy::{HyperEdge, VertexKind};
+use hyper_stigmergy::server::bind::{
+    bind_with_retry, build_host_candidates, build_port_candidates, parse_port_env,
+};
+use hyper_stigmergy::server::cors::build_cors_layer;
 use hyper_stigmergy::skill::{
-    DelegationPackage, HireStatus, HireTree, ProofSignature, Skill, SkillCreditRecord,
-    SkillCuration, SkillHire, SkillLevel, SkillScope, SkillSource,
+    DelegationPackage, HireStatus, HireTree, ProofSignature, Skill, SkillCuration, SkillHire,
+    SkillLevel, SkillScope, SkillSource,
 };
 use hyper_stigmergy::vault;
 use hyper_stigmergy::{
@@ -73,10 +80,22 @@ use hyper_stigmergy::{
     HyperStigmergicMorphogenesis, HyperedgeInjectionRequest, KuramotoEngine, KuramotoSnapshot,
     LLMDeliberationConfig, Message, MessageType, MetaGraph, ModeConfig, ModeSelectionReport,
     ModeSwitcher, ModelServer, PolicyContext, PolicyDecision, PolicyEngine, PromiseStatus,
-    Proposal, ProposedAction, Provenance, ReleaseState, RiskGate, RiskGateConfig, Role, RooDb,
-    RooDbConfig, RuntimeSnapshot, RuntimeThresholds, SkillBank, StigmergicCouncilContext,
-    SubscriptionFilter, Target, ToolExecutor, ToolRegistry, VaultEmbeddingRow, CASS,
+    Proposal, ProposedAction, Provenance, RecordAgentDeliveryParams,
+    RecordToolExecutionEvidenceParams, ReleaseState, ResolveAgentPromiseParams, RiskGate,
+    RiskGateConfig, Role, RooDb, RooDbConfig, RuntimeSnapshot, RuntimeThresholds, SkillBank,
+    StigmergicCouncilContext, SubscriptionFilter, Target, ToolExecutor, ToolRegistry,
+    VaultEmbeddingRow, CASS,
 };
+use snapshots::{
+    AgentSnapshot, BeliefSnapshot, CASSSnapshot, ChatBroadcast, ChatContextSnapshot,
+    CommunicationSnapshot, CouncilSnapshot, DKSSnapshot, DagInfoSnapshot, EdgeSnapshot,
+    EmailSnapshot, FederationSnapshot, GraphActivityBroadcast, ImprovementSnapshot, LLMSnapshot,
+    NavigationSnapshot, SkillInfo, SkillSnapshot, WebApiState as WebApiStateDef, WorldSnapshot,
+};
+
+use crate::bg_event::BgEvent;
+
+type WebApiState = WebApiStateDef<PlanStep>;
 
 // ── Chat types ─────────────────────────────────────────────────────────
 
@@ -118,155 +137,6 @@ impl DspySessionAdapter for NoopSessionAdapter {
     async fn forward(&self, _: &str, _: &[SessionTurn]) -> anyhow::Result<String> {
         Ok(String::new())
     }
-}
-
-// ── Background event channel ──────────────────────────────────────────
-// Used by async tasks (RooDB, bincode I/O) to send results back to the
-// main TUI loop without clobbering the chat stream.
-
-enum BgEvent {
-    Log(String),
-    WorldLoaded {
-        world: Box<HyperStigmergicMorphogenesis>,
-        source: &'static str,
-    },
-    SaveComplete {
-        bincode_ok: bool,
-        db_snapshot_id: Option<u64>,
-        errors: Vec<String>,
-    },
-    RooDbConnected(Arc<RooDb>),
-    QueryResult {
-        sql: String,
-        rows: Vec<Vec<String>>,
-        headers: Vec<String>,
-    },
-    // From browser API
-    WebChat {
-        text: String,
-        model: Option<String>,
-        resp_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    },
-    WebCommand {
-        cmd: String,
-        resp_tx: tokio::sync::oneshot::Sender<String>,
-    },
-    CouncilRequest {
-        question: String,
-        mode: String,
-    },
-    /// Council synthesis completed — feed back into the world as a belief + experience.
-    CouncilSynthesis {
-        question: String,
-        synthesis: String,
-        confidence: f64,
-        citations: Vec<(u64, u32)>,
-        coverage: f64,
-        plan_text: String,
-        plan_steps: Vec<PlanStep>,
-    },
-    /// Council lifecycle completion for accurate runtime status.
-    CouncilFinished {
-        mode: String,
-        success: bool,
-    },
-    /// Code agent request with tool execution
-    CodeAgent {
-        query: String,
-        model: String,
-    },
-    /// optimize_anything request from the browser Studio
-    OptimizeRequest {
-        body: serde_json::Value,
-    },
-    PlanOptimize {
-        step_index: usize,
-    },
-    /// Code agent lifecycle completion for runtime component state.
-    CodeAgentFinished {
-        success: bool,
-    },
-    /// Code agent quality score for experience recording (Integration 5)
-    CodeAgentQuality {
-        query: String,
-        quality_score: f64,
-    },
-    /// Optimized role prompts to store (Integration 2)
-    OptimizedRolePrompts {
-        prompts: Vec<(String, String)>,
-    },
-    /// Inject inter-agent message from external service
-    InjectMessage {
-        sender: u64,
-        target: String,
-        kind: String,
-        content: String,
-    },
-    /// Code agent session persistence events
-    CodeAgentSessionStart {
-        session_id: String,
-        query: String,
-        model: String,
-        working_dir: String,
-    },
-    CodeAgentSessionMessage {
-        session_id: String,
-        turn: i32,
-        role: String,
-        content: String,
-        has_tool_calls: bool,
-    },
-    CodeAgentSessionToolCall {
-        session_id: String,
-        turn: i32,
-        tool_name: String,
-        args: serde_json::Value,
-        result: Option<String>,
-        error: Option<String>,
-        duration_ms: u64,
-        file_path: Option<String>,
-    },
-    CodeAgentSessionComplete {
-        session_id: String,
-        final_response: Option<String>,
-        quality_score: Option<f64>,
-        turn_count: i32,
-        error: Option<String>,
-    },
-    /// Visual explainer request - generate HTML visualization
-    VisualExplainer {
-        diagram_type: String, // "architecture", "flowchart", "table", "dashboard", "timeline"
-        title: String,
-        content: String,                 // Description of what to visualize
-        data: Option<serde_json::Value>, // Optional structured data
-        open_browser: bool,
-    },
-    PlanWorkflow {
-        step_index: usize,
-    },
-    /// Skill curation management — promote or add curated skills.
-    SkillCurate {
-        action: String, // "promote" | "add_curated"
-        body: serde_json::Value,
-        resp_tx: tokio::sync::oneshot::Sender<String>,
-    },
-    /// Mark a skill hire as completed/failed with outcome score.
-    HireComplete {
-        hire_id: String,
-        status: String, // "completed" | "failed"
-        outcome_score: f64,
-        completed_at: u64,
-    },
-    /// DSPy optimizer — bootstrap demonstrations and run mutation trials.
-    DspyOptimize {
-        signature_name: Option<String>, // None = optimize all eligible
-        resp_tx: tokio::sync::oneshot::Sender<String>,
-    },
-    /// DSPy trace logged — fire-and-forget from chat/council paths.
-    DspyTraceLogged {
-        signature_name: String,
-        score: f64,
-    },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -383,244 +253,6 @@ struct RuntimeServices {
     last_kuramoto_world_tick: Option<u64>,
     llm_server: ModelServer,
     last_dks_tick: Option<DKSTickResult>,
-}
-
-// ── Web API shared state ──────────────────────────────────────────────
-// A serialisable snapshot updated after every tick/export so the HTTP
-// API can serve it without locking the main loop.
-
-#[derive(serde::Serialize, Clone, Debug)]
-struct AgentSnapshot {
-    id: u64,
-    role: String,
-    curiosity: f64,
-    harmony: f64,
-    growth: f64,
-    transcendence: f64,
-    learning_rate: f64,
-    description: String,
-    jw: f64,
-}
-
-#[derive(serde::Serialize, Clone, Debug)]
-struct EdgeSnapshot {
-    participants: Vec<u64>,
-    weight: f64,
-    emergent: bool,
-    age: u64,
-}
-
-#[derive(serde::Serialize, Clone, Debug)]
-struct BeliefSnapshot {
-    content: String,
-    confidence: f64,
-    source: String,
-}
-
-#[derive(serde::Serialize, Clone, Debug)]
-struct ImprovementSnapshot {
-    intent: String,
-    mutation_type: String,
-    coherence_before: f64,
-    coherence_after: f64,
-    applied: bool,
-}
-
-// ── New Component Snapshots ──────────────────────────────────────────────
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct CouncilSnapshot {
-    active: bool,
-    mode: String,
-    member_count: usize,
-    recent_decisions: Vec<String>,
-    current_proposal: Option<String>,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct DKSSnapshot {
-    generation: u64,
-    population_size: usize,
-    avg_persistence: f64,
-    replicator_count: usize,
-    flux_intensity: f64,
-    multifractal_spectrum: Vec<(f64, f64)>, // (alpha, f_alpha)
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct CASSSnapshot {
-    skill_count: usize,
-    context_depth: usize,
-    recent_matches: Vec<String>,
-    embedding_dimension: usize,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct NavigationSnapshot {
-    indexed_files: usize,
-    topics: Vec<String>,
-    recent_searches: Vec<String>,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct CommunicationSnapshot {
-    active_gossip_rounds: usize,
-    swarm_agents: usize,
-    stigmergic_fields: usize,
-    message_throughput: u64,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct LLMSnapshot {
-    model_loaded: bool,
-    model_name: Option<String>,
-    cache_hit_rate: Option<f64>,
-    tokens_generated: u64,
-    avg_latency_ms: f64,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct EmailSnapshot {
-    inbox_unread: Option<usize>,
-    classified_today: Option<usize>,
-    auto_responses_sent: Option<usize>,
-    memory_entries: usize,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct FederationSnapshot {
-    status: String,
-    addr: Option<String>,
-    system_id: String,
-    peers: Vec<String>,
-    imported: usize,
-    exported: usize,
-    conflicts: usize,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct WorldSnapshot {
-    tick: u64,
-    coherence: f64,
-    coherence_trend: String,
-    global_jw: f64,
-    agents: Vec<AgentSnapshot>,
-    edges: Vec<EdgeSnapshot>,
-    beliefs: Vec<BeliefSnapshot>,
-    improvements: Vec<ImprovementSnapshot>,
-    ontology: Vec<(String, String)>,
-    event_log: Vec<String>,
-    // New component snapshots
-    council: CouncilSnapshot,
-    dks: DKSSnapshot,
-    cass: CASSSnapshot,
-    navigation: NavigationSnapshot,
-    communication: CommunicationSnapshot,
-    kuramoto: Option<KuramotoSnapshot>,
-    llm: LLMSnapshot,
-    email: EmailSnapshot,
-    federation: FederationSnapshot,
-    skills: SkillSnapshot,
-    chat_context: ChatContextSnapshot,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct ChatContextSnapshot {
-    message_count: usize,
-    estimated_tokens: usize,
-    percent_used: f32,
-    limit_tokens: usize,
-    regular_tokens: usize,
-    cache_read_tokens: usize,
-    cache_write_tokens: usize,
-    has_summary: bool,
-    /// LCM DAG info
-    dag_info: DagInfoSnapshot,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct DagInfoSnapshot {
-    total_nodes: usize,
-    summary_nodes: usize,
-    large_file_nodes: usize,
-    max_depth: u32,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct SkillSnapshot {
-    total_skills: usize,
-    general_count: usize,
-    role_count: usize,
-    task_count: usize,
-    evolution_epoch: u64,
-    top_skills: Vec<SkillInfo>,
-    recent_distillations: Vec<String>,
-    credit_history: Vec<SkillCreditRecord>,
-}
-
-#[derive(serde::Serialize, Clone, Debug, Default)]
-struct SkillInfo {
-    id: String,
-    title: String,
-    principle: String,
-    level: String,
-    confidence: f64,
-    credit_ema: f64,
-    status: String,
-    usage_count: u64,
-    success_rate: f64,
-}
-
-// Chat token broadcast for streaming to browser clients
-type ChatBroadcast = tokio::sync::broadcast::Sender<String>;
-
-/// Real-time graph activity broadcast (agent activation, memory access, task execution)
-type GraphActivityBroadcast = tokio::sync::broadcast::Sender<String>;
-
-#[derive(Clone, Debug)]
-pub struct GraphActivityEvent {
-    pub event_type: String, // "agent_activate", "memory_access", "task_execute", "belief_form"
-    pub agent_id: Option<u64>,
-    pub target_id: Option<u64>,
-    pub content: String,
-    pub timestamp: u64,
-}
-
-struct WebApiState {
-    snapshot: Arc<RwLock<WorldSnapshot>>,
-    chat_broadcast: ChatBroadcast,
-    /// Browser → TUI: send chat text + slash commands
-    web_cmd_tx: mpsc::UnboundedSender<BgEvent>,
-    /// Last grounded context block (for /api/context)
-    last_context: Arc<RwLock<String>>,
-    /// Council outputs broadcast
-    council_broadcast: ChatBroadcast,
-    /// Real-time graph activity (agent activation, memory access, etc.)
-    graph_activity_broadcast: GraphActivityBroadcast,
-    /// Current council mode: "auto", "simple", "debate", "orchestrate", "llm"
-    council_mode: Arc<RwLock<String>>,
-    /// optimize_anything event broadcast
-    optimize_broadcast: ChatBroadcast,
-    /// Code agent (Coder) outputs broadcast
-    code_broadcast: ChatBroadcast,
-    /// Visual explainer progress broadcast
-    visual_broadcast: ChatBroadcast,
-    /// RooDB handle for semantic vault search
-    roodb: Arc<RwLock<Option<Arc<RooDb>>>>,
-    /// RooDB URL for on-demand reconnect
-    roodb_url: String,
-    /// Embedding model for vault search
-    embed_model: String,
-    /// HTTP client for embedding requests
-    embed_client: Client,
-    /// Vault directory path
-    vault_dir: String,
-    /// Current plan steps from last council synthesis
-    plan_steps: Arc<RwLock<Vec<PlanStep>>>,
-    /// Cache of the most recent reward logs (used when RooDB is offline)
-    recent_rewards: Arc<RwLock<Vec<RewardLogRow>>>,
-    /// Cache of the most recent skill evidence rows
-    recent_skill_evidence: Arc<RwLock<Vec<SkillEvidenceRow>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -888,6 +520,16 @@ struct App {
     skill_extract_interval: Duration,
 }
 
+struct IngestCodeAgentToolCallParams<'a> {
+    session_id: &'a str,
+    turn: i32,
+    tool_name: &'a str,
+    args: &'a serde_json::Value,
+    result: Option<&'a str>,
+    error: Option<&'a str>,
+    duration_ms: u64,
+}
+
 impl App {
     /// Low-compute multi-agent communication pass.
     /// Uses a small sender set and bounded receive budget.
@@ -898,12 +540,8 @@ impl App {
 
         let mut ranked = self.world.agents.clone();
         ranked.sort_by(|a, b| {
-            let sa = a.drives.curiosity as f64
-                + a.drives.growth as f64
-                + (1.0 - a.drives.harmony as f64) * 0.25;
-            let sb = b.drives.curiosity as f64
-                + b.drives.growth as f64
-                + (1.0 - b.drives.harmony as f64) * 0.25;
+            let sa = a.drives.curiosity + a.drives.growth + (1.0 - a.drives.harmony) * 0.25;
+            let sb = b.drives.curiosity + b.drives.growth + (1.0 - b.drives.harmony) * 0.25;
             sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
         });
 
@@ -1530,13 +1168,7 @@ impl App {
 
         let dks_tick = self.services.dks.tick();
         self.services.last_dks_tick = Some(dks_tick);
-        let dominant_roles: Vec<Role> = self
-            .world
-            .agents
-            .iter()
-            .take(3)
-            .map(|a| a.role.clone())
-            .collect();
+        let dominant_roles: Vec<Role> = self.world.agents.iter().take(3).map(|a| a.role).collect();
         let recent_skills_used: Vec<String> = self
             .world
             .skill_bank
@@ -1810,9 +1442,7 @@ impl App {
     fn do_load(&mut self) {
         let bg = self.bg_tx.clone();
         tokio::spawn(async move {
-            match tokio::task::spawn_blocking(|| HyperStigmergicMorphogenesis::load_from_disk())
-                .await
-            {
+            match tokio::task::spawn_blocking(HyperStigmergicMorphogenesis::load_from_disk).await {
                 Ok(Ok((world, _rlm))) => {
                     let _ = bg.send(BgEvent::WorldLoaded {
                         world: Box::new(world),
@@ -2303,12 +1933,12 @@ impl App {
             .agents
             .iter()
             .map(|a| AgentSnapshot {
-                id: a.id as u64,
+                id: a.id,
                 role: format!("{:?}", a.role),
-                curiosity: a.drives.curiosity as f64,
-                harmony: a.drives.harmony as f64,
-                growth: a.drives.growth as f64,
-                transcendence: a.drives.transcendence as f64,
+                curiosity: a.drives.curiosity,
+                harmony: a.drives.harmony,
+                growth: a.drives.growth,
+                transcendence: a.drives.transcendence,
                 learning_rate: a.learning_rate,
                 description: a.description.clone(),
                 jw: a.jw,
@@ -2320,8 +1950,8 @@ impl App {
             .edges
             .iter()
             .map(|e| EdgeSnapshot {
-                participants: e.participants.iter().map(|&x| x as u64).collect(),
-                weight: e.weight as f64,
+                participants: e.participants.to_vec(),
+                weight: e.weight,
                 emergent: e.emergent,
                 age: e.age,
             })
@@ -2338,7 +1968,7 @@ impl App {
             .take(30)
             .map(|b| BeliefSnapshot {
                 content: b.content.clone(),
-                confidence: b.confidence as f64,
+                confidence: b.confidence,
                 source: format!("{:?}", b.source),
             })
             .collect();
@@ -2827,7 +2457,7 @@ impl App {
                 "Exported viz/hyper_graph.json — browser reloading.".into()
             }
             "/tick" | "/t" => {
-                let n: usize = arg.parse().unwrap_or(1).max(1).min(100);
+                let n: usize = arg.parse().unwrap_or(1).clamp(1, 100);
                 for _ in 0..n {
                     self.world.tick();
                 }
@@ -2872,7 +2502,7 @@ impl App {
                 } else {
                     match arg.parse::<u64>() {
                         Ok(ms) => {
-                            self.tick_speed_ms = ms.max(50).min(5000);
+                            self.tick_speed_ms = ms.clamp(50, 5000);
                             format!("Tick speed set to {}ms", self.tick_speed_ms)
                         }
                         Err(_) => "Usage: /speed <milliseconds>".into(),
@@ -2999,10 +2629,10 @@ impl App {
             }
             "/federation" | "/fed" => {
                 if arg.is_empty() {
-                    let status = if self.federation_addr.is_some() {
+                    let status = if let Some(addr) = self.federation_addr.as_ref() {
                         format!(
                             "Federation ACTIVE\nAddress: {}\nPeers: {}\nImported: {} | Exported: {} | Conflicts: {}",
-                            self.federation_addr.as_ref().unwrap(),
+                            addr,
                             self.federation_peers.len(),
                             self.federation_imported,
                             self.federation_exported,
@@ -3213,7 +2843,7 @@ impl App {
                     .collect();
                 top.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
 
-                for (_i, skill) in top.iter().take(10).enumerate() {
+                for skill in top.iter().take(10) {
                     let level_icon = match &skill.level {
                         SkillLevel::General => "🌐",
                         SkillLevel::RoleSpecific(_) => "👤",
@@ -4029,15 +3659,13 @@ impl App {
         max_messages: usize,
         max_edges: usize,
     ) -> (String, EvidenceIndex) {
-        let mut lines = Vec::new();
-        lines.push(
-            "SEMANTIC EXTRACTION (proximity only; derived from syntactic graph + messages):"
-                .to_string(),
-        );
-        lines.push("Semantics = topological proximity induced by hyperedges; do not add computational semantics.".to_string());
-        lines.push("Rule: cite message ids first; edge ids optional. Do not infer from traits or add external summaries.".to_string());
-        lines.push("Action bias: if recommending an addition, phrase it as a concrete action and cite a msg:ID that describes the mechanism (e.g., collaboration_module: task-router/shared-memory/handoff).".to_string());
-        lines.push("OUTPUT FORMAT: For each claim, include lines:\nClaim: ...\nEvidence: [msg:ID, edge:ID]".to_string());
+        let mut lines = vec![
+            "SEMANTIC EXTRACTION (proximity only; derived from syntactic graph + messages):".to_string(),
+            "Semantics = topological proximity induced by hyperedges; do not add computational semantics.".to_string(),
+            "Rule: cite message ids first; edge ids optional. Do not infer from traits or add external summaries.".to_string(),
+            "Action bias: if recommending an addition, phrase it as a concrete action and cite a msg:ID that describes the mechanism (e.g., collaboration_module: task-router/shared-memory/handoff).".to_string(),
+            "OUTPUT FORMAT: For each claim, include lines:\nClaim: ...\nEvidence: [msg:ID, edge:ID]".to_string(),
+        ];
         let mut evidence = EvidenceIndex::default();
 
         // Messages: prioritize task messages
@@ -4511,10 +4139,11 @@ impl App {
             Target::Broadcast => "broadcast".to_string(),
             Target::Swarm => "swarm".to_string(),
         };
-        let msg_id = match self.services.communication.send_from(sender, msg, target) {
-            Ok(id) => Some(id),
-            Err(_) => None,
-        };
+        let msg_id = self
+            .services
+            .communication
+            .send_from(sender, msg, target)
+            .ok();
 
         if let (Some(id), Some(db)) = (msg_id.clone(), self.roodb.clone()) {
             let row = MessageRow {
@@ -4772,7 +4401,7 @@ impl App {
         }
     }
 
-    fn enrich_plan_steps(&mut self, steps: &mut Vec<PlanStep>) {
+    fn enrich_plan_steps(&mut self, steps: &mut [PlanStep]) {
         for step in steps.iter_mut() {
             // Extract domain hints from claim text for scoped retrieval
             let domains: Vec<String> = step
@@ -4847,10 +4476,12 @@ impl App {
             .to_string(),
         );
         tokio::spawn(async move {
-            let mut config = OptimizationConfig::default();
-            config.max_iterations = 4;
-            config.population_size = 3;
-            config.model = model;
+            let config = OptimizationConfig {
+                max_iterations: 4,
+                population_size: 3,
+                model,
+                ..OptimizationConfig::default()
+            };
             let mut session =
                 OptimizationSession::new(objective, config, OptimizationMode::SingleTask);
             session.run(tx).await;
@@ -5201,79 +4832,76 @@ impl App {
                         traces_to_persist.push(t);
                     }
                 }
-                match final_resp {
-                    Some(resp) => {
-                        let mut verification =
-                            App::verify_semantic_contract_static(&resp, &evidence_index);
-                        let mut repaired = resp.clone();
-                        let mut repair_count = 0i32;
-                        if !verification.ok {
-                            for _ in 0..2 {
-                                if let Ok(fixed) = attempt_semantic_repair(
-                                    &ollama,
-                                    &model_name,
-                                    &text,
-                                    "",
-                                    &semantic_context,
+                if let Some(resp) = final_resp {
+                    let mut verification =
+                        App::verify_semantic_contract_static(&resp, &evidence_index);
+                    let mut repaired = resp.clone();
+                    let mut repair_count = 0i32;
+                    if !verification.ok {
+                        for _ in 0..2 {
+                            if let Ok(fixed) = attempt_semantic_repair(
+                                &ollama,
+                                &model_name,
+                                &text,
+                                "",
+                                &semantic_context,
+                                &repaired,
+                                roodb.clone(),
+                            )
+                            .await
+                            {
+                                repaired = fixed;
+                                repair_count += 1;
+                                verification = App::verify_semantic_contract_static(
                                     &repaired,
-                                    roodb.clone(),
-                                )
-                                .await
-                                {
-                                    repaired = fixed;
-                                    repair_count += 1;
-                                    verification = App::verify_semantic_contract_static(
-                                        &repaired,
-                                        &evidence_index,
-                                    );
-                                    if verification.ok {
-                                        break;
-                                    }
+                                    &evidence_index,
+                                );
+                                if verification.ok {
+                                    break;
                                 }
                             }
                         }
-                        // Update last trace with verification results
-                        if let Some(last) = traces_to_persist.last_mut() {
-                            last.semantic_ok = verification.ok;
-                            last.repair_count = repair_count;
-                            last.score = if verification.ok { 0.9 } else { 0.4 };
-                        }
-                        // Fire-and-forget trace persistence
-                        if let Some(ref db) = roodb {
-                            let db = db.clone();
-                            let bg = bg_tx.clone();
-                            tokio::spawn(async move {
-                                for trace in &traces_to_persist {
-                                    persist_trace(&db, trace).await;
-                                    let _ = bg.send(BgEvent::DspyTraceLogged {
-                                        signature_name: trace.signature_name.clone(),
-                                        score: trace.score,
-                                    });
-                                }
-                            });
-                        }
-                        let user_facing = if repaired.trim().is_empty() {
-                            resp
-                        } else {
-                            repaired
-                        };
-                        let (session_id, example_len) = {
-                            let mut session = chat_session.lock().await;
-                            session.add_turn(TurnRole::Assistant, user_facing.clone());
-                            (session.id(), session.to_optimization_examples().len())
-                        };
-                        if example_len > 0 {
-                            let _ = bg_tx.send(BgEvent::Log(format!(
-                                "Dspy chat session {} has {} optimization examples",
-                                session_id, example_len
-                            )));
-                        }
-                        let display_text = strip_claim_evidence_format(&user_facing);
-                        let _ = tx.send(ChatEvent::Token(display_text));
-                        let _ = tx.send(ChatEvent::Done);
-                        return;
                     }
-                    None => {}
+                    // Update last trace with verification results
+                    if let Some(last) = traces_to_persist.last_mut() {
+                        last.semantic_ok = verification.ok;
+                        last.repair_count = repair_count;
+                        last.score = if verification.ok { 0.9 } else { 0.4 };
+                    }
+                    // Fire-and-forget trace persistence
+                    if let Some(ref db) = roodb {
+                        let db = db.clone();
+                        let bg = bg_tx.clone();
+                        tokio::spawn(async move {
+                            for trace in &traces_to_persist {
+                                persist_trace(&db, trace).await;
+                                let _ = bg.send(BgEvent::DspyTraceLogged {
+                                    signature_name: trace.signature_name.clone(),
+                                    score: trace.score,
+                                });
+                            }
+                        });
+                    }
+                    let user_facing = if repaired.trim().is_empty() {
+                        resp
+                    } else {
+                        repaired
+                    };
+                    let (session_id, example_len) = {
+                        let mut session = chat_session.lock().await;
+                        session.add_turn(TurnRole::Assistant, user_facing.clone());
+                        (session.id(), session.to_optimization_examples().len())
+                    };
+                    if example_len > 0 {
+                        let _ = bg_tx.send(BgEvent::Log(format!(
+                            "Dspy chat session {} has {} optimization examples",
+                            session_id, example_len
+                        )));
+                    }
+                    let display_text = strip_claim_evidence_format(&user_facing);
+                    let _ = tx.send(ChatEvent::Token(display_text));
+                    let _ = tx.send(ChatEvent::Done);
+                    return;
                 }
             }
 
@@ -5398,6 +5026,7 @@ impl App {
     /// The agent loop handles:
     /// 1. User query processing
     /// 2. LLM generates response with potential tool calls
+    ///
     /// Launch an optimize_anything session in a background task.
     /// Events are streamed over `web_optimize_broadcast`.
     fn do_optimize(&mut self, body: serde_json::Value) {
@@ -5469,16 +5098,16 @@ impl App {
         ));
     }
 
-    fn ingest_code_agent_tool_call(
-        &mut self,
-        session_id: &str,
-        turn: i32,
-        tool_name: &str,
-        args: &serde_json::Value,
-        result: Option<&str>,
-        error: Option<&str>,
-        duration_ms: u64,
-    ) {
+    fn ingest_code_agent_tool_call(&mut self, p: IngestCodeAgentToolCallParams<'_>) {
+        let IngestCodeAgentToolCallParams {
+            session_id,
+            turn,
+            tool_name,
+            args,
+            result,
+            error,
+            duration_ms,
+        } = p;
         let success = error.is_none();
         let capability_key = code_agent_capability_key(tool_name);
         let output_preview = result.map(|text| truncate_str(text, 240));
@@ -5515,26 +5144,27 @@ impl App {
         } else {
             format!("turn {}: {} succeeded for {}", turn, tool_name, task_key)
         };
-        self.world.record_tool_execution_evidence(
-            actor_id,
-            tool_name,
-            "code-agent",
-            Some(&task_key),
-            success,
-            &summary,
-            Some(&promise_id),
-            None,
-            output_preview.as_deref(),
-        );
-        self.world.record_agent_delivery(
-            actor_id,
-            &capability_key,
+        self.world
+            .record_tool_execution_evidence(RecordToolExecutionEvidenceParams {
+                actor_id,
+                tool_name,
+                authority: "code-agent",
+                task_key: Some(&task_key),
+                success,
+                summary: &summary,
+                promise_id: Some(&promise_id),
+                delegated_to: None,
+                output_preview: output_preview.as_deref(),
+            });
+        self.world.record_agent_delivery(RecordAgentDeliveryParams {
+            agent_id: actor_id,
+            task_key: capability_key.clone(),
             success,
             quality_score,
-            success,
+            on_time: success,
             safe_for_sensitive_data,
-            &[],
-        );
+            collaborators: vec![],
+        });
         self.world.apply_stigmergic_cycle();
     }
 
@@ -5559,16 +5189,18 @@ impl App {
         let safe_for_sensitive_data = session.unsafe_tool_events == 0;
         self.world.resolve_agent_promise(
             &session.promise_id,
-            if success {
-                PromiseStatus::Kept
-            } else {
-                PromiseStatus::Broken
+            ResolveAgentPromiseParams {
+                status: if success {
+                    PromiseStatus::Kept
+                } else {
+                    PromiseStatus::Broken
+                },
+                delivered_by: Some(session.actor_id),
+                quality_score: Some(final_quality),
+                met_deadline: Some(success),
+                safe_for_sensitive_data: Some(safe_for_sensitive_data),
+                collaborators: vec![],
             },
-            Some(session.actor_id),
-            Some(final_quality),
-            Some(success),
-            Some(safe_for_sensitive_data),
-            &[],
         );
         self.world.apply_stigmergic_cycle();
         self.log(&format!(
@@ -6144,7 +5776,7 @@ impl App {
                 let mut turn_count: i32 = 0;
 
                 for turn in 1..=max_turns {
-                    turn_count = turn as i32;
+                    turn_count = turn;
                     let _ = code_tx.send(json!({
                         "type": "round",
                         "content": format!("\n━━━ Turn {} ━━━\n", turn)
@@ -6182,7 +5814,7 @@ impl App {
                             let has_tool_calls = !parse_tool_calls(&response_buffer).is_empty();
                             let _ = bg_tx.send(BgEvent::CodeAgentSessionMessage {
                                 session_id: session_id.clone(),
-                                turn: turn as i32,
+                                turn,
                                 role: "assistant".to_string(),
                                 content: response_buffer.clone(),
                                 has_tool_calls,
@@ -6252,7 +5884,7 @@ impl App {
                                     Ok(ref output) => {
                                         let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
                                             session_id: session_id.clone(),
-                                            turn: turn as i32,
+                                            turn,
                                             tool_name: tool_name.clone(),
                                             args: args.clone(),
                                             result: Some(output.clone()),
@@ -6264,7 +5896,7 @@ impl App {
                                     Err(ref e) => {
                                         let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
                                             session_id: session_id.clone(),
-                                            turn: turn as i32,
+                                            turn,
                                             tool_name: tool_name.clone(),
                                             args: args.clone(),
                                             result: None,
@@ -6439,7 +6071,7 @@ impl App {
             .iter()
             .map(|a| CouncilMember {
                 agent_id: a.id,
-                role: a.role.clone(),
+                role: a.role,
                 expertise_score: (a.learning_rate + a.jw).clamp(0.0, 1.0),
                 participation_weight: 1.0,
             })
@@ -6609,93 +6241,93 @@ impl App {
             // Route to mode-specific implementation
             match mode_owned.as_str() {
                 "simple" => {
-                    council_run_simple(
-                        &ollama,
-                        &model_clone,
-                        &model_short_clone,
-                        &question_owned,
-                        &grounded,
-                        &agent_context_owned,
-                        &evidence_index,
-                        roodb_owned.clone(),
-                        &council_tx,
-                        &graph_tx,
-                        &bg_tx,
+                    council_run_simple(CouncilRunSimpleParams {
+                        ollama: &ollama,
+                        model: &model_clone,
+                        model_short: &model_short_clone,
+                        question: &question_owned,
+                        grounded: &grounded,
+                        agent_context: &agent_context_owned,
+                        evidence: &evidence_index,
+                        roodb: roodb_owned.clone(),
+                        council_tx: &council_tx,
+                        graph_tx: &graph_tx,
+                        bg_tx: &bg_tx,
                         agent_count,
-                        repl_state_owned.clone(),
-                        council_session.clone(),
-                    )
+                        repl_state: repl_state_owned.clone(),
+                        council_session: council_session.clone(),
+                    })
                     .await;
                 }
                 "debate" => {
-                    council_run_debate(
-                        &ollama,
-                        &model_clone,
-                        &model_short_clone,
-                        &question_owned,
-                        &grounded,
-                        &agent_context_owned,
-                        &evidence_index,
-                        roodb_owned.clone(),
-                        &council_tx,
-                        &graph_tx,
-                        &bg_tx,
+                    council_run_debate(CouncilRunDebateParams {
+                        ollama: &ollama,
+                        model: &model_clone,
+                        model_short: &model_short_clone,
+                        question: &question_owned,
+                        grounded: &grounded,
+                        agent_context: &agent_context_owned,
+                        evidence: &evidence_index,
+                        roodb: roodb_owned.clone(),
+                        council_tx: &council_tx,
+                        graph_tx: &graph_tx,
+                        bg_tx: &bg_tx,
                         agent_count,
-                        council_session.clone(),
-                    )
+                        council_session: council_session.clone(),
+                    })
                     .await;
                 }
                 "orchestrate" => {
-                    council_run_orchestrate(
-                        &ollama,
-                        &model_clone,
-                        &model_short_clone,
-                        &question_owned,
-                        &grounded,
-                        &agent_context_owned,
-                        &evidence_index,
-                        roodb_owned.clone(),
-                        &council_tx,
-                        &graph_tx,
-                        &bg_tx,
+                    council_run_orchestrate(CouncilRunOrchestrateParams {
+                        ollama: &ollama,
+                        model: &model_clone,
+                        model_short: &model_short_clone,
+                        question: &question_owned,
+                        grounded: &grounded,
+                        agent_context: &agent_context_owned,
+                        evidence: &evidence_index,
+                        roodb: roodb_owned.clone(),
+                        council_tx: &council_tx,
+                        graph_tx: &graph_tx,
+                        bg_tx: &bg_tx,
                         agent_count,
-                        council_session.clone(),
-                    )
+                        council_session: council_session.clone(),
+                    })
                     .await;
                 }
                 "llm" => {
-                    council_run_llm_deliberation(
-                        &question_owned,
-                        &model_clone,
-                        &model_short_clone,
+                    council_run_llm_deliberation(CouncilRunLlmDeliberationParams {
+                        question: &question_owned,
+                        model: &model_clone,
+                        model_short: &model_short_clone,
                         members,
-                        &council_tx,
-                        &graph_tx,
-                        &bg_tx,
-                        roodb_owned.clone(),
+                        council_tx: &council_tx,
+                        graph_tx: &graph_tx,
+                        bg_tx: &bg_tx,
+                        roodb: roodb_owned.clone(),
                         agent_count,
-                        council_session.clone(),
-                        stigmergic_context.clone(),
-                    )
+                        council_session: council_session.clone(),
+                        stigmergic_context: stigmergic_context.clone(),
+                    })
                     .await;
                 }
                 _ => {
                     // Fallback default.
-                    council_run_debate(
-                        &ollama,
-                        &model_clone,
-                        &model_short_clone,
-                        &question_owned,
-                        &grounded,
-                        &agent_context_owned,
-                        &evidence_index,
-                        roodb_owned.clone(),
-                        &council_tx,
-                        &graph_tx,
-                        &bg_tx,
+                    council_run_debate(CouncilRunDebateParams {
+                        ollama: &ollama,
+                        model: &model_clone,
+                        model_short: &model_short_clone,
+                        question: &question_owned,
+                        grounded: &grounded,
+                        agent_context: &agent_context_owned,
+                        evidence: &evidence_index,
+                        roodb: roodb_owned.clone(),
+                        council_tx: &council_tx,
+                        graph_tx: &graph_tx,
+                        bg_tx: &bg_tx,
                         agent_count,
-                        council_session.clone(),
-                    )
+                        council_session: council_session.clone(),
+                    })
                     .await;
                 }
             }
@@ -6766,7 +6398,7 @@ impl App {
                                         content.clone()
                                     };
 
-                                    match generate_visual_explanation(
+                                    if let Ok(filepath) = generate_visual_explanation(
                                         &diagram_type,
                                         &title,
                                         &viz_content,
@@ -6776,20 +6408,17 @@ impl App {
                                     )
                                     .await
                                     {
-                                        Ok(filepath) => {
-                                            // Notify user about the visual
-                                            let filename = filepath
-                                                .file_name()
-                                                .map(|f| f.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| "visual.html".to_string());
-                                            let _ = chat_broadcast.send(json!({
-                                                "type": "visual_suggestion",
-                                                "message": format!("A {} visualization was generated for this response", diagram_type),
-                                                "filepath": filename,
-                                                "diagram_type": diagram_type,
-                                            }).to_string());
-                                        }
-                                        Err(_) => {}
+                                        // Notify user about the visual
+                                        let filename = filepath
+                                            .file_name()
+                                            .map(|f| f.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "visual.html".to_string());
+                                        let _ = chat_broadcast.send(json!({
+                                            "type": "visual_suggestion",
+                                            "message": format!("A {} visualization was generated for this response", diagram_type),
+                                            "filepath": filename,
+                                            "diagram_type": diagram_type,
+                                        }).to_string());
                                     }
                                 }
                             });
@@ -7402,7 +7031,7 @@ impl App {
                                     }
                                 );
 
-                                match generate_visual_explanation(
+                                if let Ok(filepath) = generate_visual_explanation(
                                     &diagram_type,
                                     &title,
                                     &viz_content,
@@ -7412,19 +7041,16 @@ impl App {
                                 )
                                 .await
                                 {
-                                    Ok(filepath) => {
-                                        let filename = filepath
-                                            .file_name()
-                                            .map(|f| f.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| "visual.html".to_string());
-                                        let _ = council_broadcast.send(json!({
-                                            "type": "visual_suggestion",
-                                            "message": format!("A {} visualization was generated for this synthesis", diagram_type),
-                                            "filepath": filename,
-                                            "diagram_type": diagram_type,
-                                        }).to_string());
-                                    }
-                                    Err(_) => {}
+                                    let filename = filepath
+                                        .file_name()
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "visual.html".to_string());
+                                    let _ = council_broadcast.send(json!({
+                                        "type": "visual_suggestion",
+                                        "message": format!("A {} visualization was generated for this synthesis", diagram_type),
+                                        "filepath": filename,
+                                        "diagram_type": diagram_type,
+                                    }).to_string());
                                 }
                             }
                         });
@@ -7577,29 +7203,29 @@ impl App {
                             });
                         }
                     }
-                    self.ingest_code_agent_tool_call(
-                        &session_id,
+                    self.ingest_code_agent_tool_call(IngestCodeAgentToolCallParams {
+                        session_id: &session_id,
                         turn,
-                        &tool_name,
-                        &args,
-                        result.as_deref(),
-                        error.as_deref(),
+                        tool_name: &tool_name,
+                        args: &args,
+                        result: result.as_deref(),
+                        error: error.as_deref(),
                         duration_ms,
-                    );
+                    });
                     if let Some(ref db) = self.roodb {
                         let db = db.clone();
                         tokio::spawn(async move {
                             if let Err(e) = db
-                                .record_code_agent_tool_call(
-                                    &session_id,
-                                    turn,
-                                    &tool_name,
-                                    &args,
-                                    result.as_deref(),
-                                    error.as_deref(),
-                                    duration_ms,
-                                    file_path.as_deref(),
-                                )
+                                .record_code_agent_tool_call(RecordCodeAgentToolCallParams {
+                                    session_id: &session_id,
+                                    turn_number: turn,
+                                    tool_name: &tool_name,
+                                    arguments: &args,
+                                    result: result.as_deref(),
+                                    error: error.as_deref(),
+                                    execution_time_ms: duration_ms,
+                                    file_path: file_path.as_deref(),
+                                })
                                 .await
                             {
                                 eprintln!("[CodeAgent] Failed to record tool call in RooDB: {}", e);
@@ -8310,7 +7936,7 @@ async fn repl_optimize_command(app: &App, args: &str) -> AnswerDict {
 }
 
 async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
-    let mut parts = args.trim().split_whitespace();
+    let mut parts = args.split_whitespace();
     match parts.next() {
         Some("list") => {
             let mut lines = Vec::new();
@@ -8334,7 +7960,7 @@ async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
             let metadata = json!({
                 "total_trees": app.world.skill_bank.hire_trees.len(),
             });
-            return AnswerDict::with_content(
+            AnswerDict::with_content(
                 format!(
                     "Active hire trees: {}\n{}",
                     app.world.skill_bank.hire_trees.len(),
@@ -8346,7 +7972,7 @@ async fn repl_hire_command(app: &App, args: &str) -> AnswerDict {
                 ),
                 metadata,
                 Some("hire".into()),
-            );
+            )
         }
         Some("complete") => {
             let hire_id = match parts.next() {
@@ -8518,10 +8144,7 @@ async fn repl_vault_search(app: &App, query: &str) -> AnswerDict {
                 Ok(e) => e,
                 Err(err) => return AnswerDict::error(&format!("vault search failed: {}", err)),
             };
-        let qmd_hits = match run_qmd_query(query, 8).await {
-            Ok(hits) => hits,
-            Err(_) => Vec::new(),
-        };
+        let qmd_hits = run_qmd_query(query, 8).await.unwrap_or_default();
         let qmd_map: HashMap<String, QmdHit> = qmd_hits
             .into_iter()
             .map(|hit| (hit.note_id.clone(), hit))
@@ -8603,7 +8226,7 @@ async fn gather_status_answer(app: &App) -> AnswerDict {
     let jw_avg = if app.world.agents.is_empty() {
         0.0
     } else {
-        let total: f64 = app.world.agents.iter().map(|a| a.jw as f64).sum();
+        let total: f64 = app.world.agents.iter().map(|a| a.jw).sum();
         total / app.world.agents.len() as f64
     };
     let active_hires: usize = app
@@ -8760,7 +8383,7 @@ fn spawn_repl_input_thread(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut editor = Reedline::create();
-        let prompt = DefaultPrompt::default();
+        let prompt = DefaultPrompt;
         while running.load(Ordering::SeqCst) {
             match editor.read_line(&prompt) {
                 Ok(Signal::Success(line)) => {
@@ -9236,9 +8859,7 @@ async fn generate_mermaid_er(title: &str, content: &str) -> String {
 
     match call_llm_for_mermaid(&prompt).await {
         Ok(mermaid) => sanitize_mermaid_code(&mermaid),
-        Err(_) => format!(
-            "erDiagram\n    ENTITY1 {{\n        string id\n    }}\n    ENTITY2 {{\n        string id\n    }}\n    ENTITY1 ||--o{{ ENTITY2 : relates",
-        ),
+        Err(_) => "erDiagram\n    ENTITY1 {\n        string id\n    }\n    ENTITY2 {\n        string id\n    }\n    ENTITY1 ||--o{ ENTITY2 : relates".to_string(),
     }
 }
 
@@ -9256,9 +8877,10 @@ async fn generate_mermaid_state(title: &str, content: &str) -> String {
 
     match call_llm_for_mermaid(&prompt).await {
         Ok(mermaid) => sanitize_mermaid_code(&mermaid),
-        Err(_) => format!(
-            "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Active: trigger\n    Active --> [*]",
-        ),
+        Err(_) => {
+            "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Active: trigger\n    Active --> [*]"
+                .to_string()
+        }
     }
 }
 
@@ -9509,7 +9131,7 @@ fn extract_title(content: &str, default: &str) -> String {
     }
 
     // Try first sentence
-    if let Some(sentence_end) = content.find(|c: char| c == '.' || c == '!' || c == '?') {
+    if let Some(sentence_end) = content.find(['.', '!', '?']) {
         let sentence = &content[..sentence_end];
         if sentence.len() > 10 && sentence.len() < 80 {
             return sentence.to_string();
@@ -9565,23 +9187,87 @@ async fn maybe_generate_visual(
 // COUNCIL MODE IMPLEMENTATIONS
 // ════════════════════════════════════════════════════════════════════════════
 
-/// Simple Council: Single-pass direct answer
-async fn council_run_simple(
-    ollama: &Ollama,
-    model: &str,
-    model_short: &str,
-    question: &str,
-    grounded: &str,
-    agent_context: &str,
-    evidence: &EvidenceIndex,
+struct CouncilRunSimpleParams<'a> {
+    ollama: &'a Ollama,
+    model: &'a str,
+    model_short: &'a str,
+    question: &'a str,
+    grounded: &'a str,
+    agent_context: &'a str,
+    evidence: &'a EvidenceIndex,
     roodb: Option<Arc<RooDb>>,
-    council_tx: &tokio::sync::broadcast::Sender<String>,
-    graph_tx: &tokio::sync::broadcast::Sender<String>,
-    bg_tx: &mpsc::UnboundedSender<BgEvent>,
+    council_tx: &'a tokio::sync::broadcast::Sender<String>,
+    graph_tx: &'a tokio::sync::broadcast::Sender<String>,
+    bg_tx: &'a mpsc::UnboundedSender<BgEvent>,
     agent_count: usize,
     repl_state: Option<Arc<ReplState>>,
     council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
-) {
+}
+
+struct CouncilRunDebateParams<'a> {
+    ollama: &'a Ollama,
+    model: &'a str,
+    model_short: &'a str,
+    question: &'a str,
+    grounded: &'a str,
+    agent_context: &'a str,
+    evidence: &'a EvidenceIndex,
+    roodb: Option<Arc<RooDb>>,
+    council_tx: &'a tokio::sync::broadcast::Sender<String>,
+    graph_tx: &'a tokio::sync::broadcast::Sender<String>,
+    bg_tx: &'a mpsc::UnboundedSender<BgEvent>,
+    agent_count: usize,
+    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
+}
+
+struct CouncilRunOrchestrateParams<'a> {
+    ollama: &'a Ollama,
+    model: &'a str,
+    model_short: &'a str,
+    question: &'a str,
+    grounded: &'a str,
+    agent_context: &'a str,
+    evidence: &'a EvidenceIndex,
+    roodb: Option<Arc<RooDb>>,
+    council_tx: &'a tokio::sync::broadcast::Sender<String>,
+    graph_tx: &'a tokio::sync::broadcast::Sender<String>,
+    bg_tx: &'a mpsc::UnboundedSender<BgEvent>,
+    agent_count: usize,
+    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
+}
+
+struct CouncilRunLlmDeliberationParams<'a> {
+    question: &'a str,
+    model: &'a str,
+    model_short: &'a str,
+    members: Vec<CouncilMember>,
+    council_tx: &'a tokio::sync::broadcast::Sender<String>,
+    graph_tx: &'a tokio::sync::broadcast::Sender<String>,
+    bg_tx: &'a mpsc::UnboundedSender<BgEvent>,
+    roodb: Option<Arc<RooDb>>,
+    agent_count: usize,
+    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
+    stigmergic_context: Option<StigmergicCouncilContext>,
+}
+
+/// Simple Council: Single-pass direct answer
+async fn council_run_simple(p: CouncilRunSimpleParams<'_>) {
+    let CouncilRunSimpleParams {
+        ollama,
+        model,
+        model_short,
+        question,
+        grounded,
+        agent_context,
+        evidence,
+        roodb,
+        council_tx,
+        graph_tx,
+        bg_tx,
+        agent_count,
+        repl_state,
+        council_session,
+    } = p;
     let _ = council_tx.send(format!(
         "{{\"type\":\"round\",\"content\":{}}}",
         serde_json::to_string(&format!(
@@ -9845,21 +9531,22 @@ async fn attempt_semantic_repair(
 }
 
 /// Debate Council: Multi-phase structured deliberation
-async fn council_run_debate(
-    ollama: &Ollama,
-    model: &str,
-    model_short: &str,
-    question: &str,
-    grounded: &str,
-    agent_context: &str,
-    evidence: &EvidenceIndex,
-    roodb: Option<Arc<RooDb>>,
-    council_tx: &tokio::sync::broadcast::Sender<String>,
-    graph_tx: &tokio::sync::broadcast::Sender<String>,
-    bg_tx: &mpsc::UnboundedSender<BgEvent>,
-    agent_count: usize,
-    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
-) {
+async fn council_run_debate(p: CouncilRunDebateParams<'_>) {
+    let CouncilRunDebateParams {
+        ollama,
+        model,
+        model_short,
+        question,
+        grounded,
+        agent_context,
+        evidence,
+        roodb,
+        council_tx,
+        graph_tx,
+        bg_tx,
+        agent_count,
+        council_session,
+    } = p;
     // PHASE 1: ANALYST
     let _ = council_tx.send(format!(
         "{{\"type\":\"round\",\"content\":{}}}",
@@ -10377,21 +10064,22 @@ async fn council_run_debate(
 }
 
 /// Orchestrate Council: Task breakdown with parallel execution
-async fn council_run_orchestrate(
-    ollama: &Ollama,
-    model: &str,
-    model_short: &str,
-    question: &str,
-    grounded: &str,
-    agent_context: &str,
-    evidence: &EvidenceIndex,
-    _roodb: Option<Arc<RooDb>>,
-    council_tx: &tokio::sync::broadcast::Sender<String>,
-    graph_tx: &tokio::sync::broadcast::Sender<String>,
-    bg_tx: &mpsc::UnboundedSender<BgEvent>,
-    agent_count: usize,
-    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
-) {
+async fn council_run_orchestrate(p: CouncilRunOrchestrateParams<'_>) {
+    let CouncilRunOrchestrateParams {
+        ollama,
+        model,
+        model_short,
+        question,
+        grounded,
+        agent_context,
+        evidence,
+        roodb: _roodb,
+        council_tx,
+        graph_tx,
+        bg_tx,
+        agent_count,
+        council_session,
+    } = p;
     // PHASE 1: ORCHESTRATOR
     let _ = council_tx.send(format!(
         "{{\"type\":\"round\",\"content\":{}}}",
@@ -10487,7 +10175,7 @@ async fn council_run_orchestrate(
         .collect();
 
     if sub_tasks.is_empty() {
-        let _ = council_tx.send(format!("{{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed, executing as single task\"}}"));
+        let _ = council_tx.send("{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed, executing as single task\"}".to_string());
     }
 
     let mut worker_handles = vec![];
@@ -10779,19 +10467,20 @@ async fn council_run_orchestrate(
 }
 
 /// LLM Deliberation Council: uses council::LLMDebateCouncil with structured decision output.
-async fn council_run_llm_deliberation(
-    question: &str,
-    model: &str,
-    model_short: &str,
-    members: Vec<CouncilMember>,
-    council_tx: &tokio::sync::broadcast::Sender<String>,
-    graph_tx: &tokio::sync::broadcast::Sender<String>,
-    bg_tx: &mpsc::UnboundedSender<BgEvent>,
-    roodb: Option<Arc<RooDb>>,
-    agent_count: usize,
-    council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
-    stigmergic_context: Option<StigmergicCouncilContext>,
-) {
+async fn council_run_llm_deliberation(p: CouncilRunLlmDeliberationParams<'_>) {
+    let CouncilRunLlmDeliberationParams {
+        question,
+        model,
+        model_short,
+        members,
+        council_tx,
+        graph_tx,
+        bg_tx,
+        roodb,
+        agent_count,
+        council_session,
+        stigmergic_context,
+    } = p;
     use tokio::time::{timeout, Duration};
 
     let _ = council_tx.send(format!(
@@ -10957,93 +10646,6 @@ Claim: Participating agents count is {}\nEvidence: [msg:llm_deliberation, edge:0
     let _ = council_tx.send("{\"type\":\"done\"}".to_string());
 }
 
-// ── Listener helpers ──────────────────────────────────────────────────
-
-fn parse_port_env(name: &str) -> Option<u16> {
-    env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-}
-
-fn build_host_candidates(env_host: Option<String>) -> Vec<String> {
-    let mut hosts = Vec::new();
-    if let Some(host) = env_host.filter(|h| !h.is_empty()) {
-        hosts.push(host);
-    }
-    for fallback in ["127.0.0.1", "0.0.0.0"] {
-        if !hosts.iter().any(|existing| existing == fallback) {
-            hosts.push(fallback.to_string());
-        }
-    }
-    hosts
-}
-
-fn build_port_candidates(
-    env_port: Option<u16>,
-    fallback_port: Option<u16>,
-    default_port: u16,
-) -> Vec<u16> {
-    let mut ports = Vec::new();
-    if let Some(port) = env_port {
-        ports.push(port);
-    }
-    if let Some(port) = fallback_port {
-        if !ports.contains(&port) {
-            ports.push(port);
-        }
-    }
-    if !ports.contains(&default_port) {
-        ports.push(default_port);
-    }
-    if !ports.contains(&0) {
-        ports.push(0);
-    }
-    ports
-}
-
-async fn bind_with_retry(
-    label: &str,
-    hosts: &[String],
-    ports: &[u16],
-) -> Option<tokio::net::TcpListener> {
-    for host in hosts {
-        for port in ports {
-            let addr = format!("{}:{}", host, port);
-            match tokio::net::TcpListener::bind(&addr).await {
-                Ok(listener) => {
-                    let bound = listener
-                        .local_addr()
-                        .map(|a| a.to_string())
-                        .unwrap_or_else(|_| addr.clone());
-                    eprintln!("[HSM-II] {} bound to {}", label, bound);
-                    return Some(listener);
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::AddrInUse
-                    ) =>
-                {
-                    eprintln!(
-                        "[HSM-II] {} cannot bind {}: {} (trying next address)",
-                        label, addr, e
-                    );
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("[HSM-II] {} fatal bind error {}: {}", label, addr, e);
-                    return None;
-                }
-            }
-        }
-    }
-    eprintln!(
-        "[HSM-II] {} could not bind to any host/port combination",
-        label
-    );
-    None
-}
-
 // ── Viz live-reload WebSocket server ───────────────────────────────────
 //
 // Serves ws://localhost:8788/ws.  Each connected browser client waits on
@@ -11080,15 +10682,21 @@ async fn viz_ws_server(viz_rx: watch::Receiver<u64>) {
         }
     }
 
+    let viz_cors = build_cors_layer(
+        "HSM_VIZ_ALLOWED_ORIGINS",
+        &["http://127.0.0.1:3847", "http://localhost:3847"],
+        [
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ],
+    );
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .with_state(viz_rx)
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
-                .allow_methods(tower_http::cors::Any)
-                .allow_headers(tower_http::cors::Any),
-        );
+        .layer(viz_cors);
 
     let viz_hosts = build_host_candidates(
         env::var("HSM_VIZ_HOST")
@@ -12653,7 +12261,7 @@ async fn web_api_server(state: WebApiState) {
         };
         let query = req.query.trim().to_string();
         let wildcard_query = query.is_empty() || query == "*";
-        let top_k = req.top_k.unwrap_or(8).max(1).min(50);
+        let top_k = req.top_k.unwrap_or(8).clamp(1, 50);
 
         let rows = match db.fetch_vault_embeddings().await {
             Ok(r) => r,
@@ -12880,10 +12488,17 @@ async fn web_api_server(state: WebApiState) {
         Ok(())
     }
 
-    let cors = tower_http::cors::CorsLayer::new()
-        .allow_origin(tower_http::cors::Any)
-        .allow_methods(tower_http::cors::Any)
-        .allow_headers(tower_http::cors::Any);
+    let cors = build_cors_layer(
+        "HSM_FEDERATION_ALLOWED_ORIGINS",
+        &["http://127.0.0.1:3847", "http://localhost:3847"],
+        [
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ],
+    );
 
     // Simple request logging layer
     async fn log_request(
@@ -14406,7 +14021,7 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect) {
             model_line.push(Span::styled(" / ", Style::default().fg(Color::DarkGray)));
         }
         model_line.push(Span::styled(
-            format!("{}", name),
+            name.to_string(),
             if i == app.selected_model {
                 Style::default()
                     .fg(Color::Cyan)
@@ -15128,7 +14743,10 @@ async fn run_council_role(
             if pending_kind.is_none() || pending_buf.is_empty() {
                 return;
             }
-            let payload = match pending_kind.unwrap() {
+            let Some(kind) = *pending_kind else {
+                return;
+            };
+            let payload = match kind {
                 PendingKind::Token => serde_json::json!({
                     "type": "token",
                     "round": round,

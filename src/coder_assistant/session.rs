@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+type SessionListener = Box<dyn Fn(&SessionEvent) + Send + Sync>;
+
 /// Session metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -119,7 +121,7 @@ pub struct SessionManager {
     sessions: HashMap<String, Session>,
     current_session_id: Option<String>,
     storage_dir: PathBuf,
-    event_listeners: Vec<Box<dyn Fn(&SessionEvent) + Send + Sync>>,
+    event_listeners: Vec<SessionListener>,
 }
 
 impl SessionManager {
@@ -191,7 +193,7 @@ impl SessionManager {
 
     /// Delete a session
     pub fn delete(&mut self, session_id: &str) -> bool {
-        if let Some(_) = self.sessions.remove(session_id) {
+        if self.sessions.remove(session_id).is_some() {
             // Delete from disk too
             let path = self.session_file_path(session_id);
             std::fs::remove_file(path).ok();

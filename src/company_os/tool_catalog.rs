@@ -95,7 +95,10 @@ struct ToolExecRow {
     updated_at: String,
 }
 
-async fn verify_company(pool: &sqlx::PgPool, company_id: Uuid) -> Result<(), (StatusCode, Json<Value>)> {
+async fn verify_company(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let ok: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
         .bind(company_id)
         .fetch_one(pool)
@@ -107,7 +110,10 @@ async fn verify_company(pool: &sqlx::PgPool, company_id: Uuid) -> Result<(), (St
             )
         })?;
     if !ok {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "company not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
     }
     Ok(())
 }
@@ -178,15 +184,21 @@ async fn create_tool_source(
     verify_company(pool, company_id).await?;
 
     let kind = body.kind.trim().to_ascii_lowercase();
-    if !matches!(kind.as_str(), "openapi" | "graphql" | "mcp" | "custom") {
+    if !matches!(
+        kind.as_str(),
+        "openapi" | "openapi_http" | "graphql" | "mcp" | "custom"
+    ) {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "kind must be openapi|graphql|mcp|custom" })),
+            Json(json!({ "error": "kind must be openapi|openapi_http|graphql|mcp|custom" })),
         ));
     }
     let name = body.name.trim();
     if name.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "name required" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "name required" })),
+        ));
     }
 
     let row = sqlx::query_as::<_, ToolSourceRow>(
@@ -199,7 +211,12 @@ async fn create_tool_source(
     .bind(company_id)
     .bind(&kind)
     .bind(name)
-    .bind(body.source_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(
+        body.source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
     .bind(SqlxJson(body.auth.unwrap_or_else(|| json!({}))))
     .bind(SqlxJson(body.config.unwrap_or_else(|| json!({}))))
     .fetch_one(pool)
@@ -207,7 +224,10 @@ async fn create_tool_source(
     .map_err(|e| {
         let msg = e.to_string();
         if msg.contains("uq_company_tool_sources_name") {
-            return (StatusCode::CONFLICT, Json(json!({ "error": "tool source name already exists" })));
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "tool source name already exists" })),
+            );
         }
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -217,14 +237,11 @@ async fn create_tool_source(
     Ok((StatusCode::CREATED, Json(json!({ "source": row }))))
 }
 
-fn extract_tools_from_source(src: &ToolSourceRow) -> Vec<(String, String, Option<String>, Value, Value)> {
+fn extract_tools_from_source(
+    src: &ToolSourceRow,
+) -> Vec<(String, String, Option<String>, Value, Value)> {
     let mut out: Vec<(String, String, Option<String>, Value, Value)> = Vec::new();
-    if let Some(arr) = src
-        .config
-        .0
-        .get("tools")
-        .and_then(|v| v.as_array())
-    {
+    if let Some(arr) = src.config.0.get("tools").and_then(|v| v.as_array()) {
         for t in arr {
             let key_raw = t
                 .get("tool_key")
@@ -242,7 +259,10 @@ fn extract_tools_from_source(src: &ToolSourceRow) -> Vec<(String, String, Option
                 .unwrap_or(key_raw)
                 .trim()
                 .to_string();
-            let desc = t.get("description").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let desc = t
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let schema = t.get("schema").cloned().unwrap_or_else(|| json!({}));
             let meta = json!({
                 "source_kind": src.kind,
@@ -269,7 +289,13 @@ fn extract_tools_from_source(src: &ToolSourceRow) -> Vec<(String, String, Option
             "source_url": src.source_url,
             "ingested_via": "fallback"
         });
-        out.push((key, display, Some(format!("Proxy call for source {}", src.name)), schema, meta));
+        out.push((
+            key,
+            display,
+            Some(format!("Proxy call for source {}", src.name)),
+            schema,
+            meta,
+        ));
     }
     out
 }
@@ -299,7 +325,10 @@ async fn ingest_tool_source(
         )
     })?;
     let Some(src) = src else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "tool source not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "tool source not found" })),
+        ));
     };
 
     let tools = extract_tools_from_source(&src);
@@ -342,7 +371,9 @@ async fn ingest_tool_source(
         .await
         .ok();
 
-    Ok(Json(json!({ "ok": true, "ingested": ingested, "source_id": source_id })))
+    Ok(Json(
+        json!({ "ok": true, "ingested": ingested, "source_id": source_id }),
+    ))
 }
 
 async fn list_tool_catalog(
@@ -488,7 +519,10 @@ async fn describe_tool(
         )
     })?;
     let Some(row) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "tool not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "tool not found" })),
+        ));
     };
     Ok(Json(json!({
         "tool": {
@@ -554,9 +588,13 @@ async fn call_tool(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    if row.is_none() {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "tool not found" }))));
-    }
+    let Some((_tool_key, meta)) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "tool not found" })),
+        ));
+    };
+
     let flow = body.flow.unwrap_or_else(|| json!({}));
     if !has_discover_describe(&flow, &tk) {
         return Err((
@@ -564,7 +602,29 @@ async fn call_tool(
             Json(json!({ "error": "strict flow required: discover->describe before call" })),
         ));
     }
+
+    let args = body.args.unwrap_or_else(|| json!({}));
     let dry_run = body.dry_run.unwrap_or(false);
+
+    // ── OpenAPI HTTP sandbox execution path ────────────────────────────────
+    // Tools ingested from OpenAPI specs execute as outbound HTTP calls.
+    // Credentials are fetched just-in-time and not retained — the sandbox
+    // property comes from: no local code execution, scope-limited credential
+    // lookup, and a single outbound HTTP call per invocation.
+    let source_kind = meta
+        .0
+        .get("source_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if source_kind == "openapi_http" && !dry_run {
+        return super::openapi_connector::execute_http_tool(
+            pool, company_id, &tk, &meta.0, args, flow,
+        )
+        .await;
+    }
+
+    // ── Native / local execution path ──────────────────────────────────────
     let pause_kind = body
         .simulate_pause
         .as_deref()
@@ -593,7 +653,7 @@ async fn call_tool(
     .bind(company_id)
     .bind(&tk)
     .bind(status)
-    .bind(SqlxJson(body.args.unwrap_or_else(|| json!({}))))
+    .bind(SqlxJson(args))
     .bind(SqlxJson(flow))
     .bind(if status == "success" {
         Some(SqlxJson(json!({
@@ -649,7 +709,10 @@ async fn resume_execution(
         )
     })?;
     let Some(row) = row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "execution not found" }))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "execution not found" })),
+        ));
     };
     if row.status != "paused_auth" && row.status != "paused_approval" {
         return Err((
@@ -761,7 +824,10 @@ async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize,
             })
             .collect::<Vec<_>>()
             .join(" ");
-        let description = func.get("description").and_then(|v| v.as_str()).map(str::to_string);
+        let description = func
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         let schema = func.get("parameters").cloned().unwrap_or_else(|| json!({}));
         let meta = json!({
             "source_kind": "custom",
@@ -822,7 +888,9 @@ async fn seed_builtin_tools(
 
     match do_seed_builtin(pool, company_id).await {
         Ok(n) => Ok(Json(json!({ "ok": true, "seeded": n }))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )),
     }
 }
-

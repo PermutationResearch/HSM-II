@@ -16,10 +16,28 @@
       "sidebarLabel": "Launch: workspace + chat"
     },
     {
+      "repoPath": "docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md",
+      "slug": "agent-chat-reference-harness-profile",
+      "publicFile": "AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md",
+      "sidebarLabel": "Reference harness profile"
+    },
+    {
       "repoPath": "docs/HSMII_ACTION_LAYER.md",
       "slug": "hsmii-action-layer",
       "publicFile": "HSMII_ACTION_LAYER.md",
       "sidebarLabel": "Action layer (tools, MCP)"
+    },
+    {
+      "repoPath": "docs/HSMII_FIELD_COORDINATION.md",
+      "slug": "hsmii-field-coordination",
+      "publicFile": "HSMII_FIELD_COORDINATION.md",
+      "sidebarLabel": "Field coordination"
+    },
+    {
+      "repoPath": "docs/OPEN_SOURCE_AND_ENTERPRISE.md",
+      "slug": "open-source-and-enterprise",
+      "publicFile": "OPEN_SOURCE_AND_ENTERPRISE.md",
+      "sidebarLabel": "Open source & enterprise"
     },
     {
       "repoPath": "docs/EVAL_AND_META_HARNESS.md",
@@ -46,10 +64,40 @@
       "sidebarLabel": "HSM-native / SMB bench"
     },
     {
+      "repoPath": "docs/company-os/knowledge-representation.md",
+      "slug": "knowledge-representation",
+      "publicFile": "knowledge-representation.md",
+      "sidebarLabel": "Knowledge representation (JSON-LD)"
+    },
+    {
       "repoPath": "docs/company-os/world-model-and-intelligence.md",
       "slug": "world-model-and-intelligence",
       "publicFile": "world-model-and-intelligence.md",
       "sidebarLabel": "World model & intelligence"
+    },
+    {
+      "repoPath": "docs/company-os/intelligence-layer-dri-alignment.md",
+      "slug": "intelligence-layer-dri-alignment",
+      "publicFile": "intelligence-layer-dri-alignment.md",
+      "sidebarLabel": "Intelligence, DRIs & ledger"
+    },
+    {
+      "repoPath": "docs/company-os/continual-harness-implementation-plan.md",
+      "slug": "continual-harness-implementation-plan",
+      "publicFile": "continual-harness-implementation-plan.md",
+      "sidebarLabel": "Continual Harness plan"
+    },
+    {
+      "repoPath": "docs/company-os/eval-pack-and-scoring-contract.md",
+      "slug": "eval-pack-and-scoring-contract",
+      "publicFile": "eval-pack-and-scoring-contract.md",
+      "sidebarLabel": "Eval packs & scoring"
+    },
+    {
+      "repoPath": "docs/company-os/agent-quality-observability-product.md",
+      "slug": "agent-quality-observability-product",
+      "publicFile": "agent-quality-observability-product.md",
+      "sidebarLabel": "Agent quality cockpit"
     },
     {
       "repoPath": "docs/company-os/ops-overview-api.md",

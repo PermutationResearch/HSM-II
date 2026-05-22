@@ -264,10 +264,19 @@ impl IntelligenceLayer {
                     .unwrap_or("unknown")
                     .to_string();
                 let mut meta = HashMap::new();
-                meta.insert("task_id".to_string(), serde_json::Value::String(failed.task_id.clone()));
-                meta.insert("task_title".to_string(), serde_json::Value::String(failed.title.clone()));
+                meta.insert(
+                    "task_id".to_string(),
+                    serde_json::Value::String(failed.task_id.clone()),
+                );
+                meta.insert(
+                    "task_title".to_string(),
+                    serde_json::Value::String(failed.title.clone()),
+                );
                 if let Some(ref reason) = failed.failure_reason {
-                    meta.insert("failure_reason".to_string(), serde_json::Value::String(reason.clone()));
+                    meta.insert(
+                        "failure_reason".to_string(),
+                        serde_json::Value::String(reason.clone()),
+                    );
                 }
                 // Record failure in capability registry if it exists
                 if let Some(cap) = self.capabilities.get_mut(&cap_id) {
@@ -275,13 +284,19 @@ impl IntelligenceLayer {
                 }
                 self.emit_signal(Signal {
                     id: uuid_v4(),
-                    kind: SignalKind::CapabilityDegraded { capability_id: cap_id.clone() },
+                    kind: SignalKind::CapabilityDegraded {
+                        capability_id: cap_id.clone(),
+                    },
                     source: "company_os_task_feedback".into(),
                     description: format!(
                         "Task '{}' failed with capability '{}'{}",
                         failed.title,
                         cap_id,
-                        failed.failure_reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default()
+                        failed
+                            .failure_reason
+                            .as_deref()
+                            .map(|r| format!(": {r}"))
+                            .unwrap_or_default()
                     ),
                     severity: 0.65,
                     timestamp: now,
@@ -316,12 +331,20 @@ impl IntelligenceLayer {
         // 6. Inbound from Company OS: goals with no linked work
         for goal_id in &snapshot.unlinked_goal_ids {
             let mut meta = HashMap::new();
-            meta.insert("postgres_goal_id".to_string(), serde_json::Value::String(goal_id.clone()));
+            meta.insert(
+                "postgres_goal_id".to_string(),
+                serde_json::Value::String(goal_id.clone()),
+            );
             self.emit_signal(Signal {
                 id: uuid_v4(),
-                kind: SignalKind::GoalStale { goal_id: goal_id.clone() },
+                kind: SignalKind::GoalStale {
+                    goal_id: goal_id.clone(),
+                },
                 source: "company_os_goals".into(),
-                description: format!("Postgres goal {} has no linked tasks or in-progress work", goal_id),
+                description: format!(
+                    "Postgres goal {} has no linked tasks or in-progress work",
+                    goal_id
+                ),
                 severity: 0.4,
                 timestamp: now,
                 metadata: meta,

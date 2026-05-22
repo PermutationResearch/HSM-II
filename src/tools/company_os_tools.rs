@@ -2,8 +2,120 @@
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{Tool, ToolOutput};
+
+/// Process-wide scope for execute-worker (survives tokio task hops; one active worker per process is typical).
+fn company_tool_scope_store() -> &'static Mutex<Option<(String, String)>> {
+    static STORE: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(None))
+}
+
+/// Bind IDs for the current worker turn so tools work when the model omits `company_id` / `task_id`.
+pub fn set_company_tool_scope(company_id: impl Into<String>, task_id: impl Into<String>) {
+    if let Ok(mut g) = company_tool_scope_store().lock() {
+        *g = Some((company_id.into(), task_id.into()));
+    }
+}
+
+pub fn clear_company_tool_scope() {
+    if let Ok(mut g) = company_tool_scope_store().lock() {
+        *g = None;
+    }
+}
+
+fn scope_company_id() -> Option<String> {
+    company_tool_scope_store()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(cid, _)| cid.clone()))
+}
+
+fn scope_task_id() -> Option<String> {
+    company_tool_scope_store()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(_, tid)| tid.clone()))
+}
+
+fn param_str_empty(params: &Value, key: &str) -> bool {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+}
+
+/// Fill missing `company_id` / `task_id` on `company_*` tool calls from worker scope or env.
+pub fn inject_company_tool_defaults(params: &mut Value) {
+    let company_id = if param_str_empty(params, "company_id") {
+        scope_company_id().or_else(|| std::env::var("HSM_COMPANY_ID").ok())
+    } else {
+        None
+    };
+    let task_id = if param_str_empty(params, "task_id") {
+        scope_task_id().or_else(|| std::env::var("HSM_COMPANY_TASK_ID").ok())
+    } else {
+        None
+    };
+    let Some(obj) = params.as_object_mut() else {
+        return;
+    };
+    if let Some(cid) = company_id {
+        obj.insert("company_id".to_string(), json!(cid));
+    }
+    if let Some(tid) = task_id {
+        obj.insert("task_id".to_string(), json!(tid));
+    }
+}
+
+pub fn prepare_company_tool_params(tool_name: &str, params: Value) -> Value {
+    if tool_name.starts_with("company_") {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        p
+    } else {
+        params
+    }
+}
+
+/// RAII guard — scope + `HSM_COMPANY_ID` / `HSM_COMPANY_TASK_ID` for the whole worker turn.
+pub struct CompanyToolScopeGuard {
+    prev_company: Option<String>,
+    prev_task: Option<String>,
+}
+
+impl CompanyToolScopeGuard {
+    pub fn enter(company_id: impl Into<String>, task_id: impl Into<String>) -> Self {
+        let company_id = company_id.into();
+        let task_id = task_id.into();
+        set_company_tool_scope(company_id.clone(), task_id.clone());
+        let prev_company = std::env::var("HSM_COMPANY_ID").ok();
+        let prev_task = std::env::var("HSM_COMPANY_TASK_ID").ok();
+        std::env::set_var("HSM_COMPANY_ID", &company_id);
+        std::env::set_var("HSM_COMPANY_TASK_ID", &task_id);
+        Self {
+            prev_company,
+            prev_task,
+        }
+    }
+}
+
+impl Drop for CompanyToolScopeGuard {
+    fn drop(&mut self) {
+        clear_company_tool_scope();
+        match self.prev_company.take() {
+            Some(v) => std::env::set_var("HSM_COMPANY_ID", v),
+            None => std::env::remove_var("HSM_COMPANY_ID"),
+        }
+        match self.prev_task.take() {
+            Some(v) => std::env::set_var("HSM_COMPANY_TASK_ID", v),
+            None => std::env::remove_var("HSM_COMPANY_TASK_ID"),
+        }
+    }
+}
 
 const TOOL_REQUIRES_HUMAN: &str = "company_task_requires_human";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
@@ -42,7 +154,9 @@ fn resolve_task_id(params: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    from_param.or_else(|| std::env::var("HSM_COMPANY_TASK_ID").ok())
+    from_param
+        .or_else(|| std::env::var("HSM_COMPANY_TASK_ID").ok())
+        .or_else(scope_task_id)
 }
 
 fn resolve_company_id_param(params: &Value) -> Option<String> {
@@ -53,6 +167,7 @@ fn resolve_company_id_param(params: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| std::env::var("HSM_COMPANY_ID").ok())
+        .or_else(scope_company_id)
 }
 
 fn resolve_company_agent_id_param(params: &Value) -> Option<String> {
@@ -124,7 +239,9 @@ impl Tool for CompanyToolDiscoverTool {
 
     async fn execute(&self, params: Value) -> ToolOutput {
         let Some(company_id) = resolve_company_id_param(&params) else {
-            return ToolOutput::error("company_tool_discover: missing company_id (param or HSM_COMPANY_ID)");
+            return ToolOutput::error(
+                "company_tool_discover: missing company_id (param or HSM_COMPANY_ID)",
+            );
         };
         let query = params
             .get("query")
@@ -135,7 +252,11 @@ impl Tool for CompanyToolDiscoverTool {
         if query.is_empty() {
             return ToolOutput::error("company_tool_discover: query is required");
         }
-        let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(8).clamp(1, 40);
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(8)
+            .clamp(1, 40);
         let base = company_api_base();
         let url = format!("{base}/api/company/companies/{company_id}/tools/discover");
         let req = apply_company_bearer(
@@ -203,7 +324,9 @@ impl Tool for CompanyToolDescribeTool {
 
     async fn execute(&self, params: Value) -> ToolOutput {
         let Some(company_id) = resolve_company_id_param(&params) else {
-            return ToolOutput::error("company_tool_describe: missing company_id (param or HSM_COMPANY_ID)");
+            return ToolOutput::error(
+                "company_tool_describe: missing company_id (param or HSM_COMPANY_ID)",
+            );
         };
         let tool_key = params
             .get("tool_key")
@@ -283,7 +406,9 @@ impl Tool for CompanyToolCallTool {
 
     async fn execute(&self, params: Value) -> ToolOutput {
         let Some(company_id) = resolve_company_id_param(&params) else {
-            return ToolOutput::error("company_tool_call: missing company_id (param or HSM_COMPANY_ID)");
+            return ToolOutput::error(
+                "company_tool_call: missing company_id (param or HSM_COMPANY_ID)",
+            );
         };
         let tool_key = params
             .get("tool_key")
@@ -296,7 +421,10 @@ impl Tool for CompanyToolCallTool {
         }
         let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
         let flow = params.get("flow").cloned().unwrap_or_else(|| json!({}));
-        let dry_run = params.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+        let dry_run = params
+            .get("dry_run")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let simulate_pause = params
             .get("simulate_pause")
             .and_then(|v| v.as_str())
@@ -375,6 +503,23 @@ async fn resolve_from_llm_context(
     Ok((company_id, agent_id))
 }
 
+async fn resolve_company_id_for_tool(
+    client: &Client,
+    params: &Value,
+) -> Result<String, String> {
+    if let Some(cid) = resolve_company_id_param(params) {
+        return Ok(cid);
+    }
+    let Some(tid) = resolve_task_id(params) else {
+        return Err(
+            "set company_id or HSM_COMPANY_ID, or task_id / HSM_COMPANY_TASK_ID".to_string(),
+        );
+    };
+    let base = company_api_base();
+    let (cid, _) = resolve_from_llm_context(client, &base, &tid).await?;
+    Ok(cid)
+}
+
 async fn memory_list_get(
     client: &Client,
     base: &str,
@@ -382,6 +527,7 @@ async fn memory_list_get(
     scope: &str,
     company_agent_id: Option<&str>,
     q: Option<&str>,
+    extra: &[(&str, &str)],
 ) -> Result<Value, String> {
     let url = format!("{base}/api/company/companies/{company_id}/memory");
     let mut rb = apply_company_bearer(client.get(&url)).query(&[("scope", scope)]);
@@ -390,6 +536,11 @@ async fn memory_list_get(
     }
     if let Some(n) = q.map(str::trim).filter(|s| !s.is_empty()) {
         rb = rb.query(&[("q", n)]);
+    }
+    for (k, v) in extra {
+        if !v.is_empty() {
+            rb = rb.query(&[(*k, *v)]);
+        }
     }
     let resp = rb
         .send()
@@ -417,7 +568,13 @@ impl CompanyTaskRequiresHumanTool {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
-                .expect("reqwest client"),
+                .unwrap_or_else(|e| {
+                    eprintln!(
+                        "[HSM-II] CompanyTaskRequiresHumanTool fallback client init: {}",
+                        e
+                    );
+                    Client::new()
+                }),
         }
     }
 }
@@ -528,7 +685,13 @@ fn company_memory_http_client() -> Client {
     Client::builder()
         .timeout(std::time::Duration::from_secs(45))
         .build()
-        .expect("reqwest client")
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "[HSM-II] company_memory_http_client fallback client init: {}",
+                e
+            );
+            Client::new()
+        })
 }
 
 /// Query company shared and/or per-agent memory via the Company OS REST API (server enforces scopes).
@@ -573,12 +736,18 @@ impl Tool for CompanyMemorySearchTool {
                 "task_id": { "type": "string", "description": "Task UUID to resolve company_id (+ agent) via llm-context." },
                 "company_agent_id": { "type": "string", "description": "Workforce agent UUID for mode mine/both." },
                 "mode": { "type": "string", "description": "shared | mine | both (default shared)." },
-                "q": { "type": "string", "description": "Optional substring filter on title/body/summary." }
+                "q": { "type": "string", "description": "Search query (hybrid retrieval on server)." },
+                "context_key": { "type": "string", "description": "Filter to a business context partition (e.g. sales, finance). Also set via tag ctx:<key> on append." },
+                "artifact_type": { "type": "string", "description": "Filter artifact class: general, playbook, kpi, policy_snippet, briefing, runbook." },
+                "surface": { "type": "string", "description": "l0_l1 (default) or full — whether retrieval indexes summaries only or full body/chunks." },
+                "path": { "type": "string", "description": "auto (default), fast (FTS only), or deep (full hybrid)." }
             }
         })
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let mut params = params;
+        inject_company_tool_defaults(&mut params);
         let base = company_api_base();
         let task_id = resolve_task_id(&params);
         let mut company_id = resolve_company_id_param(&params);
@@ -624,6 +793,24 @@ impl Tool for CompanyMemorySearchTool {
             .filter(|s| !s.is_empty());
 
         let needle = q.map(|s| s.to_string());
+        let mut extra_query: Vec<(&str, String)> = Vec::new();
+        for (key, field) in [
+            ("context_key", "context_key"),
+            ("artifact_type", "artifact_type"),
+            ("surface", "surface"),
+            ("path", "path"),
+        ] {
+            if let Some(v) = params.get(field).and_then(|x| x.as_str()) {
+                let t = v.trim();
+                if !t.is_empty() {
+                    extra_query.push((key, t.to_string()));
+                }
+            }
+        }
+        let extra_refs: Vec<(&str, &str)> = extra_query
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
 
         let result = match mode.as_str() {
             "shared" => {
@@ -634,6 +821,7 @@ impl Tool for CompanyMemorySearchTool {
                     "shared",
                     None,
                     needle.as_deref(),
+                    &extra_refs,
                 )
                 .await
             }
@@ -650,6 +838,7 @@ impl Tool for CompanyMemorySearchTool {
                     "agent",
                     Some(aid.as_str()),
                     needle.as_deref(),
+                    &extra_refs,
                 )
                 .await
             }
@@ -666,6 +855,7 @@ impl Tool for CompanyMemorySearchTool {
                     "shared",
                     None,
                     needle.as_deref(),
+                    &extra_refs,
                 )
                 .await;
                 let mine = memory_list_get(
@@ -675,6 +865,7 @@ impl Tool for CompanyMemorySearchTool {
                     "agent",
                     Some(aid.as_str()),
                     needle.as_deref(),
+                    &extra_refs,
                 )
                 .await;
                 match (shared, mine) {
@@ -849,7 +1040,11 @@ impl Tool for CompanyMemoryAppendTool {
         }
 
         let post_body = if scope == "agent" {
-            let aid = company_agent_id.as_deref().expect("validated");
+            let Some(aid) = company_agent_id.as_deref() else {
+                return ToolOutput::error(
+                    "company_memory_append: scope agent requires company_agent_id or task with resolved agent",
+                );
+            };
             json!({
                 "title": title,
                 "body": body_text,
@@ -992,7 +1187,10 @@ impl Tool for CompanyAgentRunFeedbackTool {
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let step_index = params.get("step_index").and_then(|v| v.as_i64()).map(|n| n as i32);
+        let step_index = params
+            .get("step_index")
+            .and_then(|v| v.as_i64())
+            .map(|n| n as i32);
         let step_external_id = params
             .get("step_external_id")
             .and_then(|v| v.as_str())
@@ -1014,9 +1212,7 @@ impl Tool for CompanyAgentRunFeedbackTool {
             post_body["step_external_id"] = json!(se);
         }
 
-        let url = format!(
-            "{base}/api/company/companies/{company_id}/agent-runs/{run_id}/feedback"
-        );
+        let url = format!("{base}/api/company/companies/{company_id}/agent-runs/{run_id}/feedback");
         let req = apply_company_bearer(
             self.client
                 .post(&url)
@@ -1131,7 +1327,9 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
             .filter(|s| !s.is_empty())
         {
             Some(s) => s.to_string(),
-            None => return ToolOutput::error("company_promote_feedback_to_task: event_id required"),
+            None => {
+                return ToolOutput::error("company_promote_feedback_to_task: event_id required")
+            }
         };
 
         let title = match params
@@ -1158,7 +1356,10 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
         if let Some(p) = params.get("priority").and_then(|v| v.as_i64()) {
             post_body["priority"] = json!(p as i32);
         }
-        if let Some(a) = params.get("workspace_attachment_paths").and_then(|v| v.as_array()) {
+        if let Some(a) = params
+            .get("workspace_attachment_paths")
+            .and_then(|v| v.as_array())
+        {
             post_body["workspace_attachment_paths"] = json!(a);
         }
         if let Some(a) = params.get("capability_refs").and_then(|v| v.as_array()) {
@@ -1190,7 +1391,9 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
                     ))
                 }
             }
-            Err(e) => ToolOutput::error(format!("company_promote_feedback_to_task request failed: {e}")),
+            Err(e) => ToolOutput::error(format!(
+                "company_promote_feedback_to_task request failed: {e}"
+            )),
         }
     }
 }
@@ -1210,24 +1413,36 @@ pub struct CompanyCreateTaskTool {
 
 impl CompanyCreateTaskTool {
     pub fn new() -> Self {
-        Self { client: company_client() }
+        Self {
+            client: company_client(),
+        }
     }
 }
 
 impl Default for CompanyCreateTaskTool {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[async_trait::async_trait]
 impl Tool for CompanyCreateTaskTool {
-    fn name(&self) -> &str { TOOL_CREATE_TASK }
+    fn name(&self) -> &str {
+        TOOL_CREATE_TASK
+    }
 
     fn description(&self) -> &str {
-        "Create a new Company OS task. Use this to delegate work to another agent or queue \
-         work for the next automation cycle. Set `checked_out_by` to a specific agent persona \
-         slug (e.g. 'cto-agent', 'marketing-agent') to pre-assign it — the server validates \
-         the slug against the team roster. Leave empty for auto-dispatch. Set `parent_task_id` \
-         to link as a subtask. Set `due_at` (ISO 8601) for deadline tracking. Set \
+        "Create a new Company OS task. THIS is the correct tool whenever the request is to \
+         \"create a task\", \"open a ticket\", \"triage\", \"file\", or \"queue\" work — do NOT \
+         emulate it with company_update_task or a notes dump. \
+         REQUIRED on every call: `title`, `due_at`, and `priority`. \
+         `due_at` MUST be a concrete ISO-8601 timestamp — resolve relative deadlines \
+         (\"before Friday\", \"by the deploy\", \"this week\") to an actual date-time, do not omit it. \
+         `priority` MUST be an integer 0–100; an urgent / high-priority request ⇒ priority ≥ 70. \
+         Use this to delegate work to another agent or queue work for the next automation cycle. \
+         Set `checked_out_by` to a specific agent persona slug (e.g. 'cto-agent', \
+         'marketing-agent') to pre-assign it — the server validates the slug against the team \
+         roster. Leave empty for auto-dispatch. Set `parent_task_id` to link as a subtask. Set \
          `blocked_by_task_id` to declare a dependency on another task. \
          Calls POST /api/company/companies/{company_id}/tasks."
     }
@@ -1270,11 +1485,11 @@ impl Tool for CompanyCreateTaskTool {
                 },
                 "due_at": {
                     "type": "string",
-                    "description": "Deadline as ISO 8601 timestamp (e.g. '2026-04-25T18:00:00Z'). Used for SLA tracking and dashboard alerts."
+                    "description": "REQUIRED. Deadline as a concrete ISO-8601 timestamp (e.g. '2026-04-25T18:00:00Z'). Resolve relative deadlines (\"before Friday\", \"by the deploy\") to an actual date-time. Never omit."
                 },
                 "priority": {
                     "type": "integer",
-                    "description": "Task priority 0–100 (default 50)."
+                    "description": "REQUIRED. Task priority 0–100. Urgent / high-priority requests ⇒ priority ≥ 70. Never omit."
                 },
                 "capability_refs": {
                     "type": "array",
@@ -1286,15 +1501,20 @@ impl Tool for CompanyCreateTaskTool {
                     "description": "Creating agent name for audit (else HSM_COMPANY_TASK_ACTOR / 'agent')."
                 }
             },
-            "required": ["title"]
+            "required": ["title", "due_at", "priority"]
         })
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let Some(company_id) = resolve_company_id_param(&params) else {
-            return ToolOutput::error(
-                "company_create_task: company_id required (param or HSM_COMPANY_ID)",
-            );
+        let mut params = params;
+        inject_company_tool_defaults(&mut params);
+        let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
+            Ok(cid) => cid,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "company_create_task: company_id required (param, HSM_COMPANY_ID, or task_id / HSM_COMPANY_TASK_ID): {e}"
+                ));
+            }
         };
 
         let title = match params
@@ -1314,29 +1534,70 @@ impl Tool for CompanyCreateTaskTool {
             "actor": actor,
         });
 
-        if let Some(s) = params.get("specification").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("specification")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["specification"] = json!(s);
         }
-        if let Some(s) = params.get("checked_out_by").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("checked_out_by")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["checked_out_by"] = json!(s);
             // Default owner_persona to checked_out_by if not explicitly set
-            if params.get("owner_persona").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_none() {
+            if params
+                .get("owner_persona")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
                 body["owner_persona"] = json!(s);
             }
         }
-        if let Some(s) = params.get("owner_persona").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("owner_persona")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["owner_persona"] = json!(s);
         }
-        if let Some(s) = params.get("primary_goal_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("primary_goal_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["primary_goal_id"] = json!(s);
         }
-        if let Some(s) = params.get("parent_task_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("parent_task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["parent_task_id"] = json!(s);
         }
-        if let Some(s) = params.get("blocked_by_task_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("blocked_by_task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["blocked_by_task_id"] = json!(s);
         }
-        if let Some(s) = params.get("due_at").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("due_at")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             body["due_at"] = json!(s);
         }
         if let Some(p) = params.get("priority").and_then(|v| v.as_i64()) {
@@ -1394,17 +1655,23 @@ pub struct CompanyUpdateTaskTool {
 
 impl CompanyUpdateTaskTool {
     pub fn new() -> Self {
-        Self { client: company_client() }
+        Self {
+            client: company_client(),
+        }
     }
 }
 
 impl Default for CompanyUpdateTaskTool {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[async_trait::async_trait]
 impl Tool for CompanyUpdateTaskTool {
-    fn name(&self) -> &str { TOOL_UPDATE_TASK }
+    fn name(&self) -> &str {
+        TOOL_UPDATE_TASK
+    }
 
     fn description(&self) -> &str {
         "Update a Company OS task: change state, reassign to another agent, set a deadline, \
@@ -1473,24 +1740,47 @@ impl Tool for CompanyUpdateTaskTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let valid_states = ["open", "in_progress", "done", "cancelled", "blocked", "closed"];
+            let valid_states = [
+                "open",
+                "in_progress",
+                "done",
+                "cancelled",
+                "blocked",
+                "closed",
+            ];
             if !valid_states.contains(&state) {
                 return ToolOutput::error(format!(
                     "company_update_task: invalid state '{}'; must be one of: {}",
-                    state, valid_states.join(", ")
+                    state,
+                    valid_states.join(", ")
                 ));
             }
 
             let url = format!("{base}/api/company/tasks/{task_id}");
             let mut state_body = json!({ "state": state, "actor": actor });
             // Include assignment and deadline in the same PATCH if provided
-            if let Some(s) = params.get("assign_to").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("assign_to")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 state_body["checked_out_by"] = json!(s);
             }
-            if let Some(s) = params.get("due_at").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("due_at")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 state_body["due_at"] = json!(s);
             }
-            if let Some(s) = params.get("blocked_by_task_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("blocked_by_task_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 state_body["blocked_by_task_id"] = json!(s);
             }
             let body = state_body;
@@ -1508,8 +1798,11 @@ impl Tool for CompanyUpdateTaskTool {
                         results.push(format!("state → {state}"));
                     } else {
                         had_error = true;
-                        results.push(format!("state update failed HTTP {}: {}", status.as_u16(),
-                            text.chars().take(300).collect::<String>()));
+                        results.push(format!(
+                            "state update failed HTTP {}: {}",
+                            status.as_u16(),
+                            text.chars().take(300).collect::<String>()
+                        ));
                     }
                 }
                 Err(e) => {
@@ -1520,21 +1813,56 @@ impl Tool for CompanyUpdateTaskTool {
         }
 
         // 1b. If no state change but assignment/deadline/blocker fields were provided, PATCH them
-        let has_meta_update = params.get("state").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_none()
-            && (params.get("assign_to").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_some()
-                || params.get("due_at").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_some()
-                || params.get("blocked_by_task_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_some());
+        let has_meta_update = params
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+            && (params
+                .get("assign_to")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+                || params
+                    .get("due_at")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some()
+                || params
+                    .get("blocked_by_task_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some());
 
         if has_meta_update {
             let url = format!("{base}/api/company/tasks/{task_id}");
             let mut meta_body = json!({ "actor": actor });
-            if let Some(s) = params.get("assign_to").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("assign_to")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 meta_body["checked_out_by"] = json!(s);
             }
-            if let Some(s) = params.get("due_at").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("due_at")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 meta_body["due_at"] = json!(s);
             }
-            if let Some(s) = params.get("blocked_by_task_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(s) = params
+                .get("blocked_by_task_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 meta_body["blocked_by_task_id"] = json!(s);
             }
             let req = apply_company_bearer(
@@ -1551,8 +1879,11 @@ impl Tool for CompanyUpdateTaskTool {
                         results.push("metadata updated (assignment/deadline/blocker)".to_string());
                     } else {
                         had_error = true;
-                        results.push(format!("metadata update failed HTTP {}: {}",
-                            status.as_u16(), text.chars().take(300).collect::<String>()));
+                        results.push(format!(
+                            "metadata update failed HTTP {}: {}",
+                            status.as_u16(),
+                            text.chars().take(300).collect::<String>()
+                        ));
                     }
                 }
                 Err(e) => {
@@ -1585,8 +1916,11 @@ impl Tool for CompanyUpdateTaskTool {
                         results.push("note appended".to_string());
                     } else {
                         had_error = true;
-                        results.push(format!("note append failed HTTP {}: {}", status.as_u16(),
-                            text.chars().take(300).collect::<String>()));
+                        results.push(format!(
+                            "note append failed HTTP {}: {}",
+                            status.as_u16(),
+                            text.chars().take(300).collect::<String>()
+                        ));
                     }
                 }
                 Err(e) => {
@@ -1612,6 +1946,230 @@ impl Tool for CompanyUpdateTaskTool {
     }
 }
 
+// ── company_tools_batch ───────────────────────────────────────────────────────
+
+const TOOL_BATCH: &str = "company_tools_batch";
+
+/// Fan out multiple independent Company OS tool calls in a single LLM round-trip.
+///
+/// Holds its own internal instances of every company tool so it can dispatch
+/// to them without going through the outer ToolRegistry (which would create a
+/// circular dependency).  All calls are executed concurrently by default;
+/// pass `mode = "sequential"` to run them in order and stop on the first error.
+pub struct CompanyToolsBatchTool {
+    tools: HashMap<String, Arc<dyn super::Tool>>,
+}
+
+impl CompanyToolsBatchTool {
+    pub fn new() -> Self {
+        let mut tools: HashMap<String, Arc<dyn super::Tool>> = HashMap::new();
+        let mut ins = |t: Arc<dyn super::Tool>| {
+            tools.insert(t.name().to_string(), t);
+        };
+        ins(Arc::new(CompanyToolDiscoverTool::new()));
+        ins(Arc::new(CompanyToolDescribeTool::new()));
+        ins(Arc::new(CompanyToolCallTool::new()));
+        ins(Arc::new(CompanyMemorySearchTool::new()));
+        ins(Arc::new(CompanyMemoryAppendTool::new()));
+        ins(Arc::new(CompanyListTasksTool::new()));
+        ins(Arc::new(CompanyCreateTaskTool::new()));
+        ins(Arc::new(CompanyUpdateTaskTool::new()));
+        ins(Arc::new(CompanyTaskRequiresHumanTool::new()));
+        ins(Arc::new(CompanyAgentRunFeedbackTool::new()));
+        ins(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
+        Self { tools }
+    }
+}
+
+impl Default for CompanyToolsBatchTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl super::Tool for CompanyToolsBatchTool {
+    fn name(&self) -> &str {
+        TOOL_BATCH
+    }
+
+    fn description(&self) -> &str {
+        "Execute multiple independent Company OS tool calls in a single round-trip instead \
+         of sequential individual calls. Use when you already know all inputs and the results \
+         are not interdependent. All calls run concurrently by default (mode=parallel). \
+         Set mode=sequential to run in order and stop on the first error. \
+         Supported tools: company_tool_discover, company_tool_describe, company_tool_call, \
+         company_memory_search, company_memory_append, company_list_tasks, company_create_task, \
+         company_update_task, company_task_requires_human, company_run_feedback_append, \
+         company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "calls": {
+                    "type": "array",
+                    "description": "Tool calls to execute (minimum 2, maximum 20).",
+                    "minItems": 2,
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "description": "Optional label for this result in output (defaults to tool[index])."
+                            },
+                            "tool": {
+                                "type": "string",
+                                "description": "Company OS tool name to invoke."
+                            },
+                            "params": {
+                                "type": "object",
+                                "description": "Parameters to pass to the tool."
+                            }
+                        },
+                        "required": ["tool", "params"]
+                    }
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["parallel", "sequential"],
+                    "description": "parallel (default): all calls run concurrently. sequential: run in order, stop on first error."
+                }
+            },
+            "required": ["calls"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> super::ToolOutput {
+        let calls = match params.get("calls").and_then(|v| v.as_array()) {
+            Some(c) if !c.is_empty() => c.clone(),
+            Some(_) => {
+                return super::ToolOutput::error("company_tools_batch: calls array is empty")
+            }
+            None => return super::ToolOutput::error("company_tools_batch: calls is required"),
+        };
+
+        if calls.len() > 20 {
+            return super::ToolOutput::error("company_tools_batch: max 20 calls per batch");
+        }
+
+        let sequential = params
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "sequential")
+            .unwrap_or(false);
+
+        struct ResolvedCall {
+            id: String,
+            tool_name: String,
+            tool: Arc<dyn super::Tool>,
+            call_params: Value,
+        }
+
+        let mut resolved: Vec<ResolvedCall> = Vec::with_capacity(calls.len());
+        for (i, call) in calls.iter().enumerate() {
+            let tool_name = match call
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(n) => n.to_string(),
+                None => {
+                    return super::ToolOutput::error(format!(
+                        "company_tools_batch: calls[{i}] missing tool name"
+                    ))
+                }
+            };
+            let tool = match self.tools.get(&tool_name) {
+                Some(t) => t.clone(),
+                None => {
+                    let mut names: Vec<&str> =
+                        self.tools.keys().map(|s| s.as_str()).collect();
+                    names.sort();
+                    return super::ToolOutput::error(format!(
+                        "company_tools_batch: calls[{i}] unknown tool '{tool_name}'. \
+                         Supported: {}",
+                        names.join(", ")
+                    ));
+                }
+            };
+            let call_params = call.get("params").cloned().unwrap_or_else(|| json!({}));
+            let id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{tool_name}[{i}]"));
+            resolved.push(ResolvedCall {
+                id,
+                tool_name,
+                tool,
+                call_params,
+            });
+        }
+
+        let results: Vec<Value> = if sequential {
+            let mut out = Vec::with_capacity(resolved.len());
+            for c in &resolved {
+                let params =
+                    prepare_company_tool_params(&c.tool_name, c.call_params.clone());
+                let result = c.tool.execute(params).await;
+                let ok = result.success;
+                out.push(json!({
+                    "id": c.id,
+                    "tool": c.tool_name,
+                    "ok": ok,
+                    "result": if ok {
+                        result.result
+                    } else {
+                        result.error.unwrap_or_default()
+                    }
+                }));
+                if !ok {
+                    break;
+                }
+            }
+            out
+        } else {
+            let futs: Vec<_> = resolved
+                .iter()
+                .map(|c| {
+                    let tool = c.tool.clone();
+                    let p = prepare_company_tool_params(&c.tool_name, c.call_params.clone());
+                    async move { tool.execute(p).await }
+                })
+                .collect();
+            let outputs = futures::future::join_all(futs).await;
+            resolved
+                .iter()
+                .zip(outputs)
+                .map(|(c, result)| {
+                    let ok = result.success;
+                    json!({
+                        "id": c.id,
+                        "tool": c.tool_name,
+                        "ok": ok,
+                        "result": if ok {
+                            result.result
+                        } else {
+                            result.error.unwrap_or_default()
+                        }
+                    })
+                })
+                .collect()
+        };
+
+        let body = serde_json::to_string_pretty(&results).unwrap_or_else(|_| "[]".into());
+        // Always return success so the LLM sees the full result array even on partial failure.
+        // Individual call errors are surfaced via ok=false in each entry.
+        super::ToolOutput::success(body)
+            .with_metadata(json!({ "call_count": calls.len(), "mode": if sequential { "sequential" } else { "parallel" } }))
+    }
+}
+
 // ── company_list_tasks ────────────────────────────────────────────────────────
 
 const TOOL_LIST_TASKS: &str = "company_list_tasks";
@@ -1623,17 +2181,23 @@ pub struct CompanyListTasksTool {
 
 impl CompanyListTasksTool {
     pub fn new() -> Self {
-        Self { client: company_client() }
+        Self {
+            client: company_client(),
+        }
     }
 }
 
 impl Default for CompanyListTasksTool {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[async_trait::async_trait]
 impl Tool for CompanyListTasksTool {
-    fn name(&self) -> &str { TOOL_LIST_TASKS }
+    fn name(&self) -> &str {
+        TOOL_LIST_TASKS
+    }
 
     fn description(&self) -> &str {
         "List Company OS tasks for situational awareness. Filter by state and/or agent. \
@@ -1678,13 +2242,27 @@ impl Tool for CompanyListTasksTool {
         let url = format!("{base}/api/company/companies/{company_id}/tasks");
 
         let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(s) = params.get("state").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             query.push(("state", s.to_string()));
         }
-        if let Some(s) = params.get("checked_out_by").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = params
+            .get("checked_out_by")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             query.push(("checked_out_by", s.to_string()));
         }
-        let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 100);
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(20)
+            .clamp(1, 100);
         query.push(("limit", limit.to_string()));
 
         let mut rb = apply_company_bearer(self.client.get(&url));
@@ -1700,16 +2278,20 @@ impl Tool for CompanyListTasksTool {
                     // Summarise compactly so we don't blow the context window
                     let summary = match serde_json::from_str::<Value>(&text) {
                         Ok(Value::Array(arr)) => {
-                            let lines: Vec<String> = arr.iter().filter_map(|t| {
-                                let id = t.get("id")?.as_str()?;
-                                let title = t.get("title")?.as_str().unwrap_or("(no title)");
-                                let state = t.get("state")?.as_str().unwrap_or("?");
-                                let agent = t.get("checked_out_by")
-                                    .and_then(|v| v.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("unassigned");
-                                Some(format!("[{state}] {title} | agent={agent} | id={id}"))
-                            }).collect();
+                            let lines: Vec<String> = arr
+                                .iter()
+                                .filter_map(|t| {
+                                    let id = t.get("id")?.as_str()?;
+                                    let title = t.get("title")?.as_str().unwrap_or("(no title)");
+                                    let state = t.get("state")?.as_str().unwrap_or("?");
+                                    let agent = t
+                                        .get("checked_out_by")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("unassigned");
+                                    Some(format!("[{state}] {title} | agent={agent} | id={id}"))
+                                })
+                                .collect();
                             if lines.is_empty() {
                                 "(no tasks match filter)".to_string()
                             } else {
@@ -1718,8 +2300,7 @@ impl Tool for CompanyListTasksTool {
                         }
                         _ => text.chars().take(2000).collect::<String>(),
                     };
-                    ToolOutput::success(summary)
-                        .with_metadata(json!({ "company_id": company_id }))
+                    ToolOutput::success(summary).with_metadata(json!({ "company_id": company_id }))
                 } else {
                     ToolOutput::error(format!(
                         "company_list_tasks HTTP {}: {}",
@@ -1730,5 +2311,33 @@ impl Tool for CompanyListTasksTool {
             }
             Err(e) => ToolOutput::error(format!("company_list_tasks request failed: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod company_tool_scope_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn inject_company_tool_defaults_from_scope() {
+        let _guard = CompanyToolScopeGuard::enter(
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+        );
+        let mut params = json!({
+            "title": "Investigate build failure",
+            "priority": 80,
+            "due_at": "2026-05-22T17:00:00Z"
+        });
+        inject_company_tool_defaults(&mut params);
+        assert_eq!(
+            params.get("company_id").and_then(|v| v.as_str()),
+            Some("11111111-1111-1111-1111-111111111111")
+        );
+        assert_eq!(
+            params.get("task_id").and_then(|v| v.as_str()),
+            Some("22222222-2222-2222-2222-222222222222")
+        );
     }
 }

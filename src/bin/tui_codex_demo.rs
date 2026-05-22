@@ -46,14 +46,16 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>) -> Result<()> {
         terminal.draw(|f| {
             draw_codex_interface(
                 f,
-                f.size(),
-                &state.agent_name,
-                &state.version,
-                &state.model,
-                &state.current_dir,
-                &state.input,
-                &state.messages,
-                Some(&state),
+                hyper_stigmergy::tui_codex_style::DrawCodexParams {
+                    area: f.size(),
+                    agent_name: &state.agent_name,
+                    version: &state.version,
+                    model: &state.model,
+                    current_dir: &state.current_dir,
+                    input_text: &state.input,
+                    messages: &state.messages,
+                    state: Some(&state),
+                },
             );
         })?;
 

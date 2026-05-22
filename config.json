@@ -1,0 +1,14 @@
+{
+  "agent_count": 5,
+  "enable_council": true,
+  "enable_cass": true,
+  "enable_dks": true,
+  "council_threshold": 0.7,
+  "save_interval_secs": 60,
+  "track_joulework": true,
+  "business_persona": null,
+  "heartbeat_interval_secs": null,
+  "memory_journal": false,
+  "enable_hermes": false,
+  "hermes_endpoint": null
+}

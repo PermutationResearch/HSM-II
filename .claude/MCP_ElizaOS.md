@@ -1,0 +1,1 @@
+/Users/cno/.claude/MCP_ElizaOS.md

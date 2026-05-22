@@ -1958,32 +1958,28 @@ impl MiroFishEngine {
             if upper.starts_with("ADJUSTMENT:") {
                 adjustments.push(
                     trimmed
-                        .splitn(2, ':')
-                        .nth(1)
+                        .split_once(':')
+                        .map(|(_, r)| r.trim())
                         .unwrap_or("")
-                        .trim()
                         .to_string(),
                 );
             } else if upper.starts_with("SELF_CHECK:") || upper.starts_with("SELF CHECK:") {
                 self_check = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
                     .unwrap_or("")
-                    .trim()
                     .to_string();
             } else if upper.starts_with("SYNTHESIS:") {
                 new_synthesis = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
                     .unwrap_or("")
-                    .trim()
                     .to_string();
             } else if upper.starts_with("CONFIDENCE:") {
                 new_confidence = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
                     .unwrap_or("0.5")
-                    .trim()
                     .chars()
                     .take_while(|c| c.is_ascii_digit() || *c == '.')
                     .collect::<String>()
@@ -2119,8 +2115,8 @@ impl MiroFishEngine {
                 }
                 let step_num = steps.len() + 1;
                 let action = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|x| x.1)
                     .unwrap_or(trimmed)
                     .trim()
                     .to_string();
@@ -2137,20 +2133,23 @@ impl MiroFishEngine {
             } else if let Some(ref mut step) = current_step {
                 if upper.starts_with("OUTCOME:") {
                     step.expected_outcome = trimmed
-                        .splitn(2, ':')
-                        .nth(1)
+                        .split_once(':')
+                        .map(|x| x.1)
                         .unwrap_or("")
                         .trim()
                         .to_string();
                 } else if upper.starts_with("TIME:") {
                     step.time_horizon = trimmed
-                        .splitn(2, ':')
-                        .nth(1)
+                        .split_once(':')
+                        .map(|x| x.1)
                         .unwrap_or("")
                         .trim()
                         .to_string();
                 } else if upper.starts_with("PROBABILITY:") {
-                    let val_str = trimmed.splitn(2, ':').nth(1).unwrap_or("0.6").trim();
+                    let val_str = trimmed
+                        .split_once(':')
+                        .map(|(_, r)| r.trim())
+                        .unwrap_or("0.6");
                     step.success_probability = val_str
                         .chars()
                         .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -2159,14 +2158,14 @@ impl MiroFishEngine {
                         .unwrap_or(0.6)
                         .clamp(0.0, 1.0);
                 } else if upper.starts_with("RESOURCES:") {
-                    let res = trimmed.splitn(2, ':').nth(1).unwrap_or("").trim();
+                    let res = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
                     step.resources = res
                         .split(',')
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
                 } else if upper.starts_with("DEPENDS_ON:") || upper.starts_with("DEPENDS ON:") {
-                    let deps = trimmed.splitn(2, ':').nth(1).unwrap_or("").trim();
+                    let deps = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
                     if deps.to_lowercase() != "none" {
                         step.depends_on = deps
                             .split(',')
@@ -2181,7 +2180,7 @@ impl MiroFishEngine {
                             .collect();
                     }
                 } else if upper.starts_with("RISKS:") || upper.starts_with("RISK:") {
-                    let risk = trimmed.splitn(2, ':').nth(1).unwrap_or("").trim();
+                    let risk = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
                     step.risks = risk
                         .split(',')
                         .map(|s| s.trim().to_string())
@@ -3070,23 +3069,23 @@ CONFIDENCE: 0.55";
             if upper.starts_with("ADJUSTMENT:") {
                 adjustments.push(
                     trimmed
-                        .splitn(2, ':')
-                        .nth(1)
+                        .split_once(':')
+                        .map(|x| x.1)
                         .unwrap_or("")
                         .trim()
                         .to_string(),
                 );
             } else if upper.starts_with("SELF_CHECK:") {
                 self_check = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|x| x.1)
                     .unwrap_or("")
                     .trim()
                     .to_string();
             } else if upper.starts_with("CONFIDENCE:") {
                 new_confidence = trimmed
-                    .splitn(2, ':')
-                    .nth(1)
+                    .split_once(':')
+                    .map(|x| x.1)
                     .unwrap_or("0.5")
                     .trim()
                     .chars()

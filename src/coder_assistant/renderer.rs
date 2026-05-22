@@ -157,16 +157,16 @@ impl DifferentialRenderer {
 
         if let Some(start) = first_diff {
             // Replace from start to end
-            for i in start..new_lines.len() {
+            for (i, nl) in new_lines.iter().enumerate().skip(start) {
                 if i < self.content.len() {
                     updates.push(RenderUpdate::UpdateLine {
                         line: i,
-                        content: new_lines[i].to_string(),
+                        content: nl.to_string(),
                     });
                 } else {
                     updates.push(RenderUpdate::InsertLine {
                         line: i,
-                        content: new_lines[i].to_string(),
+                        content: nl.to_string(),
                     });
                 }
             }
@@ -263,20 +263,20 @@ impl MarkdownRenderer {
                     code_language.clear();
                 } else {
                     // Start code block
-                    code_language = line[3..].trim().to_string();
+                    code_language = line.strip_prefix("```").unwrap_or("").trim().to_string();
                     output.push_str(&format!("```{}\n", code_language));
                     in_code_block = true;
                 }
-            } else if line.starts_with("# ") {
-                output.push_str(&format!("\n{}}}", &line[2..]));
-            } else if line.starts_with("## ") {
-                output.push_str(&format!("\n{}", &line[3..]));
-            } else if line.starts_with("### ") {
-                output.push_str(&format!("\n{}", &line[4..]));
-            } else if line.starts_with("- ") || line.starts_with("* ") {
-                output.push_str(&format!("  • {}\n", &line[2..]));
-            } else if line.starts_with("> ") {
-                output.push_str(&format!("> {}\n", &line[2..]));
+            } else if let Some(rest) = line.strip_prefix("# ") {
+                output.push_str(&format!("\n{}}}", rest));
+            } else if let Some(rest) = line.strip_prefix("## ") {
+                output.push_str(&format!("\n{}", rest));
+            } else if let Some(rest) = line.strip_prefix("### ") {
+                output.push_str(&format!("\n{}", rest));
+            } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                output.push_str(&format!("  • {}\n", rest));
+            } else if let Some(rest) = line.strip_prefix("> ") {
+                output.push_str(&format!("> {}\n", rest));
             } else {
                 output.push_str(line);
                 output.push('\n');
@@ -306,14 +306,14 @@ impl MarkdownRenderer {
             // Remove inline formatting
             let line = line.replace("**", "").replace("*", "").replace("`", "");
 
-            if line.starts_with("# ") {
-                output.push_str(&line[2..]);
-            } else if line.starts_with("## ") {
-                output.push_str(&line[3..]);
-            } else if line.starts_with("### ") {
-                output.push_str(&line[4..]);
-            } else if line.starts_with("- ") || line.starts_with("* ") {
-                output.push_str(&format!("• {}\n", &line[2..]));
+            if let Some(rest) = line.strip_prefix("# ") {
+                output.push_str(rest);
+            } else if let Some(rest) = line.strip_prefix("## ") {
+                output.push_str(rest);
+            } else if let Some(rest) = line.strip_prefix("### ") {
+                output.push_str(rest);
+            } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                output.push_str(&format!("• {}\n", rest));
             } else {
                 output.push_str(&line);
                 output.push('\n');

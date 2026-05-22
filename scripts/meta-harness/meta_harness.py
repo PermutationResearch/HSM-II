@@ -25,12 +25,13 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
@@ -78,6 +79,15 @@ EVOLUTION_LOG = META_HARNESS_ROOT / "evolution_log.jsonl"
 
 for d in (LOGS_DIR, CANDIDATES_DIR):
     d.mkdir(parents=True, exist_ok=True)
+
+def _base_url() -> str:
+    for key in ("HSM_URL", "HSM_CONSOLE_URL", "HSM_COMPANY_API_BASE"):
+        v = os.environ.get(key, "").strip()
+        if v:
+            return v.rstrip("/")
+    return "http://127.0.0.1:3847"
+
+HSM_BASE = _base_url()
 
 # ── Eval task set ─────────────────────────────────────────────────────────────
 # Each entry: {persona, prompt, label}
@@ -132,6 +142,58 @@ EVAL_TASKS = [
     },
 ]
 
+# Paper-aligned minimal search set (Lee et al., 2026 — harness optimizes what is stored,
+# retrieved, and shown). Stress three complementary harness axes instead of three similar
+# engineering-tool turns:
+#   1) tool orchestration   2) synthesis / knowledge use   3) memory / notes recall
+PAPER_ALIGNED_SMOKE_LABELS: Tuple[str, ...] = (
+    "eng_repo_intel",
+    "research_harness_papers",
+    "stigmergic_recall",
+)
+
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+)
+
+
+def validate_company_id(raw: str) -> str:
+    company_id = raw.strip()
+    if not UUID_RE.fullmatch(company_id):
+        raise argparse.ArgumentTypeError(
+            "--company-id must be a canonical UUID like 0b1aeb33-4f4e-4c70-8d83-a66d087e24c5"
+        )
+    return company_id
+
+
+def validate_candidate_id(raw: str) -> str:
+    candidate_id = raw.strip()
+    if not candidate_id:
+        return ""
+    if len(candidate_id) > 80 or not re.fullmatch(r"[A-Za-z0-9._-]+", candidate_id):
+        raise argparse.ArgumentTypeError(
+            "--candidate-id may contain only letters, numbers, dot, underscore, and hyphen"
+        )
+    return candidate_id
+
+
+def select_eval_tasks(args) -> list:
+    """Resolve which EVAL_TASKS rows to run from CLI flags."""
+    if getattr(args, "paper_smoke", False):
+        by_label = {t["label"]: t for t in EVAL_TASKS}
+        out = []
+        for lab in PAPER_ALIGNED_SMOKE_LABELS:
+            if lab not in by_label:
+                print(f"error: paper_smoke label missing from EVAL_TASKS: {lab}", file=sys.stderr)
+                sys.exit(2)
+            out.append(by_label[lab])
+        return out
+    if args.single_turn:
+        return EVAL_TASKS[:1]
+    n = min(max(1, args.tasks), len(EVAL_TASKS))
+    return EVAL_TASKS[:n]
+
+
 # ── Harness snapshots ─────────────────────────────────────────────────────────
 
 HARNESS_FILES = [
@@ -165,8 +227,19 @@ def read_harness_excerpt() -> str:
 
 # ── Single-turn evaluation ─────────────────────────────────────────────────────
 
-async def run_eval_turn(company_id: str, task: dict, candidate_id: str, turn_idx: int) -> dict:
-    """Run one eval task, write NDJSON log, return metrics."""
+async def run_eval_turn(
+    company_id: str,
+    task: dict,
+    candidate_id: str,
+    turn_idx: int,
+    pack_scoring: Optional[dict] = None,
+    api_base: str = "",
+) -> dict:
+    """Run one eval task, write NDJSON log, return metrics.
+
+    When pack_scoring is provided (from a company eval pack), passes KPI
+    args to evaluate_turn.py for post-execution outcome verification.
+    """
     out_dir = CANDIDATES_DIR / candidate_id / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{task['label']}.ndjson"
@@ -180,6 +253,17 @@ async def run_eval_turn(company_id: str, task: dict, candidate_id: str, turn_idx
         "--prompt", task["prompt"],
         "--out", str(out_path),
     ]
+
+    # Pass KPI args when the task came from a company eval pack
+    scorer = task.get("scorer", "")
+    kpis = task.get("kpis") or {}
+    if scorer and kpis and pack_scoring:
+        cmd += [
+            "--pack-task", json.dumps({"scorer": scorer, "kpis": kpis}),
+            "--api-base", api_base or HSM_BASE,
+            "--process-weight", str(pack_scoring.get("process_weight", 0.35)),
+            "--kpi-weight", str(pack_scoring.get("kpi_weight", 0.65)),
+        ]
 
     print(f"  [{turn_idx+1:02d}] {task['label']} ({task['persona']})…", end=" ", flush=True)
     t0 = time.monotonic()
@@ -243,6 +327,12 @@ def aggregate(results: list[dict]) -> dict:
     tool_counts = [r.get("tool_calls", 0) for r in results]
     errors = [r.get("error", False) for r in results]
 
+    # Token economics
+    usages = [r.get("usage", {}) for r in results]
+    total_prompt = sum(u.get("prompt_tokens", 0) for u in usages)
+    total_completion = sum(u.get("completion_tokens", 0) for u in usages)
+    total_llm_calls = sum(u.get("llm_calls", 0) for u in usages)
+
     n = len(results) or 1
     return {
         "n":                n,
@@ -252,6 +342,14 @@ def aggregate(results: list[dict]) -> dict:
         "mean_latency_s":   round(sum(latencies) / n, 2),
         "mean_tool_calls":  round(sum(tool_counts) / n, 2),
         "scores":           scores,
+        # Token economics (Pareto frontier cost axis)
+        "token_usage": {
+            "total_prompt_tokens":     total_prompt,
+            "total_completion_tokens": total_completion,
+            "total_tokens":            total_prompt + total_completion,
+            "total_llm_calls":         total_llm_calls,
+            "mean_tokens_per_task":    round((total_prompt + total_completion) / n, 0),
+        },
     }
 
 # ── Proposer context ─────────────────────────────────────────────────────────
@@ -265,6 +363,40 @@ def build_proposer_context(candidate_id: str, agg: dict, results: list[dict]) ->
         for r in weak
     ) or "  (none)"
 
+    # ── Failure taxonomy section ─────────────────────────────────────────────
+    taxonomy_section = ""
+    classified = [r for r in results if "failure_classification" in r]
+    if classified:
+        from failure_taxonomy import FailureType
+        type_counts: dict[str, list[str]] = {}
+        for r in classified:
+            fc = r["failure_classification"]
+            ft = fc.get("failure_type", "UNKNOWN")
+            if ft == "PASS":
+                continue
+            type_counts.setdefault(ft, []).append(
+                f"{r.get('label','')} ({r.get('persona','')})"
+            )
+
+        if type_counts:
+            lines = ["Failure taxonomy (why scores are low):"]
+            for ft, tasks in sorted(type_counts.items(), key=lambda x: -len(x[1])):
+                fc_example = next(
+                    (r["failure_classification"] for r in classified
+                     if r["failure_classification"].get("failure_type") == ft),
+                    {}
+                )
+                intervention = fc_example.get("intervention", "unknown")
+                suggestion = fc_example.get("suggestion", "")
+                lines.append(f"  {ft} ({len(tasks)} tasks) → intervention: {intervention}")
+                for t in tasks[:3]:
+                    lines.append(f"    • {t}")
+                if len(tasks) > 3:
+                    lines.append(f"    • …and {len(tasks)-3} more")
+                if suggestion:
+                    lines.append(f"    FIX: {suggestion}")
+            taxonomy_section = "\n".join(lines)
+
     harness_excerpt = read_harness_excerpt()
 
     return f"""
@@ -276,6 +408,11 @@ Aggregate metrics:
   error_rate:     {agg['error_rate']}
   mean_latency_s: {agg['mean_latency_s']}
   mean_tool_calls:{agg['mean_tool_calls']}
+  tokens_total:   {agg.get('token_usage', {}).get('total_tokens', 'N/A')}
+  tokens_per_task:{agg.get('token_usage', {}).get('mean_tokens_per_task', 'N/A')}
+  llm_calls:      {agg.get('token_usage', {}).get('total_llm_calls', 'N/A')}
+
+{taxonomy_section}
 
 Weak turns (score < 0.5):
 {weak_summary}
@@ -323,6 +460,7 @@ def load_frontier() -> list[dict]:
     return []
 
 def update_frontier(candidate_id: str, agg: dict):
+    token_usage = agg.get("token_usage", {})
     frontier = load_frontier()
     frontier.append({
         "candidate_id": candidate_id,
@@ -330,27 +468,98 @@ def update_frontier(candidate_id: str, agg: dict):
         "finalize_rate": agg["finalize_rate"],
         "mean_latency_s": agg["mean_latency_s"],
         "mean_tool_calls": agg["mean_tool_calls"],
+        "total_tokens": token_usage.get("total_tokens", 0),
+        "mean_tokens_per_task": token_usage.get("mean_tokens_per_task", 0),
     })
     # Keep Pareto-optimal: dominated entries removed
-    # (higher score AND lower latency)
+    # (higher score AND lower latency AND lower cost)
     pareto = []
     for c in frontier:
         dominated = any(
-            o["mean_score"] >= c["mean_score"] and o["mean_latency_s"] <= c["mean_latency_s"]
+            o["mean_score"] >= c["mean_score"]
+            and o["mean_latency_s"] <= c["mean_latency_s"]
+            and o.get("total_tokens", float("inf")) <= c.get("total_tokens", float("inf"))
             and o["candidate_id"] != c["candidate_id"]
             for o in frontier
         )
         if not dominated:
             pareto.append(c)
     FRONTIER_FILE.write_text(json.dumps(pareto, indent=2))
+
+    # Async frontier persistence is handled by caller (persist_frontier)
     return pareto
+
+
+def _try_apply_overlay_from_filled(candidate_dir: Path, task_id: str) -> None:
+    """M4: push latest filled delta onto a task harness overlay when configured."""
+    refiner_dir = candidate_dir / "refiner"
+    script = Path(__file__).parent / "company_os_overlay_from_delta.py"
+    if not script.is_file():
+        print("[overlay] skipped: missing company_os_overlay_from_delta.py", file=sys.stderr)
+        return
+    cmd = [
+        sys.executable,
+        str(script),
+        "--task-id",
+        task_id,
+        "--refiner-dir",
+        str(refiner_dir),
+    ]
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+    if proc.returncode != 0:
+        print(f"[overlay] apply failed: {proc.stderr.strip() or proc.stdout.strip()}", file=sys.stderr)
+        return
+    print(f"[overlay] applied to task {task_id}")
+    if proc.stdout.strip():
+        print(proc.stdout.strip()[:400])
+
+
+def emit_company_os_refiner_artifacts(candidate_dir: Path) -> None:
+    """Write Company OS Continual Harness-style trace + review-only delta artifacts."""
+    script = Path(__file__).parent / "company_os_refiner_pass.py"
+    if not script.is_file():
+        print(f"[refiner] skipped: missing {script}", file=sys.stderr)
+        return
+    out_dir = candidate_dir / "refiner"
+    cmd = [
+        sys.executable,
+        str(script),
+        str(candidate_dir),
+        "--out-dir",
+        str(out_dir),
+        "--W",
+        os.environ.get("HSM_COMPANY_OS_REFINER_W", "0"),
+        "--F",
+        os.environ.get("HSM_COMPANY_OS_REFINER_F", "1"),
+    ]
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+    if proc.returncode != 0:
+        print(f"[refiner] failed: {proc.stderr.strip()}", file=sys.stderr)
+        return
+    paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if paths:
+        print("[refiner] artifacts:")
+        for path in paths:
+            print(f"  {path}")
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-async def run_iteration(company_id: str, candidate_id: str, tasks: list[dict]) -> dict:
+async def run_iteration(
+    company_id: str,
+    candidate_id: str,
+    tasks: list[dict],
+    pack_scoring: Optional[dict] = None,
+    api_base: str = "",
+    parallel_eval: int = 1,
+    apply_overlay_task_id: str = "",
+) -> dict:
     print(f"\n{'='*60}")
     print(f"Evaluating candidate: {candidate_id}")
     print(f"Tasks: {len(tasks)}")
+    if parallel_eval > 1:
+        print(f"FlashEvolve eval: max_concurrency={parallel_eval} (pool_version={candidate_id})")
+    if pack_scoring:
+        print(f"KPI scoring: process={pack_scoring['process_weight']} kpi={pack_scoring['kpi_weight']}")
     print(f"{'='*60}")
 
     # Snapshot current harness
@@ -358,16 +567,73 @@ async def run_iteration(company_id: str, candidate_id: str, tasks: list[dict]) -
     cand_dir.mkdir(parents=True, exist_ok=True)
     snapshot_harness(cand_dir)
 
-    results = []
-    for i, task in enumerate(tasks):
-        result = await run_eval_turn(company_id, task, candidate_id, i)
-        results.append(result)
+    # Inter-task pause: allow the free-tier OpenRouter model rate-limit window to recover.
+    # Free-tier models (`:free` suffix) have ~20 req/min. A single tool-use turn can burn
+    # 3-5 LLM calls internally, so we need ~15-20s between tasks for the window to refill.
+    # HSM_META_HARNESS_INTER_TASK_DELAY_S: set explicitly, or auto-detect from model suffix.
+    explicit_delay = os.environ.get("HSM_META_HARNESS_INTER_TASK_DELAY_S", "").strip()
+    if explicit_delay:
+        inter_task_delay = float(explicit_delay)
+    else:
+        # Auto-detect: if the agent chat model is a :free model, use 20s; otherwise 8s
+        model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
+        inter_task_delay = 20.0 if ":free" in model else 8.0
+
+    from flash_evolve_eval import run_eval_tasks_bounded
+
+    if parallel_eval > 1:
+        inter_task_delay = 0.0
+
+    async def _run_turn(i: int, task: dict) -> dict:
+        return await run_eval_turn(
+            company_id,
+            task,
+            candidate_id,
+            i,
+            pack_scoring=pack_scoring,
+            api_base=api_base or HSM_BASE,
+        )
+
+    results = await run_eval_tasks_bounded(
+        tasks,
+        run_turn=_run_turn,
+        max_concurrency=max(1, parallel_eval),
+        inter_task_delay_s=inter_task_delay,
+        pool_version=candidate_id,
+    )
 
     # Write results summary
     (cand_dir / "results.json").write_text(json.dumps(results, indent=2))
 
     agg = aggregate(results)
     (cand_dir / "summary.json").write_text(json.dumps(agg, indent=2))
+    emit_company_os_refiner_artifacts(cand_dir)
+
+    if apply_overlay_task_id.strip():
+        _try_apply_overlay_from_filled(cand_dir, apply_overlay_task_id.strip())
+
+    # ── Failure taxonomy: aggregate classifications ──────────────────────────
+    from failure_taxonomy import classify_eval_run, FailureType
+    taxonomy_inputs = []
+    for r in results:
+        if "failure_classification" in r:
+            # Already classified inline by evaluate_turn
+            taxonomy_inputs.append({
+                "metrics": r,
+                "kpi_score": r.get("kpi_score", r.get("score", 0.0)),
+                "scorer": r.get("scorer", ""),
+                "kpis": r.get("kpis", {}),
+                "ndjson_lines": [],  # Already classified, skip re-parse
+                "label": r.get("label", ""),
+                "persona": r.get("persona", ""),
+            })
+
+    taxonomy_summary = None
+    if taxonomy_inputs:
+        taxonomy_summary = classify_eval_run(taxonomy_inputs, threshold=0.7)
+        (cand_dir / "failure_taxonomy.json").write_text(
+            json.dumps(taxonomy_summary, indent=2)
+        )
 
     print(f"\n--- Summary: candidate {candidate_id} ---")
     print(f"  mean_score:     {agg['mean_score']}")
@@ -375,64 +641,222 @@ async def run_iteration(company_id: str, candidate_id: str, tasks: list[dict]) -
     print(f"  error_rate:     {agg['error_rate']}")
     print(f"  mean_latency_s: {agg['mean_latency_s']}")
     print(f"  mean_tool_calls:{agg['mean_tool_calls']}")
+    tu = agg.get("token_usage", {})
+    if tu.get("total_tokens", 0) > 0:
+        print(f"  tokens_total:   {tu['total_tokens']} ({tu['total_llm_calls']} LLM calls)")
+        print(f"  tokens/task:    {tu['mean_tokens_per_task']:.0f}")
 
-    return {"agg": agg, "results": results}
+    if taxonomy_summary:
+        dominant = taxonomy_summary["dominant_failure"]
+        print(f"\n  [taxonomy] Dominant failure: {dominant}")
+        for item in taxonomy_summary.get("intervention_priority", [])[:3]:
+            print(f"    → {item['intervention']}: {item['affected_tasks']} tasks")
+
+    # Persist to Supabase (no-op if not configured)
+    try:
+        from persist import persist_eval_run
+        await persist_eval_run(
+            candidate_id=candidate_id,
+            company_id=company_id,
+            agg=agg,
+            results=results,
+            taxonomy=taxonomy_summary,
+            generation=0,  # overridden by caller when in iteration loop
+        )
+    except Exception as e:
+        # Never fail the harness because of persistence
+        print(f"  [persist] Skipped: {e}", file=sys.stderr)
+
+    return {"agg": agg, "results": results, "taxonomy": taxonomy_summary}
 
 
 async def main():
     ap = argparse.ArgumentParser(description="Meta-Harness for Company OS agent-chat")
-    ap.add_argument("--company-id", default="0b1aeb33-4f4e-4c70-8d83-a66d087e24c5",
+    ap.add_argument("--company-id", type=validate_company_id, default="0b1aeb33-4f4e-4c70-8d83-a66d087e24c5",
                     help="Company OS company ID (default: agentsys-engineering)")
     ap.add_argument("--iterations", type=int, default=1,
                     help="Number of propose+evaluate cycles")
     ap.add_argument("--single-turn", action="store_true",
                     help="Smoke test: run only the first eval task")
+    ap.add_argument(
+        "--paper-smoke",
+        action="store_true",
+        help=f"Run the 3-task paper-aligned search set: {', '.join(PAPER_ALIGNED_SMOKE_LABELS)} (tool + synthesis + memory recall; Lee et al. 2026 harness dimensions)",
+    )
     ap.add_argument("--tasks", type=int, default=len(EVAL_TASKS),
-                    help=f"Number of eval tasks to run (max {len(EVAL_TASKS)})")
-    ap.add_argument("--candidate-id", default="",
+                    help=f"Number of eval tasks to run from the start of EVAL_TASKS (max {len(EVAL_TASKS)}; ignored if --paper-smoke)")
+    ap.add_argument("--candidate-id", type=validate_candidate_id, default="",
                     help="Override candidate ID (default: auto-generated)")
     ap.add_argument("--min-mean-score", type=float, default=-1.0,
                     help="If >= 0, exit with status 1 when the last iteration's mean_score is below this")
     ap.add_argument("--min-finalize-rate", type=float, default=-1.0,
                     help="If >= 0, exit with status 1 when the last iteration's finalize_rate is below this")
+    # ── Company eval pack ─────────────────────────────────────────────────────
+    ap.add_argument(
+        "--pack",
+        default="",
+        metavar="PACK.yaml",
+        help=(
+            "Path to a company eval pack YAML. When provided, loads tasks and "
+            "KPI definitions from the pack instead of the built-in EVAL_TASKS. "
+            "company-id and min-mean-score from the pack override CLI defaults "
+            "unless explicitly set on the command line."
+        ),
+    )
+    # ── GEPA auto-proposer ───────────────────────────────────────────────────
+    ap.add_argument(
+        "--auto-propose",
+        action="store_true",
+        help=(
+            "Enable GEPA-style automated proposer. Between iterations, the proposer "
+            "reads the failure taxonomy, generates a mutation (via LLM or templates), "
+            "applies it to the harness, and re-evaluates. No manual intervention needed. "
+            "Requires --iterations > 1 to be useful."
+        ),
+    )
+    ap.add_argument(
+        "--parallel-eval",
+        type=int,
+        default=int(os.environ.get("HSM_META_HARNESS_PARALLEL_EVAL", "1") or "1"),
+        metavar="N",
+        help=(
+            "FlashEvolve slice: run up to N eval turns concurrently (default 1 = serial). "
+            "Env: HSM_META_HARNESS_PARALLEL_EVAL."
+        ),
+    )
+    ap.add_argument(
+        "--apply-overlay-task-id",
+        default=os.environ.get("HSM_COMPANY_OS_OVERLAY_TASK_ID", "").strip(),
+        metavar="UUID",
+        help=(
+            "After refiner artifacts, apply latest *.filled.json to this task's harness "
+            "overlay (M4). Env: HSM_COMPANY_OS_OVERLAY_TASK_ID."
+        ),
+    )
     args = ap.parse_args()
 
-    tasks = EVAL_TASKS[:1] if args.single_turn else EVAL_TASKS[:args.tasks]
-    company_id = args.company_id
+    # ── Load company eval pack (if provided) ──────────────────────────────────
+    pack = None
+    pack_scoring: dict | None = None
+    api_base = HSM_BASE
+
+    if args.pack:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from pack_loader import load_pack, pack_to_eval_tasks
+        try:
+            pack = load_pack(args.pack)
+        except (FileNotFoundError, ValueError, EnvironmentError) as e:
+            print(f"error loading eval pack: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        # Pack overrides defaults when CLI wasn't explicitly changed
+        company_id_from_pack = pack["company"]["id"]
+        api_base = pack["company"].get("api_base", HSM_BASE).rstrip("/")
+        pack_scoring = pack["scoring"]
+
+        # Override company-id from pack (user can still override with explicit --company-id)
+        if args.company_id == "0b1aeb33-4f4e-4c70-8d83-a66d087e24c5":
+            company_id = company_id_from_pack
+        else:
+            company_id = args.company_id
+
+        # Override quality gate from pack when not explicitly set
+        if args.min_mean_score < 0 and pack_scoring["min_mean_score"] >= 0:
+            args.min_mean_score = pack_scoring["min_mean_score"]
+
+        tasks_raw = pack_to_eval_tasks(pack)
+        tasks = tasks_raw[:1] if args.single_turn else tasks_raw
+        print(f"Loaded eval pack: {pack['company']['name']}  ({len(tasks)} tasks)")
+    else:
+        company_id = args.company_id
+        if args.paper_smoke and args.single_turn:
+            print("warning: --paper-smoke overrides --single-turn", file=sys.stderr)
+        tasks = select_eval_tasks(args)
 
     print(f"Meta-Harness — Company OS agent-chat")
     print(f"Company:    {company_id}")
     print(f"Iterations: {args.iterations}")
-    print(f"Tasks/iter: {len(tasks)}")
+    print(f"Tasks/iter: {len(tasks)}  ({', '.join(t['label'] for t in tasks)})")
     print(f"Data root:  {META_HARNESS_ROOT}  ({META_HARNESS_ROOT_SOURCE})")
     print(f"Logs:       {LOGS_DIR}")
     print(f"Candidates: {CANDIDATES_DIR}")
 
     last_agg = None
+    prev_agg = None
+    last_proposal = None
     for iteration in range(args.iterations):
         candidate_id = args.candidate_id or f"iter{iteration:02d}_{datetime.now(timezone.utc).strftime('%H%M%S')}"
 
-        data = await run_iteration(company_id, candidate_id, tasks)
+        data = await run_iteration(
+            company_id,
+            candidate_id,
+            tasks,
+            pack_scoring=pack_scoring,
+            api_base=api_base,
+            parallel_eval=max(1, args.parallel_eval),
+            apply_overlay_task_id=args.apply_overlay_task_id,
+        )
         agg = data["agg"]
         results = data["results"]
+
+        # GEPA continuous learning: if score improved from last iteration, store the pattern
+        if prev_agg and last_proposal and agg["mean_score"] > prev_agg["mean_score"]:
+            from proposer import store_pattern
+            for m in last_proposal.mutations:
+                store_pattern(m, prev_agg["mean_score"], agg["mean_score"])
+            print(f"  [learning] Pattern stored! Score: {prev_agg['mean_score']:.3f} → {agg['mean_score']:.3f} (+{agg['mean_score'] - prev_agg['mean_score']:.3f})")
+
+        prev_agg = agg
         last_agg = agg
 
         log_candidate(candidate_id, agg, "current harness")
         pareto = update_frontier(candidate_id, agg)
 
+        # Persist frontier to Supabase (no-op if not configured)
+        try:
+            from persist import persist_frontier
+            await persist_frontier(company_id, pareto)
+        except Exception:
+            pass  # Never block the harness
+
         print(f"\nPareto frontier ({len(pareto)} candidates):")
         for p in pareto:
-            print(f"  {p['candidate_id']}: score={p['mean_score']} latency={p['mean_latency_s']}s")
+            tok = p.get('total_tokens', 0)
+            tok_str = f" tokens={tok}" if tok else ""
+            print(f"  {p['candidate_id']}: score={p['mean_score']} latency={p['mean_latency_s']}s{tok_str}")
 
         if iteration < args.iterations - 1:
-            # Emit proposer context for Claude Code to act on
+            # Emit proposer context
             ctx = build_proposer_context(candidate_id, agg, results)
             proposer_file = CANDIDATES_DIR / candidate_id / "proposer_context.md"
             proposer_file.write_text(ctx)
-            print(f"\n[proposer] Context written to: {proposer_file}")
-            print("[proposer] Read it, make harness edits, then the next iteration will evaluate.")
-            print(ctx)
-            input("\n[meta-harness] Press ENTER after making harness edits to run next iteration…")
+
+            if args.auto_propose:
+                # GEPA auto-proposer: generate mutation from taxonomy → apply → next iteration
+                from proposer import auto_propose_and_apply
+                proposal = await auto_propose_and_apply(
+                    candidate_dir=CANDIDATES_DIR / candidate_id,
+                    harness_dir=HARNESS_ROOT,
+                    generation=iteration,
+                )
+                if proposal:
+                    last_proposal = proposal
+                    print(f"\n[proposer] Auto-applied: {proposal.mutations[0].description}")
+                    print(f"[proposer] Hypothesis: {proposal.expected_improvement}")
+                    # Brief pause for rate limit recovery before next eval
+                    model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
+                    pause = 30 if ":free" in model else 10
+                    print(f"[proposer] Waiting {pause}s before next iteration…")
+                    await asyncio.sleep(pause)
+                else:
+                    print("[proposer] No mutation generated — stopping early.")
+                    break
+            else:
+                # Manual mode: human reads context and edits
+                print(f"\n[proposer] Context written to: {proposer_file}")
+                print("[proposer] Read it, make harness edits, then the next iteration will evaluate.")
+                print(ctx)
+                input("\n[meta-harness] Press ENTER after making harness edits to run next iteration…")
 
     print("\n✅ Meta-Harness run complete.")
     print(f"Evolution log: {EVOLUTION_LOG}")

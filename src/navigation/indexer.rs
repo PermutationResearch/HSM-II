@@ -39,10 +39,7 @@ impl CodeIndex {
         self.units.insert(unit_id.clone(), unit);
 
         // Track by file
-        self.file_units
-            .entry(file_path)
-            .or_insert_with(Vec::new)
-            .push(unit_id);
+        self.file_units.entry(file_path).or_default().push(unit_id);
     }
 
     /// Build topic model using simple k-means clustering
@@ -60,12 +57,12 @@ impl CodeIndex {
 
         // Assign topics
         for (unit_id, unit) in &mut self.units {
-            let topic = model.assign_topic(&unit.embedding.as_ref().unwrap());
+            let topic = model.assign_topic(unit.embedding.as_ref().unwrap());
             unit.topic = Some(topic);
 
             self.units_by_topic
                 .entry(topic)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(unit_id.clone());
         }
 
@@ -181,7 +178,7 @@ impl CodeIndex {
     }
 
     fn generate_embeddings(&mut self) {
-        for (_id, unit) in &mut self.units {
+        for unit in self.units.values_mut() {
             let text = format!(
                 "{} {} {} {:?}",
                 unit.name,
@@ -237,9 +234,9 @@ impl TopicModel {
             }
 
             // Update centroids
-            for i in 0..self.num_topics {
-                if !clusters[i].is_empty() {
-                    self.centroids[i] = self.compute_centroid(&clusters[i]);
+            for (cluster, centroid) in clusters.iter().zip(self.centroids.iter_mut()) {
+                if !cluster.is_empty() {
+                    *centroid = compute_centroid(cluster);
                 }
             }
         }
@@ -276,26 +273,31 @@ impl TopicModel {
         best_idx
     }
 
+    #[allow(dead_code)]
     fn compute_centroid(&self, points: &[Vec<f32>]) -> Vec<f32> {
-        if points.is_empty() {
-            return Vec::new();
-        }
-
-        let dim = points[0].len();
-        let mut centroid = vec![0.0f32; dim];
-
-        for point in points {
-            for (i, &val) in point.iter().enumerate() {
-                centroid[i] += val;
-            }
-        }
-
-        for val in &mut centroid {
-            *val /= points.len() as f32;
-        }
-
-        centroid
+        compute_centroid(points)
     }
+}
+
+fn compute_centroid(points: &[Vec<f32>]) -> Vec<f32> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+
+    let dim = points[0].len();
+    let mut centroid = vec![0.0f32; dim];
+
+    for point in points {
+        for (i, &val) in point.iter().enumerate() {
+            centroid[i] += val;
+        }
+    }
+
+    for val in &mut centroid {
+        *val /= points.len() as f32;
+    }
+
+    centroid
 }
 
 /// Semantic index for fast similarity search
@@ -360,9 +362,9 @@ fn text_to_embedding(text: &str) -> Vec<f32> {
         word.hash(&mut hasher);
         let hash = hasher.finish();
 
-        for d in 0..dimension {
+        for (d, em) in embedding.iter_mut().enumerate() {
             let bit = ((hash >> (d % 64)) & 1) as f32;
-            embedding[d] += bit * (1.0 / (i + 1) as f32);
+            *em += bit * (1.0 / (i + 1) as f32);
         }
     }
 

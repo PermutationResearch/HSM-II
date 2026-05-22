@@ -177,8 +177,10 @@ pub fn ingest_web_tool_success(
         return;
     }
 
-    let mut extras = AddBeliefExtras::default();
-    extras.supporting_evidence = vec![truncate_body(&capped, 2800), context.clone()];
+    let extras = AddBeliefExtras {
+        supporting_evidence: vec![truncate_body(&capped, 2800), context.clone()],
+        ..AddBeliefExtras::default()
+    };
 
     let belief_one_liner = if l0.chars().count() > 110 {
         let short: String = l0.chars().take(100).collect();

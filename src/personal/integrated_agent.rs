@@ -213,7 +213,7 @@ impl IntegratedPersonalAgent {
         };
 
         // Coder assistant sessions
-        let coder_sessions = RwLock::new(SessionManager::new(&base_path.join("coder_sessions")));
+        let coder_sessions = RwLock::new(SessionManager::new(base_path.join("coder_sessions")));
         if config.enable_coder_assistant {
             info!("Coder assistant session manager initialized");
         }
@@ -531,7 +531,7 @@ impl IntegratedPersonalAgent {
     ) -> Result<crate::personal::AgentResponse> {
         // For now, route to the command processor with a default action
         let modified_msg = Message {
-            content: format!("/email inbox"),
+            content: "/email inbox".to_string(),
             ..msg.clone()
         };
         self.process_email_command(&modified_msg, context).await
@@ -857,7 +857,7 @@ impl IntegratedPersonalAgent {
         let content = serde_json::to_string_pretty(&self.config)?;
         let path = config_path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::write_atomic(&path, content.as_bytes()).map_err(|e| anyhow::Error::from(e))
+            crate::write_atomic(&path, content.as_bytes()).map_err(anyhow::Error::from)
         })
         .await
         .map_err(|e| anyhow::anyhow!(e))??;

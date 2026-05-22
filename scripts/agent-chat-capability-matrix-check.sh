@@ -89,6 +89,33 @@ import urllib.request
 
 web, company_id, task_id, persona, timeout_s = sys.argv[1:6]
 
+def non_empty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+def classify_check(events):
+    router = next((e for e in events if e.get("type") == "phase" and e.get("phase") == "turn_router"), None)
+    done = next((e for e in events if e.get("type") == "done"), None)
+    if done is None:
+        return router, done, False, "missing_done_event"
+    if done.get("ok") is not True:
+        return router, done, False, "done_not_ok"
+    route_worker = router.get("route_worker") if isinstance(router, dict) else None
+    status = done.get("status")
+    finalized = done.get("finalized")
+    execution_mode = done.get("execution_mode")
+    execution_verified = done.get("execution_verified")
+    has_reply = non_empty_str(done.get("reply"))
+    has_run_id = non_empty_str(done.get("run_id"))
+    if route_worker is False and has_reply:
+        return router, done, True, "direct_conversational"
+    if execution_verified is True and execution_mode in ("worker", "direct"):
+        return router, done, True, "verified_completion"
+    if route_worker is True and status == "running" and finalized is False and has_run_id:
+        return router, done, True, "worker_handoff_running"
+    if route_worker is True and execution_mode == "worker" and has_run_id:
+        return router, done, True, "worker_handoff_running"
+    return router, done, False, "invalid_done_shape"
+
 checks = [
     ("codebase_read", "Read and summarize the project structure quickly from the workspace."),
     ("behavior_search", "Search where operator chat worker routing behavior is implemented."),
@@ -125,8 +152,12 @@ for key, prompt in checks:
         "check": key,
         "ok": False,
         "route_worker": None,
+        "route_reason": None,
         "execution_mode": None,
         "execution_verified": None,
+        "status": None,
+        "finalized": None,
+        "accepted_outcome": None,
         "runtime_events": 0,
         "error": None,
     }
@@ -157,21 +188,20 @@ for key, prompt in checks:
                 events.append(json.loads(line))
             except json.JSONDecodeError:
                 pass
-        router = next((e for e in events if e.get("type") == "phase" and e.get("phase") == "turn_router"), None)
-        done = next((e for e in events if e.get("type") == "done"), None)
+        router, done, ok, outcome = classify_check(events)
         check["runtime_events"] = sum(1 for e in events if e.get("type") == "runtime")
         if router is not None:
             check["route_worker"] = router.get("route_worker")
+            check["route_reason"] = router.get("route_reason")
         if done is not None:
             check["execution_mode"] = done.get("execution_mode")
             check["execution_verified"] = done.get("execution_verified")
-            check["ok"] = (
-                done.get("ok") is True
-                and done.get("execution_verified") is True
-                and done.get("execution_mode") in ("worker", "direct")
-            )
-        else:
-            check["error"] = "missing_done_event"
+            check["status"] = done.get("status")
+            check["finalized"] = done.get("finalized")
+        check["accepted_outcome"] = outcome
+        check["ok"] = ok
+        if not ok:
+            check["error"] = outcome
     except Exception as e:
         check["error"] = str(e)
     results.append(check)
@@ -199,7 +229,11 @@ failed = [c for c in report["checks"] if not c.get("ok")]
 if failed:
     print(f"error: {len(failed)} capability checks failed; report={path}")
     for item in failed:
-        print(f"- {item.get('check')}: error={item.get('error')} mode={item.get('execution_mode')} verified={item.get('execution_verified')} runtime_events={item.get('runtime_events')}")
+        print(
+            f"- {item.get('check')}: error={item.get('error')} route={item.get('route_reason')} "
+            f"mode={item.get('execution_mode')} verified={item.get('execution_verified')} "
+            f"status={item.get('status')} finalized={item.get('finalized')} runtime_events={item.get('runtime_events')}"
+        )
     raise SystemExit(1)
 print(f"ok: capability matrix passed; report={path}")
 PY

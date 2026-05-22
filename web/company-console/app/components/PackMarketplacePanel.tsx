@@ -169,6 +169,20 @@ export function PackMarketplacePanel({
     });
   }, [items, q, scope, sortBy, ycBenchScores]);
 
+  const installedCount = useMemo(
+    () =>
+      filtered.reduce((count, item) => {
+        const existing = workspaceByPackSlug[item.slug.toLowerCase()];
+        return count + (existing ? 1 : 0);
+      }, 0),
+    [filtered, workspaceByPackSlug],
+  );
+
+  const scoredCount = useMemo(
+    () => filtered.reduce((count, item) => count + (ycBenchScores[item.slug.toLowerCase()] ? 1 : 0), 0),
+    [filtered, ycBenchScores],
+  );
+
   const submitIdea = async () => {
     setIdeaStatus(null);
     setIdeaSending(true);
@@ -218,70 +232,91 @@ export function PackMarketplacePanel({
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="max-w-3xl">
           <p className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8B949E]">
             <Store className="h-4 w-4 text-[#58a6ff]/90" aria-hidden />
             Pack marketplace
           </p>
-          <h2 className="mt-1 text-base font-semibold text-white">What each template is for</h2>
+          <h2 className="mt-1 text-base font-semibold text-white">Choose a starting company shape</h2>
           <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#8B949E]">
-            Browse the same directory as the workspace picker. Each card summarizes the pack from{" "}
+            Browse the same directory as the workspace picker. Start with the pack that best matches the workflow you want to run, then adjust agents and SOPs after install. Data comes from{" "}
             <a className="text-[#58a6ff] hover:underline" href="https://companies.sh/" target="_blank" rel="noreferrer">
               companies.sh
-            </a>
-            . Add a workspace to install into Company OS (with{" "}
-            <code className="rounded bg-white/5 px-1 font-mono text-[11px] text-[#c9d1d9]">HSM_COMPANY_PACK_INSTALL_ROOT</code>, the real{" "}
-            <code className="rounded bg-white/5 px-1 font-mono text-[11px] text-[#c9d1d9]">npx companies.sh add</code> flow runs, then
-            agents import from disk).
+            </a>.
           </p>
         </div>
-        <div className="flex flex-col gap-2 sm:items-end">
-          <div className="flex flex-wrap gap-1">
-            <Button
-              type="button"
-              size="sm"
-              variant={scope === "paperclip" ? "default" : "outline"}
-              className={cn(scope !== "paperclip" && "border-line")}
-              onClick={() => setScope("paperclip")}
-            >
-              Paperclip packs
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={scope === "all" ? "default" : "outline"}
-              className={cn(scope !== "all" && "border-line")}
-              onClick={() => setScope("all")}
-            >
-              All directory
-            </Button>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-3">
+        <div className="rounded-xl border border-line bg-black/20 p-3">
+          <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-gray-500">Visible packs</p>
+          <p className="mt-1 text-lg font-medium text-white">{filtered.length}</p>
+          <p className="mt-1 text-xs text-gray-500">Current filter and search results</p>
+        </div>
+        <div className="rounded-xl border border-line bg-black/20 p-3">
+          <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-gray-500">Already added</p>
+          <p className="mt-1 text-lg font-medium text-white">{installedCount}</p>
+          <p className="mt-1 text-xs text-gray-500">Visible packs that already exist as workspaces</p>
+        </div>
+        <div className="rounded-xl border border-line bg-black/20 p-3">
+          <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-gray-500">YC-Bench scored</p>
+          <p className="mt-1 text-lg font-medium text-white">{scoredCount}</p>
+          <p className="mt-1 text-xs text-gray-500">Visible packs with benchmark data</p>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-line bg-panel p-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={scope === "paperclip" ? "default" : "outline"}
+                className={cn(scope !== "paperclip" && "border-line")}
+                onClick={() => setScope("paperclip")}
+              >
+                Paperclip packs
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={scope === "all" ? "default" : "outline"}
+                className={cn(scope !== "all" && "border-line")}
+                onClick={() => setScope("all")}
+              >
+                All directory
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={sortBy === "yc_bench" ? "default" : "outline"}
+                className={cn(sortBy !== "yc_bench" && "border-line")}
+                onClick={() => setSortBy("yc_bench")}
+              >
+                Rank by YC-Bench
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={sortBy === "directory" ? "default" : "outline"}
+                className={cn(sortBy !== "directory" && "border-line")}
+                onClick={() => setSortBy("directory")}
+              >
+                Directory order
+              </Button>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              type="button"
-              size="sm"
-              variant={sortBy === "yc_bench" ? "default" : "outline"}
-              className={cn(sortBy !== "yc_bench" && "border-line")}
-              onClick={() => setSortBy("yc_bench")}
-            >
-              Rank by YC-Bench
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={sortBy === "directory" ? "default" : "outline"}
-              className={cn(sortBy !== "directory" && "border-line")}
-              onClick={() => setSortBy("directory")}
-            >
-              Directory order
-            </Button>
+          <div className="w-full max-w-sm">
+            <Input
+              className="w-full border-line bg-ink"
+              placeholder="Search name, category, description…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
           </div>
-          <Input
-            className="w-full min-w-[200px] max-w-xs border-line bg-ink sm:w-64"
-            placeholder="Search name, category, description…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
         </div>
       </div>
 
@@ -313,10 +348,11 @@ export function PackMarketplacePanel({
             const githubBrowseUrl = `https://github.com/${it.repo}/tree/main/${it.slug}`;
             const pc = isPaperclipPack(it);
             const ycBench = ycBenchScores[it.slug.toLowerCase()];
+            const existingWorkspace = workspaceByPackSlug[it.slug.toLowerCase()];
             return (
               <li
                 key={key}
-                className="flex flex-col rounded-xl border border-line bg-panel p-4 shadow-sm ring-1 ring-white/5"
+                className="flex flex-col rounded-xl border border-line bg-panel p-4 shadow-sm ring-1 ring-white/5 transition-colors hover:border-white/15"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -338,6 +374,11 @@ export function PackMarketplacePanel({
                           {ycBenchLabel(ycBench.tier)}
                         </span>
                       ) : null}
+                      {existingWorkspace ? (
+                        <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px font-mono text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
+                          Installed
+                        </span>
+                      ) : null}
                     </div>
                     {it.tagline ? (
                       <p className="mt-1 text-sm leading-snug text-gray-400">{it.tagline}</p>
@@ -353,7 +394,9 @@ export function PackMarketplacePanel({
                     <span className="sr-only">Toggle details</span>
                   </button>
                 </div>
-                <p className="mt-2 font-mono text-[10px] uppercase tracking-wide text-gray-600">{path}</p>
+                <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-gray-400">
+                  {it.description || "No description available yet."}
+                </p>
                 <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-gray-500">
                   {it.category ? <span className="rounded bg-white/5 px-1.5 py-0.5">{it.category}</span> : null}
                   {it.installs ? <span>{it.installs} installs</span> : null}
@@ -383,8 +426,16 @@ export function PackMarketplacePanel({
                     {it.techStack.length > 6 ? "…" : ""}
                   </p>
                 ) : null}
-                {open && it.description ? (
-                  <p className="mt-3 border-t border-line/60 pt-3 text-sm leading-relaxed text-gray-400">{it.description}</p>
+                {open ? (
+                  <div className="mt-3 rounded-lg border border-line/60 bg-black/20 p-3 text-[11px] text-gray-500">
+                    <p className="font-mono uppercase tracking-wide text-gray-600">Install path</p>
+                    <p className="mt-1 break-all">{path}</p>
+                    {existingWorkspace ? (
+                      <p className="mt-2">
+                        Workspace: <span className="text-gray-300">{existingWorkspace.slug}</span>
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
                 <div className="mt-4 flex flex-wrap gap-2 border-t border-line/40 pt-3">
                   <Button
@@ -411,11 +462,11 @@ export function PackMarketplacePanel({
                         Adding…
                       </>
                     ) : (
-                      "Add workspace from pack"
+                      existingWorkspace ? "Add another workspace" : "Add workspace"
                     )}
                   </Button>
                   <a
-                    className="inline-flex items-center text-xs text-accent hover:underline"
+                    className="inline-flex items-center rounded-lg border border-line px-3 py-2 text-xs text-accent transition-colors hover:bg-white/5 hover:underline"
                     href={githubBrowseUrl}
                     target="_blank"
                     rel="noreferrer"

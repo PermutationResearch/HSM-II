@@ -398,12 +398,14 @@ mod tests {
 
     #[test]
     fn test_retrieve_patterns_by_context() {
-        let mut engine = StigmergicDreamEngine::default();
-        engine.patterns = vec![
-            make_test_pattern("search", 0.7, 0.8, 1.0, vec!["search_code"]),
-            make_test_pattern("deploy", 0.5, 0.6, 0.8, vec!["deploy_prod"]),
-            make_test_pattern("unrelated", 0.3, 0.4, 0.5, vec!["other"]),
-        ];
+        let engine = StigmergicDreamEngine {
+            patterns: vec![
+                make_test_pattern("search", 0.7, 0.8, 1.0, vec!["search_code"]),
+                make_test_pattern("deploy", 0.5, 0.6, 0.8, vec!["deploy_prod"]),
+                make_test_pattern("unrelated", 0.3, 0.4, 0.5, vec!["other"]),
+            ],
+            ..StigmergicDreamEngine::default()
+        };
 
         let results = engine.retrieve_patterns("search_code for patterns", 5);
         assert!(!results.is_empty());
@@ -419,12 +421,14 @@ mod tests {
 
     #[test]
     fn test_positive_negative_patterns() {
-        let mut engine = StigmergicDreamEngine::default();
-        engine.patterns = vec![
-            make_test_pattern("pos1", 0.5, 0.8, 1.0, vec![]),
-            make_test_pattern("neg1", -0.3, 0.6, 0.8, vec![]),
-            make_test_pattern("pos2", 0.2, 0.7, 0.9, vec![]),
-        ];
+        let engine = StigmergicDreamEngine {
+            patterns: vec![
+                make_test_pattern("pos1", 0.5, 0.8, 1.0, vec![]),
+                make_test_pattern("neg1", -0.3, 0.6, 0.8, vec![]),
+                make_test_pattern("pos2", 0.2, 0.7, 0.9, vec![]),
+            ],
+            ..StigmergicDreamEngine::default()
+        };
 
         assert_eq!(engine.positive_patterns().len(), 2);
         assert_eq!(engine.negative_patterns().len(), 1);
@@ -432,8 +436,10 @@ mod tests {
 
     #[test]
     fn test_history_capped() {
-        let mut engine = StigmergicDreamEngine::default();
-        engine.max_history = 3;
+        let mut engine = StigmergicDreamEngine {
+            max_history: 3,
+            ..StigmergicDreamEngine::default()
+        };
 
         for i in 0..5 {
             engine.push_history(DreamCycleResult {

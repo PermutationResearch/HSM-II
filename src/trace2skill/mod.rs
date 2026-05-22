@@ -148,17 +148,29 @@ pub fn outcome_from_turn(confidence: f64, tool_steps: &[ToolStepRecord]) -> Traj
     }
 }
 
+pub struct FromTurnParams<'a> {
+    pub msg_content: &'a str,
+    pub council_used: bool,
+    pub primary_agent: u64,
+    pub skills_accessed: &'a [String],
+    pub skills_used_ids: &'a [String],
+    pub tool_steps: &'a [ToolStepRecord],
+    pub confidence: f64,
+    pub response_content: &'a str,
+}
+
 impl TrajectoryRecord {
-    pub fn from_turn(
-        msg_content: &str,
-        council_used: bool,
-        primary_agent: u64,
-        skills_accessed: &[String],
-        skills_used_ids: &[String],
-        tool_steps: &[ToolStepRecord],
-        confidence: f64,
-        response_content: &str,
-    ) -> Self {
+    pub fn from_turn(p: FromTurnParams<'_>) -> Self {
+        let FromTurnParams {
+            msg_content,
+            council_used,
+            primary_agent,
+            skills_accessed,
+            skills_used_ids,
+            tool_steps,
+            confidence,
+            response_content,
+        } = p;
         let ts_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -291,7 +303,7 @@ mod tests {
             tool_steps: vec![],
             response_preview: "".into(),
         };
-        let m = merge_pool(&[a.clone()]);
+        let m = merge_pool(std::slice::from_ref(&a));
         assert!(m.title.contains("hello") || m.title.contains("Trace2Skill"));
         assert!(!m.principle.is_empty());
         assert!(

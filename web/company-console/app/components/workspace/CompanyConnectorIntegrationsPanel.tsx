@@ -1,0 +1,449 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { AlertTriangle, Loader2, PlugZap, Search } from "lucide-react";
+import { Badge } from "@/app/components/ui/badge";
+import { Button } from "@/app/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
+import { Input } from "@/app/components/ui/input";
+import { Label } from "@/app/components/ui/label";
+import { Textarea } from "@/app/components/ui/textarea";
+import {
+  useApplyRoleTemplateMutation,
+  useConnectorAccounts,
+  useConnectorCatalog,
+  useConnectorSessionTemplates,
+  useConnectorSessions,
+  useCreateTriggerSubscriptionMutation,
+  useDiscoverConnectorsMutation,
+  usePutConnectorAccountMutation,
+  usePutSessionTemplateMutation,
+  useTriggerDeliveryLog,
+  useTriggerSubscriptions,
+} from "@/app/lib/hsm-queries";
+import type { HsmConnectorAccount } from "@/app/lib/hsm-api-types";
+
+type Props = {
+  apiBase: string;
+  companyId: string;
+};
+
+export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props) {
+  const { data: catalog, isLoading: catLoading } = useConnectorCatalog(apiBase, companyId);
+  const { data: accounts = [], isLoading: accLoading } = useConnectorAccounts(apiBase, companyId);
+  const { data: sessions = [], isLoading: sessLoading } = useConnectorSessions(apiBase, companyId);
+  const { data: templates = [], isLoading: tmplLoading } = useConnectorSessionTemplates(apiBase, companyId);
+  const { data: triggers = [], isLoading: trgLoading } = useTriggerSubscriptions(apiBase, companyId);
+  const { data: deliveries = [], isLoading: delLoading } = useTriggerDeliveryLog(apiBase, companyId);
+
+  const discoverMut = useDiscoverConnectorsMutation(apiBase, companyId);
+  const putAccountMut = usePutConnectorAccountMutation(apiBase, companyId);
+  const putTemplateMut = usePutSessionTemplateMutation(apiBase, companyId);
+  const applyRoleMut = useApplyRoleTemplateMutation(apiBase, companyId);
+  const createTriggerMut = useCreateTriggerSubscriptionMutation(apiBase, companyId);
+
+  const [discoverQ, setDiscoverQ] = useState("");
+  const [discoverHits, setDiscoverHits] = useState<Record<string, unknown>[] | null>(null);
+
+  const [tplRole, setTplRole] = useState("operator");
+  const [tplLabel, setTplLabel] = useState("Default operator");
+  const [tplToolkits, setTplToolkits] = useState("slack,github,notion");
+
+  const [applySession, setApplySession] = useState("default");
+  const [applyRole, setApplyRole] = useState("operator");
+
+  const [trConn, setTrConn] = useState("slack");
+  const [trProv, setTrProv] = useState("slack");
+  const [trEvent, setTrEvent] = useState("tick");
+  const [trTitle, setTrTitle] = useState("Scheduled connector check");
+
+  const [acctProvider, setAcctProvider] = useState("");
+  const [acctRef, setAcctRef] = useState("");
+  const [acctAuthJson, setAcctAuthJson] = useState('{\n  "access_token": ""\n}');
+  const [acctRefresh, setAcctRefresh] = useState("");
+
+  const mcpUrl = catalog?.summary?.mcp_gateway_url;
+
+  const needsReconsent = useMemo(
+    () => accounts.filter((a) => a.token_refresh_status === "needs_reconsent"),
+    [accounts],
+  );
+
+  async function runDiscover() {
+    const j = await discoverMut.mutateAsync({ query: discoverQ || undefined, limit: 12 });
+    setDiscoverHits((j.results as Record<string, unknown>[]) ?? []);
+  }
+
+  async function saveTemplate() {
+    const toolkits = tplToolkits
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    await putTemplateMut.mutateAsync({
+      roleKey: tplRole.trim(),
+      body: {
+        label: tplLabel.trim(),
+        linked_accounts: [],
+        preferred_connectors: [],
+        allowed_toolkits: toolkits,
+        context_meta: {},
+      },
+    });
+  }
+
+  async function applyTemplate() {
+    await applyRoleMut.mutateAsync({
+      session_key: applySession.trim(),
+      role_key: applyRole.trim(),
+    });
+  }
+
+  async function createPollTrigger() {
+    await createTriggerMut.mutateAsync({
+      connector_key: trConn.trim(),
+      provider_key: trProv.trim(),
+      event_type: trEvent.trim(),
+      trigger_kind: "poll",
+      filter_spec: { interval_sec: 120 },
+      action_type: "create_task",
+      action_payload: {
+        title: trTitle.trim(),
+        specification: "Created by Company OS trigger subscription (poll).",
+        priority: 0,
+      },
+    });
+  }
+
+  async function upsertAccount() {
+    let auth_state: Record<string, unknown> = {};
+    try {
+      auth_state = JSON.parse(acctAuthJson || "{}") as Record<string, unknown>;
+    } catch {
+      throw new Error("auth_state must be valid JSON");
+    }
+    const body: Record<string, unknown> = {
+      provider: acctProvider.trim().toLowerCase(),
+      account_ref: acctRef.trim(),
+      auth_state,
+      status: "active",
+    };
+    if (acctRefresh.trim()) body.refresh_token = acctRefresh.trim();
+    await putAccountMut.mutateAsync(body);
+  }
+
+  return (
+    <div className="space-y-8">
+      {needsReconsent.length > 0 ? (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          <div>
+            <p className="font-medium text-amber-950 dark:text-amber-100">OAuth re-consent required</p>
+            <p className="mt-1 text-muted-foreground">
+              {needsReconsent.length} linked account(s) need refresh. Complete OAuth (PKCE) on the
+              console host, then PUT updated tokens here or via API.
+            </p>
+            <ul className="mt-2 list-inside list-disc text-muted-foreground">
+              {needsReconsent.map((a: HsmConnectorAccount) => (
+                <li key={a.id}>
+                  {a.provider} / {a.account_ref}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted-foreground">
+              PKCE: <code className="rounded bg-muted px-1">POST /api/mcp/oauth/pkce/start</code> →
+              callback → <code className="rounded bg-muted px-1">POST /api/mcp/oauth/pkce/exchange</code> →
+              PUT <code className="rounded bg-muted px-1">/connector-accounts</code> with{" "}
+              <code className="rounded bg-muted px-1">refresh_token</code> and{" "}
+              <code className="rounded bg-muted px-1">auth_state.access_token</code>.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <PlugZap className="h-4 w-4" />
+            Connector catalog
+          </CardTitle>
+          <CardDescription>
+            Built-in templates and live tool-catalog counts. Sessions: {catalog?.summary.active_sessions ?? "—"} ·
+            Triggers: {catalog?.summary.active_triggers ?? "—"}
+            {mcpUrl ? (
+              <>
+                {" "}
+                · MCP gateway:{" "}
+                <a className="text-primary underline" href={mcpUrl} target="_blank" rel="noreferrer">
+                  {mcpUrl}
+                </a>
+              </>
+            ) : null}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {catLoading ? (
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {(catalog?.templates ?? []).map((t) => (
+                <div
+                  key={t.key}
+                  className="rounded-xl border border-admin-border bg-card/40 p-3 text-sm shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{t.label}</span>
+                    <Badge variant="secondary">{t.auth_mode}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">{t.category}</p>
+                  <dl className="mt-2 grid grid-cols-3 gap-1 text-xs">
+                    <dt className="text-muted-foreground">Cfg</dt>
+                    <dd className="col-span-2">{t.configured_connectors ?? 0}</dd>
+                    <dt className="text-muted-foreground">Acct</dt>
+                    <dd className="col-span-2">{t.linked_accounts ?? 0}</dd>
+                    <dt className="text-muted-foreground">Tools</dt>
+                    <dd className="col-span-2">{t.catalog_tools ?? 0}</dd>
+                  </dl>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Discovery</CardTitle>
+          <CardDescription>Rank connectors using templates + live tool catalog matches.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <Input
+              placeholder="Intent e.g. slack billing github"
+              value={discoverQ}
+              onChange={(e) => setDiscoverQ(e.target.value)}
+              className="max-w-md"
+            />
+            <Button type="button" variant="secondary" disabled={discoverMut.isPending} onClick={() => void runDiscover()}>
+              {discoverMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+              <span className="ml-2">Discover</span>
+            </Button>
+          </div>
+          {discoverMut.error ? (
+            <p className="text-sm text-destructive">{discoverMut.error.message}</p>
+          ) : null}
+          {discoverHits && discoverHits.length > 0 ? (
+            <ul className="space-y-2 text-sm">
+              {discoverHits.map((row, i) => (
+                <li key={i} className="rounded-lg border border-admin-border px-3 py-2">
+                  <span className="font-medium">{String(row.label ?? row.key)}</span>{" "}
+                  <span className="text-muted-foreground">({String(row.provider_key)})</span> · score{" "}
+                  {String(row.score ?? "")}
+                  {row.catalog_query_matches != null ? (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · tools match {String(row.catalog_query_matches)}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Linked accounts</CardTitle>
+          <CardDescription>OAuth health and manual token updates (server-side vault).</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {accLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
+          <div className="overflow-x-auto rounded-lg border">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-muted/50">
+                <tr>
+                  <th className="p-2">Provider</th>
+                  <th className="p-2">Account</th>
+                  <th className="p-2">Token</th>
+                  <th className="p-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accounts.map((a) => (
+                  <tr key={a.id} className="border-t">
+                    <td className="p-2 font-mono text-xs">{a.provider}</td>
+                    <td className="p-2">{a.account_ref}</td>
+                    <td className="p-2 text-xs text-muted-foreground">
+                      {a.access_token_hint ?? "—"}{" "}
+                      {a.token_refresh_status ? (
+                        <Badge
+                          variant={a.token_refresh_status === "needs_reconsent" ? "destructive" : "outline"}
+                          className="ml-1"
+                        >
+                          {a.token_refresh_status}
+                        </Badge>
+                      ) : null}
+                    </td>
+                    <td className="p-2">
+                      <Badge variant="secondary">{a.status}</Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-dashed p-4">
+            <p className="text-sm font-medium">Link / update account (PUT)</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label htmlFor="ca-prov">Provider</Label>
+                <Input id="ca-prov" value={acctProvider} onChange={(e) => setAcctProvider(e.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="ca-ref">Account ref</Label>
+                <Input id="ca-ref" value={acctRef} onChange={(e) => setAcctRef(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="ca-rt">Refresh token (optional)</Label>
+              <Input id="ca-rt" value={acctRefresh} onChange={(e) => setAcctRefresh(e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="ca-auth">auth_state JSON</Label>
+              <Textarea id="ca-auth" rows={5} value={acctAuthJson} onChange={(e) => setAcctAuthJson(e.target.value)} />
+            </div>
+            <Button
+              type="button"
+              disabled={putAccountMut.isPending || !acctProvider || !acctRef}
+              onClick={() => void upsertAccount()}
+            >
+              {putAccountMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save account"}
+            </Button>
+            {putAccountMut.error ? (
+              <p className="text-sm text-destructive">{putAccountMut.error.message}</p>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Session templates (role)</CardTitle>
+            <CardDescription>Defaults for allowed toolkits; apply to a session key.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {tmplLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
+            <ul className="text-sm">
+              {templates.map((t) => (
+                <li key={t.role_key} className="border-b py-1">
+                  <span className="font-mono">{t.role_key}</span> — {t.label ?? "—"} · toolkits:{" "}
+                  {JSON.stringify(t.allowed_toolkits)}
+                </li>
+              ))}
+            </ul>
+            <div className="grid gap-2">
+              <Label>Role key</Label>
+              <Input value={tplRole} onChange={(e) => setTplRole(e.target.value)} />
+              <Label>Label</Label>
+              <Input value={tplLabel} onChange={(e) => setTplLabel(e.target.value)} />
+              <Label>Allowed toolkits (comma)</Label>
+              <Input value={tplToolkits} onChange={(e) => setTplToolkits(e.target.value)} />
+              <Button type="button" variant="secondary" disabled={putTemplateMut.isPending} onClick={() => void saveTemplate()}>
+                {putTemplateMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save template"}
+              </Button>
+            </div>
+            <div className="grid gap-2 border-t pt-3">
+              <Label>Session key</Label>
+              <Input value={applySession} onChange={(e) => setApplySession(e.target.value)} />
+              <Label>Role key</Label>
+              <Input value={applyRole} onChange={(e) => setApplyRole(e.target.value)} />
+              <Button type="button" disabled={applyRoleMut.isPending} onClick={() => void applyTemplate()}>
+                {applyRoleMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Apply template to session"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Sessions</CardTitle>
+            <CardDescription>Active connector session contexts.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {sessLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
+            <ul className="space-y-2 text-sm">
+              {sessions.map((s) => (
+                <li key={s.id} className="rounded-lg border px-3 py-2">
+                  <span className="font-mono font-medium">{s.session_key}</span>{" "}
+                  <Badge variant="outline">{s.status}</Badge>
+                  <p className="text-xs text-muted-foreground">toolkits: {JSON.stringify(s.allowed_toolkits)}</p>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Triggers & delivery log</CardTitle>
+          <CardDescription>Poll triggers with create_task run on the automation worker (~15s).</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <Label>connector_key</Label>
+              <Input value={trConn} onChange={(e) => setTrConn(e.target.value)} />
+            </div>
+            <div>
+              <Label>provider_key</Label>
+              <Input value={trProv} onChange={(e) => setTrProv(e.target.value)} />
+            </div>
+            <div>
+              <Label>event_type</Label>
+              <Input value={trEvent} onChange={(e) => setTrEvent(e.target.value)} />
+            </div>
+            <div>
+              <Label>task title</Label>
+              <Input value={trTitle} onChange={(e) => setTrTitle(e.target.value)} />
+            </div>
+          </div>
+          <Button type="button" disabled={createTriggerMut.isPending} onClick={() => void createPollTrigger()}>
+            {createTriggerMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add poll trigger"}
+          </Button>
+          {createTriggerMut.error ? (
+            <p className="text-sm text-destructive">{createTriggerMut.error.message}</p>
+          ) : null}
+
+          <div>
+            <p className="mb-2 text-sm font-medium">Subscriptions</p>
+            {trgLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
+            <ul className="max-h-40 space-y-1 overflow-y-auto text-xs">
+              {triggers.map((t) => (
+                <li key={t.id} className="font-mono">
+                  {t.trigger_kind} {t.connector_key}/{t.provider_key} · {t.status}{" "}
+                  {t.last_delivered_at ? `· last ${t.last_delivered_at}` : ""}
+                  {t.last_error ? <span className="text-destructive"> · {t.last_error}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div>
+            <p className="mb-2 text-sm font-medium">Delivery log</p>
+            {delLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
+            <ul className="max-h-48 space-y-1 overflow-y-auto text-xs">
+              {deliveries.map((d) => (
+                <li key={d.id} className="font-mono">
+                  {d.created_at} · {d.outcome} · sub {d.subscription_id.slice(0, 8)}…
+                </li>
+              ))}
+            </ul>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

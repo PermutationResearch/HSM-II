@@ -171,6 +171,17 @@ pub struct ToolExecutionAudit {
     pub completed_at: u64,
 }
 
+struct AuditArgs {
+    started_at: u64,
+    success: bool,
+    blocked: bool,
+    summary: String,
+    output_preview: Option<String>,
+    redaction_applied: bool,
+    leak_flags: Vec<String>,
+    native_enforcement: Option<String>,
+}
+
 /// Tool executor
 pub struct ToolExecutor {
     context: ToolContext,
@@ -221,14 +232,16 @@ impl ToolExecutor {
             self.record_audit(
                 tool_name,
                 args,
-                started_at,
-                false,
-                true,
-                format!("blocked(policy): {}", err),
-                None,
-                false,
-                Vec::new(),
-                None,
+                AuditArgs {
+                    started_at,
+                    success: false,
+                    blocked: true,
+                    summary: format!("blocked(policy): {}", err),
+                    output_preview: None,
+                    redaction_applied: false,
+                    leak_flags: Vec::new(),
+                    native_enforcement: None,
+                },
             );
             return Err(err);
         }
@@ -237,14 +250,16 @@ impl ToolExecutor {
             self.record_audit(
                 tool_name,
                 args,
-                started_at,
-                false,
-                true,
-                format!("blocked(policy): {}", err),
-                None,
-                false,
-                Vec::new(),
-                None,
+                AuditArgs {
+                    started_at,
+                    success: false,
+                    blocked: true,
+                    summary: format!("blocked(policy): {}", err),
+                    output_preview: None,
+                    redaction_applied: false,
+                    leak_flags: Vec::new(),
+                    native_enforcement: None,
+                },
             );
             return Err(err);
         }
@@ -253,14 +268,16 @@ impl ToolExecutor {
             self.record_audit(
                 tool_name,
                 args,
-                started_at,
-                false,
-                true,
-                format!("blocked(approval): {}", err),
-                None,
-                false,
-                Vec::new(),
-                None,
+                AuditArgs {
+                    started_at,
+                    success: false,
+                    blocked: true,
+                    summary: format!("blocked(approval): {}", err),
+                    output_preview: None,
+                    redaction_applied: false,
+                    leak_flags: Vec::new(),
+                    native_enforcement: None,
+                },
             );
             return Err(err);
         }
@@ -283,14 +300,16 @@ impl ToolExecutor {
                     self.record_audit(
                         tool_name,
                         args,
-                        started_at,
-                        true,
-                        false,
-                        format!("tool `{tool_name}` executed successfully"),
-                        Some(Self::preview(&sanitized)),
-                        redaction_applied,
-                        leak_flags,
-                        native_enforcement.clone(),
+                        AuditArgs {
+                            started_at,
+                            success: true,
+                            blocked: false,
+                            summary: format!("tool `{tool_name}` executed successfully"),
+                            output_preview: Some(Self::preview(&sanitized)),
+                            redaction_applied,
+                            leak_flags,
+                            native_enforcement: native_enforcement.clone(),
+                        },
                     );
                     Ok(sanitized)
                 }
@@ -298,14 +317,16 @@ impl ToolExecutor {
                     self.record_audit(
                         tool_name,
                         args,
-                        started_at,
-                        false,
-                        true,
-                        format!("blocked(policy): {}", err),
-                        None,
-                        false,
-                        Vec::new(),
-                        native_enforcement.clone(),
+                        AuditArgs {
+                            started_at,
+                            success: false,
+                            blocked: true,
+                            summary: format!("blocked(policy): {}", err),
+                            output_preview: None,
+                            redaction_applied: false,
+                            leak_flags: Vec::new(),
+                            native_enforcement: native_enforcement.clone(),
+                        },
                     );
                     Err(err)
                 }
@@ -314,14 +335,16 @@ impl ToolExecutor {
                 self.record_audit(
                     tool_name,
                     args,
-                    started_at,
-                    false,
-                    matches!(err, ToolError::SecurityViolation(_)),
-                    format!("blocked(policy): {}", err),
-                    None,
-                    false,
-                    Vec::new(),
-                    native_enforcement,
+                    AuditArgs {
+                        started_at,
+                        success: false,
+                        blocked: matches!(err, ToolError::SecurityViolation(_)),
+                        summary: format!("blocked(policy): {}", err),
+                        output_preview: None,
+                        redaction_applied: false,
+                        leak_flags: Vec::new(),
+                        native_enforcement,
+                    },
                 );
                 Err(err)
             }
@@ -948,19 +971,17 @@ impl ToolExecutor {
         keys.into_iter().collect()
     }
 
-    fn record_audit(
-        &self,
-        tool_name: &str,
-        args: &serde_json::Value,
-        started_at: u64,
-        success: bool,
-        blocked: bool,
-        summary: String,
-        output_preview: Option<String>,
-        redaction_applied: bool,
-        leak_flags: Vec<String>,
-        native_enforcement: Option<String>,
-    ) {
+    fn record_audit(&self, tool_name: &str, args: &serde_json::Value, a: AuditArgs) {
+        let AuditArgs {
+            started_at,
+            success,
+            blocked,
+            summary,
+            output_preview,
+            redaction_applied,
+            leak_flags,
+            native_enforcement,
+        } = a;
         let authority = self
             .context
             .env_vars
@@ -1341,7 +1362,7 @@ impl ToolExecutor {
 
         // Use ripgrep if available, otherwise grep
         let output = Command::new("rg")
-            .args(&["-n", "--max-count", "100", pattern])
+            .args(["-n", "--max-count", "100", pattern])
             .current_dir(&full_path)
             .output();
 
@@ -1350,7 +1371,7 @@ impl ToolExecutor {
             Err(_) => {
                 // Fallback to grep
                 let output = Command::new("grep")
-                    .args(&["-rn", "--max-count=100", pattern, "."])
+                    .args(["-rn", "--max-count=100", pattern, "."])
                     .current_dir(&full_path)
                     .output()
                     .map_err(|e| ToolError::IoError(format!("grep failed: {}", e)))?;
@@ -1373,7 +1394,7 @@ impl ToolExecutor {
             .ok_or(ToolError::MissingArgument("pattern".to_string()))?;
 
         let output = Command::new("find")
-            .args(&[".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
+            .args([".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
             .current_dir(&self.context.cwd)
             .output()
             .map_err(|e| ToolError::IoError(format!("find failed: {}", e)))?;
@@ -2014,9 +2035,14 @@ mod tests {
             .cloned()
             .expect("provider should exist");
 
-        let mut context = ToolContext::default();
-        context.cwd = workspace.clone();
-        context.execution_policy.sandbox_mode = SandboxMode::CapabilityWasm;
+        let context = ToolContext {
+            cwd: workspace.clone(),
+            execution_policy: ToolExecutionPolicy {
+                sandbox_mode: SandboxMode::CapabilityWasm,
+                ..ToolExecutionPolicy::default()
+            },
+            ..ToolContext::default()
+        };
         let executor = ToolExecutor::with_context(context);
 
         let bash_result = executor

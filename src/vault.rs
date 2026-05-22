@@ -244,7 +244,7 @@ pub fn scan_vault(vault_dir: &Path) -> anyhow::Result<Vec<VaultNote>> {
         if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        if let Some(relative) = entry.path().strip_prefix(vault_dir).ok() {
+        if let Ok(relative) = entry.path().strip_prefix(vault_dir) {
             if let Some(first_component) = relative.components().next() {
                 if let Some(os_str) = first_component.as_os_str().to_str() {
                     if os_str.eq_ignore_ascii_case("attachments")

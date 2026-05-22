@@ -7,20 +7,15 @@ use crate::consensus::ConsensusVerdict;
 pub type SystemId = String;
 
 /// Scope of a hyperedge — controls visibility in the federation.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum EdgeScope {
     /// Only visible within the originating instance.
+    #[default]
     Local,
     /// Shared across all federated instances.
     Shared,
     /// Shared only with specific systems.
     Restricted(Vec<SystemId>),
-}
-
-impl Default for EdgeScope {
-    fn default() -> Self {
-        EdgeScope::Local
-    }
 }
 
 /// Provenance chain tracking where an edge originated and how it traveled.
@@ -33,9 +28,10 @@ pub struct Provenance {
 }
 
 /// Knowledge abstraction layer — edges get promoted through layers as they're validated.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KnowledgeLayer {
     /// Layer 0: Raw observations and edges.
+    #[default]
     Raw,
     /// Layer 1: Distilled patterns from multiple observations.
     Distilled,
@@ -43,12 +39,6 @@ pub enum KnowledgeLayer {
     Validated,
     /// Layer 3: Meta-level cross-system knowledge.
     Meta,
-}
-
-impl Default for KnowledgeLayer {
-    fn default() -> Self {
-        KnowledgeLayer::Raw
-    }
 }
 
 /// Configuration for federation networking.

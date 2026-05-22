@@ -47,12 +47,13 @@ use crate::{
     personal::{
         gateway::{Message, Platform},
         prompt_defaults,
+        task_trail::AppendTurnParams,
     },
     rlm::LivingPrompt,
-    social_memory::DataSensitivity,
+    social_memory::{DataSensitivity, RecordPromiseParams, ResolvePromiseParams},
     tools::scored_tool_router::rank_tools_for_prompt,
     tools::{RlmProcessTool, Tool, ToolCall as ToolCallEntry, ToolRegistry},
-    trace2skill::{self, ToolStepRecord, TrajectoryRecord},
+    trace2skill::{self, FromTurnParams, ToolStepRecord, TrajectoryRecord},
     AgentId, CouncilMember, DKSConfig, DKSSystem, DKSTickResult, EmbeddedGraphStore,
     HyperStigmergicMorphogenesis, Proposal, RalphConfig, RalphCouncil, Role, CASS,
 };
@@ -224,6 +225,16 @@ fn tool_prompt_cap_from_env() -> usize {
 
 fn prompt_requires_workspace_tooling(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
+    let operator_slice = crate::worker_intent::extract_operator_message(&lower);
+    if crate::worker_intent::is_operator_meta_question(&operator_slice)
+        || crate::worker_intent::is_operator_collaborative_planning(&operator_slice)
+    {
+        return false;
+    }
+    // Company OS execute-worker tasks always require workspace tools
+    if prompt.contains("## Your execution identity") {
+        return true;
+    }
     [
         "codebase",
         "repository",
@@ -245,6 +256,22 @@ fn prompt_requires_workspace_tooling(prompt: &str) -> bool {
 }
 
 fn core_tool_names_for_prompt(prompt: &str) -> &'static [&'static str] {
+    // Company OS execute-worker: prioritize workspace + finalize tools
+    if prompt.contains("## Your execution identity") {
+        return &[
+            "bash",
+            "list_directory",
+            "read",
+            "grep",
+            "search_files",
+            "find",
+            "finalize_response",
+            "company_create_task",
+            "company_memory_search",
+            "execute_tools_batch",
+            "company_tools_batch",
+        ];
+    }
     if prompt_requires_workspace_tooling(prompt) {
         &[
             "list_directory",
@@ -277,11 +304,26 @@ fn build_visible_tool_lines(
         }
     }
 
+    // For Company OS workers, exclude tools that confuse smaller models
+    let is_company_os = prompt.contains("## Your execution identity");
+    let excluded_for_company_os: &[&str] = &[
+        "rlm_process",
+        "rlm_query",
+        "morphogenesis",
+        "email_draft",
+        "council_deliberate",
+    ];
+
     for scored in &ranked_tools {
         if visible_names.len() >= rank_cap {
             break;
         }
-        if tool_descs.contains_key(scored.name.as_str()) && !visible_names.iter().any(|n| n == &scored.name) {
+        if is_company_os && excluded_for_company_os.contains(&scored.name.as_str()) {
+            continue;
+        }
+        if tool_descs.contains_key(scored.name.as_str())
+            && !visible_names.iter().any(|n| n == &scored.name)
+        {
             visible_names.push(scored.name.clone());
         }
     }
@@ -352,7 +394,7 @@ impl Default for EnhancedAgentConfig {
             agent_count: 5,
             enable_council: true,
             enable_cass: true,
-            enable_dks: true,
+            enable_dks: false,
             council_threshold: 0.7,
             save_interval_secs: 60,
             track_joulework: true,
@@ -420,6 +462,10 @@ pub struct EnhancedPersonalAgent {
     pub agent_metrics: AgentMetrics,
     /// Last save timestamp
     pub last_save: Instant,
+    /// When true, skip world persistence entirely (benchmarks/tests): no
+    /// `world_state.ladybug.bincode` write-back, so an ephemeral run cannot
+    /// pollute the ambient store. Set by [`Self::initialize_fresh`].
+    pub ephemeral: bool,
     /// Messages since last RLM reflection
     pub messages_since_reflection: u64,
     /// Last time we attempted a disk skill-bank reload (`HSM_SKILL_BANK_RELOAD_SECS`).
@@ -537,6 +583,17 @@ impl EnhancedPersonalAgent {
         };
 
         Self::finish_from_world(base_path, world, config).await
+    }
+
+    /// Build a fresh empty world and skip persistence.
+    pub async fn initialize_fresh(base_path: impl AsRef<Path>) -> Result<Self> {
+        let base_path = base_path.as_ref().to_path_buf();
+        Self::ensure_structure(&base_path).await?;
+        let config = EnhancedAgentConfig::default();
+        let world = Self::create_new_world(&config).await?;
+        let mut agent = Self::finish_from_world(base_path, world, config).await?;
+        agent.ephemeral = true;
+        Ok(agent)
     }
 
     /// Assemble an enhanced agent around an existing world (used by the integration layer).
@@ -721,6 +778,7 @@ impl EnhancedPersonalAgent {
             active_contexts: HashMap::new(),
             agent_metrics,
             last_save: Instant::now(),
+            ephemeral: false,
             messages_since_reflection: 0,
             last_skill_bank_reload: Instant::now(),
             gateway_tx: None,
@@ -1222,7 +1280,7 @@ impl EnhancedPersonalAgent {
         let mut world = HyperStigmergicMorphogenesis::new(config.agent_count);
 
         // Assign specific roles to agents
-        let roles = vec![
+        let roles = [
             Role::Architect,  // Structure and coherence
             Role::Catalyst,   // Innovation and novelty
             Role::Chronicler, // Memory and documentation
@@ -1232,7 +1290,7 @@ impl EnhancedPersonalAgent {
 
         for (i, agent) in world.agents.iter_mut().enumerate() {
             if i < roles.len() {
-                agent.role = roles[i].clone();
+                agent.role = roles[i];
                 agent.description = format!("{:?} specializing in personal assistance", roles[i]);
             }
         }
@@ -1450,7 +1508,10 @@ impl EnhancedPersonalAgent {
             return Ok(content);
         }
         if trimmed_msg == "/model" || trimmed_msg.starts_with("/model ") {
-            let arg = trimmed_msg.strip_prefix("/model").map(str::trim).unwrap_or("");
+            let arg = trimmed_msg
+                .strip_prefix("/model")
+                .map(str::trim)
+                .unwrap_or("");
             if arg.is_empty() {
                 return Ok(format!(
                     "## Current Runtime Model\n\n`{}`\n\n{}",
@@ -1621,7 +1682,11 @@ impl EnhancedPersonalAgent {
         } else if msg.content.starts_with("/tool") {
             // Tool execution command
             self.process_tool_command(&msg, &mut context).await?
-        } else if msg.content.starts_with("/agent ") || msg.content.trim() == "/agent" || msg.content.starts_with("/hermes ") || msg.content.trim() == "/hermes" {
+        } else if msg.content.starts_with("/agent ")
+            || msg.content.trim() == "/agent"
+            || msg.content.starts_with("/hermes ")
+            || msg.content.trim() == "/hermes"
+        {
             // Explicit Agent Loop command ("/hermes" kept as compatibility alias).
             // Checked before auto-detect so worker prompts with /agent or /hermes always route here.
             let task = if msg.content.trim_start().starts_with("/agent") {
@@ -1662,7 +1727,8 @@ impl EnhancedPersonalAgent {
         } else if self.hermes_enabled {
             // Default chat policy: always route through Agent Loop when available.
             let content = msg.content.clone();
-            self.process_with_hermes(&msg, &mut context, &content).await?
+            self.process_with_hermes(&msg, &mut context, &content)
+                .await?
         } else {
             // Fallback only when Agent Loop is unavailable.
             self.process_with_skills(&msg, &mut context).await?
@@ -1682,20 +1748,20 @@ impl EnhancedPersonalAgent {
 
         if let Err(e) = self
             .task_trail
-            .append_turn(
-                &message_id,
-                &msg.content,
-                &response.content,
-                &response.skills_used,
-                response.council_used,
-                context.tool_steps.len(),
-                context.tool_prompt_tokens,
-                context.skill_prompt_tokens,
-                context.tool_prompt_exposed_count,
-                context.tool_prompt_hidden_count,
-                self.world.edges.len(),
-                self.world.beliefs.len(),
-            )
+            .append_turn(AppendTurnParams {
+                message_id: &message_id,
+                user_preview: &msg.content,
+                assistant_preview: &response.content,
+                skills_used: &response.skills_used,
+                council_used: response.council_used,
+                tool_step_count: context.tool_steps.len(),
+                tool_prompt_tokens: context.tool_prompt_tokens,
+                skill_prompt_tokens: context.skill_prompt_tokens,
+                tool_prompt_exposed_count: context.tool_prompt_exposed_count,
+                tool_prompt_hidden_count: context.tool_prompt_hidden_count,
+                world_edges: self.world.edges.len(),
+                world_beliefs: self.world.beliefs.len(),
+            })
             .await
         {
             warn!("task trail append_turn failed: {}", e);
@@ -1744,15 +1810,18 @@ impl EnhancedPersonalAgent {
                 || lower_resp.contains("here's what i'll do");
             if made_commitment {
                 let agent_id = response.primary_agent;
-                let promise_id = self.world.social_memory.record_promise(
-                    agent_id,
-                    None, // beneficiary = user (external)
-                    &msg.content[..msg.content.len().min(80)],
-                    &response.content[..response.content.len().min(120)],
-                    DataSensitivity::Public,
-                    now_ts,
-                    None,
-                );
+                let promise_id = self
+                    .world
+                    .social_memory
+                    .record_promise(RecordPromiseParams {
+                        promiser: agent_id,
+                        beneficiary: None,
+                        task_key: msg.content[..msg.content.len().min(80)].to_string(),
+                        summary: response.content[..response.content.len().min(120)].to_string(),
+                        sensitivity: DataSensitivity::Public,
+                        promised_at: now_ts,
+                        due_by: None,
+                    });
                 info!(
                     "Social memory: recorded promise {} from agent {}",
                     promise_id, agent_id
@@ -1777,13 +1846,15 @@ impl EnhancedPersonalAgent {
                 for pid in pending.iter().take(1) {
                     self.world.social_memory.resolve_promise(
                         pid,
-                        crate::social_memory::PromiseStatus::Kept,
-                        Some(response.primary_agent),
-                        now_ts,
-                        Some(response.confidence),
-                        Some(true),
-                        Some(true),
-                        &[],
+                        ResolvePromiseParams {
+                            status: crate::social_memory::PromiseStatus::Kept,
+                            delivered_by: Some(response.primary_agent),
+                            resolved_at: now_ts,
+                            quality_score: Some(response.confidence),
+                            met_deadline: Some(true),
+                            safe_for_sensitive_data: Some(true),
+                            collaborators: vec![],
+                        },
                     );
                     info!("Social memory: resolved promise {}", pid);
                 }
@@ -1802,8 +1873,14 @@ impl EnhancedPersonalAgent {
                 );
             }
 
-            // Feed outcome back to autocontext on every 20th message
-            if self.agent_metrics.total_messages_processed > 0
+            let autocontext_periodic_enabled = std::env::var("HSM_AUTOCONTEXT")
+                .map(|v| {
+                    let s = v.trim();
+                    s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
+                })
+                .unwrap_or(false);
+            if autocontext_periodic_enabled
+                && self.agent_metrics.total_messages_processed > 0
                 && self.agent_metrics.total_messages_processed % 20 == 0
             {
                 let scenario = msg.content[..msg.content.len().min(100)].to_string();
@@ -1998,16 +2075,16 @@ impl EnhancedPersonalAgent {
         if let Ok(path) = std::env::var("HSM_TRACE2SKILL_JSONL") {
             let path = path.trim();
             if !path.is_empty() {
-                let rec = TrajectoryRecord::from_turn(
-                    &msg.content,
-                    context.council_used,
-                    response.primary_agent,
-                    &context.skills_accessed,
-                    &response.skills_used,
-                    &context.tool_steps,
-                    response.confidence,
-                    &response.content,
-                );
+                let rec = TrajectoryRecord::from_turn(FromTurnParams {
+                    msg_content: &msg.content,
+                    council_used: context.council_used,
+                    primary_agent: response.primary_agent,
+                    skills_accessed: &context.skills_accessed,
+                    skills_used_ids: &response.skills_used,
+                    tool_steps: &context.tool_steps,
+                    confidence: response.confidence,
+                    response_content: &response.content,
+                });
                 if let Err(e) = trace2skill::append_jsonl(std::path::Path::new(path), &rec) {
                     warn!("Trace2Skill export failed: {}", e);
                 }
@@ -2055,6 +2132,20 @@ impl EnhancedPersonalAgent {
     fn should_use_ralph(&self, content: &str) -> bool {
         let lower = content.to_lowercase();
 
+        // Company OS worker dispatch tasks should NEVER use Ralph Loop — they need
+        // the Agent Loop (Hermes) for real tool execution (task_create, memory_search, etc.)
+        if content.contains("## Your execution identity")
+            || content.contains("company_create_task")
+            || content.contains("company_memory_search")
+            || content.contains("company_tool_call")
+            || content.contains("finalize_response")
+            || content.contains("stigmergic_note_create")
+            || lower.contains("operator chat")
+            || lower.contains("company os")
+        {
+            return false;
+        }
+
         // Keywords that suggest coding/development tasks
         let coding_keywords = [
             "code",
@@ -2096,6 +2187,11 @@ impl EnhancedPersonalAgent {
 
     /// Determine if message should use RLM (large document processing)
     fn should_use_rlm(&self, content: &str) -> bool {
+        // Company OS execute-worker tasks should always use the Agent Loop, never RLM
+        if content.contains("## Your execution identity") {
+            return false;
+        }
+
         let lower = content.to_lowercase();
 
         // Keywords that suggest large document processing
@@ -2129,6 +2225,20 @@ impl EnhancedPersonalAgent {
     /// Determine if message should be routed to Hermes for real tool execution
     fn should_use_hermes(&self, content: &str) -> bool {
         let lower = content.to_lowercase();
+
+        // Company OS worker dispatch tasks always need Hermes (tool execution)
+        if content.contains("## Your execution identity")
+            || content.contains("company_create_task")
+            || content.contains("company_memory_search")
+            || content.contains("company_tool_call")
+            || content.contains("finalize_response")
+            || content.contains("stigmergic_note_create")
+            || lower.contains("operator chat")
+            || lower.contains("company os")
+        {
+            return true;
+        }
+
         let real_world_keywords = [
             "search the web",
             "google",
@@ -2230,11 +2340,19 @@ impl EnhancedPersonalAgent {
             context.skill_prompt_tokens
         );
 
-        // Company OS execute-worker tasks always embed "## Your execution identity" in the
-        // prompt; use that as a reliable signal to apply stronger tool-loop rules.
-        let is_company_os_worker = task.contains("## Your execution identity");
+        let is_company_os_worker = task.contains("## Your execution identity")
+            || task.contains("Bound context (always use for company_* tools)")
+            || _msg.channel_id == "company-os"
+            || _msg.channel_id == "company-os-auto";
+        let operator_text = crate::worker_intent::extract_operator_message(task);
+        let operator_meta_intent =
+            is_company_os_worker && crate::worker_intent::is_operator_meta_question(&operator_text);
+        let collaborative_planning_intent = is_company_os_worker
+            && crate::worker_intent::is_operator_collaborative_planning(&operator_text);
+        let task_lc = operator_text.to_ascii_lowercase();
 
-        let workspace_tool_rule = if is_company_os_worker || prompt_requires_workspace_tooling(task) {
+        let workspace_tool_rule = if is_company_os_worker || prompt_requires_workspace_tooling(task)
+        {
             "\n             - Always call tools to gather concrete evidence before writing any final answer.\n\
              - Use `bash` for shell commands (git, cargo, npm, test runners).\n\
              - Use `read`, `grep`, `list_directory`, `search_files` for file inspection.\n\
@@ -2244,23 +2362,40 @@ impl EnhancedPersonalAgent {
         };
 
         let completion_rule = if is_company_os_worker {
-            "- When you have enough evidence, write a final plain-text summary. For validation tasks end with PASS, FAIL, or BLOCKED."
+            "- When done, call finalize_response with your final answer as the message parameter."
         } else {
             "- When the task is COMPLETE, respond with a normal text summary (no JSON)."
         };
 
+        let few_shot_example = if is_company_os_worker {
+            "\n\n## Example interaction (Company OS)\n\
+             User: Create a high-priority task for investigating the build failure before Friday\n\
+             Assistant: {\"tool\": \"company_create_task\", \"parameters\": {\"title\": \"Investigate build failure\", \"specification\": \"Investigate the production build failure and report root cause.\", \"priority\": 80, \"due_at\": \"2026-05-22T17:00:00Z\"}}\n\
+             System: Tool result: {\"ok\": true, \"task_id\": \"abc-123\"}\n\
+             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Created high-priority task abc-123 for investigating the build failure.\"}}\n\n\
+             ## Example 2\n\
+             User: Search memory for recent deployment notes\n\
+             Assistant: {\"tool\": \"company_memory_search\", \"parameters\": {\"q\": \"deployment notes\", \"mode\": \"shared\"}}\n\
+             System: Tool result: {\"results\": [{\"content\": \"Deployed v2.1 on May 14\"}]}\n\
+             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Found deployment note: Deployed v2.1 on May 14.\"}}\n"
+        } else {
+            ""
+        };
+
         let system_prompt = format!(
-            "You are an autonomous agent with access to real tools. Complete the user's task by calling tools as needed.\n\n\
+            "You are an autonomous agent. You MUST call tools by outputting JSON. Never respond with plain text until the task is complete.\n\n\
              ## Available Tools\n{tools_description}\n\n\
-             ## Tool Calling Format\n\
-             To call a tool, respond with ONLY a JSON object:\n\
-             {{\"tool\": \"tool_name\", \"parameters\": {{\"param\": \"value\"}}}}\n\n\
+             ## CRITICAL: Output Format\n\
+             Your ENTIRE response must be a single JSON object. No text before or after.\n\
+             Format: {{\"tool\": \"tool_name\", \"parameters\": {{\"key\": \"value\"}}}}\n\n\
+             If you output anything other than valid JSON, the system will fail.\n\n\
              ## Rules\n\
-             - Call ONE tool at a time, wait for the result, then decide next step.\n\
+             - EVERY response is a JSON tool call. No exceptions. No explanations. No markdown.\n\
+             - Call ONE tool at a time, wait for the result, then call the next tool.\n\
              {completion_rule}\n\
              {workspace_tool_rule}\
-             - If a tool fails, try an alternative approach.\n\
-             - Be concise. Do not explain what you will do — just do it."
+             - If a tool fails, try an alternative tool.\n\
+             - Start your response with {{ — nothing else.{few_shot_example}"
         );
 
         // ── SFT capture: record system prompt + initial user query ────────────
@@ -2273,6 +2408,97 @@ impl EnhancedPersonalAgent {
         let mut current_query = task.to_string();
         let mut final_content = String::new();
         let mut tools_executed: Vec<String> = Vec::new();
+
+        if operator_meta_intent {
+            let reply = crate::worker_intent::operator_capability_reply();
+            let call = ToolCallEntry {
+                name: "finalize_response".to_string(),
+                parameters: serde_json::json!({ "message": reply }),
+                call_id: uuid::Uuid::new_v4().to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            };
+            let _ = self.tool_registry.execute(call).await;
+            tools_executed.push("finalize_response".to_string());
+            let suffix = format!(
+                "\n\n---\n*Hermes: capability reply in {:.1}s*",
+                start.elapsed().as_secs_f64()
+            );
+            return Ok(AgentResponse {
+                content: format!("{reply}{suffix}"),
+                primary_agent: 0,
+                council_used: false,
+                confidence: 0.9,
+                skills_used: vec!["hermes_agentic".to_string()],
+                joulework_contributions: HashMap::new(),
+                processing_time_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        if collaborative_planning_intent {
+            let reply =
+                crate::worker_intent::operator_collaborative_planning_reply(&[]);
+            let call = ToolCallEntry {
+                name: "finalize_response".to_string(),
+                parameters: serde_json::json!({ "message": reply }),
+                call_id: uuid::Uuid::new_v4().to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            };
+            let _ = self.tool_registry.execute(call).await;
+            tools_executed.push("finalize_response".to_string());
+            let suffix = format!(
+                "\n\n---\n*Hermes: collaborative planning reply in {:.1}s*",
+                start.elapsed().as_secs_f64()
+            );
+            return Ok(AgentResponse {
+                content: format!("{reply}{suffix}"),
+                primary_agent: 0,
+                council_used: false,
+                confidence: 0.9,
+                skills_used: vec!["hermes_agentic".to_string()],
+                joulework_contributions: HashMap::new(),
+                processing_time_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        let tool_discovery_intent = is_company_os_worker
+            && [
+                "tools are available",
+                "available tools",
+                "available operational tools",
+                "operational tools",
+                "what tools",
+                "which tools",
+                "find the available",
+                "tool catalog",
+                "run a report",
+                "run a weekly report",
+                "find what",
+            ]
+            .iter()
+            .any(|kw| task_lc.contains(kw));
+        let create_task_intent = is_company_os_worker
+            && [
+                "create a task",
+                "create a high-priority task",
+                "create a high priority task",
+                "open a ticket",
+                "open a task",
+                "file a task",
+                "spin up a task",
+                "queue a task",
+                "triage",
+                "create a follow-up task",
+                "create any needed follow-up task",
+            ]
+            .iter()
+            .any(|kw| task_lc.contains(kw));
+        let mut create_task_fix_attempts: u32 = 0;
+        let mut collaborative_planning_block_attempts: u32 = 0;
+        let mut discovery_redirect_attempts: u32 = 0;
+        let mut create_intent_enforce_attempts: u32 = 0;
+        let mut task_fields_satisfied = false;
 
         for turn in 0..max_turns {
             let llm_result = self
@@ -2297,10 +2523,250 @@ impl EnhancedPersonalAgent {
             // Try to parse a tool call from the response
             let json_candidate = Self::extract_tool_call_json(&response_text);
             if let Some(json) = json_candidate {
-                if let (Some(tool_name), Some(params)) = (
+                if let (Some(tool_name_raw), Some(params)) = (
                     json.get("tool").and_then(|v| v.as_str()),
                     json.get("parameters"),
                 ) {
+                    let tool_name = match tool_name_raw {
+                        "company_task_create" => "company_create_task",
+                        "company_task_update" => "company_update_task",
+                        other => other,
+                    };
+
+                    if is_company_os_worker
+                        && (tool_name == "company_create_task"
+                            || tool_name == "company_update_task")
+                    {
+                        let has_due = params
+                            .get("due_at")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        let has_prio = params
+                            .get("priority")
+                            .map(|v| {
+                                v.as_i64().map(|n| n >= 1).unwrap_or(false)
+                                    || v.as_str()
+                                        .map(|s| !s.trim().is_empty())
+                                        .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if tool_name == "company_create_task" || has_due || has_prio {
+                            task_fields_satisfied = true;
+                        }
+                    }
+
+                    // Block tools excluded for Company OS workers
+                    let tool_blocked = is_company_os_worker
+                        && matches!(
+                            tool_name,
+                            "rlm_process"
+                                | "rlm_trajectory"
+                                | "morphogenesis"
+                                | "email_draft"
+                                | "council_deliberate"
+                                | "browser_use_run"
+                                | "browser_navigate"
+                                | "browser_wait"
+                        );
+                    if tool_blocked {
+                        info!("Agent Loop turn {}: BLOCKED tool {} (not allowed for Company OS workers)", turn + 1, tool_name);
+                        let nudge = format!(
+                            "System: Tool '{}' is not available. Use workspace tools like bash, list_directory, read, grep, or finalize_response.",
+                            tool_name
+                        );
+                        conversation.push((current_query.clone(), response_text.clone()));
+                        current_query = nudge;
+                        continue;
+                    }
+
+                    if is_company_os_worker
+                        && collaborative_planning_intent
+                        && tool_name == "company_create_task"
+                        && collaborative_planning_block_attempts < 3
+                    {
+                        collaborative_planning_block_attempts += 1;
+                        info!(
+                            "Agent Loop turn {}: BLOCKED company_create_task (collaborative planning — confirm first) attempt {}",
+                            turn + 1,
+                            collaborative_planning_block_attempts
+                        );
+                        let nudge = "System: Collaborative planning mode — do NOT call company_create_task \
+                             until the operator confirms items to file. Reply with a prose weekly plan \
+                             (themes, priorities, suggested owners/dates) via finalize_response. \
+                             Ask: \"Want me to file any of these as tasks?\""
+                            .to_string();
+                        conversation.push((current_query.clone(), response_text.clone()));
+                        current_query = nudge;
+                        continue;
+                    }
+
+                    if is_company_os_worker && tool_name == "company_create_task" {
+                        let missing_due = params
+                            .get("due_at")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+                        let missing_prio = match params.get("priority") {
+                            Some(v) => v
+                                .as_i64()
+                                .map(|n| n < 1)
+                                .unwrap_or_else(|| {
+                                    v.as_str()
+                                        .map(|s| s.trim().is_empty())
+                                        .unwrap_or(true)
+                                }),
+                            None => true,
+                        };
+                        if (missing_due || missing_prio) && create_task_fix_attempts < 3 {
+                            create_task_fix_attempts += 1;
+                            info!(
+                                "Agent Loop turn {}: REJECTED company_create_task (missing {}{}) attempt {}",
+                                turn + 1,
+                                if missing_due { "due_at " } else { "" },
+                                if missing_prio { "priority" } else { "" },
+                                create_task_fix_attempts
+                            );
+                            let nudge = format!(
+                                "System: `company_create_task` was REJECTED — required fields missing. \
+                                 You MUST re-issue the call with BOTH:\n\
+                                 - `due_at`: a concrete ISO-8601 timestamp (resolve relative deadlines \
+                                 like \"before Friday\"/\"this week\" to an actual date-time)\n\
+                                 - `priority`: an integer (urgent/high-priority ⇒ a high value, e.g. 80)\n\
+                                 Missing now: {}{}. Re-issue company_create_task with both fields populated.",
+                                if missing_due { "due_at " } else { "" },
+                                if missing_prio { "priority" } else { "" },
+                            );
+                            conversation.push((current_query.clone(), response_text.clone()));
+                            current_query = nudge;
+                            continue;
+                        }
+                        if missing_due || missing_prio {
+                            warn!(
+                                "Agent Loop turn {}: company_create_task still incomplete after {} corrections — allowing through to avoid soft-lock",
+                                turn + 1,
+                                create_task_fix_attempts
+                            );
+                        }
+                    }
+
+                    if tool_discovery_intent
+                        && matches!(
+                            tool_name,
+                            "bash" | "list_directory" | "find" | "grep" | "search_files"
+                        )
+                        && !tools_executed.iter().any(|t| t == "company_tool_discover")
+                        && discovery_redirect_attempts < 2
+                    {
+                        discovery_redirect_attempts += 1;
+                        info!(
+                            "Agent Loop turn {}: REDIRECTED {} → company_tool_discover (tool-discovery intent) attempt {}",
+                            turn + 1,
+                            tool_name,
+                            discovery_redirect_attempts
+                        );
+                        let nudge =
+                            "System: This task is about discovering and running COMPANY tools. \
+                             The workspace filesystem is NOT the tool catalog. Call \
+                             `company_tool_discover` FIRST to enumerate available tools, then \
+                             `company_tool_call` (or `company_tools_batch`) to run the right one. \
+                             Do not use bash/find/list_directory for tool discovery."
+                                .to_string();
+                        conversation.push((current_query.clone(), response_text.clone()));
+                        current_query = nudge;
+                        continue;
+                    }
+
+                    // ── Hard constraint: create-intent enforcement ─────────
+                    // When the prompt asks to CREATE a task, the agent must not
+                    // finalize until it has actually called company_create_task.
+                    // Same proven mechanism as the tool-discovery gate. Bounded
+                    // to 3 corrections to avoid soft-locking the run.
+                    if create_task_intent
+                        && tool_name == "finalize_response"
+                        && !task_fields_satisfied
+                        && create_intent_enforce_attempts < 3
+                    {
+                        create_intent_enforce_attempts += 1;
+                        info!(
+                            "Agent Loop turn {}: BLOCKED finalize — create-intent prompt, task fields not set (attempt {})",
+                            turn + 1,
+                            create_intent_enforce_attempts
+                        );
+                        let nudge =
+                            "System: This task is not done. A notes-only company_update_task does \
+                             NOT count. Do ONE of these before finalizing:\n\
+                             (A) {\"tool\":\"company_create_task\",\"parameters\":{\"title\":\"…\",\
+                             \"specification\":\"…\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
+                             (B) {\"tool\":\"company_update_task\",\"parameters\":{\"task_id\":\"<the task>\",\
+                             \"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
+                             priority is an integer (urgent/high ⇒ ≥70); due_at is a concrete \
+                             ISO-8601 timestamp (resolve any relative deadline). Emit ONLY that JSON."
+                                .to_string();
+                        conversation.push((current_query.clone(), response_text.clone()));
+                        current_query = nudge;
+                        continue;
+                    }
+
+                    if tool_name == crate::tools::EXECUTE_TOOLS_BATCH {
+                        info!(
+                            "Agent Loop turn {}: execute_tools_batch ({} calls)",
+                            turn + 1,
+                            params
+                                .get("calls")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.len())
+                                .unwrap_or(0)
+                        );
+                        crate::runtime_control::publish_completion(
+                            crate::runtime_control::CompletionEvent::tool_start_with_input(
+                                tool_name,
+                                &uuid::Uuid::new_v4().to_string(),
+                                params.clone(),
+                                "model emitted batch tool call".to_string(),
+                            ),
+                        );
+                        let batch_output = self
+                            .tool_registry
+                            .execute_tools_batch_from_params(params.clone())
+                            .await;
+                        tools_executed.push(tool_name.to_string());
+                        let tool_output = if batch_output.success {
+                            batch_output.result.clone()
+                        } else {
+                            format!(
+                                "ERROR: {}",
+                                batch_output
+                                    .error
+                                    .as_deref()
+                                    .unwrap_or("execute_tools_batch failed")
+                            )
+                        };
+                        context.tool_steps.push(ToolStepRecord {
+                            name: tool_name.to_string(),
+                            args_redacted: serde_json::to_string(
+                                &trace2skill::redact_params(params),
+                            )
+                            .unwrap_or_else(|_| "{}".to_string()),
+                            ok: batch_output.success,
+                            result_summary: trace2skill::summarize_tool_output(
+                                batch_output.success,
+                                &batch_output.result,
+                                batch_output.error.as_deref(),
+                            ),
+                        });
+                        if let Some(ref cap) = self.sft_capture {
+                            cap.push_tool_result(tool_name, &tool_output, batch_output.success)
+                                .await;
+                        }
+                        conversation.push((current_query.clone(), response_text.clone()));
+                        current_query = format!(
+                            "Tool batch result:\n{}\n\nContinue with your task or call finalize_response when done.",
+                            tool_output
+                        );
+                        continue;
+                    }
+
                     if self.tool_registry.has(tool_name) {
                         info!("Agent Loop turn {}: calling tool {}", turn + 1, tool_name);
                         let call_id = uuid::Uuid::new_v4().to_string();
@@ -2364,11 +2830,8 @@ impl EnhancedPersonalAgent {
 
                         // ── SFT capture: record tool result ────────────────
                         if let Some(ref cap) = self.sft_capture {
-                            cap.push_tool_result(
-                                tool_name,
-                                &tool_output,
-                                result.output.success,
-                            ).await;
+                            cap.push_tool_result(tool_name, &tool_output, result.output.success)
+                                .await;
                         }
 
                         // Feed tool result back as next user message.
@@ -2393,6 +2856,57 @@ impl EnhancedPersonalAgent {
                         continue;
                     }
                 }
+            }
+
+            if is_company_os_worker
+                && !operator_meta_intent
+                && tools_executed.is_empty()
+                && turn + 1 < max_turns
+            {
+                warn!(
+                    "Agent Loop turn {}: prose or non-tool output before any tool call; nudging JSON tool (company OS worker)",
+                    turn + 1
+                );
+                conversation.push(("user".to_string(), current_query.clone()));
+                conversation.push(("assistant".to_string(), response_text.clone()));
+                current_query = format!(
+                    "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
+                     Your response must start with {{ and end with }}. Nothing else.\n\n\
+                     Pick the most relevant tool for the task. Examples:\n\
+                     {{\"tool\":\"company_memory_search\",\"parameters\":{{\"query\":\"recent work\"}}}}\n\
+                     {{\"tool\":\"company_create_task\",\"parameters\":{{\"title\":\"My task\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}}}\n\
+                     {{\"tool\":\"company_tool_call\",\"parameters\":{{\"tool_key\":\"quality_check\"}}}}\n\n\
+                     Output the JSON now:"
+                );
+                continue;
+            }
+
+            // Gate 3 (prose-terminal path): the agent tried to end with a
+            // plain-text answer on a create-intent prompt without ever calling
+            // company_create_task. Mirror the finalize_response enforcement so
+            // the agent cannot escape task creation via prose. Bounded.
+            if create_task_intent
+                && is_company_os_worker
+                && !task_fields_satisfied
+                && create_intent_enforce_attempts < 3
+            {
+                create_intent_enforce_attempts += 1;
+                info!(
+                    "Agent Loop turn {}: BLOCKED prose-final — create-intent prompt, task fields not set (attempt {})",
+                    turn + 1,
+                    create_intent_enforce_attempts
+                );
+                conversation.push(("user".to_string(), current_query.clone()));
+                conversation.push(("assistant".to_string(), response_text.clone()));
+                current_query =
+                    "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
+                     count. Do ONE of these, emitting ONLY the JSON:\n\
+                     (A) {\"tool\":\"company_create_task\",\"parameters\":{\"title\":\"…\",\
+                     \"specification\":\"…\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
+                     (B) {\"tool\":\"company_update_task\",\"parameters\":{\"task_id\":\"<the task>\",\
+                     \"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}"
+                        .to_string();
+                continue;
             }
 
             // No tool call detected — this is the final answer
@@ -2478,9 +2992,7 @@ impl EnhancedPersonalAgent {
                         )
                     }
                     RalphVerdict::MaxIterationsReached => {
-                        format!(
-                            "⚠️ **Ralph Loop Incomplete**\n\nMaximum iterations reached without achieving consensus.\n\nThe task may need refinement or manual intervention."
-                        )
+                        "⚠️ **Ralph Loop Incomplete**\n\nMaximum iterations reached without achieving consensus.\n\nThe task may need refinement or manual intervention.".to_string()
                     }
                     RalphVerdict::Blocked { reason } => {
                         format!(
@@ -2799,7 +3311,7 @@ impl EnhancedPersonalAgent {
             .take(5)
             .map(|a| CouncilMember {
                 agent_id: a.id,
-                role: a.role.clone(),
+                role: a.role,
                 expertise_score: a.calculate_jw(self.world.global_coherence(), 3),
                 participation_weight: 1.0,
             })
@@ -2938,13 +3450,7 @@ impl EnhancedPersonalAgent {
         let context_snapshot = ContextSnapshot {
             timestamp: current_timestamp(),
             active_agents: self.world.agents.iter().map(|a| a.id).collect(),
-            dominant_roles: self
-                .world
-                .agents
-                .iter()
-                .take(3)
-                .map(|a| a.role.clone())
-                .collect(),
+            dominant_roles: self.world.agents.iter().take(3).map(|a| a.role).collect(),
             current_goals: vec![msg.content.clone()],
             recent_skills_used: vec![],
             system_load: 0.5,
@@ -3363,7 +3869,7 @@ impl EnhancedPersonalAgent {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
             return Some(v);
         }
-        if let Some(re) = regex::Regex::new(r"(?is)```(?:json)?\s*(\{[^`]*\})\s*```").ok() {
+        if let Ok(re) = regex::Regex::new(r"(?is)```(?:json)?\s*(\{[^`]*\})\s*```") {
             if let Some(cap) = re.captures(trimmed) {
                 if let Some(m) = cap.get(1) {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(m.as_str().trim()) {
@@ -3372,7 +3878,7 @@ impl EnhancedPersonalAgent {
                 }
             }
         }
-        if let Some(re) = regex::Regex::new(r"(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})").ok() {
+        if let Ok(re) = regex::Regex::new(r"(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})") {
             for cap in re.captures_iter(trimmed) {
                 if let Some(m) = cap.get(1) {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(m.as_str()) {
@@ -3392,38 +3898,66 @@ impl EnhancedPersonalAgent {
         if rendered.is_empty() {
             return;
         }
+        // `partial_json` here carries CUMULATIVE prefixes (rendered[..next]),
+        // not Anthropic-style incremental fragments — the prior name was
+        // misleading. The bug this fixes: a hard `emitted < 12` cap × 220B
+        // truncated any tool input > ~2.6KB and never emitted `done`, so the
+        // scorer could not reconstruct e.g. company_create_task params →
+        // task_state was structurally uncreditable (the rendering/adapter
+        // defect). Fix: bounded progress previews for UX, then ALWAYS emit a
+        // final `done:true` chunk carrying the COMPLETE (or size-capped)
+        // input, with an explicit `truncated` flag. Consumers must read the
+        // `done` chunk (or the longest prefix), never concatenate.
+        const MAX_RENDER: usize = 16_384;
+        let mut full_end = rendered.len().min(MAX_RENDER);
+        while full_end < rendered.len() && !rendered.is_char_boundary(full_end) {
+            full_end += 1;
+        }
+        let truncated = full_end < rendered.len();
+        let full = &rendered[..full_end];
+
+        // Progress previews (cumulative, bounded count) — purely UX/streaming.
         let chunk_bytes = 220usize;
         let mut emitted = 0usize;
         let mut consumed = 0usize;
-        while consumed < rendered.len() && emitted < 12 {
-            let mut next = (consumed + chunk_bytes).min(rendered.len());
-            while next < rendered.len() && !rendered.is_char_boundary(next) {
+        while consumed < full.len() && emitted < 24 {
+            let mut next = (consumed + chunk_bytes).min(full.len());
+            while next < full.len() && !full.is_char_boundary(next) {
                 next += 1;
             }
-            let partial = rendered[..next].to_string();
-            let done = next >= rendered.len();
+            if next >= full.len() {
+                break; // the final complete chunk is emitted unconditionally below
+            }
             crate::runtime_control::publish_completion(
                 crate::runtime_control::CompletionEvent::tool_start_delta(
                     tool_name,
                     call_id,
                     serde_json::json!({
-                        "partial_json": partial,
+                        "partial_json": full[..next].to_string(),
                         "chars": next,
-                        "done": done,
+                        "done": false,
                     }),
-                    if done {
-                        "tool input preview complete".to_string()
-                    } else {
-                        "tool input preview".to_string()
-                    },
+                    "tool input preview".to_string(),
                 ),
             );
             emitted += 1;
             consumed = next;
-            if done {
-                break;
-            }
         }
+
+        // Always emit the terminal chunk with the COMPLETE input.
+        crate::runtime_control::publish_completion(
+            crate::runtime_control::CompletionEvent::tool_start_delta(
+                tool_name,
+                call_id,
+                serde_json::json!({
+                    "partial_json": full.to_string(),
+                    "chars": full.len(),
+                    "done": true,
+                    "truncated": truncated,
+                }),
+                "tool input preview complete".to_string(),
+            ),
+        );
     }
 
     /// Strip leaked chat template tokens from LLM output
@@ -3515,8 +4049,8 @@ impl EnhancedPersonalAgent {
                 let belief_words: Vec<&str> = belief_lower.split_whitespace().collect();
                 words.iter().any(|w| belief_words.contains(&w.as_str()))
             })
-            .cloned()
             .take(5)
+            .cloned()
             .collect();
 
         Ok(relevant)
@@ -3580,20 +4114,20 @@ impl EnhancedPersonalAgent {
         }
         if let Err(e) = self
             .task_trail
-            .append_turn(
-                &context.message_id,
-                &msg.content,
-                &response.content,
-                &response.skills_used,
-                response.council_used,
-                context.tool_steps.len(),
-                context.tool_prompt_tokens,
-                context.skill_prompt_tokens,
-                context.tool_prompt_exposed_count,
-                context.tool_prompt_hidden_count,
-                self.world.edges.len(),
-                self.world.beliefs.len(),
-            )
+            .append_turn(AppendTurnParams {
+                message_id: &context.message_id,
+                user_preview: &msg.content,
+                assistant_preview: &response.content,
+                skills_used: &response.skills_used,
+                council_used: response.council_used,
+                tool_step_count: context.tool_steps.len(),
+                tool_prompt_tokens: context.tool_prompt_tokens,
+                skill_prompt_tokens: context.skill_prompt_tokens,
+                tool_prompt_exposed_count: context.tool_prompt_exposed_count,
+                tool_prompt_hidden_count: context.tool_prompt_hidden_count,
+                world_edges: self.world.edges.len(),
+                world_beliefs: self.world.beliefs.len(),
+            })
             .await
         {
             warn!("task trail append_turn failed: {}", e);
@@ -3615,6 +4149,9 @@ impl EnhancedPersonalAgent {
 
     /// Save state to LadybugDB if interval elapsed
     pub async fn maybe_save(&mut self) -> Result<()> {
+        if self.ephemeral {
+            return Ok(());
+        }
         let elapsed = self.last_save.elapsed().as_secs();
         if elapsed >= self.config.save_interval_secs {
             self.save().await?;
@@ -3712,7 +4249,7 @@ impl EnhancedPersonalAgent {
         let content = serde_json::to_string_pretty(&self.config)?;
         let path = config_path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::write_atomic(&path, content.as_bytes()).map_err(|e| anyhow::Error::from(e))
+            crate::write_atomic(&path, content.as_bytes()).map_err(anyhow::Error::from)
         })
         .await
         .map_err(|e| anyhow::anyhow!(e))??;
@@ -3742,7 +4279,7 @@ impl EnhancedPersonalAgent {
         let content = serde_json::to_string_pretty(&self.agent_metrics.joulework_history)?;
         let path = metrics_path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::write_atomic(&path, content.as_bytes()).map_err(|e| anyhow::Error::from(e))
+            crate::write_atomic(&path, content.as_bytes()).map_err(anyhow::Error::from)
         })
         .await
         .map_err(|e| anyhow::anyhow!(e))??;

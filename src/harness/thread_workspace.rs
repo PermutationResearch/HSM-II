@@ -7,9 +7,9 @@
 //! The active workspace is process-global (single-flight personal agent assumption). HTTP uploads
 //! use the same layout via [`crate::harness::thread_workspace::workspace_dirs`].
 
+use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
-use sha2::{Digest, Sha256};
 
 /// Root for workspaces + default skill install target (override with `HSM_APPLIANCE_HOME`).
 pub fn appliance_home() -> PathBuf {
@@ -100,7 +100,10 @@ pub fn activate_thread_workspace_at(root: impl AsRef<Path>) -> std::io::Result<P
     if !root.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("thread workspace root is not a directory: {}", root.display()),
+            format!(
+                "thread workspace root is not a directory: {}",
+                root.display()
+            ),
         ));
     }
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());

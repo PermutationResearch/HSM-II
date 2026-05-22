@@ -98,7 +98,7 @@ fn concision_relevance_score(user_prompt: &str, response: &str, keyword_score: f
 }
 
 pub fn rubric_turn_pass(extras: &RubricExtras) -> bool {
-    let tool_ok = extras.tool_pass.map(|p| p).unwrap_or(true);
+    let tool_ok = extras.tool_pass.unwrap_or(true);
     extras.deterministic_pass && extras.grounding_pass && tool_ok
 }
 

@@ -66,7 +66,13 @@ impl FirecrawlScrapeTool {
                 .timeout(std::time::Duration::from_secs(120))
                 .user_agent("HSM-II/0.1 (Firecrawl tool)")
                 .build()
-                .expect("reqwest client"),
+                .unwrap_or_else(|e| {
+                    warn!(
+                        "FirecrawlScrapeTool client builder failed, falling back to default client: {}",
+                        e
+                    );
+                    Client::new()
+                }),
             api_key: std::env::var("FIRECRAWL_API_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),

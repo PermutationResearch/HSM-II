@@ -14,9 +14,12 @@ use super::harness::{PlaybookHarness, ScenarioBuilder};
 use super::Playbook;
 
 /// Validation stages in order of strictness.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ValidationStage {
     /// Quick check: format, score threshold, well-formed steps
+    #[default]
     Unit,
     /// Run against one test scenario
     Integration,
@@ -31,12 +34,6 @@ impl std::fmt::Display for ValidationStage {
             ValidationStage::Integration => write!(f, "Integration"),
             ValidationStage::Staged => write!(f, "Staged"),
         }
-    }
-}
-
-impl Default for ValidationStage {
-    fn default() -> Self {
-        ValidationStage::Unit
     }
 }
 

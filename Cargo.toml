@@ -2,16 +2,23 @@
 name = "hyper-stigmergy"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.76"
+rust-version = "1.84"
 default-run = "hyper-stigmergy"
 
 [workspace]
-members = [".", "external_integrations/hermes/hermes-bridge"]
+members = [
+    ".",
+    "external_integrations/hermes/hermes-bridge",
+    "crates/hsm-api-contract",
+]
 resolver = "2"
 
 [dependencies]
 # Hermes Bridge - real tool execution via Hermes Agent
 hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
+# Shared request/response types for Company OS HTTP endpoints — the single source
+# of truth shared between handlers and all internal callers (hsm_daemon, etc.).
+hsm-api-contract = { path = "crates/hsm-api-contract" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }
@@ -30,6 +37,7 @@ sqlx = { version = "0.8.6", features = [
     "uuid",
     "chrono",
     "json",
+    "bigdecimal",
 ] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -52,6 +60,7 @@ rand_distr = "0.4"
 # AI / Embeddings
 ollama-rs = { version = "0.2", features = ["stream"] }
 reqwest = { version = "0.12", features = ["json"] }
+rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"] }
 
 # Utilities
 anyhow = "1.0"
@@ -66,6 +75,8 @@ dashmap = "5.5"
 parking_lot = "0.12"
 regex = "1"
 urlencoding = "2.1"
+which = "6"
+hostname = "0.4"
 wasmtime = { version = "41.0.3", default-features = false, features = ["cranelift", "runtime"] }
 
 # Graph algorithms
@@ -213,6 +224,14 @@ name = "hsm_a2a_adapter"
 path = "src/bin/hsm_a2a_adapter.rs"
 
 [[bin]]
+name = "hsm_daemon"
+path = "src/bin/hsm_daemon.rs"
+
+[[bin]]
+name = "hsm-transcript-indexer"
+path = "src/bin/hsm_transcript_indexer.rs"
+
+[[bin]]
 name = "hsm_golden"
 path = "src/bin/hsm_golden.rs"
 required-features = ["lbug"]
@@ -236,6 +255,14 @@ path = "src/bin/hsm_longmemeval.rs"
 [[bin]]
 name = "hsm-native-eval"
 path = "src/bin/hsm_native_eval.rs"
+
+[[bin]]
+name = "hsm-longmemeval-agent-chat"
+path = "src/bin/hsm_longmemeval_agent_chat.rs"
+
+[[bin]]
+name = "hsm-hil-eval"
+path = "src/bin/hsm_hil_eval.rs"
 
 [[bin]]
 name = "kb_builder"

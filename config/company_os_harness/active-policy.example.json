@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.company_os_harness_policy.v1",
+  "written_at": "2026-01-01T00:00:00Z",
+  "source_filled_delta": "/path/to/company_os_harness_delta_1.filled.json",
+  "candidate_dir": "/path/to/candidate",
+  "refiner_tick_turn": 1,
+  "prompt_addendum": "## Example\nThis file is a template. Copy to `active-policy.json` after review or set `HSM_COMPANY_OS_HARNESS_POLICY_PATH` to a versioned file under `policies/`.",
+  "patches_snapshot": {}
+}

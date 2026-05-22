@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parseRunLoopState } from "@/app/lib/runtime-contract";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 import {
   dispatchSkillToWorker,
@@ -16,7 +17,22 @@ type Body = {
   persona?: string;
 };
 
+async function fetchExpectOk(input: RequestInfo | URL, init: RequestInit, context: string): Promise<void> {
+  const res = await fetch(input, init);
+  if (!res.ok) {
+    throw new Error(`${context} failed with ${res.status}`);
+  }
+}
+
+function warningMessage(context: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `${context}: ${detail}`;
+}
+
 export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json") as NextResponse;
+  }
   const body = (await req.json().catch(() => null)) as Body | null;
   const companyId = body?.companyId?.trim();
   const runId = body?.runId?.trim();
@@ -26,7 +42,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "companyId, runId, taskId, persona required" }, { status: 400 });
   }
 
-  const runRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`);
+  const runRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`);
   if (!runRes.ok) {
     return NextResponse.json({ error: `run ${runId} not found` }, { status: 404 });
   }
@@ -36,9 +52,10 @@ export async function POST(req: NextRequest) {
   const checkpoint = (meta.pending_approval_checkpoint ?? null) as
     | { tool_name?: string; call_id?: string; message?: string; approval_key?: string; execution_id?: string }
     | null;
+  const warnings: string[] = [];
 
   if (checkpoint?.approval_key) {
-    await fetch(`${UPSTREAM}/api/approvals/decide`, {
+    await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -46,17 +63,18 @@ export async function POST(req: NextRequest) {
         outcome: "allow",
         actor: "operator_resume",
       }),
-    }).catch(() => {});
+    }, "approval resume");
   }
   if (checkpoint?.execution_id) {
-    await fetch(
-      `${UPSTREAM}/api/company/companies/${companyId}/tools/executions/${encodeURIComponent(checkpoint.execution_id)}/resume`,
+    await fetchExpectOk(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/executions/${encodeURIComponent(checkpoint.execution_id)}/resume`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ actor: "operator_resume" }),
       },
-    ).catch(() => {});
+      "tool execution resume",
+    );
   }
 
   const { allKnownSlugs } = await resolveAgentForPersona(companyId, persona);
@@ -67,11 +85,15 @@ export async function POST(req: NextRequest) {
   const replayInstruction = checkpoint
     ? `Resume blocked tool action ${checkpoint.tool_name ?? "tool"} (${checkpoint.call_id ?? "n/a"}) and continue.`
     : "Resume paused run and continue.";
-  await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
+  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor: "operator", text: replayInstruction }),
-  }).catch(() => {});
+  }).catch((error) => {
+    const warning = warningMessage("resume note write failed", error);
+    console.warn(`[agent-runs/resume] ${warning}`);
+    warnings.push(warning);
+  });
 
   const result = await dispatchSkillToWorker({
     companyId,
@@ -101,9 +123,14 @@ export async function POST(req: NextRequest) {
     from: fromLoopState === "paused_auth" ? "paused_auth" : "paused_approval",
     to: "resumed",
     extraMeta: { resumed_into_run_id: result.runId, pending_approval_checkpoint: null },
-  }).catch(() => false);
+  }).catch((error) => {
+    const warning = warningMessage("run loop state patch failed", error);
+    console.warn(`[agent-runs/resume] ${warning}`);
+    warnings.push(warning);
+    return false;
+  });
 
-  await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`, {
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -117,7 +144,11 @@ export async function POST(req: NextRequest) {
         pending_approval_checkpoint: null,
       },
     }),
-  }).catch(() => {});
+  }).catch((error) => {
+    const warning = warningMessage("resume source run patch failed", error);
+    console.warn(`[agent-runs/resume] ${warning}`);
+    warnings.push(warning);
+  });
 
   await upsertThreadSessionState({
     companyId,
@@ -139,6 +170,6 @@ export async function POST(req: NextRequest) {
     execution_mode: result.executionMode,
     execution_verified: result.executionVerified,
     finalized: result.finalized,
+    warnings,
   });
 }
-

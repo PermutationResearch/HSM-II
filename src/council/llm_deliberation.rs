@@ -61,11 +61,6 @@ impl ArgumentCache {
         }
     }
 
-    /// Create a cache with default settings (5 min TTL, 1000 entries)
-    pub fn default() -> Self {
-        Self::new(300, 1000)
-    }
-
     /// Generate cache key from context
     fn make_key(
         agent_role: Role,
@@ -152,6 +147,12 @@ impl ArgumentCache {
     pub fn clear(&self) {
         let mut entries = self.entries.lock().unwrap();
         entries.clear();
+    }
+}
+
+impl Default for ArgumentCache {
+    fn default() -> Self {
+        Self::new(300, 1000)
     }
 }
 
@@ -390,7 +391,7 @@ impl LLMDebateCouncil {
         let decision_result = self.render_llm_decision(proposal, &synthesis).await?;
 
         self.status = CouncilStatus::Completed {
-            decision: decision_result.decision.clone(),
+            decision: Box::new(decision_result.decision.clone()),
         };
 
         Ok(CouncilDecision {

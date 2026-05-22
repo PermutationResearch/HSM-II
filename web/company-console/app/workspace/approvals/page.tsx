@@ -105,152 +105,64 @@ export default function WorkspaceApprovalsPage() {
   return (
     <div className="space-y-4">
       <div>
-        <p className="pc-page-eyebrow">Control plane</p>
-        <h1 className="pc-page-title">Operator Inbox</h1>
+        <p className="pc-page-eyebrow">Review</p>
+        <h1 className="pc-page-title">Inbox</h1>
         <p className="pc-page-desc">
-          Unified queue for approvals, email drafts, and failures with adaptive lanes by company profile.
-          Continue detailed triage in{" "}
+          Human decisions only. Review tasks, drafts, and failures that agents escalated to you.
+          For the full backlog, open{" "}
           <Link href="/workspace/issues?view=pending_approvals" className="text-primary underline-offset-4 hover:underline">
-            Issues
+            Tasks
           </Link>.
         </p>
       </div>
 
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Adaptive lanes</CardTitle>
-          <CardDescription>
-            {(operatorInbox.data?.profile?.size_tier ?? "solo")} mode · {operatorInbox.data?.counts?.total ?? 0} total items
-          </CardDescription>
+          <CardTitle className="text-base">At a glance</CardTitle>
+          <CardDescription>What is waiting right now</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-2 md:grid-cols-3">
-          {(operatorInbox.data?.lanes ?? []).map((lane) => (
-            <div key={lane.id} className="rounded-xl border border-admin-border bg-black/10 p-3">
-              <p className="text-sm font-medium text-foreground">{lane.label}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                kinds: {lane.item_kinds.join(", ")} {lane.sla ? `· SLA ${lane.sla}` : ""}
-              </p>
-            </div>
-          ))}
+        <CardContent className="grid gap-2 md:grid-cols-4">
+          <div className="rounded-xl border border-admin-border bg-black/10 p-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Total</p>
+            <p className="mt-1 text-lg font-medium text-foreground">{operatorInbox.data?.counts?.total ?? 0}</p>
+          </div>
+          <div className="rounded-xl border border-admin-border bg-black/10 p-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Tasks</p>
+            <p className="mt-1 text-lg font-medium text-foreground">{taskItems.length}</p>
+          </div>
+          <div className="rounded-xl border border-admin-border bg-black/10 p-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Email drafts</p>
+            <p className="mt-1 text-lg font-medium text-foreground">{emailItems.length}</p>
+          </div>
+          <div className="rounded-xl border border-admin-border bg-black/10 p-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">Failures</p>
+            <p className="mt-1 text-lg font-medium text-foreground">{failureItems.length + (runInbox.data?.length ?? 0)}</p>
+          </div>
         </CardContent>
       </Card>
 
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">Runs needing operator attention</CardTitle>
-          <CardDescription>
-            {(runInbox.data?.length ?? 0) > 0
-              ? `${runInbox.data?.length ?? 0} run(s) flagged by status or requires_human`
-              : "No run-level escalations right now"}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {runInbox.isLoading ? (
-            <Skeleton className="h-20 w-full" />
-          ) : runInbox.error ? (
-            <p className="text-sm text-destructive">
-              {runInbox.error instanceof Error ? runInbox.error.message : String(runInbox.error)}
-            </p>
-          ) : (runInbox.data?.length ?? 0) === 0 ? (
-            <p className="text-sm text-muted-foreground">No escalated runs in the current window.</p>
-          ) : (
-            runInbox.data?.map((run) => {
-              const mode =
-                typeof run.meta?.execution_mode === "string" ? run.meta.execution_mode : "unknown";
-              return (
-                <div key={run.id} className="rounded-lg border border-admin-border bg-black/10 px-3 py-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-sm font-medium text-foreground">
-                      {run.summary?.trim() || `Run ${run.id.slice(0, 8)}`}
-                    </p>
-                    <Badge variant={run.status === "error" ? "destructive" : "outline"} className="font-mono text-[10px]">
-                      {run.status}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                    {run.external_system ?? "system"} · mode {mode}
-                    {run.task_id ? ` · task ${run.task_id.slice(0, 8)}…` : ""}
-                  </p>
-                  <div className="mt-2">
-                    {run.task_id ? (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() =>
-                          setPropertiesSelection({
-                            kind: "task",
-                            id: String(run.task_id),
-                            title: run.summary?.trim() || `Run ${run.id.slice(0, 8)}`,
-                          })
-                        }
-                      >
-                        Open task
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">Email drafts awaiting owner confirmation</CardTitle>
-          <CardDescription>
-            {isLoading
-              ? "Loading…"
-              : `${emailItems.length} email draft${emailItems.length === 1 ? "" : "s"}`}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {emailItems.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No pending email replies right now. Connect business email and let agents propose drafts here.
-            </p>
-          ) : (
-            emailItems.map((item) => (
-              <div key={item.id} className="rounded-xl border border-admin-border bg-black/10 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-medium text-foreground">{item.title}</p>
-                  <span className="font-mono text-[10px] text-muted-foreground">{item.mailbox ?? "mailbox"}</span>
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">From: {item.from_address ?? "unknown"}</p>
-                <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">{item.body_text ?? "No body preview."}</p>
-                <div className="mt-2 rounded-md border border-admin-border/70 bg-black/20 p-2">
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Suggested reply</p>
-                  <p className="mt-1 whitespace-pre-wrap text-xs text-foreground">
-                    {item.suggested_reply ?? "No draft yet. Agent needs to propose a reply first."}
-                  </p>
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    disabled={!item.suggested_reply || decideEmail.isPending}
-                    onClick={() => decideEmail.mutate({ itemId: item.id, decision: "approve" })}
-                  >
-                    Approve + Send
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={decideEmail.isPending}
-                    onClick={() => decideEmail.mutate({ itemId: item.id, decision: "reject" })}
-                  >
-                    Reject
-                  </Button>
-                </div>
+      {(operatorInbox.data?.lanes?.length ?? 0) > 0 ? (
+        <Card className="pc-panel border-admin-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Queue lanes</CardTitle>
+            <CardDescription>Response expectations by category</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-2 md:grid-cols-3">
+            {(operatorInbox.data?.lanes ?? []).map((lane) => (
+              <div key={lane.id} className="rounded-xl border border-admin-border bg-black/10 p-3">
+                <p className="text-sm font-medium text-foreground">{lane.label}</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {lane.item_kinds.join(", ")} {lane.sla ? `· respond within ${lane.sla}` : ""}
+                </p>
               </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Pending board / admin attention</CardTitle>
+          <CardTitle className="text-base">Tasks awaiting approval</CardTitle>
           <CardDescription>
             {isLoading ? "Loading…" : `${taskItems.length} task${taskItems.length === 1 ? "" : "s"}`}
           </CardDescription>
@@ -275,7 +187,7 @@ export default function WorkspaceApprovalsPage() {
                 : taskItems.length === 0
                   ? (
                       <p className="px-4 py-8 text-sm text-muted-foreground">
-                        No tasks awaiting admin approval for this company.
+                        No tasks waiting for approval.
                       </p>
                     )
                   : taskItems.map((task) => (
@@ -335,12 +247,118 @@ export default function WorkspaceApprovalsPage() {
 
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Reliability failures</CardTitle>
-          <CardDescription>{failureItems.length} signals needing triage</CardDescription>
+          <CardTitle className="text-base">Runs needing your attention</CardTitle>
+          <CardDescription>
+            {(runInbox.data?.length ?? 0) > 0
+              ? `${runInbox.data?.length ?? 0} run(s) waiting for review`
+              : "No escalated runs right now"}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {runInbox.isLoading ? (
+            <Skeleton className="h-20 w-full" />
+          ) : runInbox.error ? (
+            <p className="text-sm text-destructive">
+              {runInbox.error instanceof Error ? runInbox.error.message : String(runInbox.error)}
+            </p>
+          ) : (runInbox.data?.length ?? 0) === 0 ? (
+            <p className="text-sm text-muted-foreground">No escalated runs in the current window.</p>
+          ) : (
+            runInbox.data?.map((run) => {
+              const mode =
+                typeof run.meta?.execution_mode === "string" ? run.meta.execution_mode : "unknown";
+              return (
+                <div key={run.id} className="rounded-lg border border-admin-border bg-black/10 px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-foreground">
+                      {run.summary?.trim() || `Run ${run.id.slice(0, 8)}`}
+                    </p>
+                    <Badge variant={run.status === "error" ? "destructive" : "outline"} className="font-mono text-[10px]">
+                      {run.status}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+                    {run.external_system ?? "system"} · mode {mode}
+                    {run.task_id ? ` · task ${run.task_id.slice(0, 8)}…` : ""}
+                  </p>
+                  <div className="mt-2">
+                    {run.task_id ? (
+                      <Link
+                        href={`/workspace/issues?focus=${encodeURIComponent(String(run.task_id))}`}
+                        className="inline-flex items-center rounded-lg border border-[#3a3a3c] bg-transparent px-3 py-1.5 font-sans text-[13px] font-medium text-[#8e8e93] transition-colors duration-[130ms] hover:bg-white/[0.06] hover:text-[#ebebf5]"
+                      >
+                        Open task
+                      </Link>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="pc-panel border-admin-border">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Email drafts to review</CardTitle>
+          <CardDescription>
+            {isLoading
+              ? "Loading…"
+              : `${emailItems.length} email draft${emailItems.length === 1 ? "" : "s"}`}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {emailItems.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No pending email replies right now. Connect business email and let agents propose drafts here.
+            </p>
+          ) : (
+            emailItems.map((item) => (
+              <div key={item.id} className="rounded-xl border border-admin-border bg-black/10 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-foreground">{item.title}</p>
+                  <span className="font-mono text-[10px] text-muted-foreground">{item.mailbox ?? "mailbox"}</span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">From: {item.from_address ?? "unknown"}</p>
+                <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">{item.body_text ?? "No body preview."}</p>
+                <div className="mt-2 rounded-md border border-admin-border/70 bg-black/20 p-2">
+                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Suggested reply</p>
+                  <p className="mt-1 whitespace-pre-wrap text-xs text-foreground">
+                    {item.suggested_reply ?? "No draft yet. Agent needs to propose a reply first."}
+                  </p>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={!item.suggested_reply || decideEmail.isPending}
+                    onClick={() => decideEmail.mutate({ itemId: item.id, decision: "approve" })}
+                  >
+                    Approve + Send
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={decideEmail.isPending}
+                    onClick={() => decideEmail.mutate({ itemId: item.id, decision: "reject" })}
+                  >
+                    Reject
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="pc-panel border-admin-border">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Recent errors</CardTitle>
+          <CardDescription>{failureItems.length} issues to review</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           {failureItems.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No recent failure telemetry in the inbox window.</p>
+            <p className="text-sm text-muted-foreground">No recent errors.</p>
           ) : (
             failureItems.slice(0, 20).map((failure) => (
               <div key={failure.id} className="rounded-lg border border-admin-border bg-black/10 px-3 py-2">

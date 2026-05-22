@@ -11,6 +11,7 @@ use ollama_rs::generation::chat::{ChatMessage, MessageRole};
 use ollama_rs::generation::completion::request::GenerationRequest;
 use ollama_rs::Ollama;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::{timeout, Duration, Instant};
@@ -218,9 +219,7 @@ impl OllamaConfig {
                 score += 5600;
             } else if n.contains("mistral") {
                 score += 5200;
-            } else if n.contains("mixtral") {
-                score += 5400;
-            } else if n.contains("deepseek") {
+            } else if n.contains("mixtral") || n.contains("deepseek") {
                 score += 5400;
             } else if n.contains("gemma") {
                 score += 5000;
@@ -355,6 +354,38 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
     // use it directly as the model_id. CLOUD_MODEL_ID can still override this.
     let default_model_id = std::env::var("CLOUD_MODEL_ID").unwrap_or_else(|_| model.to_string());
 
+    // Company OS model gateway: scoped OpenRouter (platform key vs BYO vault key).
+    if let Some(g) = crate::company_os::model_gateway::peek_active() {
+        if let Err(e) = crate::company_os::model_gateway::assert_tokens_per_run_before_llm_call() {
+            tracing::warn!(target: "hsm_llm_gateway", "{e}");
+            return None;
+        }
+        let base_url = std::env::var("OPENROUTER_API_BASE")
+            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        if g.key_mode == "byo" {
+            let key = g.openrouter_api_key.as_deref()?.trim();
+            if key.is_empty() {
+                return None;
+            }
+            return Some(CloudConfig {
+                base_url,
+                api_key: key.to_string(),
+                model_id: default_model_id,
+            });
+        }
+        let api_key = std::env::var("OPENROUTER_API_KEY").ok()?.trim().to_string();
+        if api_key.is_empty() {
+            return None;
+        }
+        return Some(CloudConfig {
+            base_url,
+            api_key,
+            model_id: default_model_id,
+        });
+    }
+
     // OpenRouter: preferred when OPENROUTER_API_KEY is set
     if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
         if !api_key.is_empty() {
@@ -424,6 +455,18 @@ async fn call_cloud_chat(
     let eval_count = json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
     let latency = start.elapsed().as_millis() as u64;
 
+    let usage = json["usage"].clone();
+    let cost_top = json
+        .get("total_cost")
+        .and_then(|v| v.as_f64())
+        .or_else(|| json.get("cost").and_then(|v| v.as_f64()));
+    crate::company_os::model_gateway::log_from_active_response(
+        &config.model_id,
+        latency,
+        &usage,
+        cost_top,
+    );
+
     Ok(LlmResult {
         text: content,
         latency_ms: latency,
@@ -443,45 +486,49 @@ pub async fn try_cloud_chat_env(
     max_tokens: u32,
     model_id_override: Option<&str>,
 ) -> Option<LlmResult> {
-    let mut cfg = if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
-        if !api_key.trim().is_empty() {
-            let model_id = std::env::var("CLOUD_MODEL_ID")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| std::env::var("DEFAULT_LLM_MODEL").ok())
-                .unwrap_or_else(|| "openrouter/elephant-alpha".to_string());
-            Some(CloudConfig {
-                base_url: std::env::var("OPENROUTER_API_BASE")
-                    .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
-                    .trim_end_matches('/')
-                    .to_string(),
-                api_key: api_key.trim().to_string(),
-                model_id,
-            })
-        } else {
-            None
-        }
-    } else if let (Ok(api_key), Ok(base_url)) = (
-        std::env::var("OPENAI_API_KEY"),
-        std::env::var("OPENAI_BASE_URL"),
-    ) {
-        if !api_key.trim().is_empty() && !base_url.trim().is_empty() {
-            let model_id = std::env::var("CLOUD_MODEL_ID")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| std::env::var("DEFAULT_LLM_MODEL").ok())
-                .unwrap_or_else(|| "openrouter/elephant-alpha".to_string());
-            Some(CloudConfig {
-                base_url: base_url.trim_end_matches('/').to_string(),
-                api_key: api_key.trim().to_string(),
-                model_id,
-            })
-        } else {
-            None
-        }
+    let model_hint = model_id_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("CLOUD_MODEL_ID").ok())
+        .or_else(|| std::env::var("DEFAULT_LLM_MODEL").ok())
+        .unwrap_or_else(|| "openrouter/elephant-alpha".to_string());
+
+    let cloud_hint = if is_cloud_model(&model_hint) {
+        model_hint.clone()
     } else {
+        std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| "openrouter/elephant-alpha".to_string())
+    };
+
+    let mut cfg = get_cloud_config(&cloud_hint).or_else(|| {
+        if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
+            if !api_key.trim().is_empty() {
+                let model_id = model_hint.clone();
+                return Some(CloudConfig {
+                    base_url: std::env::var("OPENROUTER_API_BASE")
+                        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
+                        .trim_end_matches('/')
+                        .to_string(),
+                    api_key: api_key.trim().to_string(),
+                    model_id,
+                });
+            }
+        }
+        if let (Ok(api_key), Ok(base_url)) = (
+            std::env::var("OPENAI_API_KEY"),
+            std::env::var("OPENAI_BASE_URL"),
+        ) {
+            if !api_key.trim().is_empty() && !base_url.trim().is_empty() {
+                let model_id = model_hint.clone();
+                return Some(CloudConfig {
+                    base_url: base_url.trim_end_matches('/').to_string(),
+                    api_key: api_key.trim().to_string(),
+                    model_id,
+                });
+            }
+        }
         None
-    }?;
+    })?;
 
     if let Some(m) = model_id_override {
         let trimmed = m.trim();
@@ -510,6 +557,7 @@ pub async fn try_cloud_chat_env(
         result.latency_ms,
         result.timed_out,
         result.cached,
+        crate::company_os::model_gateway::active_company_id(),
     );
     Some(result)
 }
@@ -532,6 +580,10 @@ pub struct OllamaClient {
     config: OllamaConfig,
     /// Latency history for adaptive budgeting
     latency_history: Arc<RwLock<Vec<u64>>>,
+    /// Cumulative count of real LLM round-trips (excludes degraded fallbacks).
+    usage_calls: Arc<AtomicU64>,
+    /// Cumulative completion tokens across real LLM round-trips.
+    usage_tokens: Arc<AtomicU64>,
 }
 
 /// Request for batching
@@ -556,6 +608,8 @@ impl OllamaClient {
             ollama: Arc::new(Mutex::new(ollama)),
             config,
             latency_history: Arc::new(RwLock::new(Vec::new())),
+            usage_calls: Arc::new(AtomicU64::new(0)),
+            usage_tokens: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -592,7 +646,8 @@ impl OllamaClient {
         {
             Ok(response) => {
                 let latency = start.elapsed().as_millis() as u64;
-                self.record_latency(latency).await;
+                self.record_call(latency, response.eval_count.unwrap_or(0) as usize)
+                    .await;
                 let result = LlmResult {
                     text: response.response,
                     latency_ms: latency,
@@ -607,8 +662,9 @@ impl OllamaClient {
                     result.latency_ms,
                     result.timed_out,
                     result.cached,
+                    crate::company_os::model_gateway::active_company_id(),
                 );
-                return result;
+                result
             }
             Err(e) => {
                 let err_msg = e.to_string();
@@ -624,7 +680,7 @@ impl OllamaClient {
                     )
                     .await
                     {
-                        self.record_latency(r.latency_ms).await;
+                        self.record_call(r.latency_ms, r.tokens_generated).await;
                         crate::company_os::spawn_record_llm_spend(
                             &self.config.model,
                             &r.text,
@@ -632,11 +688,12 @@ impl OllamaClient {
                             r.latency_ms,
                             r.timed_out,
                             r.cached,
+                            crate::company_os::model_gateway::active_company_id(),
                         );
                         return r;
                     }
                 }
-                return self.fallback_result(&err_msg);
+                self.fallback_result(&err_msg)
             }
         }
     }
@@ -676,7 +733,16 @@ impl OllamaClient {
             user_message.to_string(),
         ));
 
-        let request = ChatMessageRequest::new(self.config.model.clone(), messages);
+        // Mirror generate(): enforce a generation-length cap on the chat path too.
+        // Without num_predict, a weak local model emits degenerate, very long
+        // outputs as the accumulated-context prompt grows — the e4/e5 cost blowup
+        // (≈9 calls but 42k tokens / 110s). num_predict bounds completion to
+        // max_tokens, the same cap generate() already applies.
+        let request = ChatMessageRequest::new(self.config.model.clone(), messages).options(
+            ollama_rs::generation::options::GenerationOptions::default()
+                .temperature(self.config.temperature as f32)
+                .num_predict(self.config.max_tokens as i32),
+        );
 
         let ollama = self.ollama.clone();
 
@@ -688,7 +754,15 @@ impl OllamaClient {
         {
             Ok(response) => {
                 let latency = start.elapsed().as_millis() as u64;
-                self.record_latency(latency).await;
+                self.record_call(
+                    latency,
+                    response
+                        .final_data
+                        .as_ref()
+                        .map(|d| d.eval_count as usize)
+                        .unwrap_or(0),
+                )
+                .await;
 
                 let result = LlmResult {
                     text: response.message.content,
@@ -708,6 +782,7 @@ impl OllamaClient {
                     result.latency_ms,
                     result.timed_out,
                     result.cached,
+                    crate::company_os::model_gateway::active_company_id(),
                 );
                 result
             }
@@ -720,8 +795,7 @@ impl OllamaClient {
                         vec![json!({"role": "system", "content": system_prompt})];
                     for (user_msg, assistant_msg) in history {
                         api_messages.push(json!({"role": "user", "content": user_msg}));
-                        api_messages
-                            .push(json!({"role": "assistant", "content": assistant_msg}));
+                        api_messages.push(json!({"role": "assistant", "content": assistant_msg}));
                     }
                     api_messages.push(json!({"role": "user", "content": user_message}));
                     if let Ok(r) = call_cloud_chat(
@@ -732,7 +806,7 @@ impl OllamaClient {
                     )
                     .await
                     {
-                        self.record_latency(r.latency_ms).await;
+                        self.record_call(r.latency_ms, r.tokens_generated).await;
                         crate::company_os::spawn_record_llm_spend(
                             &self.config.model,
                             &r.text,
@@ -740,6 +814,7 @@ impl OllamaClient {
                             r.latency_ms,
                             r.timed_out,
                             r.cached,
+                            crate::company_os::model_gateway::active_company_id(),
                         );
                         return r;
                     }
@@ -784,15 +859,14 @@ impl OllamaClient {
             return true;
         }
         let ollama = self.ollama.clone();
-        match timeout(Duration::from_secs(2), async move {
-            let ollama = ollama.lock().await;
-            ollama.list_local_models().await
-        })
-        .await
-        {
-            Ok(Ok(_)) => true,
-            _ => false,
-        }
+        matches!(
+            timeout(Duration::from_secs(2), async move {
+                let ollama = ollama.lock().await;
+                ollama.list_local_models().await
+            })
+            .await,
+            Ok(Ok(_))
+        )
     }
 
     /// Get average latency from history
@@ -822,13 +896,27 @@ impl OllamaClient {
         self.config.latency_budget_ms = (new_budget as f64 * 1.2) as u64;
     }
 
-    async fn record_latency(&self, latency: u64) {
+    /// Record one real LLM round-trip: its latency and completion tokens.
+    /// Called exactly once per successful call (never on degraded fallbacks).
+    async fn record_call(&self, latency: u64, tokens: usize) {
+        self.usage_calls.fetch_add(1, Ordering::Relaxed);
+        self.usage_tokens
+            .fetch_add(tokens as u64, Ordering::Relaxed);
         let mut history = self.latency_history.write().await;
         history.push(latency);
         // Keep last 100 measurements
         if history.len() > 100 {
             history.remove(0);
         }
+    }
+
+    /// Cumulative (real LLM calls, completion tokens) since construction.
+    /// Diff snapshots across an epoch to attribute cost.
+    pub fn usage_snapshot(&self) -> (u64, u64) {
+        (
+            self.usage_calls.load(Ordering::Relaxed),
+            self.usage_tokens.load(Ordering::Relaxed),
+        )
     }
 
     fn fallback_result(&self, message: &str) -> LlmResult {

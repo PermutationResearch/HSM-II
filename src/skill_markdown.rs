@@ -171,7 +171,7 @@ impl SkillMdCatalog {
         let mut v: Vec<_> = self.entries.values().cloned().collect();
         v.sort_by(|a, b| a.slug.cmp(&b.slug));
         if let Some(n) = limit {
-            v.truncate(n.max(1).min(500));
+            v.truncate(n.clamp(1, 500));
         }
         let rows: Vec<serde_json::Value> = v
             .iter()
@@ -209,7 +209,7 @@ impl SkillMdCatalog {
         }
         let mut v: Vec<_> = self.entries.values().cloned().collect();
         v.sort_by(|a, b| a.slug.cmp(&b.slug));
-        v.truncate(max_entries.max(1).min(200));
+        v.truncate(max_entries.clamp(1, 200));
         let mut lines: Vec<String> = vec![
             "## Markdown skills (index only)".to_string(),
             "Full instructions are **not** loaded here. Use `skills_list`, `skill_md_read`, `skill_resource_read` (or `/skills`, `/skill <slug>`). Format: [Agent Skills](https://agentskills.io/specification).".to_string(),
@@ -309,7 +309,7 @@ fn expand_tilde_path(s: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn collect_skill_md_paths(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect_skill_md_paths(_root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let name = e.file_name();
@@ -319,7 +319,7 @@ fn collect_skill_md_paths(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> st
         }
         let p = e.path();
         if p.is_dir() {
-            collect_skill_md_paths(root, &p, out)?;
+            collect_skill_md_paths(_root, &p, out)?;
         } else if name_s.eq_ignore_ascii_case("skill.md") {
             out.push(p);
         }
@@ -430,125 +430,125 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
         fallback_for_tools,
         requires_tools,
     ) = match &fm_opt {
-            Some(fm) => {
-                let id = fm
-                    .name
-                    .as_ref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                let desc = fm
-                    .description
-                    .clone()
-                    .or(fm.summary.clone())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
+        Some(fm) => {
+            let id = fm
+                .name
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let desc = fm
+                .description
+                .clone()
+                .or(fm.summary.clone())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
 
-                if let Some(ref n) = id {
-                    if !leaf.is_empty() && n != &leaf {
-                        let msg = format!(
+            if let Some(ref n) = id {
+                if !leaf.is_empty() && n != &leaf {
+                    let msg = format!(
                         "Agent Skills: `name` `{n}` must match parent directory `{leaf}` (skill `{slug}`)"
                     );
-                        if strict {
-                            return Err(anyhow!(msg));
-                        }
-                        tracing::warn!(target: "hsm_skill_md", "{}", msg);
-                    }
-                    if !agentskills_name_valid(n) {
-                        let msg = format!(
-                        "Agent Skills: invalid `name` `{n}` — use 1–64 chars [a-z0-9-], no leading/trailing/double hyphen (skill `{slug}`)"
-                    );
-                        if strict {
-                            return Err(anyhow!(msg));
-                        }
-                        tracing::warn!(target: "hsm_skill_md", "{}", msg);
-                    }
-                }
-
-                if id.is_some() && desc.is_empty() {
-                    let msg = format!(
-                    "Agent Skills: `description` is required and must be non-empty (skill `{slug}`)"
-                );
                     if strict {
                         return Err(anyhow!(msg));
                     }
                     tracing::warn!(target: "hsm_skill_md", "{}", msg);
                 }
-
-                let disp = match &id {
-                    Some(n) => titlecase_kebab(n),
-                    None => fm
-                        .title
-                        .as_ref()
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| String::new()),
-                };
-                let metadata_json = fm
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| serde_json::to_value(m).ok());
-                let hermes_meta = fm.metadata.as_ref().and_then(extract_hermes_meta);
-
-                (
-                    disp,
-                    desc,
-                    id,
-                    fm.license.clone(),
-                    fm.compatibility.clone(),
-                    metadata_json,
-                    fm.allowed_tools.clone(),
-                    normalize_string_vec(fm.platforms.clone().unwrap_or_default()),
-                    normalize_string_vec(
-                        hermes_meta
-                            .as_ref()
-                            .and_then(|h| h.tags.clone())
-                            .unwrap_or_default(),
-                    ),
-                    hermes_meta.as_ref().and_then(|h| clean_opt(&h.category)),
-                    normalize_string_vec(
-                        hermes_meta
-                            .as_ref()
-                            .and_then(|h| h.fallback_for_toolsets.clone())
-                            .unwrap_or_default(),
-                    ),
-                    normalize_string_vec(
-                        hermes_meta
-                            .as_ref()
-                            .and_then(|h| h.requires_toolsets.clone())
-                            .unwrap_or_default(),
-                    ),
-                    normalize_string_vec(
-                        hermes_meta
-                            .as_ref()
-                            .and_then(|h| h.fallback_for_tools.clone())
-                            .unwrap_or_default(),
-                    ),
-                    normalize_string_vec(
-                        hermes_meta
-                            .as_ref()
-                            .and_then(|h| h.requires_tools.clone())
-                            .unwrap_or_default(),
-                    ),
-                )
+                if !agentskills_name_valid(n) {
+                    let msg = format!(
+                        "Agent Skills: invalid `name` `{n}` — use 1–64 chars [a-z0-9-], no leading/trailing/double hyphen (skill `{slug}`)"
+                    );
+                    if strict {
+                        return Err(anyhow!(msg));
+                    }
+                    tracing::warn!(target: "hsm_skill_md", "{}", msg);
+                }
             }
-            None => (
-                String::new(),
-                String::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-                None,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ),
-        };
+
+            if id.is_some() && desc.is_empty() {
+                let msg = format!(
+                    "Agent Skills: `description` is required and must be non-empty (skill `{slug}`)"
+                );
+                if strict {
+                    return Err(anyhow!(msg));
+                }
+                tracing::warn!(target: "hsm_skill_md", "{}", msg);
+            }
+
+            let disp = match &id {
+                Some(n) => titlecase_kebab(n),
+                None => fm
+                    .title
+                    .as_ref()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_default(),
+            };
+            let metadata_json = fm
+                .metadata
+                .as_ref()
+                .and_then(|m| serde_json::to_value(m).ok());
+            let hermes_meta = fm.metadata.as_ref().and_then(extract_hermes_meta);
+
+            (
+                disp,
+                desc,
+                id,
+                fm.license.clone(),
+                fm.compatibility.clone(),
+                metadata_json,
+                fm.allowed_tools.clone(),
+                normalize_string_vec(fm.platforms.clone().unwrap_or_default()),
+                normalize_string_vec(
+                    hermes_meta
+                        .as_ref()
+                        .and_then(|h| h.tags.clone())
+                        .unwrap_or_default(),
+                ),
+                hermes_meta.as_ref().and_then(|h| clean_opt(&h.category)),
+                normalize_string_vec(
+                    hermes_meta
+                        .as_ref()
+                        .and_then(|h| h.fallback_for_toolsets.clone())
+                        .unwrap_or_default(),
+                ),
+                normalize_string_vec(
+                    hermes_meta
+                        .as_ref()
+                        .and_then(|h| h.requires_toolsets.clone())
+                        .unwrap_or_default(),
+                ),
+                normalize_string_vec(
+                    hermes_meta
+                        .as_ref()
+                        .and_then(|h| h.fallback_for_tools.clone())
+                        .unwrap_or_default(),
+                ),
+                normalize_string_vec(
+                    hermes_meta
+                        .as_ref()
+                        .and_then(|h| h.requires_tools.clone())
+                        .unwrap_or_default(),
+                ),
+            )
+        }
+        None => (
+            String::new(),
+            String::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
 
     let name = if display_name.is_empty() {
         humanize_slug(&slug)
@@ -713,7 +713,9 @@ fn normalize_string_vec(values: Vec<String>) -> Vec<String> {
 }
 
 fn clean_opt(v: &Option<String>) -> Option<String> {
-    v.as_ref().map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
+    v.as_ref()
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
 }
 
 fn extract_hermes_meta(metadata: &YamlValue) -> Option<AgentSkillHermesMeta> {

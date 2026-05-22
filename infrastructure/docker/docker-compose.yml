@@ -31,8 +31,8 @@ services:
       - CF_ACCOUNT_ID=${CF_ACCOUNT_ID}
       - CF_API_TOKEN=${CF_API_TOKEN}
       
-      # Database (optional - defaults to SQLite)
-      - DATABASE_URL=${DATABASE_URL:-sqlite:///app/data/hsm.db}
+      # Company OS database — must be a PostgreSQL URL (SQLite is not supported for Company OS)
+      - HSM_COMPANY_OS_DATABASE_URL=${HSM_COMPANY_OS_DATABASE_URL:-}
       
       # Observability
       - RUST_LOG=${RUST_LOG:-info}

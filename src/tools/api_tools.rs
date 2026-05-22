@@ -22,7 +22,10 @@ impl HttpRequestTool {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
-                .expect("Failed to create HTTP client"),
+                .unwrap_or_else(|e| {
+                    eprintln!("[HSM-II] HttpRequestTool fallback client init: {}", e);
+                    Client::new()
+                }),
         }
     }
 }
@@ -48,7 +51,11 @@ impl Tool for HttpRequestTool {
             ("headers", "JSON object of headers to send", false),
             ("body", "Request body (for POST/PUT/PATCH)", false),
             ("params", "Query parameters as JSON object", false),
-            ("connector_ref", "Optional connector reference for auth/policy injection", false),
+            (
+                "connector_ref",
+                "Optional connector reference for auth/policy injection",
+                false,
+            ),
         ])
     }
 
@@ -202,7 +209,11 @@ impl Tool for WebhookSendTool {
             ("content", "Message content", true),
             ("username", "Override username (optional)", false),
             ("avatar_url", "Override avatar URL (optional)", false),
-            ("connector_ref", "Optional connector reference for auth/policy injection", false),
+            (
+                "connector_ref",
+                "Optional connector reference for auth/policy injection",
+                false,
+            ),
         ])
     }
 

@@ -52,15 +52,16 @@ impl Tool for ReadOperationsTool {
             ),
         ]);
         if let Value::Object(ref mut m) = s {
-            m.get_mut("properties")
+            if let Some(v) = m
+                .get_mut("properties")
                 .and_then(|p| p.as_object_mut())
                 .and_then(|p| p.get_mut("include_tickets"))
-                .map(|v| {
-                    *v = json!({
-                        "type": "boolean",
-                        "description": "If true (default), include tickets in output."
-                    });
+            {
+                *v = json!({
+                    "type": "boolean",
+                    "description": "If true (default), include tickets in output."
                 });
+            }
         }
         s
     }
@@ -172,7 +173,7 @@ impl Tool for ListTicketsTool {
             .filter(|t| {
                 state_filter
                     .as_ref()
-                    .map_or(true, |f| t.state.to_lowercase().contains(f.as_str()))
+                    .is_none_or(|f| t.state.to_lowercase().contains(f.as_str()))
             })
             .cloned()
             .collect();

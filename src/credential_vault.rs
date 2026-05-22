@@ -121,21 +121,18 @@ impl CredentialVault {
         }
         let mut salt = [0u8; SALT_LEN];
         rand::thread_rng().fill_bytes(&mut salt);
-        std::fs::write(salt_path, &salt)
+        std::fs::write(salt_path, salt)
             .map_err(|e| VaultError::SaltInvalid(format!("cannot write salt: {e}")))?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                salt_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
+            let _ = std::fs::set_permissions(salt_path, std::fs::Permissions::from_mode(0o600));
         }
 
         let key = derive_key(passphrase, &salt)?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|e| VaultError::Cipher(e.to_string()))?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&key).map_err(|e| VaultError::Cipher(e.to_string()))?;
         let conn = init_db(db_path)?;
         Ok(Self { conn, cipher })
     }
@@ -156,8 +153,8 @@ impl CredentialVault {
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&raw);
         let key = derive_key(passphrase, &salt)?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|e| VaultError::Cipher(e.to_string()))?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&key).map_err(|e| VaultError::Cipher(e.to_string()))?;
         let conn = init_db(db_path)?;
         Ok(Self { conn, cipher })
     }
@@ -301,8 +298,8 @@ impl CredentialVault {
 
 fn derive_key(passphrase: &str, salt: &[u8; SALT_LEN]) -> Result<[u8; 32], VaultError> {
     // Argon2id: m=64 MiB, t=3 iterations, p=1 lane, output=32 bytes
-    let params = Params::new(64 * 1024, 3, 1, Some(32))
-        .map_err(|e| VaultError::Kdf(e.to_string()))?;
+    let params =
+        Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| VaultError::Kdf(e.to_string()))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; 32];
     argon2
@@ -359,8 +356,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("hsm_vault_test_{}_{}", name, std::process::id()))
+        std::env::temp_dir().join(format!("hsm_vault_test_{}_{}", name, std::process::id()))
     }
 
     #[test]
@@ -371,7 +367,13 @@ mod tests {
 
         let vault = CredentialVault::create(&db, &salt, pass).unwrap();
         vault
-            .put("github", "ghp_supersecret", Some("GITHUB_TOKEN"), Some("GitHub"), None)
+            .put(
+                "github",
+                "ghp_supersecret",
+                Some("GITHUB_TOKEN"),
+                Some("GitHub"),
+                None,
+            )
             .unwrap();
         drop(vault);
 
@@ -404,7 +406,10 @@ mod tests {
         drop(vault);
 
         let vault2 = CredentialVault::open(&db, &salt, "wrong-pass").unwrap();
-        assert!(matches!(vault2.get_secret("svc"), Err(VaultError::DecryptionFailed)));
+        assert!(matches!(
+            vault2.get_secret("svc"),
+            Err(VaultError::DecryptionFailed)
+        ));
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(&salt);
@@ -417,12 +422,20 @@ mod tests {
 
         let vault = CredentialVault::create(&db, &salt, "pass123").unwrap();
         vault
-            .put("stripe", "sk_live_ACTUAL_SECRET_VALUE", Some("STRIPE_KEY"), None, None)
+            .put(
+                "stripe",
+                "sk_live_ACTUAL_SECRET_VALUE",
+                Some("STRIPE_KEY"),
+                None,
+                None,
+            )
             .unwrap();
 
         let entries = vault.list().unwrap();
         assert_eq!(entries.len(), 1);
-        assert!(!entries[0].masked_preview.contains("sk_live_ACTUAL_SECRET_VALUE"));
+        assert!(!entries[0]
+            .masked_preview
+            .contains("sk_live_ACTUAL_SECRET_VALUE"));
         assert!(entries[0].masked_preview.starts_with("••••"));
 
         let _ = std::fs::remove_file(&db);

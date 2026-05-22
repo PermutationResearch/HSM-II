@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 pub mod cache;
 pub mod client;
 pub mod engine;
+pub mod eval_cache;
 pub mod model;
 pub mod policy;
 pub mod streaming;
@@ -16,6 +17,10 @@ pub mod tokenizer;
 pub use cache::{CacheManager, KvCache};
 pub use client::{
     LlmClient, LlmProvider, LlmRequest, LlmResponse, Message, MetricsSnapshot, RetryConfig, Usage,
+};
+pub use eval_cache::{
+    compute_key as eval_cache_key, provider_label as eval_cache_provider_label, CacheRecord,
+    EvalCache, EvalCacheStats,
 };
 pub use engine::{GenerationParams, InferenceConfig, LlmEngine};
 pub use model::{ModelLoader, ModelType, Quantization};
@@ -155,7 +160,7 @@ impl FrankenTorch {
         // Parse response into structured skill
         let lines: Vec<&str> = response.lines().collect();
         Ok(DistilledSkill {
-            title: lines.get(0).unwrap_or(&"").to_string(),
+            title: lines.first().unwrap_or(&"").to_string(),
             principle: lines.get(1).unwrap_or(&"").to_string(),
             when_to_apply: lines.get(2).unwrap_or(&"").to_string(),
         })
@@ -191,6 +196,7 @@ pub struct DistilledSkill {
 }
 
 /// Model serving for multi-agent system
+#[derive(Default)]
 pub struct ModelServer {
     models: Vec<FrankenTorch>,
     request_queue: VecDeque<InferenceRequest>,

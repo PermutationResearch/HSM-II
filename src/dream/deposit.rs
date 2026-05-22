@@ -122,7 +122,7 @@ pub fn deposit(
             }
 
             // Check if the trace's task overlaps with the pattern's associated tasks
-            let task_matches = trace.task_key.as_ref().map_or(true, |tk| {
+            let task_matches = trace.task_key.as_ref().is_none_or(|tk| {
                 pattern.motif.associated_task_keys.is_empty()
                     || pattern.motif.associated_task_keys.contains(tk)
             });

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# One-command Company OS launcher.
+# Usage: bash scripts/company-os
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+# Claude Code-like default: operator route goes worker-first unless explicitly overridden.
+export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
+
+exec bash "$ROOT/scripts/company-os-up.sh" "$@"

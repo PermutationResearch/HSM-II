@@ -258,7 +258,11 @@ pub fn idle_for_ms() -> i64 {
 
 pub fn is_truly_idle(timeout_ms: i64) -> bool {
     let snap = activity_snapshot();
-    snap.phase == "idle" && chrono::Utc::now().timestamp_millis().saturating_sub(snap.last_activity_ms) > timeout_ms
+    snap.phase == "idle"
+        && chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_sub(snap.last_activity_ms)
+            > timeout_ms
 }
 
 pub fn subscribe_completions() -> broadcast::Receiver<CompletionEvent> {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { Sparkles, Wand2 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { PackMarketplacePanel } from "@/app/components/PackMarketplacePanel";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
@@ -64,14 +65,34 @@ export default function WorkspaceMarketplacePage() {
     <div className="space-y-4">
       <div>
         <p className="pc-page-eyebrow">Directory</p>
-        <h1 className="pc-page-title">Pack marketplace</h1>
+        <h1 className="pc-page-title">Marketplace</h1>
         <p className="pc-page-desc">
-          Same catalog and install flow as the legacy console — browse templates, install packs, and add workspaces.
+          Browse company packs, compare them quickly, and add the right one as a workspace.
         </p>
-        <div className="mt-3">
-          <Button size="sm" variant="outline" onClick={importHermesSkills} disabled={importingHermes || !companyId}>
-            {importingHermes ? "Importing Hermes skills..." : "Import Hermes skills to company"}
-          </Button>
+        <div className="mt-4 grid gap-3 md:grid-cols-[1.2fr_0.8fr]">
+          <div className="rounded-xl border border-admin-border bg-black/10 p-4">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-[#79b8ff]" aria-hidden />
+              <p className="text-sm font-medium text-foreground">Best when you know the outcome you want</p>
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Pick a pack for the workflow shape you need, create the workspace, then customize agents and playbooks after install.
+            </p>
+          </div>
+          <div className="rounded-xl border border-admin-border bg-black/10 p-4">
+            <div className="flex items-center gap-2">
+              <Wand2 className="size-4 text-[#79b8ff]" aria-hidden />
+              <p className="text-sm font-medium text-foreground">Optional skill import</p>
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Pull shared Hermes skills into the selected company when you want a broader starting toolbox.
+            </p>
+            <div className="mt-3">
+              <Button size="sm" variant="outline" onClick={importHermesSkills} disabled={importingHermes || !companyId}>
+                {importingHermes ? "Importing skills..." : "Import available skills"}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
       {coErr ? (

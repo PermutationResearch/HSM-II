@@ -368,11 +368,8 @@ impl CompanyTemplate {
         let roles =
             merge_blueprint_roles_with_dri(layer.org_blueprint.as_ref(), &layer.dri_registry);
 
-        let mut seed_goals: Vec<TemplateGoal> = layer
-            .goals
-            .values()
-            .map(|g| goal_to_template_goal(g))
-            .collect();
+        let mut seed_goals: Vec<TemplateGoal> =
+            layer.goals.values().map(goal_to_template_goal).collect();
         seed_goals.sort_by(|a, b| a.title.cmp(&b.title));
 
         let default_escalation = layer

@@ -19,7 +19,10 @@ use hyper_stigmergy::hyper_stigmergy::{BeliefSource, HyperStigmergicMorphogenesi
 use hyper_stigmergy::kuramoto::{KuramotoConfig, KuramotoEngine};
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
 use hyper_stigmergy::skill::{SkillBank, SkillLevel};
-use hyper_stigmergy::social_memory::{DataSensitivity, PromiseStatus, SocialMemory};
+use hyper_stigmergy::social_memory::{
+    DataSensitivity, PromiseStatus, RecordDeliveryParams, RecordPromiseParams,
+    ResolvePromiseParams, SocialMemory,
+};
 use hyper_stigmergy::tools::{PredictionTool, Tool};
 
 struct TestRunner {
@@ -257,43 +260,63 @@ async fn main() -> anyhow::Result<()> {
         social.ensure_agent(agent_b);
         social.ensure_agent(agent_c);
 
-        let promise_id = social.record_promise(
-            agent_a,
-            Some(agent_b),
-            "code_review",
-            "Review the authentication module by Friday",
-            DataSensitivity::Internal,
-            1000,
-            Some(2000),
-        );
+        let promise_id = social.record_promise(RecordPromiseParams {
+            promiser: agent_a,
+            beneficiary: Some(agent_b),
+            task_key: "code_review".to_string(),
+            summary: "Review the authentication module by Friday".to_string(),
+            sensitivity: DataSensitivity::Internal,
+            promised_at: 1000,
+            due_by: Some(2000),
+        });
         t.pass(&format!("Promise created: {}", promise_id));
 
         social.resolve_promise(
             &promise_id,
-            PromiseStatus::Kept,
-            Some(agent_a),
-            1500,
-            Some(0.9),
-            Some(true),
-            Some(true),
-            &[],
+            ResolvePromiseParams {
+                status: PromiseStatus::Kept,
+                delivered_by: Some(agent_a),
+                resolved_at: 1500,
+                quality_score: Some(0.9),
+                met_deadline: Some(true),
+                safe_for_sensitive_data: Some(true),
+                collaborators: vec![],
+            },
         );
         t.pass("Promise resolved: Kept (quality: 0.9, on-time: true)");
 
         for i in 0..5 {
-            social.record_delivery(
-                agent_a,
-                "code_review",
-                true,
-                0.85 + (i as f64 * 0.02),
-                true,
-                true,
-                2000 + i * 100,
-                &[],
-            );
+            social.record_delivery(RecordDeliveryParams {
+                agent_id: agent_a,
+                task_key: "code_review".to_string(),
+                success: true,
+                quality_score: 0.85 + (i as f64 * 0.02),
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: 2000 + i * 100,
+                collaborators: vec![],
+            });
         }
-        social.record_delivery(agent_b, "code_review", true, 0.7, false, true, 2500, &[]);
-        social.record_delivery(agent_c, "code_review", false, 0.3, false, true, 2600, &[]);
+        social.record_delivery(RecordDeliveryParams {
+            agent_id: agent_b,
+            task_key: "code_review".to_string(),
+            success: true,
+            quality_score: 0.7,
+            on_time: false,
+            safe_for_sensitive_data: true,
+            observed_at: 2500,
+            collaborators: vec![],
+        });
+        social.record_delivery(RecordDeliveryParams {
+            agent_id: agent_c,
+            task_key: "code_review".to_string(),
+            success: false,
+            quality_score: 0.3,
+            on_time: false,
+            safe_for_sensitive_data: true,
+            observed_at: 2600,
+            collaborators: vec![],
+        });
 
         let rep_a = &social.reputations[&agent_a];
         let rep_b = &social.reputations[&agent_b];
@@ -695,7 +718,7 @@ async fn main() -> anyhow::Result<()> {
         for (i, (role, stance)) in roles.iter().zip(stances.iter()).enumerate() {
             let arg = LLMArgument {
                 agent_id: i as AgentId,
-                role: role.clone(),
+                role: *role,
                 stance: stance.clone(),
                 content: format!("{:?} argues {:?} on federation sync", role, stance),
                 confidence: 0.7,
@@ -706,7 +729,7 @@ async fn main() -> anyhow::Result<()> {
                 tokens_generated: 100,
                 generation_time_ms: 500,
             };
-            cache.put(role.clone(), "o1", "opening", arg);
+            cache.put(*role, "o1", "opening", arg);
         }
         t.pass(&format!(
             "Debate cache prepared: {} arguments",
@@ -784,39 +807,39 @@ async fn main() -> anyhow::Result<()> {
         let agents: Vec<AgentId> = vec![10, 20, 30];
 
         for i in 0..10u64 {
-            social.record_delivery(
-                agents[0],
-                "federation_sync",
-                true,
-                0.9,
-                true,
-                true,
-                1000 + i * 100,
-                &[],
-            );
+            social.record_delivery(RecordDeliveryParams {
+                agent_id: agents[0],
+                task_key: "federation_sync".to_string(),
+                success: true,
+                quality_score: 0.9,
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: 1000 + i * 100,
+                collaborators: vec![],
+            });
         }
         for i in 0..5u64 {
-            social.record_delivery(
-                agents[1],
-                "federation_sync",
-                i < 3,
-                0.6,
-                i < 2,
-                true,
-                1000 + i * 100,
-                &[],
-            );
+            social.record_delivery(RecordDeliveryParams {
+                agent_id: agents[1],
+                task_key: "federation_sync".to_string(),
+                success: i < 3,
+                quality_score: 0.6,
+                on_time: i < 2,
+                safe_for_sensitive_data: true,
+                observed_at: 1000 + i * 100,
+                collaborators: vec![],
+            });
         }
-        social.record_delivery(
-            agents[2],
-            "federation_sync",
-            false,
-            0.2,
-            false,
-            false,
-            1000,
-            &[],
-        );
+        social.record_delivery(RecordDeliveryParams {
+            agent_id: agents[2],
+            task_key: "federation_sync".to_string(),
+            success: false,
+            quality_score: 0.2,
+            on_time: false,
+            safe_for_sensitive_data: false,
+            observed_at: 1000,
+            collaborators: vec![],
+        });
 
         let node_a = "node-A".to_string();
         let agent10 = "agent-10".to_string();

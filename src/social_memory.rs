@@ -3,18 +3,13 @@ use std::collections::HashMap;
 
 use crate::agent::AgentId;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DataSensitivity {
     Public,
+    #[default]
     Internal,
     Confidential,
     Secret,
-}
-
-impl Default for DataSensitivity {
-    fn default() -> Self {
-        Self::Internal
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -190,6 +185,37 @@ pub struct SocialMemory {
     pub next_promise_id: u64,
 }
 
+pub struct RecordPromiseParams {
+    pub promiser: AgentId,
+    pub beneficiary: Option<AgentId>,
+    pub task_key: String,
+    pub summary: String,
+    pub sensitivity: DataSensitivity,
+    pub promised_at: u64,
+    pub due_by: Option<u64>,
+}
+
+pub struct ResolvePromiseParams {
+    pub status: PromiseStatus,
+    pub delivered_by: Option<AgentId>,
+    pub resolved_at: u64,
+    pub quality_score: Option<f64>,
+    pub met_deadline: Option<bool>,
+    pub safe_for_sensitive_data: Option<bool>,
+    pub collaborators: Vec<AgentId>,
+}
+
+pub struct RecordDeliveryParams {
+    pub agent_id: AgentId,
+    pub task_key: String,
+    pub success: bool,
+    pub quality_score: f64,
+    pub on_time: bool,
+    pub safe_for_sensitive_data: bool,
+    pub observed_at: u64,
+    pub collaborators: Vec<AgentId>,
+}
+
 impl SocialMemory {
     pub fn ensure_agent(&mut self, agent_id: AgentId) -> &mut AgentReputation {
         self.reputations
@@ -197,16 +223,16 @@ impl SocialMemory {
             .or_insert_with(|| AgentReputation::new(agent_id))
     }
 
-    pub fn record_promise(
-        &mut self,
-        promiser: AgentId,
-        beneficiary: Option<AgentId>,
-        task_key: impl Into<String>,
-        summary: impl Into<String>,
-        sensitivity: DataSensitivity,
-        promised_at: u64,
-        due_by: Option<u64>,
-    ) -> String {
+    pub fn record_promise(&mut self, p: RecordPromiseParams) -> String {
+        let RecordPromiseParams {
+            promiser,
+            beneficiary,
+            task_key,
+            summary,
+            sensitivity,
+            promised_at,
+            due_by,
+        } = p;
         let id = format!("promise-{}", self.next_promise_id);
         self.next_promise_id += 1;
         self.ensure_agent(promiser).last_updated = promised_at;
@@ -214,8 +240,8 @@ impl SocialMemory {
             id: id.clone(),
             promiser,
             beneficiary,
-            task_key: task_key.into(),
-            summary: summary.into(),
+            task_key,
+            summary,
             sensitivity,
             promised_at,
             due_by,
@@ -230,17 +256,16 @@ impl SocialMemory {
         id
     }
 
-    pub fn resolve_promise(
-        &mut self,
-        promise_id: &str,
-        status: PromiseStatus,
-        delivered_by: Option<AgentId>,
-        resolved_at: u64,
-        quality_score: Option<f64>,
-        met_deadline: Option<bool>,
-        safe_for_sensitive_data: Option<bool>,
-        collaborators: &[AgentId],
-    ) -> Option<()> {
+    pub fn resolve_promise(&mut self, promise_id: &str, p: ResolvePromiseParams) -> Option<()> {
+        let ResolvePromiseParams {
+            status,
+            delivered_by,
+            resolved_at,
+            quality_score,
+            met_deadline,
+            safe_for_sensitive_data,
+            collaborators,
+        } = p;
         let (promiser, task_key) = {
             let promise = self.promises.get_mut(promise_id)?;
             promise.status = status.clone();
@@ -253,16 +278,16 @@ impl SocialMemory {
         };
 
         let primary = delivered_by.unwrap_or(promiser);
-        self.record_delivery(
-            primary,
-            &task_key,
-            matches!(status, PromiseStatus::Kept),
-            quality_score.unwrap_or(0.5),
-            met_deadline.unwrap_or(false),
-            safe_for_sensitive_data.unwrap_or(true),
-            resolved_at,
-            collaborators,
-        );
+        self.record_delivery(RecordDeliveryParams {
+            agent_id: primary,
+            task_key: task_key.clone(),
+            success: matches!(status, PromiseStatus::Kept),
+            quality_score: quality_score.unwrap_or(0.5),
+            on_time: met_deadline.unwrap_or(false),
+            safe_for_sensitive_data: safe_for_sensitive_data.unwrap_or(true),
+            observed_at: resolved_at,
+            collaborators: collaborators.to_vec(),
+        });
 
         let rep = self.ensure_agent(promiser);
         match status {
@@ -274,17 +299,18 @@ impl SocialMemory {
         Some(())
     }
 
-    pub fn record_delivery(
-        &mut self,
-        agent_id: AgentId,
-        task_key: &str,
-        success: bool,
-        quality_score: f64,
-        on_time: bool,
-        safe_for_sensitive_data: bool,
-        observed_at: u64,
-        collaborators: &[AgentId],
-    ) {
+    pub fn record_delivery(&mut self, p: RecordDeliveryParams) {
+        let RecordDeliveryParams {
+            agent_id,
+            task_key,
+            success,
+            quality_score,
+            on_time,
+            safe_for_sensitive_data,
+            observed_at,
+            collaborators,
+        } = p;
+        let task_key = task_key.as_str();
         let rep = self.ensure_agent(agent_id);
         rep.total_observations += 1;
         rep.total_quality += quality_score.clamp(0.0, 1.0);
@@ -320,7 +346,7 @@ impl SocialMemory {
             / attempts;
         capability.last_updated = observed_at;
 
-        for &other in collaborators {
+        for &other in &collaborators {
             if other == agent_id {
                 continue;
             }
@@ -495,7 +521,16 @@ mod tests {
     fn observed_history_overrides_jw_when_evidence_accumulates() {
         let mut memory = SocialMemory::default();
         for t in 0..6 {
-            memory.record_delivery(7, "rust", true, 0.95, true, true, t, &[]);
+            memory.record_delivery(RecordDeliveryParams {
+                agent_id: 7,
+                task_key: "rust".to_string(),
+                success: true,
+                quality_score: 0.95,
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: t,
+                collaborators: vec![],
+            });
         }
         let proven = memory.reputation_score(7, 0.1);
         let cold = memory.reputation_score(8, 0.9);
@@ -505,24 +540,26 @@ mod tests {
     #[test]
     fn resolving_promise_updates_reputation() {
         let mut memory = SocialMemory::default();
-        let id = memory.record_promise(
-            1,
-            Some(2),
-            "audit",
-            "deliver audit report",
-            DataSensitivity::Confidential,
-            10,
-            Some(20),
-        );
+        let id = memory.record_promise(RecordPromiseParams {
+            promiser: 1,
+            beneficiary: Some(2),
+            task_key: "audit".to_string(),
+            summary: "deliver audit report".to_string(),
+            sensitivity: DataSensitivity::Confidential,
+            promised_at: 10,
+            due_by: Some(20),
+        });
         memory.resolve_promise(
             &id,
-            PromiseStatus::Kept,
-            Some(1),
-            18,
-            Some(0.9),
-            Some(true),
-            Some(true),
-            &[2],
+            ResolvePromiseParams {
+                status: PromiseStatus::Kept,
+                delivered_by: Some(1),
+                resolved_at: 18,
+                quality_score: Some(0.9),
+                met_deadline: Some(true),
+                safe_for_sensitive_data: Some(true),
+                collaborators: vec![2],
+            },
         );
 
         let rep = memory.reputations.get(&1).unwrap();
@@ -533,7 +570,16 @@ mod tests {
     #[test]
     fn share_policy_enforces_sensitivity_boundary() {
         let mut memory = SocialMemory::default();
-        memory.record_delivery(2, "ops", true, 0.9, true, true, 1, &[]);
+        memory.record_delivery(RecordDeliveryParams {
+            agent_id: 2,
+            task_key: "ops".to_string(),
+            success: true,
+            quality_score: 0.9,
+            on_time: true,
+            safe_for_sensitive_data: true,
+            observed_at: 1,
+            collaborators: vec![],
+        });
         memory.set_share_policy(1, 2, DataSensitivity::Confidential, 0.7, None, 1);
         assert!(memory.can_share(1, 2, DataSensitivity::Confidential));
         assert!(!memory.can_share(1, 2, DataSensitivity::Secret));
@@ -543,8 +589,26 @@ mod tests {
     fn collaboration_history_improves_delegate_selection() {
         let mut memory = SocialMemory::default();
         for t in 0..5 {
-            memory.record_delivery(2, "research", true, 0.9, true, true, t, &[1]);
-            memory.record_delivery(3, "research", true, 0.7, true, true, t, &[]);
+            memory.record_delivery(RecordDeliveryParams {
+                agent_id: 2,
+                task_key: "research".to_string(),
+                success: true,
+                quality_score: 0.9,
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: t,
+                collaborators: vec![1],
+            });
+            memory.record_delivery(RecordDeliveryParams {
+                agent_id: 3,
+                task_key: "research".to_string(),
+                success: true,
+                quality_score: 0.7,
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: t,
+                collaborators: vec![],
+            });
         }
         memory.set_share_policy(1, 2, DataSensitivity::Confidential, 0.5, None, 1);
         memory.set_share_policy(1, 3, DataSensitivity::Confidential, 0.5, None, 1);
@@ -564,8 +628,26 @@ mod tests {
     fn unsafe_candidate_is_filtered_for_confidential_work_even_with_higher_jw() {
         let mut memory = SocialMemory::default();
         for t in 0..4 {
-            memory.record_delivery(2, "security-review", true, 0.85, true, true, t, &[1]);
-            memory.record_delivery(3, "security-review", true, 0.85, true, false, t, &[]);
+            memory.record_delivery(RecordDeliveryParams {
+                agent_id: 2,
+                task_key: "security-review".to_string(),
+                success: true,
+                quality_score: 0.85,
+                on_time: true,
+                safe_for_sensitive_data: true,
+                observed_at: t,
+                collaborators: vec![1],
+            });
+            memory.record_delivery(RecordDeliveryParams {
+                agent_id: 3,
+                task_key: "security-review".to_string(),
+                success: true,
+                quality_score: 0.85,
+                on_time: true,
+                safe_for_sensitive_data: false,
+                observed_at: t,
+                collaborators: vec![],
+            });
         }
         memory.set_share_policy(1, 2, DataSensitivity::Confidential, 0.7, None, 10);
         memory.set_share_policy(1, 3, DataSensitivity::Confidential, 0.7, None, 10);

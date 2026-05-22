@@ -130,7 +130,7 @@ impl DebateCouncil {
         let decision = self.render_decision(proposal, &self.members);
 
         self.status = CouncilStatus::Completed {
-            decision: decision.decision.clone(),
+            decision: Box::new(decision.decision.clone()),
         };
 
         Ok(CouncilDecision {

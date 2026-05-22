@@ -7,6 +7,7 @@
 //! is a fundamentally different signal than any single trace in isolation.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use crate::agent::AgentId;
 use crate::stigmergic_policy::TraceKind;
@@ -67,7 +68,7 @@ pub fn detect_motifs(config: &DreamConfig, trajectory: &[TrajectoryElement]) -> 
 ///   + 1                   — normalized temporal span
 ///   + 1                   — outcome trajectory slope
 ///   + 1                   — eligibility-weighted outcome
-///   = 12 features
+///     = 12 features
 ///
 /// This dimensionality is deliberately small. The purpose is not
 /// high-dimensional embedding but rather capturing the *shape* of
@@ -300,7 +301,7 @@ fn extract_canonical_sequence(cluster: &MotifCluster) -> Vec<TraceKind> {
         let most_common = kind_counts
             .into_iter()
             .max_by_key(|&(_, count)| count)
-            .map(|(kind_str, _)| TraceKind::from_str(&kind_str))
+            .map(|(kind_str, _)| TraceKind::from_str(&kind_str).unwrap_or(TraceKind::Observation))
             .unwrap_or(TraceKind::Observation);
         canonical.push(most_common);
     }

@@ -1,0 +1,1 @@
+/Users/cno/.claude/ELIZA_RULES.md

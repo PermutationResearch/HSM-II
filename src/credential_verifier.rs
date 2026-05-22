@@ -65,9 +65,7 @@ pub async fn verify_credential(
             needs_reauth: false,
             error: None,
         },
-        ProviderAdapter::BearerHttp { url } => {
-            bearer_check(provider_key, secret, url).await
-        }
+        ProviderAdapter::BearerHttp { url } => bearer_check(provider_key, secret, url).await,
         ProviderAdapter::Supabase { project_url } => {
             supabase_check(provider_key, secret, project_url).await
         }
@@ -78,9 +76,7 @@ pub async fn verify_credential(
 }
 
 /// Verify multiple credentials concurrently.
-pub async fn verify_all(
-    checks: Vec<(String, String, ProviderAdapter)>,
-) -> Vec<CredentialStatus> {
+pub async fn verify_all(checks: Vec<(String, String, ProviderAdapter)>) -> Vec<CredentialStatus> {
     futures::future::join_all(checks.into_iter().map(|(pk, secret, adapter)| async move {
         verify_credential(&pk, &secret, &adapter).await
     }))
@@ -257,8 +253,7 @@ mod tests {
 
     #[tokio::test]
     async fn noop_adapter_always_valid() {
-        let status =
-            verify_credential("internal", "any-secret", &ProviderAdapter::NoOp).await;
+        let status = verify_credential("internal", "any-secret", &ProviderAdapter::NoOp).await;
         assert!(status.valid);
         assert!(!status.needs_reauth);
         assert!(status.error.is_none());
@@ -273,8 +268,16 @@ mod tests {
     #[tokio::test]
     async fn verify_all_noop_entries() {
         let checks = vec![
-            ("svc-a".to_string(), "secret-a".to_string(), ProviderAdapter::NoOp),
-            ("svc-b".to_string(), "secret-b".to_string(), ProviderAdapter::NoOp),
+            (
+                "svc-a".to_string(),
+                "secret-a".to_string(),
+                ProviderAdapter::NoOp,
+            ),
+            (
+                "svc-b".to_string(),
+                "secret-b".to_string(),
+                ProviderAdapter::NoOp,
+            ),
         ];
         let results = verify_all(checks).await;
         assert_eq!(results.len(), 2);

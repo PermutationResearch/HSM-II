@@ -75,12 +75,14 @@ async fn main() -> anyhow::Result<()> {
 
     let review_mode = match cli.review_mode.as_str() {
         "full_mesh" => CcCrossReviewMode::FullMesh,
-        "round_robin" | _ => CcCrossReviewMode::RoundRobin,
+        _ => CcCrossReviewMode::RoundRobin,
     };
 
-    let mut cfg = CcOrchestratorConfig::default();
-    cfg.review_mode = review_mode;
-    cfg.synthesize = !cli.no_synthesize;
+    let cfg = CcOrchestratorConfig {
+        review_mode,
+        synthesize: !cli.no_synthesize,
+        ..Default::default()
+    };
 
     let llm = LlmClient::new().context("LlmClient (set OPENAI_API_KEY, OLLAMA_URL, etc.)")?;
     let orch = CcOrchestrator::new(llm, cfg)?;

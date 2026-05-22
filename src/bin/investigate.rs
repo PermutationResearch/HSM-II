@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use hyper_stigmergy::harness::{ResumeSessionMap, RuntimeConfig};
 use hyper_stigmergy::investigation_engine::{InvestigationEngine, InvestigationSession, SessionId};
 // use hyper_stigmergy::investigation_tools::InvestigationToolRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::io::{self, AsyncBufReadExt, BufReader};
 
 #[derive(Parser)]
@@ -149,13 +149,13 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn cmd_new(
-    workspace: &PathBuf,
+    workspace: &Path,
     title: String,
     description: Option<String>,
     verbose: bool,
 ) -> anyhow::Result<()> {
     let desc = description.unwrap_or_default();
-    let session = InvestigationSession::new(&title, &desc, workspace.clone());
+    let session = InvestigationSession::new(&title, &desc, workspace.to_path_buf());
     let session_id = session.id;
 
     // Save initial session
@@ -202,10 +202,7 @@ async fn cmd_list(workspace: &PathBuf, detailed: bool) -> anyhow::Result<()> {
             println!();
         }
     } else {
-        println!(
-            "{:<36} {:<20} {:<10} {}",
-            "ID", "Title", "Findings", "Status"
-        );
+        println!("{:<36} {:<20} {:<10} Status", "ID", "Title", "Findings");
         println!("{}", "-".repeat(80));
         for session in sessions {
             let title = if session.title.len() > 18 {
@@ -223,7 +220,7 @@ async fn cmd_list(workspace: &PathBuf, detailed: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn cmd_resume(workspace: &PathBuf, session_id: &str) -> anyhow::Result<()> {
+async fn cmd_resume(workspace: &Path, session_id: &str) -> anyhow::Result<()> {
     let session_id = SessionId(uuid::Uuid::parse_str(session_id)?);
 
     let session = InvestigationSession::load(workspace, session_id).await?;
@@ -239,7 +236,7 @@ async fn cmd_resume(workspace: &PathBuf, session_id: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-async fn cmd_repl(workspace: &PathBuf, session: Option<String>) -> anyhow::Result<()> {
+async fn cmd_repl(workspace: &Path, session: Option<String>) -> anyhow::Result<()> {
     let existing_session = if let Some(session_id) = session {
         let session_id = SessionId(uuid::Uuid::parse_str(&session_id)?);
         Some(InvestigationSession::load(workspace, session_id).await?)
@@ -252,7 +249,7 @@ async fn cmd_repl(workspace: &PathBuf, session: Option<String>) -> anyhow::Resul
 }
 
 async fn start_repl(
-    workspace: &PathBuf,
+    workspace: &Path,
     existing_session: Option<InvestigationSession>,
 ) -> anyhow::Result<()> {
     let (session, engine) = if let Some(session) = existing_session {
@@ -272,7 +269,7 @@ async fn start_repl(
         let mut desc = String::new();
         std::io::stdin().read_line(&mut desc)?;
 
-        let session = InvestigationSession::new(title.trim(), desc.trim(), workspace.clone());
+        let session = InvestigationSession::new(title.trim(), desc.trim(), workspace.to_path_buf());
 
         // Save initial session
         session.save().await?;
@@ -391,13 +388,9 @@ fn print_repl_help() {
     println!("Or just type your question to investigate.");
 }
 
-async fn cmd_query(
-    workspace: &PathBuf,
-    query: String,
-    title: Option<String>,
-) -> anyhow::Result<()> {
+async fn cmd_query(workspace: &Path, query: String, title: Option<String>) -> anyhow::Result<()> {
     let title = title.unwrap_or_else(|| "Ad-hoc Query".to_string());
-    let session = InvestigationSession::new(&title, &query, workspace.clone());
+    let session = InvestigationSession::new(&title, &query, workspace.to_path_buf());
 
     println!("🔍 Starting investigation: {}", query);
 
@@ -475,7 +468,7 @@ async fn cmd_status(workspace: &PathBuf, session_id: Option<String>) -> anyhow::
 }
 
 async fn cmd_export(
-    workspace: &PathBuf,
+    workspace: &Path,
     session_id: &str,
     format: ExportFormat,
     output: Option<PathBuf>,
@@ -522,7 +515,7 @@ fn generate_report(session: &InvestigationSession, format: ExportFormat) -> anyh
                     dataset.name, dataset.record_count
                 ));
             }
-            md.push_str("\n");
+            md.push('\n');
 
             md.push_str("## Findings\n\n");
             for finding in &session.findings {

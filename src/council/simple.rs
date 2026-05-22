@@ -56,7 +56,7 @@ impl SimpleCouncil {
         let (decision, confidence) = self.tally_votes();
 
         self.status = CouncilStatus::Completed {
-            decision: decision.clone(),
+            decision: Box::new(decision.clone()),
         };
 
         let execution_plan = if matches!(decision, Decision::Approve) {

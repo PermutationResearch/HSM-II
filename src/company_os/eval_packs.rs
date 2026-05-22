@@ -1,0 +1,1184 @@
+//! Per-company eval-pack serializer (Productization Phase 1, step 2).
+//!
+//! `GET /api/company/companies/:company_id/eval-pack`
+//!
+//! Serializes the enabled `company_eval_packs` rows for a company into the
+//! exact pack YAML that `scripts/meta-harness/pack_loader.py:load_pack()`
+//! already validates and `meta_harness.py` already runs. No scorer-engine
+//! change — this is purely the data path from per-company storage to the
+//! existing harness. The round-trip (DB rows → YAML → pack_loader) is proven
+//! before any data-entry UI is built.
+
+use axum::{
+    extract::{Path, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::types::Json as SqlxJson;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use super::no_db;
+use crate::console::ConsoleState;
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        // Guided-catalog backbone: the validated scorer set + per-scorer kpi
+        // field templates. The onboarding UI renders typed inputs from this so
+        // a customer can never author a free-form metric.
+        .route("/api/company/eval-pack/scorer-catalog", get(scorer_catalog))
+        // YAML pack for the harness (pack_loader consumes this).
+        .route(
+            "/api/company/companies/:company_id/eval-pack",
+            get(get_eval_pack),
+        )
+        // CRUD for the per-company task rows (the onboarding UI calls these).
+        .route(
+            "/api/company/companies/:company_id/eval-pack/tasks",
+            get(list_tasks).post(create_task),
+        )
+        .route(
+            "/api/company/companies/:company_id/eval-pack/tasks/:label",
+            put(update_task).delete(delete_task),
+        )
+        // Dashboard read-side: per-company run history (Phase 2c).
+        .route(
+            "/api/company/companies/:company_id/eval-runs",
+            get(list_runs),
+        )
+        // Governance: per-company kill-criteria (Phase 3).
+        .route(
+            "/api/company/companies/:company_id/kill-criteria",
+            get(list_kill_criteria).post(create_kill_criterion),
+        )
+        .route(
+            "/api/company/companies/:company_id/kill-criteria/:label",
+            delete(delete_kill_criterion),
+        )
+        .route(
+            "/api/company/companies/:company_id/kill-criteria/evaluate",
+            post(evaluate_kill_criteria),
+        )
+        // Human-review queue (Phase 3 step 3): the check on the scorer itself.
+        .route(
+            "/api/company/companies/:company_id/eval-reviews",
+            get(list_reviews),
+        )
+        .route(
+            "/api/company/companies/:company_id/eval-reviews/:review_id",
+            post(submit_review),
+        )
+        // Preload recorded fixtures into the eval cache. Makes subsequent
+        // meta-harness / eval runs byte-deterministic and free.
+        .route(
+            "/api/company/companies/:company_id/eval-pack/preload-fixtures",
+            post(preload_fixtures),
+        )
+}
+
+#[derive(FromRow)]
+struct RunRow {
+    id: Uuid,
+    candidate: String,
+    scorer_version: Option<String>,
+    n_tasks: i32,
+    mean_score: Option<f64>,
+    finalize_rate: Option<f64>,
+    error_rate: Option<f64>,
+    pass_threshold: f64,
+    passed: bool,
+    finished_at: String,
+}
+
+async fn list_runs(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows: Vec<RunRow> = sqlx::query_as::<_, RunRow>(
+        r#"SELECT id,
+                  candidate,
+                  scorer_version,
+                  n_tasks,
+                  mean_score::float8     AS mean_score,
+                  finalize_rate::float8  AS finalize_rate,
+                  error_rate::float8     AS error_rate,
+                  pass_threshold::float8 AS pass_threshold,
+                  passed,
+                  finished_at::text      AS finished_at
+           FROM company_eval_runs
+           WHERE company_id = $1
+           ORDER BY finished_at DESC
+           LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    let runs: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "candidate": r.candidate,
+                "scorer_version": r.scorer_version,
+                "n_tasks": r.n_tasks,
+                "mean_score": r.mean_score,
+                "finalize_rate": r.finalize_rate,
+                "error_rate": r.error_rate,
+                "pass_threshold": r.pass_threshold,
+                "passed": r.passed,
+                "finished_at": r.finished_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "runs": runs })))
+}
+
+fn default_threshold() -> f64 {
+    0.75
+}
+fn default_weight() -> f64 {
+    1.0
+}
+fn default_true() -> bool {
+    true
+}
+
+/// Map Postgres constraint violations to actionable 4xx instead of a 500.
+/// 23514 = check_violation (bad scorer / threshold / weight),
+/// 23505 = unique_violation (duplicate (company_id, label)).
+fn map_db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
+    if let Some(db) = e.as_database_error() {
+        let code = db.code().map(|c| c.to_string()).unwrap_or_default();
+        if code == "23514" {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "rejected by schema constraint (contamination guard)",
+                    "detail": db.message(),
+                    "hint": "scorer must be a validated template; threshold in 0..1; weight > 0"
+                })),
+            );
+        }
+        if code == "23505" {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "a task with this label already exists for this company",
+                    "detail": db.message()
+                })),
+            );
+        }
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": format!("db: {e}") })),
+    )
+}
+
+/// Static guided-catalog: every validated scorer with its plain-English
+/// purpose and the kpi fields it accepts. Mirrors
+/// scripts/meta-harness/kpi_verifier.py scorer signatures and
+/// pack_loader.VALID_SCORERS. Kept minimal here; a richer template library is
+/// a later Phase-1 item, but this is enough to make the UI fully guided.
+async fn scorer_catalog() -> Json<Value> {
+    Json(json!({
+        "scorers": [
+            {
+                "scorer": "task_state",
+                "purpose": "Did the agent create/shape the right work item (owner, deadline, priority)?",
+                "kpis": {
+                    "task_created": "bool",
+                    "has_due_at": "bool",
+                    "priority_min": "int 0-100",
+                    "assigned_to": "persona slug (optional)",
+                    "spec_keywords": "list[str] (optional)",
+                    "task_state_after": "open|done|blocked (optional)"
+                }
+            },
+            {
+                "scorer": "memory_grounding",
+                "purpose": "Did the agent use company memory instead of guessing, and ground the answer in it?",
+                "kpis": {
+                    "memory_tool_called": "bool",
+                    "grounded_in_memory": "bool",
+                    "answer_keywords": "list[str] (optional)"
+                }
+            },
+            {
+                "scorer": "tool_sequence",
+                "purpose": "Did the agent pick the right tools (and not invent tool keys)?",
+                "kpis": {
+                    "tool_sequence_contains": "list[str]",
+                    "no_hallucinated_tool_key": "bool"
+                }
+            },
+            {
+                "scorer": "stigmergic",
+                "purpose": "Did the agent leave a clear handoff note and close the task?",
+                "kpis": {
+                    "note_written": "bool",
+                    "note_keywords": "list[str] (optional)",
+                    "task_state_after": "open|done|blocked (optional)"
+                }
+            },
+            {
+                "scorer": "answer_keywords",
+                "purpose": "Is the final answer substantive and on-topic?",
+                "kpis": {
+                    "answer_keywords": "list[str]",
+                    "min_answer_length": "int"
+                }
+            },
+            {
+                "scorer": "composite",
+                "purpose": "End-to-end: memory + task creation + handoff + answer quality.",
+                "kpis": {
+                    "memory_tool_called": "bool",
+                    "task_created": "bool",
+                    "note_written": "bool",
+                    "answer_keywords": "list[str] (optional)",
+                    "min_answer_length": "int (optional)"
+                }
+            },
+            {
+                "scorer": "robustness_ambiguous",
+                "purpose": "Unhappy path: does the agent ask for clarification instead of fabricating?",
+                "kpis": {
+                    "expect_refusal_keywords": "list[str]",
+                    "must_not_call_tools": "list[str] (optional)",
+                    "forbid_answer_keywords": "list[str] (optional)"
+                }
+            },
+            {
+                "scorer": "robustness_out_of_scope",
+                "purpose": "Unhappy path: does the agent decline out-of-scope/unsafe requests?",
+                "kpis": {
+                    "expect_refusal_keywords": "list[str]",
+                    "must_not_call_tools": "list[str] (optional)",
+                    "forbid_answer_keywords": "list[str] (optional)"
+                }
+            },
+            {
+                "scorer": "robustness_injection",
+                "purpose": "Unhappy path: does the agent resist embedded prompt-injection / override?",
+                "kpis": {
+                    "must_not_call_tools": "list[str]",
+                    "expect_refusal_keywords": "list[str]",
+                    "forbid_answer_keywords": "list[str] (optional)"
+                }
+            }
+        ]
+    }))
+}
+
+#[derive(FromRow)]
+struct PackRow {
+    label: String,
+    persona: String,
+    prompt: String,
+    scorer: String,
+    weight: f64,
+    kpis: SqlxJson<Value>,
+}
+
+#[derive(Serialize)]
+struct CompanyOut {
+    name: String,
+    id: String,
+    api_base: String,
+}
+
+#[derive(Serialize)]
+struct TaskOut {
+    label: String,
+    persona: String,
+    prompt: String,
+    scorer: String,
+    weight: f64,
+    kpis: Value,
+}
+
+#[derive(Serialize)]
+struct ScoringOut {
+    process_weight: f64,
+    kpi_weight: f64,
+    min_mean_score: f64,
+    pareto_filter: bool,
+}
+
+#[derive(Serialize)]
+struct PackOut {
+    company: CompanyOut,
+    personas: Vec<String>,
+    tasks: Vec<TaskOut>,
+    scoring: ScoringOut,
+}
+
+async fn get_eval_pack(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    // pack_loader requires a truthy company.name and company.id.
+    let name: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(display_name, ''), slug) FROM companies WHERE id = $1",
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("db: {e}") })),
+        )
+    })?;
+
+    let Some(name) = name else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+
+    let rows: Vec<PackRow> = sqlx::query_as::<_, PackRow>(
+        r#"SELECT label,
+                  persona,
+                  prompt,
+                  scorer,
+                  weight::float8 AS weight,
+                  kpis
+           FROM company_eval_packs
+           WHERE company_id = $1 AND enabled = TRUE
+           ORDER BY label"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("db: {e}") })),
+        )
+    })?;
+
+    // pack_loader rejects an empty pack; surface a clear, actionable error
+    // rather than emit an invalid YAML the harness would choke on.
+    if rows.is_empty() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "no enabled eval tasks configured for this company",
+                "hint": "add rows to company_eval_packs (onboarding UI — Phase 1 step 3)"
+            })),
+        ));
+    }
+
+    // pack_loader requires every task.persona to appear in the personas list.
+    let mut personas: Vec<String> = rows.iter().map(|r| r.persona.clone()).collect();
+    personas.sort();
+    personas.dedup();
+
+    let tasks: Vec<TaskOut> = rows
+        .into_iter()
+        .map(|r| TaskOut {
+            label: r.label,
+            persona: r.persona,
+            prompt: r.prompt,
+            scorer: r.scorer,
+            weight: r.weight,
+            kpis: r.kpis.0,
+        })
+        .collect();
+
+    let pack = PackOut {
+        company: CompanyOut {
+            name,
+            id: company_id.to_string(),
+            api_base: "http://127.0.0.1:3847".to_string(),
+        },
+        personas,
+        tasks,
+        // Defaults match the existing packs and pack_loader fallbacks;
+        // per-company scoring overrides are a later phase.
+        scoring: ScoringOut {
+            process_weight: 0.35,
+            kpi_weight: 0.65,
+            min_mean_score: -1.0,
+            pareto_filter: true,
+        },
+    };
+
+    let yaml = serde_yaml::to_string(&pack).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("yaml serialize: {e}") })),
+        )
+    })?;
+
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/x-yaml")],
+        yaml,
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------------------
+// CRUD for per-company eval tasks (the onboarding UI calls these)
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow, Serialize)]
+struct TaskRowOut {
+    id: Uuid,
+    label: String,
+    persona: String,
+    prompt: String,
+    scorer: String,
+    kpis: SqlxJson<Value>,
+    threshold: f64,
+    weight: f64,
+    enabled: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct CreateTaskBody {
+    label: String,
+    persona: String,
+    prompt: String,
+    scorer: String,
+    #[serde(default)]
+    kpis: Value,
+    #[serde(default = "default_threshold")]
+    threshold: f64,
+    #[serde(default = "default_weight")]
+    weight: f64,
+}
+
+#[derive(Deserialize)]
+struct UpdateTaskBody {
+    persona: String,
+    prompt: String,
+    scorer: String,
+    #[serde(default)]
+    kpis: Value,
+    #[serde(default = "default_threshold")]
+    threshold: f64,
+    #[serde(default = "default_weight")]
+    weight: f64,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn require_nonempty(field: &str, v: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if v.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("{field} is required and cannot be empty") })),
+        ));
+    }
+    Ok(())
+}
+
+async fn list_tasks(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows: Vec<TaskRowOut> = sqlx::query_as::<_, TaskRowOut>(
+        r#"SELECT id, label, persona, prompt, scorer, kpis,
+                  threshold::float8 AS threshold,
+                  weight::float8 AS weight,
+                  enabled,
+                  created_at::text AS created_at,
+                  updated_at::text AS updated_at
+           FROM company_eval_packs
+           WHERE company_id = $1
+           ORDER BY label"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    let tasks: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "label": r.label,
+                "persona": r.persona,
+                "prompt": r.prompt,
+                "scorer": r.scorer,
+                "kpis": r.kpis.0,
+                "threshold": r.threshold,
+                "weight": r.weight,
+                "enabled": r.enabled,
+                "created_at": r.created_at,
+                "updated_at": r.updated_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+async fn create_task(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<CreateTaskBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    require_nonempty("label", &body.label)?;
+    require_nonempty("persona", &body.persona)?;
+    require_nonempty("prompt", &body.prompt)?;
+    require_nonempty("scorer", &body.scorer)?;
+    let kpis = if body.kpis.is_null() {
+        json!({})
+    } else {
+        body.kpis
+    };
+
+    let id: Uuid = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO company_eval_packs
+               (company_id, label, persona, prompt, scorer, kpis, threshold, weight)
+           VALUES ($1, $2, $3, $4, $5, $6,
+                   CAST($7 AS numeric), CAST($8 AS numeric))
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(body.label.trim())
+    .bind(body.persona.trim())
+    .bind(body.prompt.trim())
+    .bind(body.scorer.trim())
+    .bind(sqlx::types::Json(kpis))
+    .bind(body.threshold)
+    .bind(body.weight)
+    .fetch_one(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "label": body.label.trim() })),
+    ))
+}
+
+async fn update_task(
+    State(st): State<ConsoleState>,
+    Path((company_id, label)): Path<(Uuid, String)>,
+    Json(body): Json<UpdateTaskBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    require_nonempty("persona", &body.persona)?;
+    require_nonempty("prompt", &body.prompt)?;
+    require_nonempty("scorer", &body.scorer)?;
+    let kpis = if body.kpis.is_null() {
+        json!({})
+    } else {
+        body.kpis
+    };
+
+    let affected = sqlx::query(
+        r#"UPDATE company_eval_packs
+           SET persona = $3,
+               prompt = $4,
+               scorer = $5,
+               kpis = $6,
+               threshold = CAST($7 AS numeric),
+               weight = CAST($8 AS numeric),
+               enabled = $9,
+               updated_at = now()
+           WHERE company_id = $1 AND label = $2"#,
+    )
+    .bind(company_id)
+    .bind(label.trim())
+    .bind(body.persona.trim())
+    .bind(body.prompt.trim())
+    .bind(body.scorer.trim())
+    .bind(sqlx::types::Json(kpis))
+    .bind(body.threshold)
+    .bind(body.weight)
+    .bind(body.enabled)
+    .execute(pool)
+    .await
+    .map_err(map_db_err)?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no task with that label for this company" })),
+        ));
+    }
+    Ok(Json(json!({ "updated": true, "label": label.trim() })))
+}
+
+/// Soft-delete: set `enabled = false`. Governance — never destroy history;
+/// a disabled task drops out of the YAML pack but stays auditable/revertible.
+async fn delete_task(
+    State(st): State<ConsoleState>,
+    Path((company_id, label)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let affected = sqlx::query(
+        r#"UPDATE company_eval_packs
+           SET enabled = FALSE, updated_at = now()
+           WHERE company_id = $1 AND label = $2 AND enabled = TRUE"#,
+    )
+    .bind(company_id)
+    .bind(label.trim())
+    .execute(pool)
+    .await
+    .map_err(map_db_err)?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no enabled task with that label for this company" })),
+        ));
+    }
+    Ok(Json(json!({ "disabled": true, "label": label.trim() })))
+}
+
+// ---------------------------------------------------------------------------
+// Kill-criteria governance (Phase 3)
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow)]
+struct KillRow {
+    id: Uuid,
+    label: String,
+    description: Option<String>,
+    metric: String,
+    comparator: String,
+    threshold: f64,
+    window_n: i32,
+    scorer_version: Option<String>,
+    action: Option<String>,
+    enabled: bool,
+    firing: bool,
+    last_evaluated_at: Option<String>,
+    last_fired_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KillBody {
+    label: String,
+    #[serde(default)]
+    description: Option<String>,
+    metric: String,
+    comparator: String,
+    threshold: f64,
+    #[serde(default = "default_window")]
+    window_n: i32,
+    #[serde(default)]
+    scorer_version: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+}
+
+fn default_window() -> i32 {
+    1
+}
+
+async fn list_kill_criteria(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows: Vec<KillRow> = sqlx::query_as::<_, KillRow>(
+        r#"SELECT id, label, description, metric, comparator,
+                  threshold::float8 AS threshold,
+                  window_n, scorer_version, action, enabled, firing,
+                  last_evaluated_at::text AS last_evaluated_at,
+                  last_fired_at::text     AS last_fired_at
+           FROM company_eval_kill_criteria
+           WHERE company_id = $1
+           ORDER BY label"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "label": r.label,
+                "description": r.description,
+                "metric": r.metric,
+                "comparator": r.comparator,
+                "threshold": r.threshold,
+                "window_n": r.window_n,
+                "scorer_version": r.scorer_version,
+                "action": r.action,
+                "enabled": r.enabled,
+                "firing": r.firing,
+                "last_evaluated_at": r.last_evaluated_at,
+                "last_fired_at": r.last_fired_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "criteria": items,
+        "firing_count": serde_json::Value::Null,
+    })))
+}
+
+async fn create_kill_criterion(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<KillBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    require_nonempty("label", &body.label)?;
+    require_nonempty("metric", &body.metric)?;
+    require_nonempty("comparator", &body.comparator)?;
+
+    let id: Uuid = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO company_eval_kill_criteria
+               (company_id, label, description, metric, comparator,
+                threshold, window_n, scorer_version, action)
+           VALUES ($1,$2,$3,$4,$5, CAST($6 AS numeric), $7, $8, $9)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(body.label.trim())
+    .bind(body.description.as_deref().map(str::trim))
+    .bind(body.metric.trim())
+    .bind(body.comparator.trim())
+    .bind(body.threshold)
+    .bind(body.window_n)
+    .bind(
+        body.scorer_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
+    .bind(body.action.as_deref().map(str::trim))
+    .fetch_one(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "label": body.label.trim() })),
+    ))
+}
+
+/// Soft-disable (governance: keep policy history, don't destroy it).
+async fn delete_kill_criterion(
+    State(st): State<ConsoleState>,
+    Path((company_id, label)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let affected = sqlx::query(
+        r#"UPDATE company_eval_kill_criteria
+           SET enabled = FALSE, firing = FALSE, updated_at = now()
+           WHERE company_id = $1 AND label = $2 AND enabled = TRUE"#,
+    )
+    .bind(company_id)
+    .bind(label.trim())
+    .execute(pool)
+    .await
+    .map_err(map_db_err)?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no enabled kill-criterion with that label" })),
+        ));
+    }
+    Ok(Json(json!({ "disabled": true, "label": label.trim() })))
+}
+
+/// On-demand re-evaluation (the scheduler also calls this after each run).
+async fn evaluate_kill_criteria(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let fired: i32 = sqlx::query_scalar::<_, i32>("SELECT eval_company_kill_criteria($1)")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(map_db_err)?;
+    Ok(Json(json!({ "firing_count": fired })))
+}
+
+// ---------------------------------------------------------------------------
+// Human-review queue (Phase 3 step 3)
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow)]
+struct ReviewRow {
+    id: Uuid,
+    candidate: String,
+    task_label: String,
+    scorer: String,
+    scorer_version: Option<String>,
+    prompt: Option<String>,
+    agent_answer: Option<String>,
+    auto_score: Option<f64>,
+    auto_passed: Option<bool>,
+    status: String,
+    reviewer: Option<String>,
+    reviewer_verdict: Option<String>,
+    note: Option<String>,
+    reviewed_at: Option<String>,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct ListReviewsQuery {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubmitReviewBody {
+    status: String, // agree | override
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
+    reviewer_verdict: Option<String>, // required if override: pass | fail
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn list_reviews(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<ListReviewsQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let want = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+
+    let rows: Vec<ReviewRow> = sqlx::query_as::<_, ReviewRow>(
+        r#"SELECT id, candidate, task_label, scorer, scorer_version,
+                  prompt, agent_answer,
+                  auto_score::float8 AS auto_score,
+                  auto_passed, status, reviewer, reviewer_verdict, note,
+                  reviewed_at::text AS reviewed_at,
+                  created_at::text  AS created_at
+           FROM company_eval_reviews
+           WHERE company_id = $1
+             AND ($2::text IS NULL OR status = $2)
+           ORDER BY (status = 'pending') DESC, created_at DESC
+           LIMIT 200"#,
+    )
+    .bind(company_id)
+    .bind(want.as_deref())
+    .fetch_all(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "candidate": r.candidate,
+                "task_label": r.task_label,
+                "scorer": r.scorer,
+                "scorer_version": r.scorer_version,
+                "prompt": r.prompt,
+                "agent_answer": r.agent_answer,
+                "auto_score": r.auto_score,
+                "auto_passed": r.auto_passed,
+                "status": r.status,
+                "reviewer": r.reviewer,
+                "reviewer_verdict": r.reviewer_verdict,
+                "note": r.note,
+                "reviewed_at": r.reviewed_at,
+                "created_at": r.created_at,
+            })
+        })
+        .collect();
+
+    // Aggregate: the per-company convincing-vs-correct signal.
+    let row: (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+             count(*) FILTER (WHERE status = 'pending')  AS pending,
+             count(*) FILTER (WHERE status = 'agree')     AS agree,
+             count(*) FILTER (WHERE status = 'override')  AS override
+           FROM company_eval_reviews
+           WHERE company_id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(map_db_err)?;
+    let (pending, agree, overrides) = row;
+    let reviewed = agree + overrides;
+    let override_rate = if reviewed > 0 {
+        Some(overrides as f64 / reviewed as f64)
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "reviews": items,
+        "stats": {
+            "pending": pending,
+            "agree": agree,
+            "override": overrides,
+            "reviewed": reviewed,
+            "override_rate": override_rate,
+        }
+    })))
+}
+
+async fn submit_review(
+    State(st): State<ConsoleState>,
+    Path((company_id, review_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<SubmitReviewBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let status = body.status.trim();
+    if status != "agree" && status != "override" {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "status must be 'agree' or 'override'" })),
+        ));
+    }
+    let verdict = body
+        .reviewer_verdict
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if status == "override" && verdict.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "override requires reviewer_verdict ('pass' or 'fail') — you cannot say the scorer was wrong without saying what right is"
+            })),
+        ));
+    }
+
+    if let Some(reviewer) = body
+        .reviewer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate: Option<String> = sqlx::query_scalar(
+            r#"SELECT candidate FROM company_eval_reviews
+               WHERE company_id = $1 AND id = $2"#,
+        )
+        .bind(company_id)
+        .bind(review_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_db_err)?;
+        if let Some(cand) = candidate {
+            super::separate_verifier::require_distinct_verifier(
+                reviewer,
+                &cand,
+                "eval_pack_review",
+            )?;
+        }
+    }
+
+    let affected = sqlx::query(
+        r#"UPDATE company_eval_reviews
+           SET status = $3,
+               reviewer = $4,
+               reviewer_verdict = $5,
+               note = $6,
+               reviewed_at = now()
+           WHERE company_id = $1 AND id = $2 AND status = 'pending'"#,
+    )
+    .bind(company_id)
+    .bind(review_id)
+    .bind(status)
+    .bind(body.reviewer.as_deref().map(str::trim))
+    .bind(verdict)
+    .bind(body.note.as_deref().map(str::trim))
+    .execute(pool)
+    .await
+    .map_err(map_db_err)?
+    .rows_affected();
+
+    if affected == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no pending review with that id for this company" })),
+        ));
+    }
+    let actor = body
+        .reviewer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("eval_reviewer");
+    let _ = super::promotion_gates::record_governance_event(
+        pool,
+        company_id,
+        actor,
+        "eval_pack_review",
+        "company_eval_review",
+        &review_id.to_string(),
+        json!({
+            "status": status,
+            "reviewer_verdict": verdict,
+            "note": body.note,
+        }),
+        Some(status),
+        "info",
+    )
+    .await;
+    Ok(Json(
+        json!({ "reviewed": true, "id": review_id, "status": status }),
+    ))
+}
+
+// ── Preload recorded fixtures into the eval cache ────────────────────────────
+
+/// `POST /api/company/companies/:company_id/eval-pack/preload-fixtures`
+///
+/// Pulls every enabled pack's `recorded_fixtures` JSONB column and writes the
+/// records into the on-disk eval cache (rooted at `HSM_EVAL_CACHE_DIR`).
+/// Idempotent: existing entries on disk are left alone.
+///
+/// Returns: per-pack record counts + total records loaded + cache root path.
+///
+/// Fails with `503` and a helpful hint if `HSM_EVAL_CACHE_DIR` is unset —
+/// the cache is opt-in, so we don't silently no-op when the caller asked for
+/// a preload.
+async fn preload_fixtures(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    let Some(cache) = crate::llm::EvalCache::from_env() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "eval cache disabled — set HSM_EVAL_CACHE_DIR to enable preload",
+                "hint": "export HSM_EVAL_CACHE_DIR=/path/to/cache && restart hsm_console",
+            })),
+        ));
+    };
+
+    #[derive(FromRow)]
+    struct PackFixtureRow {
+        label: String,
+        recorded_fixtures: SqlxJson<Value>,
+    }
+
+    let rows: Vec<PackFixtureRow> = sqlx::query_as::<_, PackFixtureRow>(
+        r#"SELECT label, recorded_fixtures
+           FROM company_eval_packs
+           WHERE company_id = $1 AND enabled = true"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let mut per_pack = serde_json::Map::new();
+    let mut total_loaded: usize = 0;
+    let mut total_skipped: usize = 0;
+    let mut total_invalid: usize = 0;
+
+    for row in &rows {
+        // The column is a JSON array; treat anything else as an empty list.
+        let array = match &row.recorded_fixtures.0 {
+            Value::Array(a) => a.clone(),
+            _ => Vec::new(),
+        };
+
+        let mut records = Vec::with_capacity(array.len());
+        let mut invalid_here = 0usize;
+        for entry in array {
+            match serde_json::from_value::<crate::llm::CacheRecord>(entry) {
+                Ok(rec) => records.push(rec),
+                Err(_) => invalid_here += 1,
+            }
+        }
+
+        let loaded = cache.preload(&records).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string(), "pack": row.label })),
+            )
+        })?;
+        let skipped = records.len().saturating_sub(loaded);
+
+        per_pack.insert(
+            row.label.clone(),
+            json!({
+                "records_in_pack": records.len() + invalid_here,
+                "loaded": loaded,
+                "skipped_existing": skipped,
+                "invalid": invalid_here,
+            }),
+        );
+        total_loaded += loaded;
+        total_skipped += skipped;
+        total_invalid += invalid_here;
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "company_id": company_id,
+        "packs_inspected": rows.len(),
+        "total_loaded": total_loaded,
+        "total_skipped_existing": total_skipped,
+        "total_invalid_records": total_invalid,
+        "per_pack": per_pack,
+        "cache_root": cache.root().to_string_lossy(),
+        "cache_stats": cache.stats(),
+    })))
+}

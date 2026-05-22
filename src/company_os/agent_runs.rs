@@ -14,12 +14,20 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+type RunCtx = (
+    Option<Uuid>,
+    Option<Uuid>,
+    String,
+    Option<String>,
+    SqlxJson<Value>,
+);
+
 use super::next_task_display_number_tx;
-use super::normalize_capability_refs;
 use super::no_db;
+use super::normalize_capability_refs;
 use super::self_improvement;
-use super::TaskRow;
 use super::workspace_attachment_paths_json;
+use super::TaskRow;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -366,7 +374,11 @@ async fn post_agent_run(
         .filter(|s| !s.is_empty())
         .unwrap_or("hsm")
         .to_string();
-    let ext_run = body.external_run_id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let ext_run = body
+        .external_run_id
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     if ext_sys != "operator-chat" && ext_run.is_none() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -382,7 +394,8 @@ async fn post_agent_run(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": e.to_string() })),
                 )
-            })? {
+            })?
+        {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "task_id not in company" })),
@@ -397,7 +410,8 @@ async fn post_agent_run(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": e.to_string() })),
                 )
-            })? {
+            })?
+        {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "company_agent_id not in company" })),
@@ -686,17 +700,16 @@ async fn post_run_feedback(
     })?;
 
     if kind == "blocker" {
-        let run_ctx: Option<(Option<Uuid>, Option<Uuid>, String, Option<String>, SqlxJson<Value>)> =
-            sqlx::query_as(
-                r#"SELECT task_id, company_agent_id, status, summary, meta
+        let run_ctx: Option<RunCtx> = sqlx::query_as(
+            r#"SELECT task_id, company_agent_id, status, summary, meta
                    FROM agent_runs WHERE id = $1 AND company_id = $2"#,
-            )
-            .bind(run_id)
-            .bind(company_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
         if let Some((task_id, company_agent_id, status, summary, meta)) = run_ctx {
             let synth = format!("blocker feedback: {}", text);
             let _ = self_improvement::record_failure_event(

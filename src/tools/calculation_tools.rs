@@ -419,9 +419,7 @@ impl Tool for UnitConversionTool {
         let value = value.unwrap();
 
         // Temperature is special
-        if vec!["c", "f", "k"].contains(&from.as_str())
-            && vec!["c", "f", "k"].contains(&to.as_str())
-        {
+        if ["c", "f", "k"].contains(&from.as_str()) && ["c", "f", "k"].contains(&to.as_str()) {
             if let Some(result) = self.convert_temperature(value, &from, &to) {
                 return ToolOutput::success(format!("{} {} = {} {}", value, from, result, to));
             }
@@ -530,7 +528,7 @@ impl Tool for RandomTool {
                     if options.is_empty() {
                         return ToolOutput::error("Options array is empty");
                     }
-                    let choices: Vec<Value> = options.iter().cloned().collect();
+                    let choices: Vec<Value> = options.to_vec();
                     if count == 1 {
                         if let Some(choice) = choices.choose(&mut rng) {
                             ToolOutput::success(format!("{:?}", choice))

@@ -140,9 +140,9 @@ function ActorHint({ actor }: { actor: SopPhase["actor"] }) {
 }
 
 const STEPS = [
-  { id: 0, title: "Basics", blurb: "Name the playbook and when to use it." },
-  { id: 1, title: "Steps", blurb: "Break the work into ordered steps with clear tasks." },
-  { id: 2, title: "Audit trail", blurb: "Choose how much automatic logging to suggest." },
+  { id: 0, title: "Basics", blurb: "Name it and describe when to use it." },
+  { id: 1, title: "Steps", blurb: "List what happens, in order." },
+  { id: 2, title: "Logging", blurb: "Choose how much gets logged automatically." },
 ] as const;
 
 type Props = {
@@ -272,7 +272,7 @@ export function SopComposerPanel({
   if (!companyId) {
     return (
       <p className="mb-4 text-sm text-amber-200/90">
-        Select a <strong className="font-medium">workspace</strong> to compose and save playbook templates for this company.
+        Select a workspace to create and save playbooks.
       </p>
     );
   }
@@ -354,22 +354,27 @@ export function SopComposerPanel({
   return (
     <div className="mb-4 space-y-4 rounded-xl border border-line bg-panel p-5 shadow-sm ring-1 ring-white/5">
       <div>
-        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-primary">Core · Playbook author</p>
-        <h3 className="mt-1 text-base font-semibold tracking-tight text-white">Playbook composer</h3>
+        <h3 className="text-base font-semibold tracking-tight text-white">Create a playbook</h3>
         <p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-500">
-          Walk through three short screens: describe the playbook, list what happens in order, then pick how logging should
-          work. Everything saves in this browser for the selected workspace; you can export JSON or implement when ready. Need
-          ids, filenames, or raw audit rows? Expand <span className="text-gray-400">Technical options</span> in each section.
+          Three quick steps: name it, add the steps, and choose how much to log.
+          Your draft saves in this browser — export or implement when ready.
         </p>
       </div>
 
-      <SopVisionAlignment
-        apiBase={apiBase}
-        companyId={companyId}
-        contextMarkdown={contextMarkdown}
-        hsmiiHome={hsmiiHome}
-        sopDraft={draft}
-      />
+      <Collapsible>
+        <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-md border border-violet-500/25 bg-violet-950/20 px-3 py-2.5 text-left text-xs font-medium text-violet-300/90 hover:bg-violet-950/30">
+          <span className="text-[10px]">▶</span> Vision alignment — check how this playbook fits your company strategy
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-2">
+          <SopVisionAlignment
+            apiBase={apiBase}
+            companyId={companyId}
+            contextMarkdown={contextMarkdown}
+            hsmiiHome={hsmiiHome}
+            sopDraft={draft}
+          />
+        </CollapsibleContent>
+      </Collapsible>
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
@@ -532,12 +537,12 @@ export function SopComposerPanel({
           <Collapsible>
             <CollapsibleTrigger className="flex w-full items-center gap-1 rounded-md border border-line bg-black/25 px-3 py-2 text-left text-xs font-medium text-gray-300 hover:bg-black/40 [&[data-state=open]>svg]:rotate-180">
               <ChevronDown className="size-4 shrink-0 transition-transform duration-200" />
-              Technical options (id, export filename)
+              Advanced options
             </CollapsibleTrigger>
             <CollapsibleContent className="mt-3 space-y-3 rounded-lg border border-line/80 bg-black/20 p-3">
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="space-y-1">
-                  <Label className="text-xs text-gray-400">Stable id (for files &amp; API)</Label>
+                  <Label className="text-xs text-gray-400">Unique ID</Label>
                   <Input
                     className="border-line bg-ink font-mono text-xs"
                     value={draft.id}
@@ -546,7 +551,7 @@ export function SopComposerPanel({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs text-gray-400">JSON download name</Label>
+                  <Label className="text-xs text-gray-400">Export filename</Label>
                   <Input
                     className="border-line bg-ink font-mono text-xs"
                     value={draft.jsonFilename}
@@ -555,8 +560,7 @@ export function SopComposerPanel({
                 </div>
               </div>
               <p className="text-[11px] text-gray-500">
-                You can ignore these until you export or connect automations. The composer tidies empty lines and fills step
-                ids from names when you save.
+                These are filled automatically — only change them if you need a specific ID or filename.
               </p>
             </CollapsibleContent>
           </Collapsible>
@@ -573,8 +577,7 @@ export function SopComposerPanel({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-gray-400">
-              Each step is a block of work. Add checklist items people can tick off; optional lines capture reminders for your
-              systems (tickets, CRM, etc.).
+              Each step is a block of work. Add checklist items and optional system reminders.
             </p>
             <Button type="button" size="sm" variant="secondary" onClick={addPhase} className="shrink-0">
               Add step
@@ -663,7 +666,7 @@ export function SopComposerPanel({
 
                   <ChecklistField
                     label="System hooks (optional)"
-                    hint="Short reminders like “Open ticket in …” or “Update CRM deal stage.” Skip if you do not use Company OS language yet."
+                    hint={'Optional reminders like “Open ticket in …” or “Update CRM deal stage.”'}
                     placeholder="e.g. Create procurement ticket"
                     lines={phase.company_os}
                     onChange={(next) => updatePhase(i, { company_os: next })}
@@ -673,11 +676,11 @@ export function SopComposerPanel({
                   <Collapsible>
                     <CollapsibleTrigger className="flex w-full items-center gap-1 rounded-md border border-line bg-black/25 px-3 py-2 text-left text-xs font-medium text-gray-300 hover:bg-black/40 [&[data-state=open]>svg]:rotate-180">
                       <ChevronDown className="size-4 shrink-0 transition-transform duration-200" />
-                      Technical options for this step
+                      Advanced options
                     </CollapsibleTrigger>
                     <CollapsibleContent className="mt-3 grid gap-3 md:grid-cols-2">
                       <div className="space-y-1 md:col-span-2">
-                        <Label className="text-xs text-gray-400">Step id (auto-filled from name if empty)</Label>
+                        <Label className="text-xs text-gray-400">Step ID (auto-filled)</Label>
                         <Input
                           className="border-line bg-ink font-mono text-xs"
                           value={phase.id}
@@ -685,7 +688,7 @@ export function SopComposerPanel({
                         />
                       </div>
                       <div className="space-y-1 md:col-span-2">
-                        <Label className="text-xs text-gray-400">Resolution note (optional)</Label>
+                        <Label className="text-xs text-gray-400">Completion note (optional)</Label>
                         <Input
                           className="border-line bg-ink text-sm"
                           value={phase.resolution ?? ""}
@@ -721,8 +724,7 @@ export function SopComposerPanel({
       {wizardStep === 2 ? (
         <div className="space-y-4">
           <p className="text-sm text-gray-400">
-            Choose whether this playbook should suggest standard log entries (helpful for leadership visibility). You can
-            always leave this off and keep logging manual.
+            Choose whether to suggest automatic log entries when this playbook runs.
           </p>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -743,8 +745,7 @@ export function SopComposerPanel({
                 <span className="text-sm font-semibold text-white">Standard audit suggestions</span>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-gray-400">
-                Adds three lightweight suggestions: step started, milestone completed, workflow finished. Matches how built-in
-                examples behave.
+                Logs when a step starts, a milestone completes, and the workflow finishes.
               </p>
             </button>
             <button
@@ -764,22 +765,20 @@ export function SopComposerPanel({
                 <span className="text-sm font-semibold text-white">No automatic suggestions</span>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-gray-400">
-                Best if you only want the checklist and instructions, or you will type log notes yourself when running the
-                playbook.
+                Just the checklist and instructions — add notes yourself if needed.
               </p>
             </button>
           </div>
 
           {governanceMode === "custom" ? (
             <div className="rounded-md border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-100">
-              This template uses <strong className="font-medium">custom</strong> audit entries (often from an import). Use
-              Technical options below to edit them, or pick one of the presets above to replace them.
+              This template has custom log entries (usually from an import). Edit them below or pick a preset above.
             </div>
           ) : null}
 
           {governanceMode !== "off" ? (
             <div className="space-y-1">
-              <Label className="text-xs">Note for leadership (shown with the audit trail)</Label>
+              <Label className="text-xs">Description (shown with the log entries)</Label>
               <Textarea
                 className="min-h-[72px] border-line bg-ink text-sm"
                 value={draft.interaction_log.description}
@@ -796,11 +795,11 @@ export function SopComposerPanel({
           <Collapsible>
             <CollapsibleTrigger className="flex w-full items-center gap-1 rounded-md border border-line bg-black/25 px-3 py-2 text-left text-xs font-medium text-gray-300 hover:bg-black/40 [&[data-state=open]>svg]:rotate-180">
               <ChevronDown className="size-4 shrink-0 transition-transform duration-200" />
-              Technical options — raw audit rows
+              Advanced — custom log entries
             </CollapsibleTrigger>
             <CollapsibleContent className="mt-3 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-gray-500">Governance events</span>
+                <span className="text-xs text-gray-500">Log entries</span>
                 <Button type="button" size="sm" variant="secondary" onClick={addGov}>
                   Add row
                 </Button>
@@ -872,10 +871,10 @@ export function SopComposerPanel({
 
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="secondary" onClick={() => setValidation(runValidate())}>
-          Check for issues
+          Validate
         </Button>
         <Button type="button" size="sm" onClick={saveToWorkspace}>
-          Save to this workspace (browser)
+          Save draft
         </Button>
         <Button
           type="button"

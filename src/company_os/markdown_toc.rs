@@ -5,11 +5,7 @@ pub fn heading_outline(markdown: &str, max_lines: usize) -> String {
     let mut out = Vec::new();
     for line in markdown.lines() {
         let t = line.trim();
-        if t.starts_with("### ") {
-            out.push(format!("- {}", t.trim_start_matches('#').trim()));
-        } else if t.starts_with("## ") {
-            out.push(format!("- {}", t.trim_start_matches('#').trim()));
-        } else if t.starts_with("# ") && !t.starts_with("##") {
+        if t.starts_with('#') {
             out.push(format!("- {}", t.trim_start_matches('#').trim()));
         }
         if out.len() >= max_lines {

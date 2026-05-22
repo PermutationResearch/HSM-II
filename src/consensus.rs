@@ -127,9 +127,10 @@ pub enum BidRationale {
 
 /// Extended skill lifecycle status for consensus-based evaluation.
 /// Replaces the old binary active/deprecated model.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum SkillStatus {
     /// Skill is active and being used
+    #[default]
     Active,
     /// Skill promoted via consensus to advanced level
     Advanced,
@@ -140,12 +141,6 @@ pub enum SkillStatus {
     },
     /// Skill deprecated — consistently low utility across multiple evaluations
     Deprecated,
-}
-
-impl Default for SkillStatus {
-    fn default() -> Self {
-        SkillStatus::Active
-    }
 }
 
 // ── Bayesian Confidence ────────────────────────────────────────────────
@@ -878,20 +873,15 @@ pub struct DyadResult {
 /// - KeepAll: Full history flows through all layers
 /// - SummarizePrefix: Compress shared context to N tokens (future: token budget)
 /// - ClearAfterRound: Discard agent-specific KV post-consensus, keep synthesis only
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum ContextPolicy {
     /// Full context preserved across layers
     KeepAll,
     /// Compress shared context (braid findings + association list)
     SummarizePrefix,
     /// Discard per-agent context after each consensus round
+    #[default]
     ClearAfterRound,
-}
-
-impl Default for ContextPolicy {
-    fn default() -> Self {
-        ContextPolicy::ClearAfterRound
-    }
 }
 
 /// Jury context prepared for a consensus round.

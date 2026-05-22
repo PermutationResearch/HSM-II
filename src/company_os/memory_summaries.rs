@@ -7,7 +7,7 @@ fn clip_first_sentence_ish(text: &str, max_chars: usize) -> String {
         return String::new();
     }
     let first_sentence_end = trimmed
-        .find(|c: char| c == '.' || c == '!' || c == '?')
+        .find(['.', '!', '?'])
         .map(|i| i + 1)
         .unwrap_or(trimmed.len());
     let end = first_sentence_end.min(max_chars).min(trimmed.len());

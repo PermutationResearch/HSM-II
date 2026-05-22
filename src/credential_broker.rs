@@ -125,8 +125,7 @@ impl CredentialBroker {
         ttl_override: Option<Duration>,
     ) -> Result<String, BrokerError> {
         let mut state = self.inner.lock().unwrap();
-        let vault =
-            CredentialVault::open(&state.vault_db, &state.vault_salt, &state.passphrase)?;
+        let vault = CredentialVault::open(&state.vault_db, &state.vault_salt, &state.passphrase)?;
 
         let entries = vault.list()?;
         let mut env_vars = HashMap::new();
@@ -165,7 +164,10 @@ impl CredentialBroker {
         cmd: &mut std::process::Command,
     ) -> Result<(), BrokerError> {
         let state = self.inner.lock().unwrap();
-        let grant = state.grants.get(grant_id).ok_or(BrokerError::GrantNotFound)?;
+        let grant = state
+            .grants
+            .get(grant_id)
+            .ok_or(BrokerError::GrantNotFound)?;
         if grant.is_expired() {
             return Err(BrokerError::GrantExpired);
         }
@@ -182,7 +184,10 @@ impl CredentialBroker {
         cmd: &mut tokio::process::Command,
     ) -> Result<(), BrokerError> {
         let state = self.inner.lock().unwrap();
-        let grant = state.grants.get(grant_id).ok_or(BrokerError::GrantNotFound)?;
+        let grant = state
+            .grants
+            .get(grant_id)
+            .ok_or(BrokerError::GrantNotFound)?;
         if grant.is_expired() {
             return Err(BrokerError::GrantExpired);
         }
@@ -211,9 +216,10 @@ impl CredentialBroker {
     /// Look up grant metadata (no secrets exposed).
     pub fn grant_info(&self, grant_id: &str) -> Option<(String, bool, Duration)> {
         let state = self.inner.lock().unwrap();
-        state.grants.get(grant_id).map(|g| {
-            (g.agent_id.clone(), g.is_expired(), g.remaining())
-        })
+        state
+            .grants
+            .get(grant_id)
+            .map(|g| (g.agent_id.clone(), g.is_expired(), g.remaining()))
     }
 }
 
@@ -233,8 +239,7 @@ fn make_grant_id(agent_id: &str) -> String {
         .unwrap_or(0);
     let mut rng_bytes = [0u8; 8];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rng_bytes);
-    let rand_tag =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rng_bytes);
+    let rand_tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rng_bytes);
     // Truncate agent_id for readability
     let short_agent: String = agent_id.chars().take(16).collect();
     format!("grant-{short_agent}-{ts}-{rand_tag}")
@@ -246,14 +251,13 @@ fn make_grant_id(agent_id: &str) -> String {
 mod tests {
     use super::*;
     use crate::credential_vault::CredentialVault;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn tmp(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("hsm_broker_{name}_{}", std::process::id()))
+        std::env::temp_dir().join(format!("hsm_broker_{name}_{}", std::process::id()))
     }
 
-    fn setup_vault(db: &PathBuf, salt: &PathBuf) {
+    fn setup_vault(db: &Path, salt: &Path) {
         let v = CredentialVault::create(db, salt, "broker-test-pass").unwrap();
         v.put(
             "stripe",
@@ -357,7 +361,9 @@ mod tests {
         let broker = CredentialBroker::new(&db, &salt, "broker-test-pass");
 
         // One long-lived grant
-        broker.issue("agent-long", &["openai"], Some(Duration::from_secs(600))).unwrap();
+        broker
+            .issue("agent-long", &["openai"], Some(Duration::from_secs(600)))
+            .unwrap();
         // One immediately-expiring grant
         broker
             .issue("agent-short", &["stripe"], Some(Duration::from_millis(1)))

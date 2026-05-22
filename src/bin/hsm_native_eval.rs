@@ -7,8 +7,9 @@ use clap::{Parser, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::eval::{
-    built_in_hsm_native_tasks, eval_llm_model_from_env, score_task, summarize_results,
-    HsmNativeTask, HsmNativeTaskResult, HsmRunner, HsmRunnerConfig, HsmTurnTrace,
+    built_in_hsm_native_tasks, eval_llm_model_from_env, init_eval_env, score_task,
+    summarize_results, HsmNativeTask, HsmNativeTaskResult, HsmRunner, HsmRunnerConfig,
+    HsmTurnTrace,
 };
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
 
@@ -196,6 +197,7 @@ async fn run_variant(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_eval_env();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()

@@ -48,7 +48,13 @@ impl WebSearchTool {
             .timeout(std::time::Duration::from_secs(60))
             .user_agent("HSM-II/0.1.0 (Research Agent)")
             .build()
-            .expect("Failed to create HTTP client");
+            .unwrap_or_else(|e| {
+                warn!(
+                    "WebSearchTool client builder failed, falling back to default client: {}",
+                    e
+                );
+                Client::new()
+            });
 
         // Check for Cloudflare credentials first (preferred)
         let cf_account_id = std::env::var("CF_ACCOUNT_ID").ok();
@@ -97,7 +103,7 @@ impl WebSearchTool {
 
         let body = serde_json::json!({
             "url": url,
-            "limit": _num_results.max(1).min(10),
+            "limit": _num_results.clamp(1, 10),
             "render": true,
             "output": ["markdown", "structured"],
         });

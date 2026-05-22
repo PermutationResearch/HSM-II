@@ -20,11 +20,11 @@ use axum::{
     Router,
 };
 use clap::Parser;
-use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
 
 use hyper_stigmergy::auth::{PersistentAuthManager, TenantAuthState};
 use hyper_stigmergy::outcome_inference::OutcomeInferenceEngine;
+use hyper_stigmergy::server::cors::build_cors_layer;
 use hyper_stigmergy::team_api::{self, TeamAppState};
 use hyper_stigmergy::tenant::TenantRegistry;
 use hyper_stigmergy::usage_tracker::UsageTracker;
@@ -195,11 +195,17 @@ async fn main() -> anyhow::Result<()> {
         ))
         .with_state(app_state);
 
-    // CORS layer — permissive for development
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = build_cors_layer(
+        "HSM_TEAMD_ALLOWED_ORIGINS",
+        &["http://127.0.0.1:8788", "http://localhost:8788"],
+        [
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ],
+    );
 
     let app = Router::new()
         .merge(public_routes)

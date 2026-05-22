@@ -180,13 +180,15 @@ mod tests {
             replay_horizon: 1000,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
-        mem.traces = vec![
-            make_trace(50, TraceKind::QueryPlanned, 1, Some(0.5)),
-            make_trace(30, TraceKind::PromiseMade, 2, Some(0.3)),
-            make_trace(80, TraceKind::DeliveryRecorded, 1, Some(0.8)),
-        ];
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            traces: vec![
+                make_trace(50, TraceKind::QueryPlanned, 1, Some(0.5)),
+                make_trace(30, TraceKind::PromiseMade, 2, Some(0.3)),
+                make_trace(80, TraceKind::DeliveryRecorded, 1, Some(0.8)),
+            ],
+            ..StigmergicMemory::default()
+        };
 
         let traj = assemble_trajectory(&config, &mem, &[], &[]);
         assert_eq!(traj.len(), 3);
@@ -201,13 +203,15 @@ mod tests {
             replay_horizon: 50,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
-        mem.traces = vec![
-            make_trace(10, TraceKind::PromiseMade, 1, None), // too old
-            make_trace(60, TraceKind::QueryPlanned, 1, None), // within horizon
-            make_trace(90, TraceKind::DeliveryRecorded, 1, None), // within horizon
-        ];
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            traces: vec![
+                make_trace(10, TraceKind::PromiseMade, 1, None), // too old
+                make_trace(60, TraceKind::QueryPlanned, 1, None), // within horizon
+                make_trace(90, TraceKind::DeliveryRecorded, 1, None), // within horizon
+            ],
+            ..StigmergicMemory::default()
+        };
 
         let traj = assemble_trajectory(&config, &mem, &[], &[]);
         assert_eq!(traj.len(), 2);
@@ -221,12 +225,14 @@ mod tests {
             eligibility_lambda: 0.9,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
-        mem.traces = vec![
-            make_trace(100, TraceKind::PromiseMade, 1, None), // age 0 -> elig ~1.0
-            make_trace(90, TraceKind::PromiseMade, 1, None),  // age 10 -> elig ~0.35
-        ];
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            traces: vec![
+                make_trace(100, TraceKind::PromiseMade, 1, None), // age 0 -> elig ~1.0
+                make_trace(90, TraceKind::PromiseMade, 1, None),  // age 10 -> elig ~0.35
+            ],
+            ..StigmergicMemory::default()
+        };
 
         let traj = assemble_trajectory(&config, &mem, &[], &[]);
         assert_eq!(traj.len(), 2);
@@ -243,9 +249,11 @@ mod tests {
             replay_horizon: 1000,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
-        mem.traces = vec![make_trace(50, TraceKind::QueryPlanned, 1, Some(0.5))];
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            traces: vec![make_trace(50, TraceKind::QueryPlanned, 1, Some(0.5))],
+            ..StigmergicMemory::default()
+        };
 
         let experiences = vec![make_experience(
             60,
@@ -269,8 +277,10 @@ mod tests {
             replay_horizon: 1000,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            ..StigmergicMemory::default()
+        };
 
         let experiences = vec![
             make_experience(
@@ -301,8 +311,10 @@ mod tests {
             replay_horizon: 1000,
             ..DreamConfig::default()
         };
-        let mut mem = StigmergicMemory::default();
-        mem.last_applied_tick = 100;
+        let mem = StigmergicMemory {
+            last_applied_tick: 100,
+            ..StigmergicMemory::default()
+        };
 
         let beliefs = vec![
             make_belief(50, 0.8, 0), // no contradictions -> 0.8 * 0.5 = 0.4

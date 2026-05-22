@@ -67,20 +67,28 @@ impl HermesBridge {
             .build()
             .map_err(|e| anyhow!("Failed to create HTTP client: {}", e))?;
 
-        info!("HermesBridge initialized with endpoint: {}", config.endpoint);
-        
+        info!(
+            "HermesBridge initialized with endpoint: {}",
+            config.endpoint
+        );
+
         Ok(Self { config, client })
     }
 
     /// Execute a task through Hermes Agent
     pub async fn execute(&self, request: ExecutionRequest) -> Result<ExecutionResponse> {
-        let task_id = request.task_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+        let task_id = request
+            .task_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         info!("Executing task {} via Hermes", task_id);
 
         let hermes_request = HermesApiRequest {
             task_id: task_id.clone(),
             prompt: request.prompt,
-            toolsets: request.toolsets.unwrap_or_else(|| self.config.default_toolsets.clone()),
+            toolsets: request
+                .toolsets
+                .unwrap_or_else(|| self.config.default_toolsets.clone()),
             max_turns: request.max_turns.unwrap_or(self.config.max_turns),
             context: request.context.map(|ctx| HermesContext {
                 memory: ctx.memory,
@@ -91,13 +99,14 @@ impl HermesBridge {
         };
 
         let url = format!("{}/api/v1/execute", self.config.endpoint);
-        
-        let response = self
-            .execute_with_retry(&url, &hermes_request)
-            .await?;
 
-        info!("Task {} completed with status: {:?}", task_id, response.status);
-        
+        let response = self.execute_with_retry(&url, &hermes_request).await?;
+
+        info!(
+            "Task {} completed with status: {:?}",
+            task_id, response.status
+        );
+
         Ok(ExecutionResponse {
             task_id,
             result: response.result,
@@ -122,7 +131,7 @@ impl HermesBridge {
                 Err(e) => {
                     warn!("Attempt {} failed: {}", attempt + 1, e);
                     last_error = Some(e);
-                    
+
                     if attempt < self.config.max_retries - 1 {
                         tokio::time::sleep(self.config.retry_delay).await;
                     }
@@ -140,7 +149,7 @@ impl HermesBridge {
         request: &HermesApiRequest,
     ) -> Result<HermesApiResponse> {
         debug!("Sending request to Hermes: {}", url);
-        
+
         let response = self
             .client
             .post(url)
@@ -150,7 +159,7 @@ impl HermesBridge {
             .map_err(|e| anyhow!("Request failed: {}", e))?;
 
         let status = response.status();
-        
+
         if !status.is_success() {
             let error_text = response
                 .text()
@@ -170,7 +179,7 @@ impl HermesBridge {
     /// Health check
     pub async fn health_check(&self) -> Result<HermesHealth> {
         let url = format!("{}/api/v1/health", self.config.endpoint);
-        
+
         let response = self
             .client
             .get(&url)
@@ -190,7 +199,7 @@ impl HermesBridge {
     /// Sync skills with Hermes
     pub async fn sync_skills(&self, skills: Vec<HermesSkill>) -> Result<SkillSyncResult> {
         let url = format!("{}/api/v1/skills/sync", self.config.endpoint);
-        
+
         let response = self
             .client
             .post(&url)
@@ -216,7 +225,7 @@ impl HermesBridge {
     /// Get available toolsets from Hermes
     pub async fn get_available_toolsets(&self) -> Result<Vec<String>> {
         let url = format!("{}/api/v1/toolsets", self.config.endpoint);
-        
+
         let response = self
             .client
             .get(&url)

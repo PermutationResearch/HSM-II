@@ -34,6 +34,11 @@ pub enum AgentEvent {
         tool_call_id: String,
         error: String,
     },
+    /// Emitted when a tool call is satisfied from the replay guard cache (no re-execution).
+    ToolReplayed {
+        tool_call_id: String,
+        result: String,
+    },
 
     // Thinking events (for models like DeepSeek-R1)
     ThinkingStart,

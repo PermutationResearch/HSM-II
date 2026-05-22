@@ -55,6 +55,7 @@ pub struct EvaluationContext {
 }
 
 /// In-memory flag store
+#[derive(Default)]
 pub struct FlagStore {
     flags: Arc<RwLock<HashMap<String, FeatureFlag>>>,
     metrics: Arc<RwLock<FlagMetrics>>,
@@ -354,7 +355,7 @@ mod tests {
 
         // Should be close to 50 (with some variance due to hashing)
         assert!(
-            enabled_count >= 40 && enabled_count <= 60,
+            (40..=60).contains(&enabled_count),
             "Expected ~50 enabled, got {}",
             enabled_count
         );

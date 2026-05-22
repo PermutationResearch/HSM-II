@@ -507,10 +507,8 @@ impl TeamMember {
                 }
                 // Check if any exclusion rule cancels this keyword
                 for (excl_kw, anti_ctx) in exclusions {
-                    if *excl_kw == **kw {
-                        if anti_ctx.iter().any(|ctx| lower.contains(ctx)) {
-                            return false; // Keyword suppressed by context
-                        }
+                    if *excl_kw == **kw && anti_ctx.iter().any(|ctx| lower.contains(ctx)) {
+                        return false; // Keyword suppressed by context
                     }
                 }
                 true
@@ -1423,6 +1421,7 @@ impl CampaignStore {
         goal: &str,
         channels: Vec<ChannelType>,
     ) -> &Campaign {
+        let campaign_idx = self.campaigns.len();
         let campaign = Campaign {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.to_string(),
@@ -1434,7 +1433,7 @@ impl CampaignStore {
             metrics_snapshots: Vec::new(),
         };
         self.campaigns.push(campaign);
-        self.campaigns.last().unwrap()
+        &self.campaigns[campaign_idx]
     }
 
     pub fn record_metric(&mut self, metric: ContentMetric) {
@@ -1492,7 +1491,9 @@ impl CampaignStore {
             }
 
             let first = &campaign.metrics_snapshots[0];
-            let last = campaign.metrics_snapshots.last().unwrap();
+            let Some(last) = campaign.metrics_snapshots.last() else {
+                continue;
+            };
 
             // CTR trend
             let ctr_delta = last.ctr() - first.ctr();

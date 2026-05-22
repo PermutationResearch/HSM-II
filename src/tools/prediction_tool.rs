@@ -14,6 +14,12 @@ pub struct PredictionTool {
     simulator: Arc<Mutex<ScenarioSimulator>>,
 }
 
+impl Default for PredictionTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PredictionTool {
     pub fn new() -> Self {
         let config = ScenarioSimulatorConfig::default();

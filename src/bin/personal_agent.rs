@@ -12,6 +12,7 @@ use tracing::{error, info, warn};
 use hyper_stigmergy::api::{ApiState, HonchoApiState, SharedState};
 use hyper_stigmergy::console::{console_router, ConsoleState};
 use hyper_stigmergy::personal::{gateway, resolve_hsmii_home, EnhancedPersonalAgent, Heartbeat};
+use hyper_stigmergy::server::cors::build_cors_layer;
 use hyper_stigmergy::tui_codex_style::{AutocompleteSuggestion, CodexEvent, CodexState};
 use hyper_stigmergy::{ApprovalOutcome, ApprovalService};
 use std::sync::Arc;
@@ -27,32 +28,17 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
 
 fn local_cors_layer() -> tower_http::cors::CorsLayer {
-    let origins_raw = std::env::var("HSM_API_ALLOWED_ORIGINS")
-        .unwrap_or_else(|_| "http://127.0.0.1:3001,http://localhost:3001".to_string());
-    let origins = origins_raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    let methods = [
-        axum::http::Method::GET,
-        axum::http::Method::POST,
-        axum::http::Method::PUT,
-        axum::http::Method::DELETE,
-        axum::http::Method::OPTIONS,
-    ];
-    if origins.iter().any(|s| *s == "*") {
-        return tower_http::cors::CorsLayer::new()
-            .allow_origin(tower_http::cors::Any)
-            .allow_methods(methods);
-    }
-    let parsed = origins
-        .into_iter()
-        .filter_map(|s| s.parse::<axum::http::HeaderValue>().ok())
-        .collect::<Vec<_>>();
-    tower_http::cors::CorsLayer::new()
-        .allow_origin(parsed)
-        .allow_methods(methods)
+    build_cors_layer(
+        "HSM_API_ALLOWED_ORIGINS",
+        &["http://127.0.0.1:3001", "http://localhost:3001"],
+        [
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ],
+    )
 }
 
 #[derive(Parser)]
@@ -206,14 +192,13 @@ fn load_repo_dotenv() {
 /// When true (default), `personal_agent start` binds `HSM_CONSOLE_PORT` (default 3847) with the same
 /// `/api/company/*` + `/api/console/*` stack as `hsm_console`, sharing the in-process Paperclip layer.
 fn embed_company_console_api_enabled() -> bool {
-    match std::env::var("HSM_EMBED_CONSOLE_API")
-        .map(|s| s.to_lowercase())
-        .unwrap_or_default()
-        .as_str()
-    {
-        "0" | "false" | "no" | "off" => false,
-        _ => true,
-    }
+    !matches!(
+        std::env::var("HSM_EMBED_CONSOLE_API")
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default()
+            .as_str(),
+        "0" | "false" | "no" | "off"
+    )
 }
 
 #[tokio::main]
@@ -409,16 +394,17 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
     println!("   Web UI:   http://127.0.0.1:3001 (run `cd web && npm run dev`)");
 
     // ── 3b. Company OS Postgres pool (shared by console + intelligence heartbeat)
-    let company_db: Option<sqlx::PgPool> = match hyper_stigmergy::company_os::connect_optional().await {
-        Ok(db) => db,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "Company OS: PostgreSQL unavailable (set HSM_COMPANY_OS_DATABASE_URL)"
-            );
-            None
-        }
-    };
+    let company_db: Option<sqlx::PgPool> =
+        match hyper_stigmergy::company_os::connect_optional().await {
+            Ok(db) => db,
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "Company OS: PostgreSQL unavailable (set HSM_COMPANY_OS_DATABASE_URL)"
+                );
+                None
+            }
+        };
 
     // ── 3c. Embedded company console API (parity with `hsm_console`) ───────
     if embed_company_console_api_enabled() {
@@ -433,8 +419,11 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             info!("Company OS automation worker started (embedded console)");
         }
 
-        let console_state =
-            ConsoleState::with_paperclip_layer(home.clone(), company_db.clone(), Arc::clone(&intelligence));
+        let console_state = ConsoleState::with_paperclip_layer(
+            home.clone(),
+            company_db.clone(),
+            Arc::clone(&intelligence),
+        );
         hyper_stigmergy::company_os::start_paperclip_reconcile_worker(console_state.clone());
         info!("Company OS Paperclip reconcile worker started (embedded console)");
         let console_app = console_router(console_state)
@@ -552,7 +541,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                         use hyper_stigmergy::paperclip::intelligence::CompanyOsSnapshot;
 
                         // 1. Build a Company OS snapshot (Postgres → Paperclip inbound)
-                        let snapshot = if let (Some(ref pool), Some(cid)) =
+                        let snapshot = if let (Some(pool), Some(cid)) =
                             (heartbeat_pool.as_ref(), heartbeat_company_id)
                         {
                             match hyper_stigmergy::company_os::intelligence_signals::build_snapshot(
@@ -587,72 +576,98 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                             }
                             // 3a. Policy check: if composition created a goal, evaluate policy rules
                             if r.success {
-                                if let (Some(ref pool), Some(cid)) =
+                                if let (Some(pool), Some(cid)) =
                                     (heartbeat_pool.as_ref(), heartbeat_company_id)
                                 {
-                                        use hyper_stigmergy::company_os::intelligence_signals::{evaluate_policy, check_direction_alignment, query_dri_memory_context};
+                                    use hyper_stigmergy::company_os::intelligence_signals::{
+                                        check_direction_alignment, evaluate_policy,
+                                        query_dri_memory_context,
+                                    };
 
-                                        let kind_str = format!("{:?}", sig.kind);
-                                        let policy = evaluate_policy(pool, cid, &kind_str, sig.severity).await;
+                                    let kind_str = format!("{:?}", sig.kind);
+                                    let policy =
+                                        evaluate_policy(pool, cid, &kind_str, sig.severity).await;
 
-                                        if let Ok(ref pd) = policy {
-                                            if !pd.allowed {
-                                                // Blocked by policy — remove goal from Paperclip
-                                                if let Some(ref gid) = r.goal_id {
-                                                    il.goals.remove(gid);
-                                                    info!(goal_id = %gid, reason = %pd.reason, "intelligence: goal blocked by policy");
+                                    if let Ok(ref pd) = policy {
+                                        if !pd.allowed {
+                                            // Blocked by policy — remove goal from Paperclip
+                                            if let Some(ref gid) = r.goal_id {
+                                                il.goals.remove(gid);
+                                                info!(goal_id = %gid, reason = %pd.reason, "intelligence: goal blocked by policy");
+                                            }
+                                        } else if pd.requires_human {
+                                            // Mark goal metadata for requires_human escalation
+                                            if let Some(ref gid) = r.goal_id {
+                                                if let Some(goal) = il.goals.get_mut(gid) {
+                                                    goal.metadata.insert(
+                                                        "requires_human".into(),
+                                                        serde_json::json!(true),
+                                                    );
+                                                    goal.metadata.insert(
+                                                        "policy_reason".into(),
+                                                        serde_json::json!(pd.reason),
+                                                    );
                                                 }
-                                            } else if pd.requires_human {
-                                                // Mark goal metadata for requires_human escalation
-                                                if let Some(ref gid) = r.goal_id {
-                                                    if let Some(goal) = il.goals.get_mut(gid) {
-                                                        goal.metadata.insert("requires_human".into(), serde_json::json!(true));
-                                                        goal.metadata.insert("policy_reason".into(), serde_json::json!(pd.reason));
-                                                    }
-                                                    info!(goal_id = %gid, "intelligence: goal requires human approval per policy");
+                                                info!(goal_id = %gid, "intelligence: goal requires human approval per policy");
+                                            }
+                                        }
+                                    }
+
+                                    // 3b. Direction alignment check
+                                    if let Some(ref gid) = r.goal_id {
+                                        if let Some(goal) = il.goals.get_mut(gid) {
+                                            if let Ok((aligned, dir_excerpt)) =
+                                                check_direction_alignment(pool, cid, &goal.title)
+                                                    .await
+                                            {
+                                                goal.metadata.insert(
+                                                    "direction_aligned".into(),
+                                                    serde_json::json!(aligned),
+                                                );
+                                                if let Some(excerpt) = dir_excerpt {
+                                                    goal.metadata.insert(
+                                                        "direction_excerpt".into(),
+                                                        serde_json::json!(excerpt),
+                                                    );
+                                                }
+                                                if !aligned {
+                                                    info!(goal_id = %gid, title = %goal.title, "intelligence: goal may not align with company direction");
                                                 }
                                             }
                                         }
+                                    }
 
-                                        // 3b. Direction alignment check
-                                        if let Some(ref gid) = r.goal_id {
-                                            if let Some(goal) = il.goals.get_mut(gid) {
-                                                if let Ok((aligned, dir_excerpt)) = check_direction_alignment(pool, cid, &goal.title).await {
-                                                    goal.metadata.insert("direction_aligned".into(), serde_json::json!(aligned));
-                                                    if let Some(excerpt) = dir_excerpt {
-                                                        goal.metadata.insert("direction_excerpt".into(), serde_json::json!(excerpt));
-                                                    }
-                                                    if !aligned {
-                                                        info!(goal_id = %gid, title = %goal.title, "intelligence: goal may not align with company direction");
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // 3c. Memory-driven DRI routing refinement
-                                        if let Some(ref gid) = r.goal_id {
-                                            if let Some(goal) = il.goals.get_mut(gid) {
-                                                let domains: Vec<String> = goal.required_capabilities.clone();
-                                                if let Ok(mem_ctx) = query_dri_memory_context(pool, cid, &domains, 5).await {
-                                                    if !mem_ctx.is_empty() {
-                                                        let hints: Vec<serde_json::Value> = mem_ctx.iter().map(|(t, b)| {
+                                    // 3c. Memory-driven DRI routing refinement
+                                    if let Some(ref gid) = r.goal_id {
+                                        if let Some(goal) = il.goals.get_mut(gid) {
+                                            let domains: Vec<String> =
+                                                goal.required_capabilities.clone();
+                                            if let Ok(mem_ctx) =
+                                                query_dri_memory_context(pool, cid, &domains, 5)
+                                                    .await
+                                            {
+                                                if !mem_ctx.is_empty() {
+                                                    let hints: Vec<serde_json::Value> = mem_ctx.iter().map(|(t, b)| {
                                                             serde_json::json!({"title": t, "body": b})
                                                         }).collect();
-                                                        goal.metadata.insert("dri_memory_context".into(), serde_json::json!(hints));
-                                                    }
+                                                    goal.metadata.insert(
+                                                        "dri_memory_context".into(),
+                                                        serde_json::json!(hints),
+                                                    );
                                                 }
                                             }
                                         }
+                                    }
                                 }
                             }
                         }
 
                         // 4. Persist signals + sync goals/DRIs to Postgres
-                        if let (Some(ref pool), Some(cid)) =
+                        if let (Some(pool), Some(cid)) =
                             (heartbeat_pool.as_ref(), heartbeat_company_id)
                         {
-                                // 4a. Persist signals
-                                let processed: Vec<hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal> =
+                            // 4a. Persist signals
+                            let processed: Vec<hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal> =
                                     results.iter().map(|(sig, cr)| {
                                         hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal {
                                             signal: sig.clone(),
@@ -662,8 +677,8 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                             escalated_to: cr.escalated_to.clone(),
                                         }
                                     }).collect();
-                                if !processed.is_empty() {
-                                    match hyper_stigmergy::company_os::intelligence_signals::persist_signals(pool, cid, &processed).await {
+                            if !processed.is_empty() {
+                                match hyper_stigmergy::company_os::intelligence_signals::persist_signals(pool, cid, &processed).await {
                                         Ok(n) => {
                                             if n > 0 {
                                                 info!(count = n, "intelligence: persisted {n} signals to Postgres");
@@ -671,13 +686,13 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                         }
                                         Err(e) => warn!("intelligence: persist_signals failed: {e}"),
                                     }
-                                }
+                            }
 
-                                // 4b. Sync Paperclip goals → Postgres (round-trip via paperclip_goal_id)
-                                let goals: Vec<hyper_stigmergy::paperclip::goal::Goal> =
-                                    il.list_goals().iter().map(|g| (*g).clone()).collect();
-                                if !goals.is_empty() {
-                                    match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_goals(pool, cid, goals).await {
+                            // 4b. Sync Paperclip goals → Postgres (round-trip via paperclip_goal_id)
+                            let goals: Vec<hyper_stigmergy::paperclip::goal::Goal> =
+                                il.list_goals().iter().map(|g| (*g).clone()).collect();
+                            if !goals.is_empty() {
+                                match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_goals(pool, cid, goals).await {
                                         Ok(report) => {
                                             let ins = report.get("inserted").and_then(|v| v.as_u64()).unwrap_or(0);
                                             let upd = report.get("updated").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -687,17 +702,17 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                         }
                                         Err(e) => warn!("intelligence: goal sync failed: {e}"),
                                     }
-                                }
+                            }
 
-                                // 4c. Sync Paperclip DRIs → Postgres
-                                let dris: Vec<hyper_stigmergy::paperclip::dri::DriEntry> =
-                                    il.dri_registry.all().cloned().collect();
-                                if !dris.is_empty() {
-                                    match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_dris(pool, cid, dris).await {
+                            // 4c. Sync Paperclip DRIs → Postgres
+                            let dris: Vec<hyper_stigmergy::paperclip::dri::DriEntry> =
+                                il.dri_registry.all().cloned().collect();
+                            if !dris.is_empty() {
+                                match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_dris(pool, cid, dris).await {
                                         Ok(_) => {}
                                         Err(e) => warn!("intelligence: DRI sync failed: {e}"),
                                     }
-                                }
+                            }
                         }
                     }
 
@@ -718,7 +733,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                 loop {
                     interval.tick().await;
                     let mut ag = agent_k.lock().await;
-                    hyper_stigmergy::personal::kairos::run_idle_maintenance(&mut *ag).await;
+                    hyper_stigmergy::personal::kairos::run_idle_maintenance(&mut ag).await;
                     sync_k(ag.world.clone());
                     let _ = ag.save().await;
                 }
@@ -1697,14 +1712,16 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
         terminal.draw(|f| {
             draw_codex_interface(
                 f,
-                f.size(),
-                &state.agent_name,
-                &state.version,
-                &state.model,
-                &state.current_dir,
-                &state.input,
-                &state.messages,
-                Some(&state),
+                hyper_stigmergy::tui_codex_style::DrawCodexParams {
+                    area: f.size(),
+                    agent_name: &state.agent_name,
+                    version: &state.version,
+                    model: &state.model,
+                    current_dir: &state.current_dir,
+                    input_text: &state.input,
+                    messages: &state.messages,
+                    state: Some(&state),
+                },
             );
         })?;
 
@@ -1920,7 +1937,7 @@ fn get_model_info(name: &str) -> Option<&'static ModelInfo> {
 
 fn format_current_model_info(current_model: &str) -> String {
     // Extract short name from long model path (e.g., hf.co/mradermacher/Llama-3.3-8B... -> Llama-3.3-8B...)
-    let short_name = current_model.split('/').last().unwrap_or(current_model);
+    let short_name = current_model.rsplit('/').next().unwrap_or(current_model);
 
     if let Some(info) = get_model_info(current_model) {
         format!("## Current Model\n\n**Name:** {}\n**Provider:** {}\n**Description:** {}\n\n**Specifications:**\n  • Context window: {}\n  • Input cost: {}/1M tokens\n  • Output cost: {}/1M tokens\n  • Reasoning: {}\n\nUse `/model list` to see all available models or `/model <name>` to switch.",
@@ -1941,12 +1958,12 @@ fn format_model_list(current_model: &str) -> String {
     let mut output = String::from("## Available Models\n\n");
 
     // Extract short name from current model path for comparison
-    let current_short = current_model.split('/').last().unwrap_or(current_model);
+    let current_short = current_model.rsplit('/').next().unwrap_or(current_model);
 
     for info in AVAILABLE_MODELS {
         let is_current = info.name == current_model
             || info.name == current_short
-            || current_model.contains(&info.name);
+            || current_model.contains(info.name);
         let marker = if is_current { "▶ " } else { "  " };
         output.push_str(&format!(
             "{}**{}** ({})\n",
@@ -1983,8 +2000,8 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 /// Handle slash commands in TUI
 async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
-    let command = parts.get(0).map(|s| *s).unwrap_or("");
-    let subcommand = parts.get(1).map(|s| *s).unwrap_or("");
+    let command = parts.first().copied().unwrap_or("");
+    let subcommand = parts.get(1).copied().unwrap_or("");
 
     match command {
         "/help" => {

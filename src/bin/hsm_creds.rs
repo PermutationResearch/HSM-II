@@ -1,0 +1,721 @@
+//! hsm_creds — HSM-II credential management CLI.
+//!
+//! ```text
+//! USAGE:
+//!   hsm_creds vault init                        Init a new vault
+//!   hsm_creds vault add <name> <secret>         Add a credential
+//!   hsm_creds vault get <name>                  Print decrypted secret
+//!   hsm_creds vault list                        List credential metadata
+//!   hsm_creds vault remove <name>               Delete a credential
+//!   hsm_creds vault import <file>               Import from JSON/env file
+//!   hsm_creds vault import-backup <file>        Import backup (resets created_at + ID)
+//!
+//!   hsm_creds scan [paths...] [--fix]           Scan for plaintext secrets / bad perms
+//!
+//!   hsm_creds broker inject <agent> <creds...>  Materialise ephemeral env vars
+//!   hsm_creds broker list                       List active broker sessions
+//!   hsm_creds broker revoke <session-id>        Revoke a session early
+//!
+//!   hsm_creds verify <name> [--adapter <spec>]  Check credential validity
+//!
+//!   hsm_creds skill-gen                         Generate a SKILL.md contract
+//!     --slug <s> --name <n> --description <d>
+//!     --holistic <p> [--do <r>]... [--dont <r>]...
+//!     [--rule <cond>:<action>]...
+//!     [--input <name>:<desc>] [--output <name>:<desc>]
+//!     [--out <path>]
+//! ```
+//!
+//! ## Authentication
+//!
+//! Passphrase is read from `$HSM_VAULT_PASS` or prompted on stdin.
+//! Vault path defaults to `~/.hsm/vault/credentials.db` or `$HSM_VAULT_PATH`.
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use hyper_stigmergy::creds::{
+    broker::Broker,
+    scanner::Scanner,
+    skill_gen::{self, SkillSpec},
+    vault::{ImportEntry, Vault},
+    verifier,
+};
+
+// ---------------------------------------------------------------------------
+// CLI definition
+// ---------------------------------------------------------------------------
+
+#[derive(Parser)]
+#[command(
+    name = "hsm_creds",
+    about = "HSM-II credential management — vault, scanner, broker, verifier, skill generator",
+    version
+)]
+struct Cli {
+    /// Vault DB path (overrides $HSM_VAULT_PATH).
+    #[arg(long, global = true)]
+    vault_path: Option<PathBuf>,
+
+    #[command(subcommand)]
+    cmd: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Encrypted credential vault operations.
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
+    },
+
+    /// Scan paths for plaintext secrets, duplicates, and insecure permissions.
+    Scan(ScanArgs),
+
+    /// Ephemeral credential broker (per-agent env var injection with TTL).
+    Broker {
+        #[command(subcommand)]
+        action: BrokerAction,
+    },
+
+    /// Verify credential validity before recommending re-auth.
+    Verify(VerifyArgs),
+
+    /// Generate a SKILL.md contract from a spec.
+    SkillGen(SkillGenArgs),
+}
+
+// ── Vault ────────────────────────────────────────────────────────────────────
+
+#[derive(Subcommand)]
+enum VaultAction {
+    /// Initialise a new vault.
+    Init,
+    /// Add a credential (reads secret from arg or stdin if `-`).
+    Add {
+        name: String,
+        /// Secret value, or `-` to read from stdin.
+        secret: String,
+        #[arg(long, short = 't', value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Restrict this credential to a specific agent slug.
+        #[arg(long)]
+        agent_scope: Option<String>,
+    },
+    /// Print the decrypted secret for a credential.
+    Get { name: String },
+    /// List all credentials (metadata only — secrets are never shown).
+    List,
+    /// Remove a credential.
+    Remove { name: String },
+    /// Import credentials from a JSON array or .env file.
+    Import {
+        file: PathBuf,
+        /// Overwrite the plaintext value in the source file with `[REDACTED]`.
+        #[arg(long)]
+        redact_source: bool,
+    },
+    /// Import a backup file — always sets created_at to now and regenerates IDs.
+    ImportBackup {
+        file: PathBuf,
+        /// Overwrite the plaintext value in the source file with `[REDACTED]`.
+        #[arg(long)]
+        redact_source: bool,
+    },
+}
+
+// ── Scan ─────────────────────────────────────────────────────────────────────
+
+#[derive(Args)]
+struct ScanArgs {
+    /// Paths to scan (files or directories).  Defaults to current directory.
+    #[arg(default_value = ".")]
+    paths: Vec<PathBuf>,
+    /// Automatically fix insecure file permissions (chmod 600).
+    #[arg(long)]
+    fix: bool,
+    /// Output format: `table` (default) or `json`.
+    #[arg(long, default_value = "table")]
+    format: String,
+}
+
+// ── Broker ───────────────────────────────────────────────────────────────────
+
+#[derive(Subcommand)]
+enum BrokerAction {
+    /// Materialise credentials as `export KEY=VALUE` shell commands.
+    Inject {
+        /// Agent slug receiving the credentials.
+        agent: String,
+        /// One or more credential names to inject.
+        #[arg(required = true)]
+        creds: Vec<String>,
+        /// TTL in seconds (default: 3600).
+        #[arg(long, default_value = "3600")]
+        ttl: u64,
+        /// Print as `export KEY=VALUE` (default) or `json`.
+        #[arg(long, default_value = "export")]
+        format: String,
+    },
+    /// List active broker sessions.
+    List {
+        /// Show all sessions including expired and revoked.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Revoke a session before its TTL expires.
+    Revoke { session_id: String },
+}
+
+// ── Verify ───────────────────────────────────────────────────────────────────
+
+#[derive(Args)]
+struct VerifyArgs {
+    /// Credential name to verify.
+    name: String,
+    /// Adapter spec: `http:<url>`, `supabase:<url>`, `anthropic`, `openai`, `env:<VAR>`.
+    #[arg(long, short = 'a')]
+    adapter: Option<String>,
+}
+
+// ── Skill Gen ────────────────────────────────────────────────────────────────
+
+#[derive(Args)]
+struct SkillGenArgs {
+    /// Machine-readable slug.
+    #[arg(long, required = true)]
+    slug: String,
+    /// Display name (heading).
+    #[arg(long, required = true)]
+    name: String,
+    /// One-line description (YAML frontmatter).
+    #[arg(long, required = true)]
+    description: String,
+    /// Holistic paragraph.
+    #[arg(long, required = true)]
+    holistic: String,
+    /// DO rules (repeatable).
+    #[arg(long = "do")]
+    dos: Vec<String>,
+    /// DON'T rules (repeatable).
+    #[arg(long = "dont")]
+    donts: Vec<String>,
+    /// IF/THEN rules as `condition:action` (repeatable).
+    #[arg(long = "rule")]
+    rules: Vec<String>,
+    /// Input params as `name:description` (repeatable).
+    #[arg(long)]
+    input: Vec<String>,
+    /// Output params as `name:description` (repeatable).
+    #[arg(long)]
+    output: Vec<String>,
+    /// Output file path.  Omit to print to stdout.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Parent agent slug (optional).
+    #[arg(long)]
+    agent_slug: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let vault_path = cli
+        .vault_path
+        .or_else(|| std::env::var_os("HSM_VAULT_PATH").map(PathBuf::from))
+        .unwrap_or_else(Vault::default_path);
+
+    match cli.cmd {
+        Command::Vault { action } => run_vault(action, &vault_path).await,
+        Command::Scan(args) => run_scan(args),
+        Command::Broker { action } => run_broker(action, &vault_path),
+        Command::Verify(args) => run_verify(args, &vault_path).await,
+        Command::SkillGen(args) => run_skill_gen(args),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vault handlers
+// ---------------------------------------------------------------------------
+
+async fn run_vault(action: VaultAction, vault_path: &std::path::Path) -> Result<()> {
+    match action {
+        VaultAction::Init => {
+            let pass = read_passphrase("New vault passphrase: ")?;
+            let confirm = read_passphrase("Confirm passphrase: ")?;
+            if pass != confirm {
+                bail!("passphrases do not match");
+            }
+            let vault = Vault::init(vault_path, &pass)
+                .with_context(|| format!("init vault at {}", vault_path.display()))?;
+            let _ = vault;
+            println!("✓ Vault initialised at {}", vault_path.display());
+            println!("  Set $HSM_VAULT_PASS or use --vault-path to open it.");
+        }
+
+        VaultAction::Add {
+            name,
+            secret,
+            tags,
+            agent_scope,
+        } => {
+            let vault = open_vault(vault_path)?;
+            let secret_val = if secret == "-" {
+                read_stdin_line("Secret value: ")?
+            } else {
+                secret
+            };
+            let tag_refs: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+            let id = vault.add(&name, &secret_val, &tag_refs, agent_scope.as_deref(), None)?;
+            println!("✓ Added '{name}' (id: {id})");
+        }
+
+        VaultAction::Get { name } => {
+            let vault = open_vault(vault_path)?;
+            let secret = vault.get(&name)?;
+            // Print directly — caller pipes or redirects as needed.
+            println!("{secret}");
+        }
+
+        VaultAction::List => {
+            let vault = open_vault(vault_path)?;
+            let entries = vault.list()?;
+            if entries.is_empty() {
+                println!("Vault is empty.");
+                return Ok(());
+            }
+            print_banner("CREDENTIALS");
+            println!("{:<36}  {:<32}  {:<24}  SCOPE", "ID", "NAME", "CREATED");
+            println!("{}", "-".repeat(110));
+            for e in &entries {
+                let scope = e.agent_scope.as_deref().unwrap_or("—");
+                let created = e.created_at.format("%Y-%m-%d %H:%M UTC");
+                println!("{:<36}  {:<32}  {:<24}  {}", e.id, e.name, created, scope);
+            }
+            println!("\n{} credential(s)", entries.len());
+        }
+
+        VaultAction::Remove { name } => {
+            let vault = open_vault(vault_path)?;
+            vault.remove(&name)?;
+            println!("✓ Removed '{name}'");
+        }
+
+        VaultAction::Import {
+            file,
+            redact_source,
+        } => {
+            let vault = open_vault(vault_path)?;
+            let entries = parse_import_file(&file)?;
+            let n = entries.len();
+            let stats = vault.import(entries, false, redact_source)?;
+            if redact_source {
+                redact_file(&file)?;
+            }
+            println!(
+                "✓ Imported {n} entries: {} inserted, {} updated, {} skipped{}",
+                stats.inserted,
+                stats.updated,
+                stats.skipped,
+                if redact_source {
+                    " (source redacted)"
+                } else {
+                    ""
+                }
+            );
+        }
+
+        VaultAction::ImportBackup {
+            file,
+            redact_source,
+        } => {
+            let vault = open_vault(vault_path)?;
+            let entries = parse_import_file(&file)?;
+            let n = entries.len();
+            // is_backup=true → created_at set to now, IDs regenerated.
+            let stats = vault.import(entries, true, redact_source)?;
+            if redact_source {
+                redact_file(&file)?;
+            }
+            println!(
+                "✓ Imported backup — {n} entries: {} inserted, {} updated{}",
+                stats.inserted,
+                stats.updated,
+                if redact_source {
+                    " (source redacted)"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Scan handler
+// ---------------------------------------------------------------------------
+
+fn run_scan(args: ScanArgs) -> Result<()> {
+    let scanner = Scanner::new();
+    let path_refs: Vec<&std::path::Path> = args.paths.iter().map(|p| p.as_path()).collect();
+    let findings = scanner.scan(&path_refs)?;
+
+    if findings.is_empty() {
+        println!("✓ No findings.");
+        return Ok(());
+    }
+
+    if args.format == "json" {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+    } else {
+        print_banner(&format!("SCAN RESULTS — {} finding(s)", findings.len()));
+        for f in &findings {
+            let sev = format!("{:?}", f.severity).to_uppercase();
+            println!(
+                "[{sev:<8}] {:?}  {}:{}  ({})  {}",
+                f.finding_type,
+                f.path.display(),
+                f.line,
+                f.pattern_name,
+                f.snippet,
+            );
+        }
+    }
+
+    if args.fix {
+        let fixed = scanner.fix_permissions(&findings)?;
+        if fixed > 0 {
+            println!("\n✓ Fixed permissions on {fixed} file(s) (chmod 600).");
+        }
+    }
+
+    // Non-zero exit if any Critical/High findings.
+    let has_critical = findings.iter().any(|f| {
+        matches!(
+            f.severity,
+            hyper_stigmergy::creds::scanner::Severity::Critical
+                | hyper_stigmergy::creds::scanner::Severity::High
+        )
+    });
+    if has_critical {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Broker handlers
+// ---------------------------------------------------------------------------
+
+fn run_broker(action: BrokerAction, vault_path: &std::path::Path) -> Result<()> {
+    match action {
+        BrokerAction::Inject {
+            agent,
+            creds,
+            ttl,
+            format,
+        } => {
+            let vault = open_vault(vault_path)?;
+            let broker = Broker::new(&vault);
+            let cred_refs: Vec<&str> = creds.iter().map(|s| s.as_str()).collect();
+            let (session, env_vars) = broker.inject(&agent, &cred_refs, ttl)?;
+
+            if format == "json" {
+                let out = serde_json::json!({
+                    "session_id": session.id,
+                    "agent_id": session.agent_id,
+                    "expires_at": session.expires_at.to_rfc3339(),
+                    "ttl_remaining_secs": session.ttl_remaining_secs(),
+                    "env_vars": env_vars.keys().collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                // Shell-eval-friendly output.
+                println!(
+                    "# Session: {} (expires in {}s)",
+                    session.id,
+                    session.ttl_remaining_secs()
+                );
+                for (k, v) in &env_vars {
+                    // Shell-escape the value.
+                    println!("export {}={}", k, shell_quote(v));
+                }
+            }
+        }
+
+        BrokerAction::List { all } => {
+            let vault = open_vault(vault_path)?;
+            let broker = Broker::new(&vault);
+            let sessions = if all {
+                broker.list_all()?
+            } else {
+                broker.list_active()?
+            };
+            if sessions.is_empty() {
+                println!("No {} sessions.", if all { "" } else { "active " });
+                return Ok(());
+            }
+            print_banner(if all {
+                "ALL SESSIONS"
+            } else {
+                "ACTIVE SESSIONS"
+            });
+            println!(
+                "{:<36}  {:<20}  {:<24}  TTL(s)  REVOKED",
+                "ID", "AGENT", "EXPIRES"
+            );
+            println!("{}", "-".repeat(100));
+            for s in &sessions {
+                println!(
+                    "{:<36}  {:<20}  {:<24}  {:<7}  {}",
+                    s.id,
+                    s.agent_id,
+                    s.expires_at.format("%Y-%m-%d %H:%M UTC"),
+                    s.ttl_remaining_secs(),
+                    if s.revoked { "yes" } else { "no" },
+                );
+            }
+        }
+
+        BrokerAction::Revoke { session_id } => {
+            let vault = open_vault(vault_path)?;
+            let broker = Broker::new(&vault);
+            broker.revoke(&session_id)?;
+            println!("✓ Session '{session_id}' revoked.");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Verify handler
+// ---------------------------------------------------------------------------
+
+async fn run_verify(args: VerifyArgs, vault_path: &std::path::Path) -> Result<()> {
+    let vault = open_vault(vault_path)?;
+    let secret = vault.get(&args.name)?;
+
+    let adapter_spec = args.adapter.as_deref().unwrap_or("env:");
+    let adapter = if adapter_spec == "env:" {
+        // Default: just confirm the env var name the broker would inject.
+        let var = crate_env_var_name(&args.name);
+        hyper_stigmergy::creds::verifier::Adapter::EnvPresent { var_name: var }
+    } else {
+        verifier::parse_adapter(adapter_spec)?
+    };
+
+    let result = verifier::verify(&args.name, &secret, &adapter).await?;
+
+    let icon = if result.valid { "✓" } else { "✗" };
+    println!(
+        "{icon} {} — adapter: {} — status: {} — {}",
+        result.cred_name,
+        result.adapter,
+        result
+            .status_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "—".to_string()),
+        result.message,
+    );
+    if result.recommend_reauth {
+        println!("  ⚠ Re-authentication recommended.");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Skill gen handler
+// ---------------------------------------------------------------------------
+
+fn run_skill_gen(args: SkillGenArgs) -> Result<()> {
+    let mut spec = SkillSpec::new(&args.slug, &args.name, &args.description, &args.holistic);
+    spec.agent_slug = args.agent_slug;
+    for rule in &args.dos {
+        spec.dos.push(rule.clone());
+    }
+    for rule in &args.donts {
+        spec.donts.push(rule.clone());
+    }
+    for rule_str in &args.rules {
+        let (cond, action) = rule_str.split_once(':').ok_or_else(|| {
+            anyhow::anyhow!("--rule must be `condition:action`, got '{rule_str}'")
+        })?;
+        spec.rules.push(skill_gen::SkillRule {
+            condition: cond.trim().to_string(),
+            action: action.trim().to_string(),
+        });
+    }
+    for i in &args.input {
+        let (name, desc) = i
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("--input must be `name:description`, got '{i}'"))?;
+        spec.inputs.push(skill_gen::SkillParam {
+            name: name.trim().to_string(),
+            description: desc.trim().to_string(),
+            required: true,
+        });
+    }
+    for o in &args.output {
+        let (name, desc) = o
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("--output must be `name:description`, got '{o}'"))?;
+        spec.outputs.push(skill_gen::SkillParam {
+            name: name.trim().to_string(),
+            description: desc.trim().to_string(),
+            required: true,
+        });
+    }
+
+    let md = skill_gen::generate(&spec);
+
+    match &args.out {
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, &md)?;
+            println!("✓ Written to {}", path.display());
+        }
+        None => print!("{md}"),
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+fn open_vault(path: &std::path::Path) -> Result<Vault> {
+    let pass = std::env::var("HSM_VAULT_PASS")
+        .unwrap_or_else(|_| read_passphrase("Vault passphrase: ").unwrap_or_default());
+    Vault::open(path, &pass).with_context(|| format!("open vault at {}", path.display()))
+}
+
+fn read_passphrase(prompt: &str) -> Result<String> {
+    // Try to use the terminal directly; fall back to plain stdin.
+    eprint!("{prompt}");
+    io::stderr().flush().ok();
+    let stdin = io::stdin();
+    let mut line = String::new();
+    stdin.lock().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+fn read_stdin_line(prompt: &str) -> Result<String> {
+    read_passphrase(prompt)
+}
+
+/// Parse an import file.  Supports two formats:
+///
+/// **JSON array** (`[{"name":"KEY","secret":"val",...}]`):
+/// ```json
+/// [{"name":"OPENAI_KEY","secret":"sk-...","tags":["llm"],"agent_scope":"ceo"}]
+/// ```
+///
+/// **.env / shell** (`KEY=value` lines, `#` comments ignored):
+/// ```env
+/// OPENAI_API_KEY=sk-...
+/// SUPABASE_URL=https://...
+/// ```
+fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
+    let content =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+
+    // JSON array detection.
+    let trimmed = content.trim_start();
+    if trimmed.starts_with('[') {
+        #[derive(serde::Deserialize)]
+        struct JsonEntry {
+            name: String,
+            secret: String,
+            #[serde(default)]
+            tags: Vec<String>,
+            agent_scope: Option<String>,
+        }
+        let entries: Vec<JsonEntry> =
+            serde_json::from_str(trimmed).context("parse JSON import file")?;
+        return Ok(entries
+            .into_iter()
+            .map(|e| ImportEntry {
+                name: e.name,
+                secret: e.secret,
+                tags: e.tags,
+                agent_scope: e.agent_scope,
+                expires_at: None,
+            })
+            .collect());
+    }
+
+    // .env format.
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            entries.push(ImportEntry {
+                name: key.trim().to_string(),
+                secret: val.trim().trim_matches('"').trim_matches('\'').to_string(),
+                tags: vec!["env-import".to_string()],
+                agent_scope: None,
+                expires_at: None,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// Overwrite all `KEY=VALUE` lines in `file` that contain a non-trivial value
+/// with `KEY=[REDACTED]`.  Only operates on .env-style files.
+fn redact_file(path: &std::path::Path) -> Result<()> {
+    let content =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let redacted: Vec<String> = content
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                return line.to_string();
+            }
+            if let Some((key, _)) = trimmed.split_once('=') {
+                return format!("{key}=[REDACTED]");
+            }
+            line.to_string()
+        })
+        .collect();
+    std::fs::write(path, redacted.join("\n") + "\n")?;
+    Ok(())
+}
+
+fn shell_quote(s: &str) -> String {
+    // Single-quote the value; escape any single quotes inside.
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn print_banner(title: &str) {
+    let line = "─".repeat(title.len() + 4);
+    println!("┌{line}┐");
+    println!("│  {title}  │");
+    println!("└{line}┘");
+}
+
+fn crate_env_var_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}

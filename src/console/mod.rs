@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{DefaultBodyLimit, Query, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{Method, StatusCode},
     response::Html,
     routing::{get, post},
     Json, Router,
@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::Mutex;
-use tower_http::cors::{Any, CorsLayer};
+use tokio::sync::{Mutex, Semaphore};
+use tower_http::cors::CorsLayer;
 use tracing::error;
 
 use crate::architecture_blueprint::embedded_blueprint;
@@ -39,15 +39,34 @@ pub struct ConsoleState {
     pub paperclip: Option<Arc<Mutex<crate::paperclip::IntelligenceLayer>>>,
     /// Lazy-loaded agent for `/api/console/email-draft` (first request may take several seconds).
     draft_agent: Arc<Mutex<Option<EnhancedPersonalAgent>>>,
+    /// Singleton agent for `/api/company/…/agent-chat`. Initialised on first use and reused
+    /// across requests; `chat_history` is replaced per-thread so context is always correct.
+    pub company_chat_agent: Arc<Mutex<Option<EnhancedPersonalAgent>>>,
+    /// Limits concurrent `EnhancedPersonalAgent::initialize` calls in the execute-worker path
+    /// so many simultaneous task dispatches don't all hit disk at once.
+    pub worker_init_sem: Arc<tokio::sync::Semaphore>,
+    /// Limits concurrent Company OS LLM-driving requests (agent-chat + execute-worker paths).
+    pub llm_gateway_run_sem: Arc<Semaphore>,
 }
 
 impl ConsoleState {
+    fn llm_gateway_permits() -> usize {
+        std::env::var("HSM_COMPANY_LLM_MAX_CONCURRENT")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(4)
+    }
+
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
         Self {
             home,
             company_db,
             paperclip: None,
             draft_agent: Arc::new(Mutex::new(None)),
+            company_chat_agent: Arc::new(Mutex::new(None)),
+            worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
+            llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
         }
     }
 
@@ -62,6 +81,9 @@ impl ConsoleState {
             company_db,
             paperclip: Some(layer),
             draft_agent: Arc::new(Mutex::new(None)),
+            company_chat_agent: Arc::new(Mutex::new(None)),
+            worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
+            llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
         }
     }
 }
@@ -70,6 +92,55 @@ impl ConsoleState {
 pub struct TrailQuery {
     #[serde(default = "default_trail_limit")]
     pub limit: usize,
+}
+
+#[derive(Deserialize)]
+pub struct GraphQuery {
+    #[serde(default)]
+    pub company_id: Option<uuid::Uuid>,
+    /// work (default) | eval_scaffold | all. De-contamination: the default
+    /// view excludes meta-harness eval dispatch tasks so eval scaffolding
+    /// does not drown the real work graph (workspace analog of the scorer
+    /// de-contamination).
+    #[serde(default)]
+    pub segment: Option<String>,
+    #[serde(default)]
+    pub goal: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub agent: Option<uuid::Uuid>,
+    /// ISO-8601; keep only tasks updated at/after this.
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone, Default)]
+struct GraphFilter {
+    segment: String, // "work" | "eval_scaffold" | "all"
+    goal: Option<uuid::Uuid>,
+    agent: Option<uuid::Uuid>,
+    since: Option<String>,
+    limit: Option<i64>,
+}
+
+/// Classify a task as eval scaffolding vs real work. Title prefix is the
+/// directly-observed dispatch signal ("meta-harness eval · <persona>");
+/// source is a defensive secondary signal. Mirrors score_task_state binding
+/// to the agent's real work, not harness scaffolding.
+fn task_segment(title: &str, source: &str) -> &'static str {
+    let t = title.trim().to_ascii_lowercase();
+    let s = source.trim().to_ascii_lowercase();
+    if t.contains("meta-harness eval")
+        || t.starts_with("meta-harness")
+        || s.contains("meta-harness")
+        || s == "harness"
+        || s == "eval"
+    {
+        "eval_scaffold"
+    } else {
+        "work"
+    }
 }
 
 #[derive(Deserialize)]
@@ -170,33 +241,24 @@ pub fn console_router(state: ConsoleState) -> Router {
 }
 
 fn console_cors_layer() -> CorsLayer {
-    // Company-console `next dev` uses 3050 / 3051 by default (`web/company-console/package.json`).
-    // When `NEXT_PUBLIC_API_BASE` points the browser at this API, `Origin` is the Next origin, not 3001.
-    let origins_raw = std::env::var("HSM_CONSOLE_ALLOWED_ORIGINS").unwrap_or_else(|_| {
-        "http://127.0.0.1:3050,http://localhost:3050,http://127.0.0.1:3051,http://localhost:3051,\
-http://127.0.0.1:3001,http://localhost:3001"
-            .to_string()
-    });
-    let origins = origins_raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    let methods = [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS];
-    if origins.iter().any(|s| *s == "*") {
-        return CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(methods)
-            .allow_headers(Any);
-    }
-    let parsed = origins
-        .into_iter()
-        .filter_map(|s| s.parse::<HeaderValue>().ok())
-        .collect::<Vec<_>>();
-    CorsLayer::new()
-        .allow_origin(parsed)
-        .allow_methods(methods)
-        .allow_headers(Any)
+    crate::server::cors::build_cors_layer(
+        "HSM_CONSOLE_ALLOWED_ORIGINS",
+        &[
+            "http://127.0.0.1:3050",
+            "http://localhost:3050",
+            "http://127.0.0.1:3051",
+            "http://localhost:3051",
+            "http://127.0.0.1:3001",
+            "http://localhost:3001",
+        ],
+        [
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ],
+    )
 }
 
 /// Browser-friendly hint: this process is an API; the Next.js UI runs on another port.
@@ -251,7 +313,7 @@ async fn read_trail_rows(home: &Path, limit: usize) -> Result<Vec<Value>, std::i
             rows.push(v);
         }
     }
-    let lim = limit.max(1).min(2000);
+    let lim = limit.clamp(1, 2000);
     if rows.len() > lim {
         rows = rows[rows.len() - lim..].to_vec();
     }
@@ -328,11 +390,25 @@ fn trail_lines_to_graph(lines: &[Value]) -> Value {
     })
 }
 
+fn graph_has_content(graph: &Value) -> bool {
+    let nodes = graph
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let links = graph
+        .get("links")
+        .and_then(|v| v.as_array())
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    nodes || links
+}
+
 async fn get_graph_trail(
     State(st): State<ConsoleState>,
     Query(q): Query<TrailQuery>,
 ) -> Result<Json<Value>, StatusCode> {
-    let rows = read_trail_rows(&st.home, q.limit.max(1).min(2000))
+    let rows = read_trail_rows(&st.home, q.limit.clamp(1, 2000))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({
@@ -350,28 +426,115 @@ fn hypergraph_candidate_paths(home: &Path) -> [PathBuf; 4] {
     ]
 }
 
-async fn build_company_graph_fallback(pool: &PgPool) -> Option<Value> {
-    let companies = sqlx::query_as::<_, (uuid::Uuid, String)>(
-        r#"SELECT id, COALESCE(name, 'company') AS name
-           FROM companies
-           ORDER BY created_at DESC
-           LIMIT 30"#,
-    )
-    .fetch_all(pool)
-    .await
-    .ok()?;
-    let tasks = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String)>(
-        r#"SELECT id, company_id, COALESCE(title, 'task') AS title, COALESCE(state, 'unknown') AS state
-           FROM tasks
-           ORDER BY created_at DESC
-           LIMIT 200"#,
-    )
-    .fetch_all(pool)
-    .await
-    .ok()?;
+async fn build_company_graph_fallback(
+    pool: &PgPool,
+    company_id: Option<uuid::Uuid>,
+    filter: &GraphFilter,
+) -> Option<Value> {
+    let companies = if let Some(company_id) = company_id {
+        sqlx::query_as::<_, (uuid::Uuid, String)>(
+            r#"SELECT id, COALESCE(display_name, slug, 'company') AS name
+               FROM companies
+               WHERE id = $1
+               LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .ok()?
+    } else {
+        sqlx::query_as::<_, (uuid::Uuid, String)>(
+            r#"SELECT id, COALESCE(display_name, slug, 'company') AS name
+               FROM companies
+               ORDER BY created_at DESC
+               LIMIT 30"#,
+        )
+        .fetch_all(pool)
+        .await
+        .ok()?
+    };
+    let goals = if let Some(company_id) = company_id {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String)>(
+            r#"SELECT id, company_id, COALESCE(title, 'goal') AS title, COALESCE(status, 'active') AS status
+               FROM goals
+               WHERE company_id = $1
+               ORDER BY updated_at DESC, created_at DESC
+               LIMIT 80"#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .ok()?
+    } else {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String)>(
+            r#"SELECT id, company_id, COALESCE(title, 'goal') AS title, COALESCE(status, 'active') AS status
+               FROM goals
+               ORDER BY updated_at DESC, created_at DESC
+               LIMIT 120"#,
+        )
+        .fetch_all(pool)
+        .await
+        .ok()?
+    };
+    let agents = if let Some(company_id) = company_id {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String, String)>(
+            r#"SELECT id, company_id, COALESCE(name, 'agent') AS name,
+                      COALESCE(role, 'worker') AS role, COALESCE(status, 'active') AS status
+               FROM company_agents
+               WHERE company_id = $1
+               ORDER BY sort_order, lower(name)
+               LIMIT 80"#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .ok()?
+    } else {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String, String)>(
+            r#"SELECT id, company_id, COALESCE(name, 'agent') AS name,
+                      COALESCE(role, 'worker') AS role, COALESCE(status, 'active') AS status
+               FROM company_agents
+               ORDER BY updated_at DESC, lower(name)
+               LIMIT 120"#,
+        )
+        .fetch_all(pool)
+        .await
+        .ok()?
+    };
+    let tasks = if let Some(company_id) = company_id {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String, Option<uuid::Uuid>, Option<uuid::Uuid>, String, String)>(
+            r#"SELECT id, company_id, COALESCE(title, 'task') AS title, COALESCE(state, 'unknown') AS state,
+                      primary_goal_id, blocked_by_task_id,
+                      COALESCE(NULLIF(checked_out_by, ''), NULLIF(owner_persona, ''), '') AS assigned_name,
+                      COALESCE(updated_at::text, '') AS updated_at
+               FROM tasks
+               WHERE company_id = $1
+               ORDER BY priority DESC, updated_at DESC, created_at DESC
+               LIMIT 400"#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .ok()?
+    } else {
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, String, String, Option<uuid::Uuid>, Option<uuid::Uuid>, String, String)>(
+            r#"SELECT id, company_id, COALESCE(title, 'task') AS title, COALESCE(state, 'unknown') AS state,
+                      primary_goal_id, blocked_by_task_id,
+                      COALESCE(NULLIF(checked_out_by, ''), NULLIF(owner_persona, ''), '') AS assigned_name,
+                      COALESCE(updated_at::text, '') AS updated_at
+               FROM tasks
+               ORDER BY priority DESC, updated_at DESC, created_at DESC
+               LIMIT 400"#,
+        )
+        .fetch_all(pool)
+        .await
+        .ok()?
+    };
 
     let mut nodes: Vec<Value> = Vec::new();
     let mut links: Vec<Value> = Vec::new();
+    let mut agent_lookup: HashMap<(uuid::Uuid, String), String> = HashMap::new();
+
     for (company_id, name) in companies {
         nodes.push(json!({
             "id": format!("company:{company_id}"),
@@ -379,23 +542,152 @@ async fn build_company_graph_fallback(pool: &PgPool) -> Option<Value> {
             "label": name,
         }));
     }
-    for (task_id, company_id, title, state) in tasks {
+    for (goal_id, company_id, title, status) in goals {
+        nodes.push(json!({
+            "id": format!("goal:{goal_id}"),
+            "kind": "goal",
+            "label": title,
+            "state": status,
+        }));
+        links.push(json!({
+            "source": format!("company:{company_id}"),
+            "target": format!("goal:{goal_id}"),
+            "rel": "goal",
+        }));
+    }
+    for (agent_id, company_id, name, role, status) in agents {
+        agent_lookup.insert(
+            (company_id, name.to_ascii_lowercase()),
+            format!("agent:{agent_id}"),
+        );
+        nodes.push(json!({
+            "id": format!("agent:{agent_id}"),
+            "kind": "agent",
+            "label": name,
+            "role": role,
+            "state": status,
+        }));
+        links.push(json!({
+            "source": format!("company:{company_id}"),
+            "target": format!("agent:{agent_id}"),
+            "rel": "agent",
+        }));
+    }
+    let want_seg = filter.segment.as_str();
+    let agent_filter_node = filter.agent.map(|a| format!("agent:{a}"));
+    let mut hidden_eval = 0usize;
+    let mut emitted = 0usize;
+    let cap = filter.limit.filter(|n| *n > 0).unwrap_or(i64::MAX);
+
+    for (
+        task_id,
+        company_id,
+        title,
+        state,
+        primary_goal_id,
+        blocked_by_task_id,
+        assigned_name,
+        updated_at,
+    ) in tasks
+    {
+        // `tasks` has no source column; title prefix is the directly-observed
+        // dispatch signal anyway ("meta-harness eval · …").
+        let seg = task_segment(&title, "");
+
+        // #2 de-contamination: default view ("work") drops eval scaffolding.
+        if want_seg != "all" && seg != want_seg {
+            if seg == "eval_scaffold" {
+                hidden_eval += 1;
+            }
+            continue;
+        }
+        // #3 filters: goal / agent / time-window / cap.
+        if let Some(g) = filter.goal {
+            if primary_goal_id != Some(g) {
+                continue;
+            }
+        }
+        let assigned_lc = assigned_name.trim().to_ascii_lowercase();
+        let owner_node = if assigned_lc.is_empty() {
+            None
+        } else {
+            agent_lookup.get(&(company_id, assigned_lc.clone())).cloned()
+        };
+        if let Some(ref want_agent) = agent_filter_node {
+            if owner_node.as_deref() != Some(want_agent.as_str()) {
+                continue;
+            }
+        }
+        if let Some(ref since) = filter.since {
+            if !updated_at.is_empty() && updated_at.as_str() < since.as_str() {
+                continue;
+            }
+        }
+        if (emitted as i64) >= cap {
+            break;
+        }
+        emitted += 1;
+
         nodes.push(json!({
             "id": format!("task:{task_id}"),
             "kind": "task",
             "label": title,
             "state": state,
+            "segment": seg,
         }));
-        links.push(json!({
-            "source": format!("company:{company_id}"),
-            "target": format!("task:{task_id}"),
-            "kind": "owns",
-        }));
+        if let Some(goal_id) = primary_goal_id {
+            links.push(json!({
+                "source": format!("goal:{goal_id}"),
+                "target": format!("task:{task_id}"),
+                "rel": "task",
+            }));
+        } else {
+            links.push(json!({
+                "source": format!("company:{company_id}"),
+                "target": format!("task:{task_id}"),
+                "rel": "task",
+            }));
+        }
+        if let Some(blocked_by_task_id) = blocked_by_task_id {
+            links.push(json!({
+                "source": format!("task:{task_id}"),
+                "target": format!("task:{blocked_by_task_id}"),
+                "rel": "blocked_by",
+            }));
+        }
+        if let Some(agent_node_id) = owner_node {
+            links.push(json!({
+                "source": agent_node_id,
+                "target": format!("task:{task_id}"),
+                "rel": "owns",
+            }));
+        }
     }
-    Some(json!({ "nodes": nodes, "links": links }))
+
+    // Prune dangling links so a filtered graph stays consistent (no edge to a
+    // node that was filtered out).
+    let node_ids: std::collections::HashSet<String> = nodes
+        .iter()
+        .filter_map(|n| n.get("id").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    links.retain(|l| {
+        let s = l.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        let t = l.get("target").and_then(|v| v.as_str()).unwrap_or("");
+        node_ids.contains(s) && node_ids.contains(t)
+    });
+
+    Some(json!({
+        "nodes": nodes,
+        "links": links,
+        "hidden_eval_scaffold": hidden_eval,
+        "segment": want_seg,
+    }))
 }
 
-async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
+async fn get_graph_hypergraph(
+    State(st): State<ConsoleState>,
+    Query(q): Query<GraphQuery>,
+) -> Json<Value> {
     for p in hypergraph_candidate_paths(&st.home) {
         if p.is_file() {
             if let Ok(raw) = tokio::fs::read_to_string(&p).await {
@@ -410,21 +702,58 @@ async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
     }
     if let Ok(rows) = read_trail_rows(&st.home, 400).await {
         if !rows.is_empty() {
-            return Json(json!({
-                "path": null,
-                "source": "task_trail_fallback",
-                "graph": trail_lines_to_graph(&rows),
-                "hint": "Showing synthesized graph from memory/task_trail.jsonl because no hyper_graph.json export was found.",
-            }));
+            let graph = trail_lines_to_graph(&rows);
+            if graph_has_content(&graph) {
+                return Json(json!({
+                    "path": null,
+                    "source": "task_trail_fallback",
+                    "graph": graph,
+                    "hint": "Showing synthesized graph from memory/task_trail.jsonl because no hyper_graph.json export was found.",
+                }));
+            }
         }
     }
     if let Some(ref pool) = st.company_db {
-        if let Some(graph) = build_company_graph_fallback(pool).await {
+        let seg = match q.segment.as_deref().map(str::trim) {
+            Some("all") => "all",
+            Some("eval_scaffold") => "eval_scaffold",
+            _ => "work", // de-contaminated default
+        }
+        .to_string();
+        let filter = GraphFilter {
+            segment: seg.clone(),
+            goal: q.goal,
+            agent: q.agent,
+            since: q
+                .since
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            limit: q.limit,
+        };
+        if let Some(graph) = build_company_graph_fallback(pool, q.company_id, &filter).await {
+            let hidden = graph
+                .get("hidden_eval_scaffold")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let hint = if seg == "work" && hidden > 0 {
+                format!(
+                    "Synthesized from companies/tasks (no hyper_graph.json, trail had no relation edges). \
+                     De-contaminated view: {hidden} meta-harness eval scaffolding task(s) hidden — \
+                     add ?segment=all to include them, ?segment=eval_scaffold to see only them."
+                )
+            } else {
+                format!(
+                    "Synthesized from companies/tasks (no hyper_graph.json, trail had no relation edges). \
+                     segment={seg}."
+                )
+            };
             return Json(json!({
                 "path": null,
                 "source": "company_os_db_fallback",
                 "graph": graph,
-                "hint": "Showing synthesized graph from companies/tasks because no hyper_graph.json export was found.",
+                "hint": hint,
             }));
         }
     }
@@ -435,11 +764,48 @@ async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
     }))
 }
 
-/// Accept either `{ nodes, links }` or legacy shapes; pass through known keys.
+/// Normalize known hypergraph export shapes into canonical `{ nodes, links }`.
+///
+/// Handles:
+/// - `{ nodes, links }` — canonical, pass through
+/// - `{ nodes, edges }` — rename edges → links
+/// - `{ vertices, edges }` — rename both keys
+/// - `{ graph: { nodes, links|edges } }` — unwrap nested graph key
+/// - `{ elements: { nodes, edges } }` — Cytoscape.js format
 fn normalize_hypergraph_export(v: &Value) -> Value {
+    // Canonical shape — pass through
     if v.get("nodes").is_some() || v.get("links").is_some() {
         return v.clone();
     }
+    // Nested { graph: { nodes, links|edges } }
+    if let Some(inner) = v.get("graph").and_then(|g| g.as_object()) {
+        let nodes = inner.get("nodes").cloned().unwrap_or(Value::Array(vec![]));
+        let links = inner
+            .get("links")
+            .or_else(|| inner.get("edges"))
+            .cloned()
+            .unwrap_or(Value::Array(vec![]));
+        return json!({ "nodes": nodes, "links": links });
+    }
+    // { vertices, edges }
+    if v.get("vertices").is_some() || v.get("edges").is_some() {
+        let nodes = v.get("vertices").cloned().unwrap_or(Value::Array(vec![]));
+        let links = v.get("edges").cloned().unwrap_or(Value::Array(vec![]));
+        return json!({ "nodes": nodes, "links": links });
+    }
+    // Cytoscape.js { elements: { nodes: [{data}], edges: [{data}] } }
+    if let Some(elements) = v.get("elements").and_then(|e| e.as_object()) {
+        let nodes = elements
+            .get("nodes")
+            .cloned()
+            .unwrap_or(Value::Array(vec![]));
+        let links = elements
+            .get("edges")
+            .cloned()
+            .unwrap_or(Value::Array(vec![]));
+        return json!({ "nodes": nodes, "links": links });
+    }
+    // Unknown shape — pass through as-is so callers can inspect the raw data
     v.clone()
 }
 
@@ -498,7 +864,7 @@ async fn get_search(
             "memory_hits": [],
         })));
     }
-    let lim = q.limit.max(1).min(200);
+    let lim = q.limit.clamp(1, 200);
 
     let trail_rows = read_trail_rows(&st.home, 1500)
         .await

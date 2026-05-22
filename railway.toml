@@ -1,0 +1,50 @@
+[build]
+# Build the Next.js company console (primary web service)
+builder = "NIXPACKS"
+buildCommand = "cd web/company-console && npm ci && npm run build"
+
+[deploy]
+startCommand = "cd web/company-console && npm run start"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+
+[[services]]
+name = "company-console"
+source = "web/company-console"
+
+[services.build]
+builder = "NIXPACKS"
+buildCommand = "npm ci && npm run build"
+
+[services.deploy]
+startCommand = "npm run start"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+
+[services.variables]
+PORT = "3050"
+NODE_ENV = "production"
+
+[[services]]
+name = "hsm-console"
+source = "."
+
+[services.build]
+builder = "DOCKERFILE"
+dockerfilePath = "infrastructure/docker/Dockerfile"
+
+[services.deploy]
+# Run hsm_console (Company OS backend API on port 3847)
+startCommand = "hsm_console"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+
+[services.variables]
+PORT = "3847"
+RUST_LOG = "info"
+HSM_DATA_DIR = "/app/data"
+HSM_LOG_DIR = "/app/logs"
