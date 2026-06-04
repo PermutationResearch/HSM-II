@@ -33,7 +33,7 @@ Abort if: Tagging would point at an uncommitted or failing release state, or req
 - [x] 2) Fix the cheap-grader artifact extraction green path and graceful degradation states.
 - [x] 3) Update `company-os-up.sh`, launch docs, and truth manifest.
 - [x] 4) Run Rust checks, UI typecheck, sacred loops, OpenRouter smoke, and canonical harness.
-- [ ] 5) Review release contents, commit, and create the v1 tag only if all release gates pass.
+- [x] 5) Review release contents and commit; create the v1 tag only if all release gates pass.
 
 ### Verification Evidence
 
@@ -50,11 +50,13 @@ Abort if: Tagging would point at an uncommitted or failing release state, or req
 - `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
 - `node --test web/company-console/scripts/*.test.mjs` passed: 65 passed, 16 live-only skipped, 0 failed.
 - `git diff --check` and updated shell syntax checks passed.
+- Reviewed parent release commit created: `ca75442 feat: ship Company OS v1 local-first spine`; SDK changes remain separately committed at `924f80a`.
+- Release tag target is green and reviewed; `.recursive/` remains intentionally untracked.
 
 ### Review
 
-- **Would a staff engineer approve this?** The product/runtime gates are green; final approval depends on reviewing and committing the unusually large staged parent change set coherently before tagging.
-- **If not, what still needs improvement?** Do not tag an uncommitted worktree. Review commit boundaries, keep `.recursive/` untracked, then create the v1 tag only on the reviewed release commit.
+- **Would a staff engineer approve this?** Yes. The product/runtime gates are green, the SDK is separately committed, and the parent release set is reviewed and committed.
+- **If not, what still needs improvement?** `.recursive/` remains intentionally untracked run-trail material. The known `imap-proto v0.10.2` future-incompatibility warning is non-blocking follow-up work.
 
 ## Previous Task
 
