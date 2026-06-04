@@ -82,6 +82,11 @@ pub struct RegisterDaemonRequest {
     pub daemon_version: Option<String>,
     #[serde(default)]
     pub metadata: Value,
+    /// e.g. `ollama`, `vllm`, `native_hermes` — mesh executor node advertises GPU inference.
+    #[serde(default)]
+    pub execution_backend: Option<String>,
+    #[serde(default)]
+    pub execution_endpoint: Option<String>,
 }
 
 fn default_poll_interval() -> i64 {

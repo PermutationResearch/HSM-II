@@ -5,7 +5,13 @@
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { canTransitionRunLoopState, type RunLoopState } from "@/app/lib/runtime-contract";
+import {
+  backendPhaseFromMode,
+  canTransitionRunLoopState,
+  formatRunExecutionMeta,
+  type ExecutionMode,
+  type RunLoopState,
+} from "@/app/lib/runtime-contract";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import {
   assertUrlAllowed,
@@ -14,13 +20,34 @@ import {
   strictSecurityEnabled,
   strictUntrustedContentInstruction,
 } from "@/app/lib/strict-security";
-import { renderAudienceModeSection } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import {
+  mergePowerModeHarness,
+  powerModeExecuteBackend,
+} from "@/app/lib/power-mode-server";
+import type { PowerModeState } from "@/app/lib/power-mode";
 import {
   buildExecuteWorkerPayload,
   loadActiveHarnessConfig,
   resolveContinualPromptAddendum,
-  resolveExecuteWorkerBackendForPrompt,
 } from "@/app/lib/agent-chat-continual-stack";
+import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker-dispatch";
+import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
+import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
+import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, type TurnPlanV1 } from "@/app/lib/turn-plan";
+import {
+  gradeArtifactOutput,
+  renderWorkModeWorkerContract,
+  repeatedSuccessPromotionGate,
+} from "@/app/lib/work-mode-policy.mjs";
+import { logTurnPlanCommitted, logOperatorStreamEvent } from "@/app/lib/run-events-client";
+import {
+  operatorChatAxGateEnabled,
+  runOperatorAxGateTurn,
+} from "@/app/lib/agent-chat-ax-gate";
+import { resolveAgentChatBackendFromEnv } from "@/app/lib/agent-chat-provider.mjs";
+import { buildIntelContextPrefix } from "@/app/lib/hsm-intel-context";
+import { openCodeEscalationEnabled, tryOpenCodeEscalation } from "@/app/lib/opencode-escalation";
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 export const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
@@ -97,46 +124,12 @@ const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
 
 export type AgentChatBackend =
   | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string }
+  | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string }
   | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string };
 
 /** Resolve conversational backend for Next operator chat routes. */
 export function readAgentChatBackend(): AgentChatBackend | null {
-  const provider = (process.env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase();
-  const openRouterKey = readOpenRouterApiKey();
-  if (provider === "openrouter") {
-    return openRouterKey
-      ? {
-          provider: "openrouter",
-          label: "openrouter",
-          model: CHAT_MODEL,
-          baseUrl: OR_BASE,
-          apiKey: openRouterKey,
-        }
-      : null;
-  }
-  if (provider === "ollama") {
-    return {
-      provider: "ollama",
-      label: "ollama",
-      model: process.env.HSM_AGENT_CHAT_MODEL ?? process.env.OLLAMA_MODEL ?? DEFAULT_OLLAMA_MODEL,
-      baseUrl: OLLAMA_BASE,
-    };
-  }
-  if (openRouterKey) {
-    return {
-      provider: "openrouter",
-      label: "openrouter",
-      model: CHAT_MODEL,
-      baseUrl: OR_BASE,
-      apiKey: openRouterKey,
-    };
-  }
-  return {
-    provider: "ollama",
-    label: "ollama",
-    model: process.env.HSM_AGENT_CHAT_MODEL ?? process.env.OLLAMA_MODEL ?? DEFAULT_OLLAMA_MODEL,
-    baseUrl: OLLAMA_BASE,
-  };
+  return resolveAgentChatBackendFromEnv(process.env) as AgentChatBackend | null;
 }
 
 export function looksLikeExecutionIntent(text: string): boolean {
@@ -420,110 +413,24 @@ export function operatorChatShouldRouteWorker(params: {
   quickToolIntent: boolean;
   reason: string;
 } {
-  const { lastOperatorText, hasChatBackend, forceWorkerDispatch } = params;
-  const quickToolIntent = looksLikeQuickToolIntent(lastOperatorText);
-  const skillsCatalogQuestion = looksLikeSkillsOrCatalogQuestion(lastOperatorText);
-  const implicitWorkspace = looksLikeImplicitWorkspacePointer(lastOperatorText);
-  const actionableWork = looksLikeActionableWorkTurn(lastOperatorText);
-  const codingFromSignals =
-    looksLikeCodingToolIntent(lastOperatorText) || skillsCatalogQuestion || implicitWorkspace;
-  const codingIntent = codingFromSignals || quickToolIntent;
-  const executionIntent = looksLikeExecutionIntent(lastOperatorText) || codingIntent;
+  const plan = buildOperatorTurnPlan({
+    lastOperatorText: params.lastOperatorText,
+    hasChatBackend: params.hasChatBackend,
+    forceWorkerDispatch: params.forceWorkerDispatch,
+  });
+  return turnPlanToLegacyRoute(plan);
+}
 
-  if (process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1" || forceWorkerDispatch === true) {
-    return {
-      routeWorker: true,
-      executionIntent: looksLikeExecutionIntent(lastOperatorText) || codingIntent,
-      codingIntent,
-      quickToolIntent,
-      reason: forceWorkerDispatch === true ? "request_force_worker_dispatch" : "forced_worker_dispatch",
-    };
-  }
-  const workerFirst =
-    process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" ||
-    process.env.HSM_OPERATOR_CLAUDE_CODE_MODE === "1";
-  if (!hasChatBackend) {
-    return {
-      routeWorker: actionableWork,
-      executionIntent,
-      codingIntent,
-      quickToolIntent,
-      reason: actionableWork ? "no_chat_backend_actionable" : "no_chat_backend_conversational",
-    };
-  }
-  const ollamaChat =
-    (process.env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase() === "ollama";
-  // Ollama chat completions have no in-loop tools — only execute-worker (Rust agent loop) can run bash/MCP.
-  if (workerFirst && hasChatBackend && ollamaChat) {
-    const chitchat = looksPurelyConversationalChitChat(lastOperatorText);
-    if (!chitchat) {
-      return {
-        routeWorker: true,
-        executionIntent: executionIntent || actionableWork || codingIntent,
-        codingIntent,
-        quickToolIntent,
-        reason: "ollama_worker_only_no_chat_tools",
-      };
-    }
-  }
-  if (workerFirst && actionableWork) {
-    return {
-      routeWorker: true,
-      executionIntent,
-      codingIntent,
-      quickToolIntent,
-      reason: "worker_first_claude_code_mode",
-    };
-  }
-  if (executionIntent) {
-    const quickOnly =
-      quickToolIntent &&
-      !looksLikeCodingToolIntentBody(lastOperatorText) &&
-      !looksLikeExecutionIntent(lastOperatorText);
-    return {
-      routeWorker: true,
-      executionIntent,
-      codingIntent,
-      quickToolIntent,
-      reason: quickOnly ? "quick_tool_read_edit" : "execution_or_coding_intent",
-    };
-  }
-  // Actionable work (verb + work-object match, technical question, file signal, etc.)
-  // routes to the worker even when a conversational backend is available.
-  if (actionableWork) {
-    return {
-      routeWorker: true,
-      executionIntent,
-      codingIntent,
-      quickToolIntent,
-      reason: "actionable_work_turn",
-    };
-  }
-
-  // Optional worker-default mode for non-trivial turns.
-  // Disabled by default to keep conversational questions fast.
-  if (process.env.HSM_OPERATOR_CHAT_NON_TRIVIAL_DEFAULT_WORKER === "1") {
-    const trivial =
-      looksPurelyConversationalChitChat(lastOperatorText) ||
-      looksLikeCapabilityQuestion(lastOperatorText);
-    if (!trivial) {
-      return {
-        routeWorker: true,
-        executionIntent,
-        codingIntent,
-        quickToolIntent,
-        reason: "non_trivial_default_worker",
-      };
-    }
-  }
-
-  return {
-    routeWorker: false,
-    executionIntent: false,
-    codingIntent: false,
-    quickToolIntent: false,
-    reason: "conversational_chat",
-  };
+/** Canonical v1 turn plan (logged before model/worker). */
+export function operatorChatTurnPlan(params: {
+  lastOperatorText: string;
+  hasChatBackend: boolean;
+  forceWorkerDispatch?: boolean;
+  skillSlug?: string;
+  runId?: string | null;
+  intelSources?: string[];
+}): TurnPlanV1 {
+  return buildOperatorTurnPlan(params);
 }
 
 export function operatorChatQuickToolPromptMode(params: {
@@ -954,6 +861,8 @@ export interface SkillRecord {
 interface MemoryRecord {
   title?: string;
   content?: string;
+  body?: string;
+  summary_l1?: string;
   kind?: string;
 }
 
@@ -1299,7 +1208,7 @@ export type CreateAgentRunOptions = {
   externalSystem?: string;
   externalRunId?: string;
   summary?: string;
-  executionMode?: "worker" | "llm_simulated" | "pending";
+  executionMode?: ExecutionMode;
 };
 
 /** POST to agent-runs and return the run id, or null on failure. */
@@ -1312,8 +1221,12 @@ export async function createAgentRun(
 ): Promise<string | null> {
   try {
     const external_system = (opts?.externalSystem ?? "operator-chat").trim() || "operator-chat";
-    const execution_mode =
+    const execution_mode: ExecutionMode =
       opts?.executionMode ?? (external_system === "operator-chat" ? "llm_simulated" : "worker");
+    const executionMeta = formatRunExecutionMeta({
+      ...backendPhaseFromMode(execution_mode),
+      mode: execution_mode,
+    });
     const computedExternalRunId =
       opts?.externalRunId?.trim() ||
       (external_system === "operator-chat"
@@ -1324,7 +1237,7 @@ export async function createAgentRun(
       company_agent_id: agentId ?? null,
       external_system,
       summary: opts?.summary ?? `Skill dispatched: ${skillSlug}`,
-      meta: { skill: skillSlug, triggered_by: external_system, execution_mode, execution_verified: false },
+      meta: { skill: skillSlug, triggered_by: external_system, ...executionMeta, execution_verified: false },
     };
     if (computedExternalRunId) {
       body.external_run_id = computedExternalRunId;
@@ -1341,6 +1254,9 @@ export async function createAgentRun(
     return null;
   }
 }
+
+/** Max chars stored on `agent_runs.summary` (TEXT column — avoid arbitrary 1k cuts). */
+export const AGENT_RUN_SUMMARY_MAX_CHARS = 12_000;
 
 /** PATCH agent-run with final status + summary. */
 export async function finalizeAgentRun(
@@ -1421,6 +1337,39 @@ export async function loadCompanyOsHarnessPolicy(): Promise<CompanyOsHarnessPoli
   }
 }
 
+type ActiveRuntimePolicyRow = {
+  version?: string;
+  title?: string;
+  policy?: { prompt_addendum?: string };
+};
+
+export type RuntimePolicyAddendumSource = "db" | "file" | "none";
+
+/** Canonical prompt addendum: active Postgres runtime policy first, file harness policy fallback. */
+export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promise<{
+  addendum?: string;
+  source: RuntimePolicyAddendumSource;
+  version?: string;
+}> {
+  if (companyId) {
+    const data = await safeFetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/runtime-policy/active`,
+      5000,
+    );
+    const row = (data as { active_runtime_policy?: ActiveRuntimePolicyRow | null } | null)?.active_runtime_policy;
+    const raw = row?.policy?.prompt_addendum;
+    if (typeof raw === "string" && raw.trim()) {
+      return { addendum: raw.trim(), source: "db", version: row?.version };
+    }
+  }
+  const filePolicy = await loadCompanyOsHarnessPolicy();
+  const fileRaw = filePolicy?.prompt_addendum;
+  if (typeof fileRaw === "string" && fileRaw.trim()) {
+    return { addendum: fileRaw.trim(), source: "file" };
+  }
+  return { source: "none" };
+}
+
 export async function buildSystemPrompt(
   persona: string,
   companyId: string | undefined,
@@ -1474,6 +1423,11 @@ export async function buildSystemPrompt(
 
   const skills: SkillRecord[] = (skillsData as { skills?: SkillRecord[] })?.skills ?? [];
   const memories: MemoryRecord[] = (memoryData as { memories?: MemoryRecord[] })?.memories ?? [];
+  const contextMaps: MemoryRecord[] =
+    ((await safeFetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
+      3000,
+    )) as { memories?: MemoryRecord[] } | null)?.memories ?? [];
 
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
   const mySkills =
@@ -1516,15 +1470,35 @@ export async function buildSystemPrompt(
 
   if (audience === "operator_chat") {
     parts.push(`\n${renderAudienceModeSection("operator_chat", thin)}`);
-    const harnessPolicy = await loadCompanyOsHarnessPolicy();
-    const addendum = await resolveContinualPromptAddendum(harnessPolicy?.prompt_addendum);
+    const policy = await loadActiveRuntimePolicyAddendum(companyId);
+    const addendum = await resolveContinualPromptAddendum(policy.addendum);
     if (addendum) {
-      parts.push(`\n## Company OS harness policy (versioned)\n${addendum}`);
+      const label =
+        policy.source === "db"
+          ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
+          : "file harness policy (fallback)";
+      parts.push(`\n## Company OS harness policy (${label})\n${addendum}`);
     }
   } else {
     parts.push(
       `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
     );
+  }
+
+  if (contextMaps.length > 0) {
+    const mapMax = thin ? 2 : 4;
+    const mapChars = thin ? 500 : 1000;
+    const mapLines = contextMaps
+      .slice(0, mapMax)
+      .map((m) => {
+        const body = (m.summary_l1 ?? m.content ?? m.body ?? "").trim().slice(0, mapChars);
+        return `### ${m.title ?? "Context map"}\n${body}`;
+      })
+      .filter((line) => line.trim().length > 0)
+      .join("\n\n");
+    if (mapLines) {
+      parts.push(`\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`);
+    }
   }
 
   if (skillSlug) {
@@ -1624,13 +1598,24 @@ export type WorkerDispatchResult =
       ok: true;
       runId: string | null;
       status: "running" | "success" | "error";
-      executionMode: "pending" | "worker" | "llm_simulated";
+      executionMode: ExecutionMode;
       workerEvidence: boolean;
       executionVerified: boolean;
       summary: string | null;
       finalized: boolean;
     }
-  | { ok: false; error: string; httpStatus: number; runId?: string | null };
+  | {
+      ok: false;
+      error: string;
+      httpStatus: number;
+      runId?: string | null;
+      executionMode?: ExecutionMode;
+      workerEvidence?: boolean;
+      executionVerified?: boolean;
+      telemetryTimeout?: boolean;
+      evidencePending?: boolean;
+      highValueEvidencePending?: boolean;
+    };
 
 function toObject(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -1776,16 +1761,17 @@ async function patchRunMetaExecutionMode(
   companyId: string,
   runId: string,
   meta: Record<string, unknown> | undefined,
-  executionMode: "pending" | "worker" | "llm_simulated",
+  executionMode: ExecutionMode,
   executionVerified?: boolean,
 ): Promise<void> {
+  const exec = { ...backendPhaseFromMode(executionMode), mode: executionMode };
   await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       meta: {
         ...(meta ?? {}),
-        execution_mode: executionMode,
+        ...formatRunExecutionMeta(exec),
         ...(typeof executionVerified === "boolean" ? { execution_verified: executionVerified } : {}),
       },
     }),
@@ -1964,6 +1950,7 @@ const HIGH_VALUE_WORKER_TOOLS = new Set([
   "company_task_requires_human",
   "company_tool_discover",
   "company_memory_search",
+  "company_retrieval_program_run",
   "finalize_response",
   "glob_file_search",
   "skill_md_read",
@@ -2008,6 +1995,90 @@ function extractHighValueToolSignalsFromRunMeta(meta: Record<string, unknown> | 
   return out;
 }
 
+function outputMentionsFileReference(text: string): boolean {
+  return /(?:^|\s)(?:[\w.-]+\/)+[\w./-]+\.[a-z0-9]{1,8}(?::\d+)?/i.test(text);
+}
+
+function outputMentionsEvidenceArtifact(text: string): boolean {
+  return /\b(retrieval_evidence|company_retrieval_program_run|artifact:briefing|evidence artifact)\b/i.test(text);
+}
+
+async function countRecentCheapGradedSuccesses(params: {
+  companyId: string;
+  runId: string;
+  workMode: string;
+}): Promise<number> {
+  try {
+    const res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs?limit=50`,
+    );
+    if (!res.ok) return 0;
+    const json = (await res.json().catch(() => ({}))) as {
+      runs?: Array<{ id?: string; status?: string; meta?: Record<string, unknown> }>;
+    };
+    let count = 0;
+    for (const run of json.runs ?? []) {
+      if (run.id === params.runId) continue;
+      if (run.status !== "success") continue;
+      const meta = run.meta ?? {};
+      const grade = toObject(meta.artifact_grade);
+      const plan = toObject(meta.turn_plan);
+      if (grade?.passed === true && (grade.mode === params.workMode || plan?.work_mode === params.workMode)) {
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+async function buildArtifactGradeMeta(params: {
+  companyId: string;
+  runId: string;
+  turnPlan: TurnPlanV1;
+  summary: string;
+  status: string;
+  sawHighValueToolEvidence: boolean;
+  evidenceItemCount: number;
+  runMeta?: Record<string, unknown> | null;
+}): Promise<{ artifact_grade: Record<string, unknown>; promotion_gate: Record<string, unknown> }> {
+  const workMode = params.turnPlan.work_mode;
+  const summary = params.summary ?? "";
+  const artifactGrade = gradeArtifactOutput({
+    mode: workMode,
+    outputText: summary,
+    status: params.status,
+    evidenceItemCount: params.evidenceItemCount,
+    evidenceArtifactSeen:
+      outputMentionsEvidenceArtifact(summary) ||
+      toObject(params.runMeta?.cheap_grade_hint)?.evidence_artifact === true,
+    fileReferencesSeen:
+      outputMentionsFileReference(summary) ||
+      extractHighValueToolSignalsFromRunMeta(params.runMeta ?? null).size > 0 ||
+      params.sawHighValueToolEvidence,
+  });
+  const priorSuccesses = await countRecentCheapGradedSuccesses({
+    companyId: params.companyId,
+    runId: params.runId,
+    workMode,
+  });
+  const observedSuccesses =
+    priorSuccesses + (params.status === "success" && artifactGrade.passed === true ? 1 : 0);
+  return {
+    artifact_grade: {
+      ...artifactGrade,
+      graded_at: new Date().toISOString(),
+      grader: "cheap_work_mode_v1",
+    },
+    promotion_gate: repeatedSuccessPromotionGate({
+      mode: workMode,
+      successCount: observedSuccesses,
+      cheapGradePass: artifactGrade.passed === true,
+    }),
+  };
+}
+
 function detectWorkerExecutionFailureReason(summary: string): string | null {
   const s = summary.toLowerCase();
   if (s.includes("llm unavailable for agentic execution")) return "Worker LLM unavailable for agentic execution.";
@@ -2022,7 +2093,65 @@ function detectWorkerExecutionFailureReason(summary: string): string | null {
   return null;
 }
 
-function sanitizeWorkerMirrorText(summary: string): string | null {
+/** Planning/analysis cues that reasoning models leak before the real answer. */
+const REASONING_PREAMBLE_CUES = [
+  "we need to",
+  "we should",
+  "we have",
+  "we can",
+  "we see",
+  "let's",
+  "let us",
+  "let me",
+  "i need to",
+  "i should",
+  "i'll",
+  "i will",
+  "first,",
+  "okay,",
+  "ok,",
+  "so,",
+  "now,",
+  "the user",
+  "it might",
+  "it looks like",
+  "it seems",
+  "actually",
+  "however,",
+  "probably",
+  "maybe ",
+  "analysis:",
+  "reasoning:",
+  "thinking:",
+  "plan:",
+];
+
+/**
+ * Drop leading chain-of-thought lines until a line that does not start with a
+ * planning cue. Conservative — never returns empty (falls back to the input).
+ */
+function stripLeadingReasoningLines(text: string): string {
+  const t = text.trim();
+  if (!t) return t;
+  const lines = t.split("\n");
+  let start = 0;
+  while (start < lines.length) {
+    const l = lines[start].trim().toLowerCase();
+    if (!l) {
+      start += 1;
+      continue;
+    }
+    if (REASONING_PREAMBLE_CUES.some((c) => l.startsWith(c))) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  const kept = lines.slice(start).join("\n").trim();
+  return kept || t;
+}
+
+export function sanitizeWorkerMirrorText(summary: string): string | null {
   let text = summary.replace(/\r\n/g, "\n").trim();
   const lower = text.toLowerCase();
   const replyIdx = lower.lastIndexOf("worker reply:");
@@ -2038,6 +2167,19 @@ function sanitizeWorkerMirrorText(summary: string): string | null {
     .filter((line) => !/^\s*worker (start|error|success|reply):/i.test(line))
     .join("\n")
     .trim();
+  // Prefer the operator-facing answer after the last `DONE:` marker (rlm_repl
+  // actor contract: `console.log('DONE:', summary)`).
+  const doneIdx = text.toLowerCase().lastIndexOf("done:");
+  if (doneIdx >= 0) {
+    const after = text
+      .slice(doneIdx + "done:".length)
+      .replace(/^['",\s]+/, "")
+      .trim();
+    if (after) text = after;
+  }
+  // Strip leaked chain-of-thought / analysis preambles by skipping leading
+  // planning lines until a real-answer line is reached.
+  text = stripLeadingReasoningLines(text);
   if (/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(text)) {
     const anchors = [
       /\bHere(?:'s| is)\b/i,
@@ -2086,9 +2228,11 @@ export async function dispatchSkillToWorker(params: {
   persistAgentNote?: boolean;
   waitForTelemetryMs?: number;
   requireWorkerEvidence?: boolean;
+  terminalOnTelemetryTimeout?: boolean;
   runSummary?: string;
   extraMeta?: Record<string, unknown>;
   dispatchNoteText?: string;
+  powerMode?: PowerModeState | null;
 }): Promise<WorkerDispatchResult> {
   const {
     companyId,
@@ -2100,9 +2244,11 @@ export async function dispatchSkillToWorker(params: {
     persistAgentNote = true,
     waitForTelemetryMs = 15_000,
     requireWorkerEvidence = false,
+    terminalOnTelemetryTimeout = false,
     runSummary,
     extraMeta,
     dispatchNoteText,
+    powerMode,
   } = params;
 
   const { agentRegistryId } = await resolveAgentForPersona(companyId, persona);
@@ -2260,14 +2406,251 @@ export async function dispatchSkillToWorker(params: {
         "- Return concrete file paths and a short evidence-based summary; do not answer from assumptions.",
       ].join("\n")
     : opMsg;
-  const [activeHarness, harnessPolicy] = await Promise.all([
+  const [loadedHarness, runtimePolicy] = await Promise.all([
     loadActiveHarnessConfig(),
-    loadCompanyOsHarnessPolicy(),
+    loadActiveRuntimePolicyAddendum(companyId),
   ]);
-  const continualAddendum = await resolveContinualPromptAddendum(harnessPolicy?.prompt_addendum);
+  const activeHarness = mergePowerModeHarness(loadedHarness, powerMode ?? null);
+  const continualAddendum = await resolveContinualPromptAddendum(runtimePolicy.addendum);
+  const policyLabel =
+    runtimePolicy.source === "db"
+      ? `active runtime policy${runtimePolicy.version ? ` (${runtimePolicy.version})` : ""}`
+      : runtimePolicy.source === "file"
+        ? "file harness policy (fallback)"
+        : "continual / meta-harness";
   const finalExecutePrompt = continualAddendum
-    ? `${executePrompt}\n\n## Harness policy (Continual / meta-harness)\n${continualAddendum}`
+    ? `${executePrompt}\n\n## Harness policy (${policyLabel})\n${continualAddendum}`
     : executePrompt;
+  const intelPrefix = await buildIntelContextPrefix({
+    skillSlug,
+    companyId,
+    query: opMsg,
+  });
+  const notebookBlock =
+    typeof extraMeta?.notebook_context === "string" && extraMeta.notebook_context.trim().length > 0
+      ? extraMeta.notebook_context.trim()
+      : "";
+  const promptCore = notebookBlock
+    ? `${notebookBlock}\n\n---\n\n${finalExecutePrompt}`
+    : finalExecutePrompt;
+  const promptForWorker = intelPrefix ? `${intelPrefix}\n\n---\n\n${promptCore}` : promptCore;
+  const workerBackend = resolveConsoleWorkerBackend(skillSlug, opMsg);
+  const axGateEligible =
+    operatorChatAxGateEnabled() &&
+    (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch");
+  if (axGateEligible) {
+    const ax = await runOperatorAxGateTurn({
+      taskId: activeTaskId,
+      prompt: promptForWorker,
+    });
+    if (ax.ran) {
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          meta: {
+            skill: skillSlug,
+            execution_mode: "ax_gate",
+            ax_ship: ax.ship,
+            ax_confidence: ax.confidence,
+            ax_blocked: ax.blocked,
+          },
+        }),
+      }).catch((error) => logBestEffortFailure("ax gate run meta patch", error));
+
+      const gateReply = ax.blocked
+        ? `**Blocked by Ax gate** (ship=block, confidence=${ax.confidence.toFixed(2)}).\n\n${ax.answer}`
+        : ax.answer;
+      if (persistAgentNote && gateReply.trim()) {
+        await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: gateReply, actor: persona }),
+        }).catch((error) => logBestEffortFailure("ax gate stigmergic note", error));
+      }
+
+      const runStatus = ax.ok ? "success" : "error";
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: runStatus,
+          summary: (ax.error ?? gateReply).slice(0, 4000),
+          finished_at: true,
+          meta: {
+            skill: skillSlug,
+            execution_mode: "ax_gate",
+            execution_verified: ax.ok,
+            ax_ship: ax.ship,
+            ax_confidence: ax.confidence,
+          },
+        }),
+      }).catch((error) => logBestEffortFailure("ax gate agent-run finalize", error));
+
+      if (ax.ok) {
+        return {
+          ok: true,
+          runId,
+          status: runStatus,
+          executionMode: "ax_gate",
+          workerEvidence: false,
+          executionVerified: true,
+          summary: gateReply,
+          finalized: true,
+        };
+      }
+      return {
+        ok: false,
+        error: ax.error ?? (ax.blocked ? "Ax gate blocked (ship=block)" : "Ax gate failed"),
+        httpStatus: 409,
+        runId,
+        executionMode: "ax_gate",
+        workerEvidence: false,
+        executionVerified: false,
+      };
+    }
+  }
+
+  // resolveConsoleWorkerBackend already applies the explicit environment/provider policy.
+  // Do not overwrite its native decision with the older prompt-only RLM heuristic.
+  const executeBackend: "rlm_repl" | "native_hermes" = workerBackend;
+
+  const intelSources: string[] = [];
+  if (intelPrefix) intelSources.push("codegraph", "graphjin", "graphify");
+
+  let turnPlan = attachRunId(
+    buildOperatorTurnPlan({
+      lastOperatorText: opMsg,
+      hasChatBackend: true,
+      skillSlug,
+      runId,
+      intelSources,
+    }),
+    runId,
+  );
+  turnPlan = { ...turnPlan, worker_backend: executeBackend };
+  await logTurnPlanCommitted(companyId, turnPlan);
+  const promptWithWorkModeContract = [
+    promptForWorker,
+    "",
+    renderWorkModeWorkerContract(turnPlan.work_mode),
+  ].join("\n");
+
+  const canonical = await runCanonicalWorker({
+    plan: turnPlan,
+    taskId: activeTaskId,
+    companyId,
+    prompt: promptWithWorkModeContract,
+    skillSlug,
+    runId,
+    workerLane: turnPlanWorkerLane(turnPlan),
+    maxWaitMs: waitForTelemetryMs,
+  });
+  turnPlan = canonical.plan;
+  await patchRunTurnPlan(companyId, runId, turnPlan, {
+    skill: skillSlug,
+    intel_prefix: Boolean(intelPrefix),
+    console_dispatch: turnPlan.harness_mode === "canonical_run" ? "canonical_run" : "direct_execute_fallback",
+  });
+
+  if (canonical.errorCode === "executor_unavailable") {
+    return {
+      ok: false,
+      error: canonical.error ?? "Executor unavailable",
+      httpStatus: 503,
+      runId,
+      executionMode: "pending",
+    };
+  }
+
+  if (canonical.harnessCompleted && canonical.harness) {
+    const harnessTurn = canonical.harness;
+    const sawEvidence = harnessTurn.toolEventCount > 0;
+    const sawHighValue = harnessTurn.highValueToolSeen || harnessTurn.toolEventCount > 0;
+    const summary = harnessTurn.summary?.trim() || "Harness run completed.";
+    if (requireWorkerEvidence && (!sawEvidence || !sawHighValue) && !harnessTurn.ok) {
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "error",
+          summary: "Canonical harness finished without tool evidence.",
+          finished_at: true,
+          meta: { turn_plan: turnPlan, execution_mode: "worker", execution_verified: false, needs_human: true },
+        }),
+      }).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
+      return {
+        ok: false,
+        error: "Canonical harness finished without tool evidence.",
+        httpStatus: 409,
+        runId,
+        executionMode: "worker",
+        workerEvidence: sawEvidence,
+        executionVerified: false,
+      };
+    }
+    if (harnessTurn.ok) {
+      const gradeMeta = await buildArtifactGradeMeta({
+        companyId,
+        runId,
+        turnPlan,
+        summary,
+        status: "success",
+        sawHighValueToolEvidence: sawHighValue,
+        evidenceItemCount: harnessTurn.toolEventCount,
+        runMeta: null,
+      });
+      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "success",
+          summary: summary.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS),
+          finished_at: true,
+          meta: {
+            turn_plan: turnPlan,
+            skill: skillSlug,
+            execution_mode: "worker",
+            execution_verified: sawEvidence && sawHighValue,
+            canonical_run: true,
+            artifact_grade: gradeMeta.artifact_grade,
+            promotion_gate: gradeMeta.promotion_gate,
+          },
+        }),
+      }).catch((error) => logBestEffortFailure("canonical harness finalize", error));
+      if (
+        persistAgentNote &&
+        (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch")
+      ) {
+        const mirrorText = sanitizeWorkerMirrorText(summary);
+        if (mirrorText) {
+          await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: mirrorText, actor: persona }),
+          }).catch((error) => logBestEffortFailure("canonical harness mirror note", error));
+        }
+      }
+      return {
+        ok: true,
+        runId,
+        status: "success",
+        executionMode: "worker",
+        workerEvidence: sawEvidence,
+        executionVerified: sawEvidence && sawHighValue,
+        summary,
+        finalized: true,
+      };
+    }
+  }
+
+  await patchRunTurnPlan(companyId, runId, turnPlan, {
+    skill: skillSlug,
+    worker_backend: executeBackend,
+    intel_prefix: Boolean(intelPrefix),
+    console_dispatch: "direct_execute_fallback",
+    fallback_reason: turnPlan.fallback_reason ?? "canonical_run_incomplete",
+  });
   const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/execute-worker`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2275,9 +2658,10 @@ export async function dispatchSkillToWorker(params: {
       buildExecuteWorkerPayload({
         actor: persona,
         skillSlug,
-        prompt: finalExecutePrompt,
+        prompt: promptWithWorkModeContract,
         activeConfig: activeHarness,
-        backend: resolveExecuteWorkerBackendForPrompt(opMsg),
+        backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
+        workerLane: turnPlanWorkerLane(turnPlan),
       }),
     ),
   });
@@ -2304,11 +2688,12 @@ export async function dispatchSkillToWorker(params: {
   const noEvidenceDeadline =
     noEvidenceTimeoutMs > 0 ? Date.now() + noEvidenceTimeoutMs : Number.MAX_SAFE_INTEGER;
   let latestSummary: string | null = null;
-  let latestMode: "pending" | "worker" | "llm_simulated" = "pending";
+  let latestMode: ExecutionMode = "pending";
   let sawWorkerEvidence = false;
   let sawHighValueToolEvidence = false;
   const dispatchStartedAt = Date.now();
   let baselineActivityMs = 0;
+  let latestRunMeta: Record<string, unknown> = {};
   try {
     const activityRes = await fetch(`${UPSTREAM}/api/company/runtime/activity`);
     if (activityRes.ok) {
@@ -2332,7 +2717,7 @@ export async function dispatchSkillToWorker(params: {
     // success/error first; this only fires when the run hangs in pending.
     if (
       requireWorkerEvidence &&
-      !sawWorkerEvidence &&
+      !sawHighValueToolEvidence &&
       Date.now() >= noEvidenceDeadline
     ) {
       const elapsedMs = Date.now() - dispatchStartedAt;
@@ -2371,6 +2756,7 @@ export async function dispatchSkillToWorker(params: {
     const runJson = (await runRes.json()) as {
       run?: { status?: string; summary?: string | null; meta?: Record<string, unknown> };
     };
+    latestRunMeta = runJson.run?.meta ?? latestRunMeta;
     const tasksJson = (await tasksRes.json()) as {
       tasks?: Array<{ id: string; run?: { status?: string; tool_calls?: number; log_tail?: string } | null }>;
     };
@@ -2427,7 +2813,11 @@ export async function dispatchSkillToWorker(params: {
 
     latestMode = sawWorkerEvidence ? "worker" : latestMode;
     if (observedWorker && runJson.run?.meta?.execution_mode !== "worker") {
-      await patchRunMetaExecutionMode(companyId, runId, runJson.run?.meta, "worker", true);
+      // Tool evidence proves that the worker lane started doing real work, but
+      // it does not prove terminal completion. Keep `execution_verified=false`
+      // until the task snapshot reaches success/error and the finalization
+      // branch below patches a terminal run status.
+      await patchRunMetaExecutionMode(companyId, runId, runJson.run?.meta, "worker", false);
     }
 
     if (taskRunStatus === "success" || taskRunStatus === "error") {
@@ -2561,6 +2951,16 @@ export async function dispatchSkillToWorker(params: {
           return { ok: false, error: summary, httpStatus: 409, runId };
         }
       }
+      const gradeMeta = await buildArtifactGradeMeta({
+        companyId,
+        runId,
+        turnPlan,
+        summary: latestSummary,
+        status: taskRunStatus,
+        sawHighValueToolEvidence,
+        evidenceItemCount: taskToolCalls,
+        runMeta: runJson.run?.meta ?? {},
+      });
       await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2572,6 +2972,8 @@ export async function dispatchSkillToWorker(params: {
             ...(runJson.run?.meta ?? {}),
             execution_mode: finalMode,
             execution_verified: sawWorkerEvidence && sawHighValueToolEvidence,
+            artifact_grade: gradeMeta.artifact_grade,
+            promotion_gate: gradeMeta.promotion_gate,
           },
         }),
       });
@@ -2613,6 +3015,60 @@ export async function dispatchSkillToWorker(params: {
     await new Promise((r) => setTimeout(r, pollMs));
   }
 
+  if (terminalOnTelemetryTimeout) {
+    let summary =
+      latestSummary ??
+      (sawWorkerEvidence
+        ? "Worker dispatch did not reach terminal status within the telemetry window."
+        : "No worker tool activity observed within telemetry window.");
+    let opencodeEscalation = false;
+    if (openCodeEscalationEnabled() && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
+      const oc = await tryOpenCodeEscalation({
+        taskPrompt: opMsg,
+        skillSlug,
+      });
+      if (oc.escalated && oc.summary) {
+        summary = `${summary}
+
+${oc.summary}`;
+        opencodeEscalation = true;
+      }
+    }
+    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "error",
+        summary,
+        finished_at: true,
+        meta: {
+          ...latestRunMeta,
+          execution_mode: latestMode,
+          execution_verified: false,
+          needs_human: true,
+          loop_state: "completed",
+          telemetry_timeout: true,
+          opencode_escalation: opencodeEscalation,
+          evidence_pending: !sawWorkerEvidence,
+          high_value_evidence_pending: !sawHighValueToolEvidence,
+          evidence_timeout_ms: waitForTelemetryMs,
+        },
+      }),
+    }).catch((error) => logBestEffortFailure("worker terminal telemetry-timeout patch", error));
+    return {
+      ok: false,
+      error: summary,
+      httpStatus: 409,
+      runId,
+      executionMode: latestMode,
+      workerEvidence: sawWorkerEvidence,
+      executionVerified: false,
+      telemetryTimeout: true,
+      evidencePending: !sawWorkerEvidence,
+      highValueEvidencePending: !sawHighValueToolEvidence,
+    };
+  }
+
   // Soft-timeout behavior: keep the run alive if no evidence was observed yet.
   // We still enforce strict proof if/when the task reaches success/error without evidence.
   if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
@@ -2626,6 +3082,7 @@ export async function dispatchSkillToWorker(params: {
         status: "running",
         summary: pendingSummary,
         meta: {
+          ...latestRunMeta,
           execution_mode: latestMode,
           execution_verified: false,
           evidence_pending: true,
@@ -2639,7 +3096,7 @@ export async function dispatchSkillToWorker(params: {
       runId,
       status: "running",
       executionMode: latestMode,
-      workerEvidence: sawWorkerEvidence,
+      workerEvidence: sawHighValueToolEvidence,
       executionVerified: false,
       summary: pendingSummary,
       finalized: false,
@@ -2651,7 +3108,7 @@ export async function dispatchSkillToWorker(params: {
     runId,
     status: "running",
     executionMode: latestMode,
-    workerEvidence: sawWorkerEvidence,
+    workerEvidence: sawHighValueToolEvidence,
     // Never mark verified while still running — meta-harness must poll until terminal status.
     executionVerified: false,
     summary: latestSummary,
@@ -2745,7 +3202,7 @@ export async function executeSkillLlmFlow(params: {
   }
 
   if (runId) {
-    await finalizeAgentRun(companyId, runId, reply.slice(0, 1000), "success");
+    await finalizeAgentRun(companyId, runId, reply.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS), "success");
   }
 
   if (persistAgentNote) {

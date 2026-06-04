@@ -293,6 +293,14 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
         "{}/api/company/companies/{}/runtime/daemons/register",
         cfg.api_base, cfg.company_id
     );
+    let mesh_role = std::env::var("HSM_DAEMON_MESH_ROLE")
+        .unwrap_or_else(|_| "orchestrator".into());
+    let gpu = std::env::var("HSM_DAEMON_GPU")
+        .map(|v| {
+            let s = v.trim().to_ascii_lowercase();
+            s == "1" || s == "true" || s == "yes"
+        })
+        .unwrap_or(false);
     let body = RegisterDaemonRequest {
         device_id: cfg.device_id.clone(),
         agent_ref: cfg.agent_ref.clone(),
@@ -301,7 +309,14 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
         detected_clis: cfg.detected_clis.clone(),
         poll_interval_secs: cfg.poll_interval.as_secs() as i64,
         daemon_version: Some(DAEMON_VERSION.to_string()),
-        metadata: json!({ "cli": cfg.cli, "max_concurrent": cfg.max_concurrent }),
+        metadata: json!({
+            "cli": cfg.cli,
+            "max_concurrent": cfg.max_concurrent,
+            "mesh_role": mesh_role,
+            "capabilities": { "gpu": gpu },
+        }),
+        execution_backend: std::env::var("HSM_DAEMON_EXECUTION_BACKEND").ok().filter(|s| !s.is_empty()),
+        execution_endpoint: std::env::var("HSM_DAEMON_EXECUTION_ENDPOINT").ok().filter(|s| !s.is_empty()),
     };
     let resp = with_api_auth(cfg, client.post(&url).json(&body))
         .send()

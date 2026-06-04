@@ -1,10 +1,10 @@
 //! Production LLM Client with Multi-Provider Support
 //!
-//! Supports OpenAI, OpenRouter (OpenAI-compatible), xAI (OpenAI-compatible), Gemini (OpenAI-compatible), Anthropic, and Ollama with automatic failover,
+//! Supports OpenAI, OpenRouter (OpenAI-compatible), SGLang (OpenAI-compatible), xAI (OpenAI-compatible), Gemini (OpenAI-compatible), Anthropic, and Ollama with automatic failover,
 //! retry logic, and comprehensive observability.
 //!
 //! **Provider order (fallback chain):** set `HSM_LLM_PROVIDER_ORDER` to a comma-separated
-//! list: `openai`, `openrouter`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
+//! list: `openai`, `openrouter`, `sglang`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
 //! `HSM_LLM_PROVIDER_ORDER=ollama,openai` tries local Ollama first, then OpenAI. When unset,
 //! available cloud providers are tried first, then Ollama (always included by default).
 
@@ -76,7 +76,7 @@ fn apply_anthropic_eager_tool_streaming(body: &mut Value) {
 /// One configured upstream (OpenAI, OpenRouter, Anthropic, Ollama).
 #[derive(Clone, Debug)]
 struct ProviderSlot {
-    /// Human/log label: `openai`, `openrouter`, `xai`, `gemini`, `anthropic`, `ollama`.
+    /// Human/log label: `openai`, `openrouter`, `sglang`, `xai`, `gemini`, `anthropic`, `ollama`.
     label: &'static str,
     transport: LlmProvider,
     api_key: String,
@@ -113,6 +113,57 @@ impl LlmProvider {
             .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
         // OpenRouter uses OpenAI-compatible chat/completions paths.
         Some((LlmProvider::OpenAi, api_key, base_url))
+    }
+
+    fn normalize_openai_compatible_base_url(raw: String) -> String {
+        let base = raw.trim().trim_end_matches('/').to_string();
+        if base.ends_with("/v1") {
+            base
+        } else {
+            format!("{base}/v1")
+        }
+    }
+
+    fn try_sglang() -> Option<(Self, String, String)> {
+        let configured = std::env::var("HSM_LLM_PROVIDER_ORDER")
+            .map(|s| {
+                s.split(',').any(|t| {
+                    matches!(
+                        t.trim().to_ascii_lowercase().as_str(),
+                        "sglang" | "nemotron_sglang"
+                    )
+                })
+            })
+            .unwrap_or(false)
+            || std::env::var("HSM_AGENT_CHAT_PROVIDER")
+                .map(|s| {
+                    matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "sglang" | "nemotron_sglang"
+                    )
+                })
+                .unwrap_or(false)
+            || std::env::var("HSM_SGLANG_BASE_URL")
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+            || std::env::var("HSM_NEMOTRON_SGLANG_BASE_URL")
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        if !configured {
+            return None;
+        }
+        let api_key = std::env::var("HSM_SGLANG_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .unwrap_or_else(|_| "local-sglang".to_string());
+        let raw_base = std::env::var("HSM_SGLANG_BASE_URL")
+            .or_else(|_| std::env::var("HSM_NEMOTRON_SGLANG_BASE_URL"))
+            .or_else(|_| std::env::var("OPENAI_BASE_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:30000/v1".to_string());
+        Some((
+            LlmProvider::OpenAi,
+            api_key,
+            Self::normalize_openai_compatible_base_url(raw_base),
+        ))
     }
 
     fn try_xai() -> Option<(Self, String, String)> {
@@ -175,6 +226,20 @@ impl LlmProvider {
                                 warn!("HSM_LLM_PROVIDER_ORDER lists openrouter but OPENROUTER_API_KEY is unset");
                             }
                         }
+                        "sglang" | "nemotron_sglang" => {
+                            if let Some((transport, api_key, base_url)) = Self::try_sglang() {
+                                providers.push(ProviderSlot {
+                                    label: "sglang",
+                                    transport,
+                                    api_key,
+                                    base_url,
+                                });
+                            } else {
+                                warn!(
+                                    "HSM_LLM_PROVIDER_ORDER lists sglang but SGLang config could not be resolved"
+                                );
+                            }
+                        }
                         "xai" => {
                             if let Some((transport, api_key, base_url)) = Self::try_xai() {
                                 providers.push(ProviderSlot {
@@ -222,7 +287,10 @@ impl LlmProvider {
                                 base_url,
                             });
                         }
-                        _ => warn!("HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|xai|gemini|anthropic|ollama", t),
+                        _ => warn!(
+                            "HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|sglang|xai|gemini|anthropic|ollama",
+                            t
+                        ),
                     }
                 }
                 if !providers.is_empty() {
@@ -244,6 +312,14 @@ impl LlmProvider {
         if let Some((transport, api_key, base_url)) = Self::try_openrouter() {
             providers.push(ProviderSlot {
                 label: "openrouter",
+                transport,
+                api_key,
+                base_url,
+            });
+        }
+        if let Some((transport, api_key, base_url)) = Self::try_sglang() {
+            providers.push(ProviderSlot {
+                label: "sglang",
                 transport,
                 api_key,
                 base_url,
@@ -1048,12 +1124,20 @@ impl LlmClient {
         let looks_cloud = lowered.contains("claude")
             || lowered.contains("gpt-")
             || lowered.contains("gemini")
+            || lowered.contains("gemma-")
             || lowered.contains("anthropic/")
             || lowered.contains("openai/")
+            || lowered.contains("google/")
             || lowered.contains("xai/")
-            || lowered.contains("openrouter/");
+            || lowered.contains("openrouter/")
+            || m.contains(":free");
         if looks_cloud {
-            crate::ollama_client::resolve_model_from_env("llama3.2")
+            let local = crate::ollama_client::resolve_model_from_env("qwen3.5:4b");
+            // OpenRouter-style ids in OLLAMA_MODEL are not valid Ollama tags.
+            if local.contains(":free") || local.contains('/') {
+                return "qwen3.5:4b".to_string();
+            }
+            local
         } else {
             m.to_string()
         }
@@ -1236,10 +1320,16 @@ impl LlmClient {
     }
 
     fn parse_openai_response(&self, json: Value, provider: LlmProvider) -> Result<LlmResponse> {
-        let content = json["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
+        let msg = &json["choices"][0]["message"];
+        let mut content = msg["content"].as_str().unwrap_or("").to_string();
+        // Free OpenRouter reasoning models (e.g. nvidia/nemotron-*:free) can emit an
+        // empty `content` with the answer in `reasoning`; fall back so the worker turn
+        // is not silently dropped.
+        if content.trim().is_empty() {
+            if let Some(reasoning) = msg["reasoning"].as_str().filter(|s| !s.trim().is_empty()) {
+                content = reasoning.to_string();
+            }
+        }
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 

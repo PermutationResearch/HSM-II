@@ -39,6 +39,14 @@ pub struct OllamaConfig {
     pub max_tokens: u32,
 }
 
+fn latency_budget_ms_from_env(default_ms: u64) -> u64 {
+    std::env::var("OLLAMA_LATENCY_BUDGET_MS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| (5_000..=900_000).contains(&n))
+        .unwrap_or(default_ms)
+}
+
 impl Default for OllamaConfig {
     fn default() -> Self {
         // `OLLAMA_HOST` is frequently set as `http://127.0.0.1:11434` (includes port),
@@ -55,14 +63,19 @@ impl Default for OllamaConfig {
         Self {
             host,
             port,
-            model: std::env::var("OLLAMA_MODEL")
+            model: std::env::var("HSM_AGENT_CHAT_MODEL")
+                .or_else(|_| std::env::var("OLLAMA_MODEL"))
                 .unwrap_or_else(|_| "qwen3-coder:480b-cloud".to_string()),
-            latency_budget_ms: 60000,
+            latency_budget_ms: latency_budget_ms_from_env(60_000),
             enable_batching: false,
             batch_size: 4,
             batch_timeout_ms: 100,
             temperature: 0.7,
-            max_tokens: 1024,
+            max_tokens: std::env::var("HSM_OLLAMA_MAX_TOKENS")
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|&n| (256..=8192).contains(&n))
+                .unwrap_or(1024),
         }
     }
 }
@@ -628,6 +641,26 @@ impl OllamaClient {
     pub async fn generate(&self, prompt: &str) -> LlmResult {
         let start = Instant::now();
 
+        // Provider-namespaced models are cloud models, not Ollama tags. Route them
+        // directly so a healthy local Ollama server cannot add a full timeout per turn.
+        if let Some(cloud) = get_cloud_config(&self.config.model) {
+            let messages = vec![json!({"role": "user", "content": prompt})];
+            match call_cloud_chat(
+                &cloud,
+                messages,
+                self.config.temperature,
+                self.config.max_tokens,
+            )
+            .await
+            {
+                Ok(r) => {
+                    self.record_call(r.latency_ms, r.tokens_generated).await;
+                    return r;
+                }
+                Err(e) => return self.fallback_result(&format!("Cloud generation failed: {e}")),
+            }
+        }
+
         // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
         let request = GenerationRequest::new(self.config.model.clone(), prompt.to_string())
             .options(
@@ -714,6 +747,30 @@ impl OllamaClient {
         );
         let start = Instant::now();
 
+        // Provider-namespaced models are cloud models, not Ollama tags.
+        if let Some(cloud) = get_cloud_config(&self.config.model) {
+            let mut api_messages = vec![json!({"role": "system", "content": system_prompt})];
+            for (user_msg, assistant_msg) in history {
+                api_messages.push(json!({"role": "user", "content": user_msg}));
+                api_messages.push(json!({"role": "assistant", "content": assistant_msg}));
+            }
+            api_messages.push(json!({"role": "user", "content": user_message}));
+            match call_cloud_chat(
+                &cloud,
+                api_messages,
+                self.config.temperature,
+                self.config.max_tokens,
+            )
+            .await
+            {
+                Ok(r) => {
+                    self.record_call(r.latency_ms, r.tokens_generated).await;
+                    return r;
+                }
+                Err(e) => return self.fallback_result(&format!("Cloud chat failed: {e}")),
+            }
+        }
+
         // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
         let mut messages = vec![ChatMessage::new(
             MessageRole::System,
@@ -745,14 +802,18 @@ impl OllamaClient {
         );
 
         let ollama = self.ollama.clone();
+        let budget = Duration::from_millis(self.config.latency_budget_ms.max(5_000));
 
-        let result = match async move {
-            let ollama = ollama.lock().await;
-            ollama.send_chat_messages(request).await
-        }
+        let result = match timeout(
+            budget,
+            async move {
+                let ollama = ollama.lock().await;
+                ollama.send_chat_messages(request).await
+            },
+        )
         .await
         {
-            Ok(response) => {
+            Ok(Ok(response)) => {
                 let latency = start.elapsed().as_millis() as u64;
                 self.record_call(
                     latency,
@@ -786,7 +847,7 @@ impl OllamaClient {
                 );
                 result
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let err_msg = e.to_string();
                 eprintln!("Ollama chat error: {}", err_msg);
                 // Fall back to cloud API if model is cloud-named and configured
@@ -820,6 +881,16 @@ impl OllamaClient {
                     }
                 }
                 self.fallback_result(&err_msg)
+            }
+            Err(_) => {
+                let secs = self.config.latency_budget_ms / 1000;
+                eprintln!(
+                    "Ollama chat timed out after {}s (OLLAMA_LATENCY_BUDGET_MS)",
+                    secs
+                );
+                self.fallback_result(&format!(
+                    "Ollama chat timed out after {secs}s (OLLAMA_LATENCY_BUDGET_MS)"
+                ))
             }
         };
 

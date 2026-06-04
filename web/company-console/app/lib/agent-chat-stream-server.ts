@@ -23,6 +23,11 @@
  */
 
 import {
+  fetchNotebookSourcesForQuery,
+  formatNotebookSourcesPromptBlock,
+  type NotebookSource,
+} from "@/app/lib/notebook-sources";
+import {
   buildCompactedContextBundle,
   buildStrictToolFlowTrace,
   buildSystemPrompt,
@@ -44,18 +49,23 @@ import {
   operatorChatQuickToolPromptMode,
   executeTaskAction,
   operatorChatShouldRouteWorker,
+  operatorChatTurnPlan,
   parseOptimizeCommand,
   parseSentinelReputationCommand,
   parseTaskManagementAction,
   querySentinelReputation,
   readAgentChatBackend,
   resolveAgentForPersona,
+  sanitizeWorkerMirrorText,
   saveCompactionToMemory,
   isThinHarnessModel,
   type WorkerDispatchResult,
   UPSTREAM,
   upsertThreadSessionState,
 } from "@/app/lib/agent-chat-server";
+import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
+import { turnUpgradedPayload } from "@/app/lib/operator-stream-events";
+import { operatorFacingPhase } from "@/app/lib/turn-plan";
 import { finalizeAgentChatContinualStack } from "@/app/lib/agent-chat-continual-stack";
 import {
   anthropicContentBlockStartText,
@@ -70,6 +80,11 @@ import {
   buildExecutionEvidenceReply,
   shouldExposeRuntimePayload,
 } from "@/app/lib/agent-chat-stream-policy.mjs";
+import {
+  buildChatCompletionRequest,
+  extractChatCompletionText,
+  isOpenAiCompatibleBackend,
+} from "@/app/lib/agent-chat-provider.mjs";
 import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 import { evaluateStrictActionPolicy } from "@/app/lib/strict-security";
@@ -98,6 +113,30 @@ export type AgentChatRequestBody = {
 };
 
 export type NdjsonLineWriter = (obj: Record<string, unknown>) => Promise<void>;
+
+async function emitNotebookContextForTurn(
+  write: NdjsonLineWriter,
+  companyId: string | undefined,
+  query: string,
+): Promise<{ sources: NotebookSource[]; block: string }> {
+  if (!companyId || !query.trim()) return { sources: [], block: "" };
+  try {
+    const retrieval = await fetchNotebookSourcesForQuery(UPSTREAM, companyId, query, 8);
+    const sources = retrieval.sources;
+    if (sources.length === 0) return { sources: [], block: "" };
+    const block = formatNotebookSourcesPromptBlock(sources);
+    await write({
+      type: "notebook_sources",
+      query: query.slice(0, 500),
+      sources,
+    });
+    return { sources, block };
+  } catch (error) {
+    logBestEffortFailure("notebook source retrieval", error);
+    return { sources: [], block: "" };
+  }
+}
+
 type RuntimePayloadHandler = (payload: Record<string, unknown>) => void | Promise<void>;
 type ChatBackend = NonNullable<ReturnType<typeof readAgentChatBackend>>;
 
@@ -173,12 +212,29 @@ type OperationalStateAccumulator = {
   bridge_proxy: BridgeProxyState;
 };
 
+const OPERATOR_WORKER_TIMEOUT_MS = Math.min(
+  Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60),
+  3600,
+) * 1000;
+const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(OPERATOR_WORKER_TIMEOUT_MS + 60_000, 900_000);
 const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? "300000", 10) || 300000, 300_000),
-  300_000,
+  Math.max(
+    Number.parseInt(
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      10,
+    ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
+    300_000,
+  ),
+  900_000,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? "120000", 10) || 120000, 5000),
+  Math.max(
+    Number.parseInt(
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      10,
+    ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
+    5000,
+  ),
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
@@ -186,7 +242,12 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 // Build-heavy skills (cargo check, npm build) can take 2-3 min.
-const BUILD_HEAVY_SKILLS = new Set(["validate-delivery", "perf-analyzer", "orchestrate-review"]);
+const BUILD_HEAVY_SKILLS = new Set([
+  "validate-delivery",
+  "perf-analyzer",
+  "orchestrate-review",
+  "repo-intel",
+]);
 
 type AgentChatSlashCommand =
   | { kind: "skill"; skillSlug: string }
@@ -237,7 +298,8 @@ function captureOperationalStateFromRuntime(payload: Record<string, unknown>, ac
   const eventType = typeof payload.event_type === "string" ? payload.event_type : "";
   const toolName = typeof payload.tool_name === "string" ? payload.tool_name : "";
   const now = new Date().toISOString();
-  if (eventType === "tool_start" || eventType === "tool_complete" || eventType === "tool_error") {
+  const toolCompleted = eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
+  if (eventType === "tool_start" || toolCompleted || eventType === "tool_error") {
     acc.bridge_proxy.call_count += 1;
     acc.bridge_proxy.last_tool = toolName || acc.bridge_proxy.last_tool;
     acc.bridge_proxy.status = eventType === "tool_error" ? "error" : "active";
@@ -270,7 +332,7 @@ function captureOperationalStateFromRuntime(payload: Record<string, unknown>, ac
       description: typeof input?.prompt === "string" ? input.prompt : "Subagent task",
       subagent_type: typeof input?.subagent_type === "string" ? input.subagent_type : undefined,
       model: typeof input?.model === "string" ? input.model : undefined,
-      status: eventType === "tool_error" ? "failed" : eventType === "tool_complete" ? "completed" : "running",
+      status: eventType === "tool_error" ? "failed" : toolCompleted ? "completed" : "running",
       updated_at: now,
     });
   }
@@ -440,6 +502,8 @@ function repairOperatorMetaReply(operatorText: string, reply: string): string {
 }
 
 function fallbackWorkerReply(result: Extract<WorkerDispatchResult, { ok: true }>): string {
+  const mirrored = sanitizeWorkerMirrorText(result.summary ?? "");
+  if (mirrored) return mirrored;
   const summary = stripWorkerBoilerplate(result.summary ?? "");
   const low = summary.toLowerCase();
   const looksLikeRoutingStatus =
@@ -619,7 +683,7 @@ async function streamAgentChatFromResponse(
       const t = line.trim();
       try {
         let piece = "";
-        if (backend.provider === "openrouter") {
+        if (isOpenAiCompatibleBackend(backend)) {
           if (!t.startsWith("data:")) continue;
           const data = t.slice(5).trim();
           if (data === "[DONE]") continue;
@@ -652,7 +716,7 @@ async function streamAgentChatFromResponse(
   }
   const tail = buf.trim();
   if (tail) {
-    if (backend.provider === "openrouter" && tail.startsWith("data:")) {
+    if (isOpenAiCompatibleBackend(backend) && tail.startsWith("data:")) {
       const data = tail.slice(5).trim();
       if (data && data !== "[DONE]") {
         try {
@@ -711,42 +775,12 @@ async function streamAgentChat(params: {
   write: NdjsonLineWriter;
 }): Promise<string> {
   const { backend, messages, maxTokens, temperature, write } = params;
-  const res = await fetch(
-    backend.provider === "openrouter" ? `${backend.baseUrl}/chat/completions` : `${backend.baseUrl}/api/chat`,
-    {
-      method: "POST",
-      headers:
-        backend.provider === "openrouter"
-          ? {
-              Authorization: `Bearer ${backend.apiKey}`,
-              "Content-Type": "application/json",
-              "HTTP-Referer": "https://hsm.ai",
-              "X-Title": "HSM Company Console",
-            }
-          : {
-              "Content-Type": "application/json",
-            },
-      body: JSON.stringify(
-        backend.provider === "openrouter"
-          ? {
-              model: backend.model,
-              messages,
-              max_tokens: maxTokens,
-              temperature,
-              stream: true,
-            }
-          : {
-              model: backend.model,
-              messages,
-              stream: true,
-              options: {
-                temperature,
-                num_predict: maxTokens,
-              },
-            },
-      ),
-    },
-  );
+  const req = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: true });
+  const res = await fetch(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: req.body,
+  });
 
   if (!res.ok || !res.body) {
     // Retry on 429 rate limit — free OpenRouter models have tight rate caps
@@ -756,26 +790,12 @@ async function streamAgentChat(params: {
       const maxRetries = 3;
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         await new Promise((r) => setTimeout(r, waitMs * attempt));
-        const retryRes = await fetch(
-          backend.provider === "openrouter" ? `${backend.baseUrl}/chat/completions` : `${backend.baseUrl}/api/chat`,
-          {
-            method: "POST",
-            headers:
-              backend.provider === "openrouter"
-                ? {
-                    Authorization: `Bearer ${backend.apiKey}`,
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://hsm.ai",
-                    "X-Title": "HSM Company Console",
-                  }
-                : { "Content-Type": "application/json" },
-            body: JSON.stringify(
-              backend.provider === "openrouter"
-                ? { model: backend.model, messages, max_tokens: maxTokens, temperature, stream: true }
-                : { model: backend.model, messages, stream: true, options: { temperature, num_predict: maxTokens } },
-            ),
-          },
-        );
+        const retryReq = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: true });
+        const retryRes = await fetch(retryReq.url, {
+          method: "POST",
+          headers: retryReq.headers,
+          body: retryReq.body,
+        });
         if (retryRes.ok && retryRes.body) {
           // Replace res reference — continue with retry response
           return streamAgentChatFromResponse(retryRes, backend, write);
@@ -855,57 +875,27 @@ async function classifySemanticTurnRoute(params: {
   ].join("\n");
 
   try {
-    const res = await fetch(
-      backend.provider === "openrouter" ? `${backend.baseUrl}/chat/completions` : `${backend.baseUrl}/api/chat`,
-      {
-        method: "POST",
-        headers:
-          backend.provider === "openrouter"
-            ? {
-                Authorization: `Bearer ${backend.apiKey}`,
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://hsm.ai",
-                "X-Title": "HSM Company Console",
-              }
-            : {
-                "Content-Type": "application/json",
-              },
-        body: JSON.stringify(
-          backend.provider === "openrouter"
-            ? {
-                model: backend.model,
-                messages: [
-                  { role: "system", content: "You are a strict JSON classifier." },
-                  { role: "user", content: prompt },
-                ],
-                max_tokens: 120,
-                temperature: 0,
-                stream: false,
-              }
-            : {
-                model: backend.model,
-                messages: [
-                  { role: "system", content: "You are a strict JSON classifier." },
-                  { role: "user", content: prompt },
-                ],
-                stream: false,
-                options: {
-                  temperature: 0,
-                  num_predict: 120,
-                },
-              },
-        ),
-      },
-    );
+    const req = buildChatCompletionRequest({
+      backend,
+      messages: [
+        { role: "system", content: "You are a strict JSON classifier." },
+        { role: "user", content: prompt },
+      ],
+      maxTokens: 120,
+      temperature: 0,
+      stream: false,
+    });
+    const res = await fetch(req.url, {
+      method: "POST",
+      headers: req.headers,
+      body: req.body,
+    });
     if (!res.ok) return null;
     const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (!json) return null;
     let out = "";
-    if (backend.provider === "openrouter") {
-      const choices = Array.isArray(json.choices) ? json.choices : [];
-      const ch0 = asObject(choices[0]);
-      const message = asObject(ch0?.message);
-      out = normalizeChatCompletionMessageContent(message?.content).trim();
+    if (isOpenAiCompatibleBackend(backend)) {
+      out = extractChatCompletionText(json).trim();
     } else {
       const message = asObject(json.message);
       out = normalizeChatCompletionMessageContent(message?.content).trim();
@@ -1040,6 +1030,11 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       phase: "skill_dispatch_runtime",
       live_companion_stream: !!companionBackend,
     });
+    const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
+      write,
+      companyId,
+      lastOperatorText,
+    );
     const ser = createSerializedNdjsonWriter(write);
     const runArtifacts = new Map<string, MutableRunArtifact>();
     const operationalState = makeOperationalAccumulator();
@@ -1059,6 +1054,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           ? Math.max(240_000, OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS)
           : OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS,
         requireWorkerEvidence: true,
+        terminalOnTelemetryTimeout: forceWorkerDispatch === true,
         runSummary: `Skill turn via agent loop runtime: ${detectedSkill}`,
         extraMeta: {
           trigger: "operator_chat",
@@ -1069,8 +1065,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           compact_context: {
             bytes: compact.bytes,
             sections: compact.sections,
-            text: compact.compactText,
+            text: notebookContextBlock
+              ? `${notebookContextBlock}\n\n---\n\n${compact.compactText}`.slice(0, 12_000)
+              : compact.compactText,
           },
+          notebook_context: notebookContextBlock.slice(0, 12_000),
+          notebook_source_count: notebookSources.length,
         },
       });
       if (companionBackend) {
@@ -1078,7 +1078,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           backend: companionBackend,
           messages: [
             { role: "system", content: workerCompanionSystemPrompt(persona, "skill", detectedSkill) },
-            { role: "user", content: lastOperatorText.slice(0, 8000) },
+            { role: "user", content: (notebookContextBlock ? `${notebookContextBlock}\n\n---\n\n` : "") + lastOperatorText.slice(0, 8000) },
           ],
           maxTokens: 640,
           temperature: 0.45,
@@ -1105,6 +1105,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         message: r && r.ok === false ? r.error : "dispatch failed",
         run_id: r ? r.runId ?? undefined : undefined,
         http_status: r && r.ok === false ? r.httpStatus : undefined,
+        execution_mode: r && r.ok === false ? r.executionMode : undefined,
+        worker_evidence: r && r.ok === false ? r.workerEvidence : undefined,
+        execution_verified: r && r.ok === false ? r.executionVerified : undefined,
+        telemetry_timeout: r && r.ok === false ? r.telemetryTimeout : undefined,
+        evidence_pending: r && r.ok === false ? r.evidencePending : undefined,
+        high_value_evidence_pending: r && r.ok === false ? r.highValueEvidencePending : undefined,
       });
       return;
     }
@@ -1292,11 +1298,32 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
 
   if (!detectedSkill && companyId) {
     const chatBackend = readAgentChatBackend();
-    const baseRoute = operatorChatShouldRouteWorker({
+    let turnPlan = operatorChatTurnPlan({
       lastOperatorText,
       hasChatBackend: !!chatBackend,
       forceWorkerDispatch: forceWorkerDispatch === true,
     });
+    const promotedLane = shouldPromoteChatToWorker(turnPlan, lastOperatorText);
+    if (promotedLane) {
+      await write(
+        turnUpgradedPayload(turnPlan, promotedLane, "chat_promotion_actionable") as Record<string, unknown>,
+      );
+      turnPlan = {
+        ...turnPlan,
+        lane: promotedLane,
+        reason: `chat_promoted_${promotedLane}`,
+        operator_intent: promotedLane === "worker_full" ? "execute" : "inspect",
+        stream_mode: "worker",
+        route_debug: `${promotedLane}:chat_promotion`,
+      };
+    }
+    const baseRoute = {
+      routeWorker: turnPlan.lane !== "chat",
+      executionIntent: turnPlan.lane === "worker_full" || turnPlan.operator_intent === "execute",
+      codingIntent: turnPlan.lane === "worker_full",
+      quickToolIntent: turnPlan.reason.includes("quick_tool"),
+      reason: turnPlan.reason,
+    };
     const semanticRouterEnabled = process.env.HSM_OPERATOR_CHAT_SEMANTIC_ROUTER !== "0";
     const workerFirstMode =
       process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" ||
@@ -1354,6 +1381,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       workerRouteReason = "ollama_worker_only_no_chat_tools";
     }
     await write({
+      type: "turn_plan",
+      plan: turnPlan,
+      operator_intent: turnPlan.operator_intent,
+      operator_phase: operatorFacingPhase(turnPlan),
+    });
+    await write({
       type: "phase",
       phase: "turn_router",
       route_worker: routeWorker,
@@ -1384,6 +1417,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
+      const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
+        write,
+        companyId,
+        lastOperatorText,
+      );
+
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
       const compact = await buildCompactedContextBundle({
         companyId,
@@ -1415,6 +1454,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
               ? OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS
               : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
           requireWorkerEvidence: true,
+          terminalOnTelemetryTimeout: forceWorkerDispatch === true,
           runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
           extraMeta: {
             trigger: "operator_chat",
@@ -1427,8 +1467,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
             compact_context: {
               bytes: compact.bytes,
               sections: compact.sections,
-              text: compact.compactText,
+              text: notebookContextBlock
+                ? `${notebookContextBlock}\n\n---\n\n${compact.compactText}`.slice(0, 12_000)
+                : compact.compactText,
             },
+            notebook_context: notebookContextBlock.slice(0, 12_000),
+            notebook_source_count: notebookSources.length,
           },
         });
         if (companionBackend) {
@@ -1439,7 +1483,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
                 role: "system",
                 content: workerCompanionSystemPrompt(persona, "operator_execution", null),
               },
-              { role: "user", content: lastOperatorText.slice(0, 8000) },
+              { role: "user", content: (notebookContextBlock ? `${notebookContextBlock}\n\n---\n\n` : "") + lastOperatorText.slice(0, 8000) },
             ],
             maxTokens: 768,
             temperature: 0.45,
@@ -1466,6 +1510,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           message: r && r.ok === false ? r.error : "dispatch failed",
           run_id: r ? r.runId ?? undefined : undefined,
           http_status: r && r.ok === false ? r.httpStatus : undefined,
+          execution_mode: r && r.ok === false ? r.executionMode : undefined,
+          worker_evidence: r && r.ok === false ? r.workerEvidence : undefined,
+          execution_verified: r && r.ok === false ? r.executionVerified : undefined,
+          telemetry_timeout: r && r.ok === false ? r.telemetryTimeout : undefined,
+          evidence_pending: r && r.ok === false ? r.evidencePending : undefined,
+          high_value_evidence_pending: r && r.ok === false ? r.highValueEvidencePending : undefined,
         });
         return;
       }
@@ -1597,6 +1647,18 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
   if (chatBackend.provider === "ollama") {
     enrichedSystem = `${enrichedSystem}\n\n## Local model (Ollama)\nYou are a Company OS operator agent with tool-backed worker execution. Never claim you cannot write code, run commands, or manage the company.`;
+  } else if (chatBackend.provider === "sglang") {
+    const mode = process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora";
+    enrichedSystem = `${enrichedSystem}\n\n## Nemotron SGLang\nOpenAI-compatible local SGLang backend. Decoding policy: ${mode}.`;
+  }
+
+  const { block: notebookContextBlock } = await emitNotebookContextForTurn(
+    write,
+    companyId,
+    lastOperatorText,
+  );
+  if (notebookContextBlock) {
+    enrichedSystem = `${enrichedSystem}\n\n${notebookContextBlock}`;
   }
 
   // Compact the note history if it has grown large — keeps LLM cost/latency

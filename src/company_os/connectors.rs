@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::{db_err, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -57,33 +58,6 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-async fn verify_company(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .map_err(internal_db_err)?;
-    if exists {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ))
-    }
-}
-
-fn internal_db_err(error: sqlx::Error) -> (StatusCode, Json<Value>) {
-    tracing::error!(target: "hsm.company.connectors", ?error, "connector db error");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Internal database error" })),
-    )
-}
-
 fn access_token_hint(auth: &Value) -> Option<String> {
     auth.get("access_token")
         .and_then(|v| v.as_str())
@@ -92,6 +66,78 @@ fn access_token_hint(auth: &Value) -> Option<String> {
             let p: String = s.chars().take(8).collect();
             format!("{p}…")
         })
+}
+
+fn redacted_auth_state(auth: &Value) -> Value {
+    fn sensitive_key(key: &str) -> bool {
+        let k = key.to_ascii_lowercase();
+        k.contains("access_token")
+            || k.contains("refresh_token")
+            || k.contains("secret")
+            || k.contains("password")
+            || k == "token"
+            || k.ends_with("_token")
+            || k.contains("api_key")
+            || k.contains("apikey")
+            || k.contains("private_key")
+    }
+
+    fn redact_value(key: Option<&str>, value: &Value) -> Value {
+        if key.map(sensitive_key).unwrap_or(false) {
+            return match value.as_str().filter(|s| !s.is_empty()) {
+                Some(s) => json!({
+                    "redacted": true,
+                    "hint": format!("{}…", s.chars().take(8).collect::<String>()),
+                }),
+                None => json!({ "redacted": true }),
+            };
+        }
+        match value {
+            Value::Object(obj) => Value::Object(
+                obj.iter()
+                    .map(|(k, v)| (k.clone(), redact_value(Some(k), v)))
+                    .collect::<serde_json::Map<_, _>>(),
+            ),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|v| redact_value(None, v)).collect())
+            }
+            _ => value.clone(),
+        }
+    }
+
+    redact_value(None, auth)
+}
+
+fn public_connector_account(row: ConnectorAccountRow) -> Value {
+    let has_auth_state = row
+        .auth_state
+        .0
+        .as_object()
+        .map(|o| !o.is_empty())
+        .unwrap_or(false);
+    json!({
+        "id": row.id,
+        "company_id": row.company_id,
+        "provider": row.provider,
+        "account_ref": row.account_ref,
+        "status": row.status,
+        "config_meta": row.config_meta.0,
+        "connector_key": row.connector_key,
+        "user_ref": row.user_ref,
+        "account_label": row.account_label,
+        "credential_provider_key": row.credential_provider_key,
+        "scopes": row.scopes.0,
+        "auth_state": redacted_auth_state(&row.auth_state.0),
+        "has_auth_state": has_auth_state,
+        "token_refresh_status": row.token_refresh_status,
+        "token_expires_at": row.token_expires_at,
+        "access_token_hint": row.access_token_hint,
+        "last_success_at": row.last_success_at,
+        "last_failure_at": row.last_failure_at,
+        "last_error": row.last_error,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -177,6 +223,16 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             trigger_kinds: &["manual"],
             native_runtime: "tool_source",
             notes: "Import custom APIs into the Company OS tool catalog.",
+        },
+        ConnectorTemplate {
+            key: "baselayer_browser",
+            label: "BaseLayer Browser Hosting",
+            category: "browser",
+            provider_key: "baselayer",
+            auth_mode: "api_key",
+            trigger_kinds: &["manual", "poll"],
+            native_runtime: "provider_api",
+            notes: "Self-hosted Chromium sessions via BaseLayer /v1 with CDP connect, release, logs, artifacts, regions, runtime profiles, and idempotency.",
         },
     ]
 }
@@ -419,7 +475,7 @@ async fn get_connector_catalog(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let accounts = sqlx::query_as::<_, AccountSummaryRow>(
         r#"SELECT provider, COUNT(*)::bigint AS account_count
@@ -430,7 +486,7 @@ async fn get_connector_catalog(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let tool_sources = sqlx::query_as::<_, ToolSourceSummaryRow>(
         r#"SELECT pk AS provider_key, COUNT(*)::bigint AS tool_count
@@ -451,7 +507,7 @@ async fn get_connector_catalog(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let sessions: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM company_connector_sessions WHERE company_id = $1 AND status = 'active'",
@@ -459,7 +515,7 @@ async fn get_connector_catalog(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let triggers: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM company_trigger_subscriptions WHERE company_id = $1 AND status = 'active'",
@@ -467,7 +523,7 @@ async fn get_connector_catalog(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let connector_map = connectors
         .into_iter()
@@ -532,8 +588,12 @@ async fn list_connector_accounts(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
-    Ok(Json(json!({ "accounts": rows })))
+    .map_err(|e| db_err("connectors", e))?;
+    let accounts = rows
+        .into_iter()
+        .map(public_connector_account)
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "accounts": accounts })))
 }
 
 async fn put_connector_account(
@@ -646,8 +706,11 @@ async fn put_connector_account(
     .bind(access_hint.as_deref())
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
-    Ok((StatusCode::CREATED, Json(json!({ "account": row }))))
+    .map_err(|e| db_err("connectors", e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "account": public_connector_account(row) })),
+    ))
 }
 
 async fn list_connector_sessions(
@@ -669,7 +732,7 @@ async fn list_connector_sessions(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok(Json(json!({ "sessions": rows })))
 }
 
@@ -728,8 +791,45 @@ async fn put_connector_session(
     .bind(status)
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "session": row }))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_nested_auth_state_secrets() {
+        let auth = json!({
+            "access_token": "baselayer-secret-token",
+            "safe": "region-us-east-2",
+            "nested": {
+                "api_key": "bl_key_123456789",
+                "public_label": "demo"
+            }
+        });
+        let redacted = redacted_auth_state(&auth);
+        assert_eq!(redacted["safe"], "region-us-east-2");
+        assert_eq!(redacted["nested"]["public_label"], "demo");
+        assert_eq!(redacted["access_token"]["redacted"], true);
+        assert_eq!(redacted["access_token"]["hint"], "baselaye…");
+        assert_eq!(redacted["nested"]["api_key"]["redacted"], true);
+        assert!(!redacted.to_string().contains("bl_key_123456789"));
+        assert!(!redacted.to_string().contains("baselayer-secret-token"));
+    }
+
+    #[test]
+    fn connector_catalog_includes_baselayer_browser_provider() {
+        let t = connector_templates()
+            .into_iter()
+            .find(|t| t.provider_key == "baselayer")
+            .expect("baselayer template");
+        assert_eq!(t.key, "baselayer_browser");
+        assert_eq!(t.category, "browser");
+        assert!(t.trigger_kinds.contains(&"manual"));
+        assert!(t.notes.contains("/v1"));
+    }
 }
 
 async fn list_trigger_subscriptions(
@@ -751,7 +851,7 @@ async fn list_trigger_subscriptions(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok(Json(json!({ "subscriptions": rows })))
 }
 
@@ -809,7 +909,7 @@ async fn create_trigger_subscription(
     .bind(body.created_by.as_deref().map(str::trim))
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "subscription": row }))))
 }
 
@@ -832,7 +932,7 @@ async fn discover_connectors(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     let configured_map = configured
         .into_iter()
         .map(|r| (r.provider_key, r.connector_count))
@@ -858,7 +958,7 @@ async fn discover_connectors(
         .bind(user_ref)
         .fetch_all(pool)
         .await
-        .map_err(internal_db_err)?
+        .map_err(|e| db_err("connectors", e))?
     } else {
         sqlx::query_as::<_, ConnectorAccountRow>(
             r#"SELECT id, company_id, provider, account_ref, status, config_meta,
@@ -873,7 +973,7 @@ async fn discover_connectors(
         .bind(company_id)
         .fetch_all(pool)
         .await
-        .map_err(internal_db_err)?
+        .map_err(|e| db_err("connectors", e))?
     };
 
     let session_allowed = if let Some(session_key) = body
@@ -891,7 +991,7 @@ async fn discover_connectors(
         .bind(session_key)
         .fetch_optional(pool)
         .await
-        .map_err(internal_db_err)?
+        .map_err(|e| db_err("connectors", e))?
     } else {
         None
     };
@@ -962,7 +1062,7 @@ async fn discover_connectors(
     .bind(&q)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
 
     let catalog_map: std::collections::HashMap<String, (i64, i64)> = catalog_rows
         .into_iter()
@@ -1110,7 +1210,7 @@ async fn list_trigger_delivery_log(
     .bind(lim)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok(Json(json!({ "deliveries": rows })))
 }
 
@@ -1132,7 +1232,7 @@ async fn list_connector_session_templates(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok(Json(json!({ "templates": rows })))
 }
 
@@ -1177,7 +1277,7 @@ async fn put_connector_session_template(
     .bind(SqlxJson(body.context_meta.unwrap_or_else(|| json!({}))))
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok((StatusCode::CREATED, Json(json!({ "template": row }))))
 }
 
@@ -1208,7 +1308,7 @@ async fn apply_connector_session_role_template(
     .bind(&role_key)
     .fetch_optional(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     let Some(tmpl) = tmpl else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -1253,7 +1353,7 @@ async fn apply_connector_session_role_template(
     .bind("active")
     .fetch_one(pool)
     .await
-    .map_err(internal_db_err)?;
+    .map_err(|e| db_err("connectors", e))?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "session": row, "applied_role": role_key })),

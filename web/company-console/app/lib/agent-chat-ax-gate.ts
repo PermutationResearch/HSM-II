@@ -1,0 +1,153 @@
+/**
+ * Optional operator-chat path: one typed Ax turn (`/run-ax`) with `ship` + `confidence` gate.
+ * Enable with `HSM_OPERATOR_CHAT_AX_GATE=1` and `HSM_CLAUDE_HARNESS_URL` (or `HSM_CLAUDE_HARNESS=1` + default 3848).
+ */
+
+export type AxGateTurnResult =
+  | {
+      ran: true;
+      ok: boolean;
+      answer: string;
+      ship: "approve" | "block";
+      confidence: number;
+      blocked: boolean;
+      error?: string;
+    }
+  | { ran: false; reason: string };
+
+type CompletionEvent = {
+  event_type?: string;
+  success?: boolean;
+  message?: string;
+  harness_state?: string;
+  interaction?: {
+    answer?: string;
+    ship?: string;
+    confidence?: number;
+  };
+};
+
+export function operatorChatAxGateEnabled(): boolean {
+  return process.env.HSM_OPERATOR_CHAT_AX_GATE === "1";
+}
+
+export function resolveHarnessBaseUrl(): string | null {
+  const raw =
+    process.env.HSM_CLAUDE_HARNESS_URL?.trim() ||
+    (process.env.HSM_CLAUDE_HARNESS === "1" ? "http://127.0.0.1:3848" : "");
+  const base = raw.replace(/\/+$/, "");
+  return base.length > 0 ? base : null;
+}
+
+function parseNdjsonLines(text: string): CompletionEvent[] {
+  const out: CompletionEvent[] = [];
+  for (const line of text.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t) as CompletionEvent);
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+}
+
+/**
+ * Run a single Ax typed turn and apply the ship gate.
+ * When `ship === 'block'`, returns `ok: false` and `blocked: true`.
+ */
+export async function runOperatorAxGateTurn(params: {
+  taskId: string;
+  prompt: string;
+}): Promise<AxGateTurnResult> {
+  const base = resolveHarnessBaseUrl();
+  if (!base) {
+    return { ran: false, reason: "HSM_CLAUDE_HARNESS_URL not set" };
+  }
+
+  const url = `${base}/run-ax`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      task_id: params.taskId,
+      task: params.prompt.slice(0, 12_000),
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    return {
+      ran: true,
+      ok: false,
+      answer: "",
+      ship: "block",
+      confidence: 0,
+      blocked: false,
+      error: `Ax harness ${res.status}: ${errText.slice(0, 500)}`,
+    };
+  }
+
+  const raw = await res.text();
+  const events = parseNdjsonLines(raw);
+  let answer = "";
+  let ship: "approve" | "block" = "block";
+  let confidence = 0;
+  let harnessOk = false;
+
+  for (const ev of events) {
+    if (ev.event_type === "ax_turn_assistant" && ev.message) {
+      answer = ev.message;
+      if (ev.interaction?.ship === "approve" || ev.interaction?.ship === "block") {
+        ship = ev.interaction.ship;
+      }
+      if (typeof ev.interaction?.confidence === "number") {
+        confidence = ev.interaction.confidence;
+      }
+    }
+    if (ev.event_type === "ax_turn_complete") {
+      harnessOk = ev.success === true && ev.harness_state === "completed";
+      if (ev.interaction?.answer) answer = ev.interaction.answer;
+      if (ev.interaction?.ship === "approve" || ev.interaction?.ship === "block") {
+        ship = ev.interaction.ship;
+      }
+      if (typeof ev.interaction?.confidence === "number") {
+        confidence = ev.interaction.confidence;
+      }
+      if (!harnessOk && ev.message) {
+        return {
+          ran: true,
+          ok: false,
+          answer: answer || ev.message,
+          ship: "block",
+          confidence,
+          blocked: false,
+          error: ev.message,
+        };
+      }
+    }
+  }
+
+  if (!answer.trim()) {
+    return {
+      ran: true,
+      ok: false,
+      answer: "",
+      ship: "block",
+      confidence,
+      blocked: false,
+      error: "Ax turn produced no answer",
+    };
+  }
+
+  const blocked = ship === "block";
+  return {
+    ran: true,
+    ok: !blocked && harnessOk,
+    answer: answer.trim(),
+    ship,
+    confidence,
+    blocked,
+  };
+}

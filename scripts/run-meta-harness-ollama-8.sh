@@ -7,6 +7,8 @@ cd "$REPO_ROOT"
 
 # shellcheck source=/dev/null
 set -a && source "$REPO_ROOT/config/qwen3-ollama.env" && set +a
+export HSM_MEMORY_RERANK_BRIDGE="${HSM_MEMORY_RERANK_BRIDGE:-0}"
+export HSM_META_HARNESS_FORCE_WORKER=1
 
 NEXT_URL="${NEXT_URL:-http://127.0.0.1:3050}"
 HSM_URL="${HSM_URL:-http://127.0.0.1:3847}"
@@ -27,10 +29,10 @@ curl -sfS "$HSM_URL/api/company/health" >/dev/null || {
   exit 1
 }
 
-CHAT_TAG="${OLLAMA_MODEL:-qwen3.5:4b}"
-if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fxq "$CHAT_TAG"; then
+CHAT_TAG="${OLLAMA_MODEL:-openai/gpt-oss-120b:free}"
+if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -E "^${CHAT_TAG}(:latest)?$" >/dev/null 2>&1; then
   echo "error: Ollama chat model '$CHAT_TAG' not installed." >&2
-  echo "  Free disk space, then: ollama pull qwen3.5:4b" >&2
+  echo "  Free disk space, then: bash scripts/ollama-pull-chat-model.sh" >&2
   echo "  Embedding already works: ollama pull qwen3-embedding:0.6b" >&2
   ollama list >&2 || true
   exit 1

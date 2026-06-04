@@ -35,7 +35,8 @@ let _warnedMissingSecret = false;
 /** Constant-time string comparison to prevent timing side-channel attacks. */
 function secureCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
-  return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+  const enc = new TextEncoder();
+  return timingSafeEqual(enc.encode(a), enc.encode(b));
 }
 
 /**

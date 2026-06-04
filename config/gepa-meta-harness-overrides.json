@@ -1,0 +1,38 @@
+{
+  "schema": "hsm.gepa_meta_harness_task_overrides.v1",
+  "source_candidate": "/Users/cno/.hsm/meta-harness/candidates/iter00_180220",
+  "labels": [
+    "eng_validate_delivery",
+    "qa_validate",
+    "eng_perf"
+  ],
+  "objective": "Maximize meta-harness score on openai/gpt-oss-120b:free: explicit finalize_response, tool use, concise output, avoid tool loops/timeouts.",
+  "overrides": {
+    "eng_validate_delivery": "Use company_tool_call with tool_key validate-delivery if available; otherwise company_list_tasks then company_memory_search once. At most 3 tool calls total, then call finalize_response with ready/not-ready.",
+    "qa_validate": "You MUST call company_list_tasks with state=all first, then company_tool_call tool_key validate-delivery. Give a one-line pass/fail verdict and call finalize_response. Do not answer without tools.",
+    "eng_perf": "Call company_tool_call with tool_key perf-analyzer once; if unavailable use company_memory_search for 'performance bottleneck' once. Report the top bottleneck in at most 4 bullets and call finalize_response."
+  },
+  "lineage": {
+    "eng_validate_delivery": {
+      "winner_id": "prompt_7a058847",
+      "fitness": 1.0,
+      "feedback": "mentions finalize_response; tool hints: company_list_tasks, company_memory_search, company_tool_call, validate-delivery, finalize_response; loop guard / urgency; verdict language",
+      "failure_type": "PARTIAL_SUCCESS",
+      "baseline_failure": "Agent achieved 20% of target (60% needed). Gap: 40%. Some KPI checks passed. Targeted refinement of specific failing checks needed."
+    },
+    "qa_validate": {
+      "winner_id": "prompt_836165a2",
+      "fitness": 0.95,
+      "feedback": "mentions finalize_response; tool hints: company_list_tasks, company_tool_call, validate-delivery, finalize_response; loop guard / urgency; verdict language",
+      "failure_type": "NETWORK_ERROR",
+      "baseline_failure": "Network failure during eval \u2014 retry or check connectivity to Company OS API."
+    },
+    "eng_perf": {
+      "winner_id": "prompt_ab04fb33",
+      "fitness": 0.9,
+      "feedback": "mentions finalize_response; tool hints: company_tool_call, perf-analyzer, company_memory_search, finalize_response; loop guard / urgency",
+      "failure_type": "TIMEOUT_INFRA",
+      "baseline_failure": "Worker dispatch did not reach terminal observable completion. This is a worker telemetry/completion boundary issue, not prompt-only tool inaction. Check execute-worker lifecycle, task_run status transitions, and high-value tool evidence capture."
+    }
+  }
+}

@@ -14,6 +14,1018 @@ Use this file for every non-trivial task before implementation starts.
 
 ### Task
 
+- **Request:** Finish the Company OS v1 local-first release path: verify Power Mode and visible surfaces, fix the cheap-grader green path, improve graceful degradation, update startup/docs/truth, run the full smoke matrix, and tag v1 only after every gate passes.
+- **Owner:** Codex
+- **Start time:** 2026-06-04T00:00:00-04:00
+- **Risk level:** high
+
+### Preflight
+
+Goal: Finish the v1 product-hardening path, prove the full smoke matrix, and create a truthful v1 tag only if every required release gate passes.
+Risk 1: Console surfaces may exist but be unreachable or misleading -> if this happens: verify routes/navigation/runtime states and patch only the missing product wiring.
+Risk 2: The canonical OpenRouter-free harness may fail because of provider/model behavior -> if this happens: fix harness/product defects and do not tag on an unproven gate.
+Risk 3: The parent repository has a very large staged change set -> if this happens: preserve all existing work, keep edits scoped, and inspect the final staged release contents before any commit/tag.
+Abort if: Tagging would point at an uncommitted or failing release state, or requires overwriting an existing tag.
+
+### Plan
+
+- [x] 1) Verify Power Mode and the requested console surfaces.
+- [x] 2) Fix the cheap-grader artifact extraction green path and graceful degradation states.
+- [x] 3) Update `company-os-up.sh`, launch docs, and truth manifest.
+- [x] 4) Run Rust checks, UI typecheck, sacred loops, OpenRouter smoke, and canonical harness.
+- [ ] 5) Review release contents, commit, and create the v1 tag only if all release gates pass.
+
+### Verification Evidence
+
+- Removed the legacy local chat model from Ollama and verified the retired model name has no remaining worktree references.
+- Canonical Company OS defaults now resolve to `openrouter / openai/gpt-oss-120b:free / native_hermes`; `bash scripts/company-os-truth.sh` passed.
+- Fixed native worker routing so an explicit `native_hermes` selection is not overwritten by the legacy prompt-only RLM heuristic.
+- Fixed the legacy native-agent LLM wrapper to route provider-namespaced cloud models directly to OpenRouter instead of timing out against local Ollama first.
+- Strict canonical smoke passed: `bash scripts/company-os-harness.sh smoke`; run `f1657fdd-ac50-49fe-9e11-7834c572a224`, persisted status `success`, cheap artifact grade score `1.0`, no grader reasons, provider `openrouter`, model `openai/gpt-oss-120b:free`, backend `native_hermes`.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh check -p company_os_native --features nif` passed.
+- Focused Rust tests passed: `test_register_all_tools`, `snapshot_hash_changes_when_state_changes`, `row_to_json_includes_action_event_schema`, `workspace_session_create_get_close_round_trip`, and `dynamic_workflow_plan_returns_typed_artifact`.
+- `bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes -- --nocapture` passed 46/46.
+- `bash scripts/company-os-sacred-loops.sh` passed 6/6.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `node --test web/company-console/scripts/*.test.mjs` passed: 65 passed, 16 live-only skipped, 0 failed.
+- `git diff --check` and updated shell syntax checks passed.
+
+### Review
+
+- **Would a staff engineer approve this?** The product/runtime gates are green; final approval depends on reviewing and committing the unusually large staged parent change set coherently before tagging.
+- **If not, what still needs improvement?** Do not tag an uncommitted worktree. Review commit boundaries, keep `.recursive/` untracked, then create the v1 tag only on the reviewed release commit.
+
+## Previous Task
+
+### Task
+
+- **Request:** Implement the optional Rustler stack boundary: BEAM orchestration with Rustler-backed Rust execution/resource handles, keeping Rust-native default intact.
+- **Owner:** Codex
+- **Start time:** 2026-06-04T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Implement the optional Rustler bridge as a real, thin `company_os_native` NIF surface while preserving the Rust-native default path.
+Risk 1: Adding Rustler could break default workspace builds -> if this happens: keep it behind a `nif` feature and verify normal `hyper-stigmergy` checks still pass.
+Risk 2: NIF entrypoints may accidentally do long-running/blocking work on BEAM schedulers -> if this happens: expose only small typed functions and resource handles now, leaving real execution loops behind explicit future dirty/async boundaries.
+Risk 3: The parent repo already has a large staged diff -> if this happens: inspect current staged/native files before patching and restage only the files touched for this Rustler slice.
+Abort if: Implementing this requires destructive git operations, unstaging unrelated work, or replacing the current native Company OS runtime path.
+
+### Plan
+
+- [x] 1) Inspect existing `company_os_native`, `native_api`, and asupersync region surfaces.
+- [x] 2) Implement real feature-gated Rustler exports for value helpers and resource handles.
+- [x] 3) Add a pure snapshot envelope helper to the native API.
+- [x] 4) Update Rustler docs/README from "stubs/future" to implemented optional bridge.
+- [x] 5) Run default, NIF-feature, unit, and broad Rust checks.
+
+### Changes
+
+- Replaced the old Rustler stub module with an optional bridge in `native/company_os_native/src/nif.rs`.
+- Added NIF exports: `grade_artifact/2`, `dynamic_workflow_plan/2`, `open_region/1`, `region_info/1`, `cancel_region/1`, `snapshot_envelope/1`, `runtime_status/0`, `gepa_status/0`, and typed-unavailable `run_skill/2`.
+- `open_region/1` now returns a real `ResourceArc<RegionResource>` wrapping `AsupersyncRegion`; `region_info/1` and `cancel_region/1` inspect/update the resource safely.
+- Added `snapshot_envelope_inner` to `src/company_os/native_api.rs` for deterministic snapshot hash/version metadata without giving the NIF direct database ownership.
+- Updated `native/company_os_native/README.md` and `docs/company-os/rustler-nif-surface-and-beam-decision.md` to describe the implemented optional Rustler bridge and the remaining `ConsoleState` resource gate for heavy `run_skill`.
+
+### Verification Evidence
+
+- Initial Cargo verification hit sandbox DNS failures while downloading missing crates; reran with approved network access.
+- `bash scripts/cargo-reliable.sh test snapshot_envelope_hash_is_deterministic --lib` passed.
+- `bash scripts/cargo-reliable.sh check -p company_os_native` passed.
+- `bash scripts/cargo-reliable.sh check -p company_os_native --features nif` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- Cargo still reports the existing future-incompat warning for `imap-proto v0.10.2`.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a thin optional BEAM/Rustler bridge: value NIFs and `ResourceArc` region handles are real, while default Rust-native runtime behavior is unchanged.
+- **If not, what still needs improvement?** `run_skill/2` is intentionally not wired to execute agent work inside BEAM until there is an explicit `ConsoleState` resource, Tokio runtime ownership model, and scheduler/dirty-NIF proof.
+
+## Previous Task
+
+### Task
+
+- **Request:** Refresh dirty-worktree evidence, clear Cargo disk pressure, rerun Rust checks, commit the nested SDK update, run Postgres-backed Company OS smoke, and stage parent work in coherent chunks.
+- **Owner:** Codex
+- **Start time:** 2026-06-04T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Free enough build space or redirect Cargo to usable storage, rerun Rust check/tests, organize review/staging, commit intended SDK changes, run live Company OS smoke with Postgres, and record fresh evidence.
+Risk 1: Disk cleanup could delete useful user/generated artifacts -> if this happens: only remove obvious build caches after inspecting sizes, and ask before broad deletion.
+Risk 2: Cargo target redirection may fight `scripts/cargo-reliable.sh` -> if this happens: inspect the script and use its supported path or a narrowly scoped environment override.
+Risk 3: Live smoke may require Postgres/Docker/ports/secrets unavailable in-session -> if this happens: run the strongest local preflight, capture the exact blocker, and record it honestly.
+Abort if: A required cleanup or git action would discard uncommitted source work or remove non-cache artifacts without a clear confirmation gate.
+
+### Plan
+
+- [x] 1) Inspect disk usage and Cargo target behavior.
+- [x] 2) Clear safe build cache and rerun `bash scripts/cargo-reliable.sh check -p hyper-stigmergy`.
+- [x] 3) Run focused Rust checks from the task trail.
+- [x] 4) Validate and commit the nested `company-os-sdk` changes separately.
+- [x] 5) Run a Postgres-backed Company OS smoke.
+- [x] 6) Stage parent worktree in coherent review chunks and record fresh evidence.
+
+### Verification Evidence
+
+- Freed disk by deleting the local Cargo build cache `./target` after confirming it was 31G. Available space went from about 1.8G to 31G.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed after the fresh rebuild. Cargo still reports the existing future-incompat warning for `imap-proto v0.10.2`.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed.
+- `bash scripts/cargo-reliable.sh test snapshot --lib` passed 5/5 filtered snapshot-related tests, including `company_os::snapshot_service::tests::snapshot_hash_changes_when_state_changes`.
+- `bash scripts/cargo-reliable.sh test run_execution_events --lib` passed `company_os::run_execution_events::tests::row_to_json_includes_action_event_schema`.
+- `bash scripts/cargo-reliable.sh test workspace_session_create_get_close_round_trip --lib` passed.
+- `bash scripts/cargo-reliable.sh test dynamic_workflow_plan_returns_typed_artifact --lib` passed.
+- SDK checks passed: `npx tsc -p company-os-sdk/typescript/tsconfig.json --noEmit`, `PYTHONPYCACHEPREFIX=/private/tmp/hsm-company-os-sdk-pyc python3 -m compileall company-os-sdk/python/company_os_sdk`, and `python3 company-os-sdk/scripts/check_contract.py`.
+- Nested SDK repo committed separately: `924f80a Add agent definition and run event SDK support`.
+- Live Postgres smoke passed with Docker/Colima access: `bash scripts/company-os-sacred-loops.sh` bootstrapped local Postgres and ran `tests/company_os_sacred_loops.rs`; result was 6 passed, 0 failed, `=== sacred loops: PASS ===`.
+- The earlier local-Ollama canonical harness attempt was blocked by a missing legacy local chat model. That model and its default path have since been removed; `bash scripts/company-os-harness.sh smoke` now targets OpenRouter free.
+- OpenRouter free-model Company OS smoke passed on 2026-06-04: `HSM_OPENROUTER_STACK=1 HSM_OPENROUTER_FREE_MODEL='openai/gpt-oss-120b:free' HSM_WORKER_FREE_OPENROUTER_MODEL='openai/gpt-oss-120b:free' HSM_NEW_OPERATOR_AUTO_UP=1 bash scripts/company-os-new-operator-smoke.sh`. It produced run `209de18b-24f3-4a75-9e9f-9a9b9ee95004`, provider `openrouter`, model `openai/gpt-oss-120b:free`, persisted status `success`, and report `/tmp/hsm-company-os-new-operator-smoke.json`. The smoke passed while the cheap grade stayed non-promotable: score `0.7`, `cheap_grader_not_passed`, missing terminal artifact fields.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for verification hygiene: the stale disk blocker is removed, core Rust checks pass, focused native Company OS primitives pass, the nested SDK has its own commit, and the live Postgres proof is fresh.
+- **If not, what still needs improvement?** Parent repo changes still need final human review/commit boundaries; `.recursive/` remains untracked run-trail material and should stay out of product staging unless intentionally adopted. The strict canonical OpenRouter-free agent-chat harness still needs a fresh green pass.
+
+## Previous Task
+
+### Task
+
+- **Request:** Work on remaining Rust-native architecture gaps: asupersync adapter, snapshot serving, browser shim, PyO3 bridge, GEPA service, promotion A/B registry, and avoid BEAM unless explicitly chosen.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** high
+
+### Preflight
+
+Goal: Turn the listed gaps into concrete native Company OS runtime slices without pretending the whole architecture is done.
+Risk 1: Some items require new heavy dependencies or network fetches -> if this happens: add feature-gated/adaptable boundaries and verify default build stays clean.
+Risk 2: Snapshot serving needs persistent schema -> if this happens: add an additive migration and non-destructive Axum routes only.
+Risk 3: The list could balloon into multiple runtimes at once -> if this happens: implement the Company OS-native path first and keep Elixir/BEAM as an explicit non-goal unless selected.
+Abort if: Integrating a dependency requires destructive data migration, paid credentials, or breaking the one-command Company OS default path.
+
+### Plan
+
+- [x] 1) Inspect current dependency/runtime/API surfaces for these gaps.
+- [x] 2) Implement snapshot service, runtime adapter contracts, and gated bridges.
+- [x] 3) Wire docs/truth/tool prompts to the implemented state.
+- [x] 4) Run focused verification and report remaining gaps honestly.
+
+### Changes
+
+- Added `company_snapshots` migration and native snapshot service routes with hash/version metadata and replay API.
+- Added `company_browser_snapshot_capture` tool that calls a configured headless browser shim (`HSM_BROWSER_SHIM_URL`) and can persist captures through `/snapshots`.
+- Added first-class GEPA optimizer bridge route: `POST /api/company/companies/{company_id}/gepa/optimize`, backed by `HSM_GEPA_SERVICE_URL`.
+- Added `company_promotion_experiments` migration and routes for held-out snapshot promotion experiments, promote, and rollback.
+- Added feature-gated PyO3 bridge with `python-ffi`; default builds keep Python out-of-process.
+- Added structured runtime status boundary for asupersync (`HSM_ASUPERSYNC_RUNTIME`) without making it the default runtime.
+- Added runtime-console optional lane statuses for asupersync, GEPA service, browser shim, PyO3 bridge, and promotion registry.
+- Updated native snapshot/dynamic workflow docs and the Company OS truth manifest.
+- Extended the public SDK clients with snapshot, GEPA, and promotion experiment methods.
+- Did not add Elixir/Rustler/BEAM; it remains a deliberate non-goal until selected.
+
+### Verification Evidence
+
+- `node -e "JSON.parse(...company-os-truth.json...)"` passed.
+- `bash scripts/company-os-truth.sh` passed.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `bash scripts/cargo-reliable.sh test snapshot_hash_changes_when_state_changes --lib` passed.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy --features python-ffi` passed after updating PyO3 to `0.28.3` for Python 3.14 compatibility.
+- `npx tsc -p company-os-sdk/typescript/tsconfig.json --noEmit` passed.
+- `PYTHONPYCACHEPREFIX=/private/tmp/hsm-company-os-sdk-pyc python3 -m compileall company-os-sdk/python/company_os_sdk` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as an additive architecture slice: snapshot serving, GEPA bridge, browser shim boundary, PyO3 feature gate, promotion registry, SDK access, and runtime status are implemented without breaking the native default path.
+- **If not, what still needs improvement?** asupersync is still a runtime adapter/status lane rather than the worker executor; a real asupersync executor should only become default after cancellation/replay/throughput evals beat Tokio. Browser capture still requires a configured shim service.
+
+## Current Task
+
+### Task
+
+- **Request:** Adapt the pasted Rust-native/dynamic workflow architecture into Company OS without adding external harness dependency.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Read the attached request, map it to the current Company OS state, and implement or verify the concrete missing pieces.
+Risk 1: The pasted request may overlap work just completed -> if this happens: verify and document instead of duplicating.
+Risk 2: The request may imply broad architecture changes -> if this happens: extract the smallest runnable product deltas first.
+Risk 3: The workspace is already dirty -> if this happens: keep edits scoped and do not revert unrelated files.
+Abort if: The request requires destructive cleanup, paid credentials, or replacing native Company OS with an external dependency.
+
+### Plan
+
+- [x] 1) Read the attached request and identify concrete Company OS deltas.
+- [x] 2) Inspect existing implementation for overlap and gaps.
+- [x] 3) Implement focused changes or verification artifacts.
+- [x] 4) Run targeted checks and summarize outcome.
+
+### Changes
+
+- Added `company_dynamic_workflow_run` as a bounded native dynamic-workflow artifact tool.
+- Supported workflow patterns from the pasted request: classify/act, fan-out/synthesize, adversarial verification, generate/filter, tournament, loop-until-done, triage quarantine, and lightweight eval.
+- The tool emits `hsm.company_os.dynamic_workflow.v1` workflow-plan artifacts with DRI, budgets, steps, quarantine, adversarial verification, stop conditions, artifact requirements, runtime mapping, and terminal outcome.
+- Registered/exported the tool in the Rust tool registry and `company_tools_batch`.
+- Added `schemas/company_os_dynamic_workflow.v1.json`.
+- Updated the worker work-mode contract to call `company_dynamic_workflow_run` only for long-running/adversarial/fan-out/eval cases.
+- Added `docs/company-os/native-dynamic-workflows.md` and linked it from the complete Company OS map/truth manifest.
+- Documented `asupersync` as an optional future structured-concurrency lane, not a current dependency or default runtime.
+
+### Verification Evidence
+
+- `node -e "JSON.parse(...company_os_dynamic_workflow.v1.json...); JSON.parse(...company-os-truth.json...)"` passed.
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `bash scripts/company-os-truth.sh` passed.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `bash scripts/cargo-reliable.sh test dynamic_workflow_plan_returns_typed_artifact --lib` passed.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes. The pasted dynamic-workflow idea is now a native Company OS artifact/tool with budgets and gates, while preserving the default single ReAct worker path and avoiding external harness dependency.
+- **If not, what still needs improvement?** A future executor could consume these workflow-plan artifacts and schedule child runs, but that should be gated by eval evidence so optional workflows do not become the product by accident.
+
+## Current Task
+
+### Task
+
+- **Request:** Work on native Company OS SDK, markdown agent definitions with inline tool/MCP declarations, ephemeral workspace/session runtime, and unified typed action/event schema.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Add native Company OS foundations for SDK access, markdown-defined agents, ephemeral sessions, and typed action/event traces with verification evidence.
+Risk 1: Existing Company OS surfaces already contain partial versions -> if this happens: extend the existing contract instead of creating a parallel one.
+Risk 2: Runtime/session support crosses Rust and web boundaries -> if this happens: keep the first implementation as a narrow, typed primitive with docs and tests.
+Risk 3: Dirty worktree contains user changes -> if this happens: inspect before editing and only patch files needed for this task.
+Abort if: a required dependency or migration would force destructive data changes without a human confirmation gate.
+
+### Plan
+
+- [x] 1) Inspect existing Company OS tools, schemas, SDK/client surfaces, and task trail.
+- [x] 2) Design minimal native contracts for SDK, markdown agents, sessions, and events.
+- [x] 3) Implement code and docs with tests.
+- [x] 4) Run focused verification.
+
+### Changes
+
+- Added native markdown agent definition parsing in Rust (`hsm.company_os.agent_definition.v1`) with inline tool, MCP, context-budget, and runtime declarations.
+- Added `company_workspace_session_run` as the native ephemeral workspace/session tool with `create`, `get`, and `close` actions.
+- Added `hsm.company_os.action_event.v1` as the unified typed run event envelope while preserving `operator_stream_v1` compatibility.
+- Extended `company-os-sdk` TypeScript/Python clients with markdown agent helpers and run event methods.
+- Updated OpenAPI, SDK endpoint contract, canonical Company OS docs, and truth manifest.
+- Added the session tool to the worker contract so ReAct workers know when to create isolated scratch/session roots.
+- Fixed narrow TypeScript verification blockers in auth/dictation typing so the Company Console typecheck is clean.
+
+### Verification Evidence
+
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `npx tsc -p company-os-sdk/typescript/tsconfig.json --noEmit` passed.
+- `PYTHONPYCACHEPREFIX=/private/tmp/hsm-company-os-sdk-pyc python3 -m compileall company-os-sdk/python/company_os_sdk` passed.
+- `python3 company-os-sdk/scripts/check_contract.py` passed with 44 important operations covered.
+- `bash scripts/company-os-truth.sh` passed with references OK.
+- `bash scripts/cargo-reliable.sh test agent_definitions --lib` passed 2/2.
+- `bash scripts/cargo-reliable.sh test workspace_session_create_get_close_round_trip --lib` passed.
+- `bash scripts/cargo-reliable.sh test row_to_json_includes_action_event_schema --lib` passed.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a native foundation pass: SDK, markdown agent declarations, ephemeral sessions, and typed run events now have code, schemas, docs, and verification without adding an OpenHands dependency.
+- **If not, what still needs improvement?** The next product step is a visible UI/import path for markdown agent definitions and session artifacts, but the contracts and runtime primitives are in place.
+
+## Current Task
+
+### Task
+
+- **Request:** Make sure the pasted Company OS architecture is implemented natively in Company OS, especially snapshot + GEPA without OpenHands dependency.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Compare the new pasted requirements against Company OS and implement the missing native pieces, keeping the product on HSM-II's own stack.
+Risk 1: The pasted note may describe broad architecture rather than concrete code -> if this happens: extract only implementable deltas and document the rest as native contracts.
+Risk 2: Some pieces may already exist under different names -> if this happens: wire/verify instead of duplicating.
+Risk 3: Live stack state is dirty/running from prior proof -> if this happens: avoid destructive service changes and use static/compile verification first.
+Abort if: the requested implementation requires secrets, a paid provider, deleting existing work, or replacing native Company OS with an external harness.
+
+### Plan
+
+- [x] 1) Read pasted architecture and scan existing snapshot/GEPA surfaces.
+- [x] 2) Implement the missing native snapshot-session tool.
+- [x] 3) Register/export the tool and add it to batch dispatch.
+- [x] 4) Update worker contract and canonical docs/truth.
+- [x] 5) Run focused verification.
+
+### Changes
+
+- Added `company_snapshot_session_run` with `capture`, `list`, and `get` actions.
+- Snapshot capture writes a `workflow_snapshot` artifact into shared Company OS memory with provenance tags, golden labels, DOM summary/screenshot refs, and terminal outcome.
+- Registered/exported the tool in the Rust tool registry and `company_tools_batch`.
+- Updated the worker work-mode contract to call `company_snapshot_session_run` when reproducible eval/training state is needed.
+- Updated the native Snapshot + GEPA docs and Company OS truth manifest to mark the snapshot primitive as implemented.
+
+### Verification Evidence
+
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `cd web/company-console && npx tsc --noEmit` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed and confirmed `company_snapshot_session_run` is registered.
+- `node -e "JSON.parse(require('fs').readFileSync('config/company-os-truth.json','utf8')); console.log('json ok')"` passed.
+- `bash scripts/company-os-truth.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes. The missing concrete primitive from the pasted architecture is now native: Company OS can capture/list/get reproducible workflow snapshots through its own tool registry, with GEPA/eval promotion still gated by artifacts and verifier paths.
+- **If not, what still needs improvement?** A future UI panel can browse snapshot artifacts directly, but the runtime/tool layer is now in place.
+
+## Current Task
+
+### Task
+
+- **Request:** Adapt the pasted OpenHands-style Company OS framework to HSM-II native Company OS, without relying on OpenHands.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** low
+
+### Preflight
+
+Goal: Remove/avoid OpenHands dependency assumptions in Company OS and make the documented/runtime path rely on HSM-II's own native Company OS stack.
+Risk 1: OpenHands may appear only in docs/examples -> if this happens: clean the product truth without touching unrelated experiments.
+Risk 2: Some references may be useful comparison material -> if this happens: label them as external inspiration, not runtime dependency.
+Risk 3: This could overlap the already dirty worktree -> if this happens: keep edits scoped and do not revert unrelated changes.
+Abort if: replacing OpenHands requires deleting large directories, changing secrets, or disabling a working optional lane without evidence.
+
+### Plan
+
+- [x] 1) Read the pasted architecture note and scan repo references.
+- [x] 2) Add a native Snapshot + GEPA harness contract.
+- [x] 3) Update the canonical Company OS truth map and complete docs.
+- [x] 4) Remove the one external-harness comparison that could imply OpenHands dependency.
+- [x] 5) Validate manifest and reference scan.
+
+### Changes
+
+- Added `docs/company-os/native-snapshot-gepa-harness.md`.
+- Linked the native harness contract from `docs/company-os/COMPLETE_COMPANY_OS.md`.
+- Added the native/no-OpenHands dependency statement to `config/company-os-truth.json`.
+- Reworded `docs/company-os/ax-harness-evolution-stack.md` so Company OS owns the harness pattern natively.
+
+### Verification Evidence
+
+- `rg -n "OpenHands|openhands|OpenDevin|opendevin" docs config scripts web/company-console src -g '!target'` now only finds intentional "not a dependency" / native mapping statements.
+- `node -e "JSON.parse(require('fs').readFileSync('config/company-os-truth.json','utf8')); console.log('json ok')"` passed.
+- `bash scripts/company-os-truth.sh` passed and reports references OK.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes. The repo now treats the pasted OpenHands architecture as an external comparison and maps it to HSM-II native ReAct, tools, snapshots, eval packs, and promotion gates.
+- **If not, what still needs improvement?** The next implementation step is a concrete native snapshot-session tool; no OpenHands dependency is needed for that.
+
+## Current Task
+
+### Task
+
+- **Request:** Close the remaining Company OS product gaps: workspace-visible agent-chat contract, persisted cheap grades with promotion counters, optional-lane badges, and fresh new-operator proof.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Close the four remaining Company OS product gaps: workspace-visible agent-chat contract, persisted cheap grades with promotion counters, optional-lane badges, and a new-operator live-smoke proof path.
+Risk 1: This can balloon into dashboard redesign -> if this happens: add compact, data-backed panels/badges to existing surfaces instead of rebuilding the workspace.
+Risk 2: Grade/promotion persistence may lack a perfect schema -> if this happens: persist conservative metadata on existing agent-run records first and avoid migrations unless required.
+Risk 3: Live proof may depend on Docker/Ollama availability -> if this happens: add a runnable smoke script and run the non-destructive/static parts here, reporting any local service blocker.
+Abort if: closing a gap requires destructive DB changes, secrets, or turning optional harness lanes on by default.
+
+### Plan
+
+- [x] 1) Inspect run metadata, runtime console, and existing smoke scripts.
+- [x] 2) Persist cheap artifact grades and repeated-success promotion counters on terminal agent runs.
+- [x] 3) Surface work-mode contract fields in workspace run details.
+- [x] 4) Add runtime optional-lane status badges.
+- [x] 5) Add a new-operator Company OS proof script.
+- [x] 6) Run focused verification.
+
+### Changes
+
+- Added `gradeArtifactOutput` to `work-mode-policy.mjs` and persisted `artifact_grade` + `promotion_gate` in agent-run finalization metadata.
+- Expanded `AgentRunsPanel` run details with intent, context budget, evidence artifact state, terminal outcome, owner/DRI signal, grade, promotion counter, and next operator decision.
+- Added `optional_lanes` to the runtime console API and rendered them in `RuntimeConsolePanel`.
+- Added `scripts/company-os-new-operator-smoke.sh` to prove API/Console availability, lane badges, clean-DB company/task bootstrap, agent-chat worker run, and persisted contract metadata.
+- Switched the local Company OS Postgres compose default to `pgvector/pgvector:pg16` because migrations require `CREATE EXTENSION vector`.
+- Updated `COMPLETE_COMPANY_OS.md` and `company-os-truth.json` to reflect the implemented gaps and the new smoke path.
+
+### Verification Evidence
+
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `cd web/company-console && npx tsc --noEmit` passed.
+- `bash -n scripts/company-os-new-operator-smoke.sh scripts/company-os-up.sh` passed.
+- `node -e "JSON.parse(require('fs').readFileSync('config/company-os-truth.json','utf8')); console.log('json ok')"` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/company-os-truth.sh` passed and reports 8 mandatory components, 8 optional components, 3 known gaps, references OK.
+- `docker compose -f compose/company-os-postgres.yml config` passed and resolves `image: pgvector/pgvector:pg16`.
+- Live proof: `HSM_OPENROUTER_STACK=1 HSM_OPENROUTER_FREE_MODEL='openai/gpt-oss-120b:free' HSM_WORKER_FREE_OPENROUTER_MODEL='openai/gpt-oss-120b:free' HSM_NEW_OPERATOR_AUTO_UP=1 bash scripts/company-os-new-operator-smoke.sh` passed. It created company `462c3577-3172-42fb-9efc-1a0e81c1062d`, task `0f99b518-a223-4ef0-b823-9510d09d0fff`, run `aeb6b665-f1f6-4908-89be-08cfa8f11801`, and wrote `/tmp/hsm-company-os-new-operator-smoke.json`.
+- Follow-up schema-aligned rerun on the OpenRouter free model timed out during the stream read; the prior successful proof still confirms persisted `turn_plan`, `artifact_grade`, and `promotion_gate`.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for code/product wiring: the workspace now shows the same contract as agent-chat, cheap grades and promotion counters persist on run metadata, optional lanes are visible and separated from the default path, and there is a concrete new-operator proof script.
+- **If not, what still needs improvement?** The OpenRouter free model can be slow/timeout when asked to produce the exact final JSON artifact. The contract now records that as a cheap-grade failure instead of pretending activity equals quality.
+
+## Current Task
+
+### Task
+
+- **Request:** Add work modes, context budgets, retrieval evidence artifacts, final artifact schema requirements, cheap graders, and repeated-success skill promotion gating to agent-chat routing.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Add a minimal value-harness layer to Company OS agent-chat: work modes, per-mode context budgets, retrieval-program evidence artifacts, artifact-shaped outputs, cheap graders, and repeated-success promotion gating.
+Risk 1: This could sprawl into a full new framework -> if this happens: keep first pass small, config-driven, and wired through existing paths.
+Risk 2: Existing agent-chat routing is broad/dirty -> if this happens: add narrow helpers/tests without rewriting whole stream.
+Risk 3: Promotion logic exists -> if this happens: add a conservative repeated-success gate contract instead of duplicating machinery.
+Abort if: live services, secrets, destructive DB operations, or replacing runtime is required.
+
+### Plan
+
+- [x] 1) Inspect agent-chat routing, tool registry, artifacts, graders, and trace promotion code.
+- [x] 2) Add work mode and context-budget helpers with tests.
+- [x] 3) Add `company_retrieval_program_run` tool and evidence artifact output.
+- [x] 4) Wire artifact output, cheap grading contract, and repeated-success promotion gate into turn plans.
+- [x] 5) Run focused verification.
+
+### Changes
+
+- Added `web/company-console/app/lib/work-mode-policy.mjs` with work-mode routing, context budgets, artifact schemas, cheap graders, worker prompt contract, and repeated-success promotion gating.
+- Added `company_retrieval_program_run` to the Rust tool registry and `company_tools_batch`; it composes memory/workspace retrieval and persists a `retrieval_evidence` artifact.
+- Extended turn plans with `work_mode`, `context_budget`, `artifact_schema`, `cheap_grader`, and `promotion_gate`, then injected the contract into canonical and fallback worker dispatch.
+- Updated the Company OS truth manifest and complete map so the value-harness contract is documented as part of the canonical surface.
+
+### Verification Evidence
+
+- `node --test web/company-console/scripts/work-mode-policy.test.mjs` passed.
+- `cd web/company-console && npx tsc --noEmit` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh test test_register_all_tools --lib` passed and confirmed `company_retrieval_program_run` is registered.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a compact first-pass harness contract: routing now names the work mode, budgets are explicit, evidence retrieval is a single tool, final outputs are schema-bound, and skill promotion is gated on repeated successful cheap-graded traces.
+- **If not, what still needs improvement?** The cheap graders are contractual/configured rather than a full evaluator runner. The next pass should connect worker result parsing to persisted trace grades and promotion counters.
+
+## Current Task
+
+### Task
+
+- **Request:** Consolidate HSM-II Company OS/agent-chat into one truthful complete Company OS using the existing knowledge, code, and structure.
+- **Owner:** Codex
+- **Start time:** 2026-06-03T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Consolidate the Company OS picture into one truthful source of record that ties together the actual startup path, agent-chat worker path, tools, optional lanes, and known gaps.
+Risk 1: The repo has many experimental/untracked surfaces -> if this happens: classify them explicitly instead of pretending they are default product.
+Risk 2: Consolidation could become docs-only theater -> if this happens: add a small machine-readable manifest and a check script so the truth can be inspected.
+Risk 3: Dirty worktree overlaps prior edits -> if this happens: keep changes scoped and do not revert unrelated work.
+Abort if: completing this requires starting long-lived services, using secrets, or deleting/moving existing artifacts.
+
+### Plan
+
+- [x] 1) Inspect current Company OS docs/scripts for canonical surfaces.
+- [x] 2) Create one truthful Company OS manifest and operator doc.
+- [x] 3) Add a lightweight check/summary script.
+- [x] 4) Run focused verification.
+- [x] 5) Report what is complete vs optional vs gap.
+
+### Changes
+
+- Added `config/company-os-truth.json` as the machine-readable Company OS truth manifest.
+- Added `docs/company-os/COMPLETE_COMPANY_OS.md` as the human-readable complete map with architecture charts, component table, operating rule, gaps, and verification commands.
+- Added `scripts/company-os-truth.sh` to print the manifest summary and validate referenced files.
+- Linked the complete map from the launch guide.
+- Corrected the integrations doc so native ReAct is shown as the default path and `rlm_repl` is clearly optional.
+
+### Verification Evidence
+
+- `bash scripts/company-os-truth.sh` passed and reported 8 mandatory components, 8 optional components, 4 known gaps, and all references OK.
+- `bash -n scripts/company-os-truth.sh scripts/company-os-up.sh scripts/company-os-harness.sh scripts/lib/company-os-unified-harness.sh` passed.
+- `node -e "JSON.parse(require('fs').readFileSync('config/company-os-truth.json','utf8')); console.log('json ok')"` passed.
+- Focused wording scan found no stale "OpenRouter default" or "RLM REPL default" claims; remaining matches are explicit optional or explanatory references.
+- `cd web/company-console && npx tsc --noEmit` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a consolidation layer: there is now one machine-readable manifest, one human-readable complete map, a check script, and launch/integration docs point at the same truth.
+- **If not, what still needs improvement?** The repo still has many untracked Company OS artifacts. The next product-hardening pass should decide which are real surface area and either track them or label them experimental.
+
+## Current Task
+
+### Task
+
+- **Request:** Make HSM-II Company OS all-in-one and self-contained, without relying on Hermes or adjacent external runtimes by default.
+- **Owner:** Codex
+- **Start time:** 2026-06-02T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Make Company OS startup path self-contained enough that one simple command brings up HSM-II Company OS without requiring Hermes or adjacent external agent runtimes.
+Risk 1: Existing scripts intentionally support optional Hermes/Claude/OpenCode integrations -> if this happens: preserve opt-in while making default native/self-contained.
+Risk 2: Startup depends on local services -> if this happens: use repo scripts/compose, preflight/default fallbacks.
+Risk 3: Large dirty worktree -> if this happens: edit scoped files only.
+Abort if: requires secrets, destructive DB reset, or installing system packages without approval.
+
+### Plan
+
+- [x] 1) Inspect current Company OS launch scripts and optional runtime dependencies.
+- [x] 2) Identify Hermes/external runtime assumptions in default path.
+- [x] 3) Patch one-command native startup defaults and docs.
+- [x] 4) Run syntax/static verification and bounded profile checks.
+- [x] 5) Summarize exact command and remaining prerequisites.
+
+### Changes
+
+- Made `config/qwen3-ollama.env` default to `HSM_EXECUTE_WORKER_BACKEND=native_hermes`, `HSM_CONSOLE_CODE_AGENT=native_hermes`, `HSM_EXECUTOR=0`, `HSM_CLAUDE_HARNESS=0`, and `HSM_OPENCODE_ESCALATION=0`.
+- Changed `scripts/company-os-up.sh` default execution label to `native`, preserved `claude` and OpenRouter as explicit opt-ins, and printed the worker backend in the startup banner.
+- Updated harness defaults so the unified harness does not start Claude/Ax sidecars unless explicitly requested.
+- Updated console backend default and runtime label copy to describe the native ReAct worker instead of presenting the historical backend token as an external runtime.
+- Updated Company OS launch/harness/integration/operator docs to state the one-command local path and optional sidecars.
+
+### Verification Evidence
+
+- `bash -n scripts/company-os-up.sh scripts/company-os-harness.sh scripts/lib/company-os-unified-harness.sh` passed.
+- `bash scripts/company-os-harness.sh profile` printed `execute-worker (native_hermes)`, `chat model: ollama / openai/gpt-oss-120b:free`, and `ax sidecar: HSM_CLAUDE_HARNESS=0`.
+- `cd web/company-console && npx tsc --noEmit` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `git diff ... | rg` security scan over touched diff found no hardcoded secret/shell injection/eval/pickle/SQL-formatting matches.
+- Focused wording scan found no remaining "OpenRouter default" or `rlm_repl` default claims in the launch/operator/harness docs touched for this task; remaining `rlm_repl` and sidecar references are documented as opt-in.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the startup/defaults slice: the one-command path is local Ollama + HSM-II native ReAct, while Claude/Ax, executor/RLM, OpenCode, and OpenRouter stay explicit opt-ins.
+- **If not, what still needs improvement?** A full live `bash scripts/company-os-up.sh` was not run here because it starts long-lived services and may require local Docker/Ollama state; run it from the repo root after `bash scripts/ollama-pull-chat-model.sh` to exercise the complete stack.
+
+## Current Task
+
+### Task
+
+- **Request:** Fix connector token exposure, DB preview SSRF/data-exfil gate, dictation STT provider selection, runtime artifact ignores, and add SkillOpt/SkillClaw adaptation.
+- **Owner:** Codex
+- **Start time:** 2026-06-02T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: fix the three review findings plus commit-safety ignores, then add a scoped SkillOpt/SkillClaw adaptation that fits this repo's skill/tool optimization layer.
+Risk 1: some findings were partly fixed in the prior BaseLayer slice -> if this happens: verify current code and only patch remaining gaps.
+Risk 2: SkillOpt/SkillClaw scope is broad or research-heavy -> if this happens: implement a small local contract/doc/skill hook rather than vendoring external code.
+Risk 3: ignore-file changes could hide source artifacts -> if this happens: ignore only runtime/debug paths named in the finding, not broad directories.
+Abort if: fixing requires deleting artifacts, connecting to live databases, or using secrets.
+
+### Plan
+
+- [x] 1) Verify current state of review findings.
+- [x] 2) Review SkillOpt and SkillClaw upstream for adaptable concepts.
+- [x] 3) Patch security/config/unused-provider issues.
+- [x] 4) Add scoped SkillOpt/SkillClaw adaptation.
+- [x] 5) Run focused verification.
+
+### Changes
+
+- Confirmed connector account redaction is active: `list_connector_accounts` and `put_connector_account` return `public_connector_account`, which redacts token-shaped `auth_state` fields and exposes `has_auth_state`/`access_token_hint` instead of raw secrets.
+- Gated DB intelligence preview with `HSM_DB_INTELLIGENCE_PREVIEW_ENABLED=1`.
+- Added DB host allowlist enforcement via `HSM_DB_INTELLIGENCE_ALLOWED_HOSTS`, with explicit escape hatch `HSM_DB_INTELLIGENCE_ALLOW_ANY_HOST=1`.
+- Disabled sample rows by default unless `HSM_DB_INTELLIGENCE_SAMPLE_ROWS_ENABLED=1`.
+- Wired `readDictationSttProvider()` into `processOperatorDictation`; `browser`/`none` no longer silently fall through to Groq server STT.
+- Added `.gitignore` entries for `/.npm/` and `/memory/task_trail.jsonl`.
+- Added `skills/skillopt-skillclaw/SKILL.md` and linked it from the trace-to-skill contract.
+
+### Verification Evidence
+
+- `npx tsc --noEmit` in `web/company-console` passed.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh test db_preview_access --lib` passed 2/2.
+- `bash scripts/cargo-reliable.sh test connectors::tests --lib` passed 4/4 matching tests.
+- `bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes` passed 46/46.
+- `env HSMII_HOME=/Users/cno/hyper-stigmergic-morphogenesisII cargo run --bin hsm_skills -- list` showed `skillopt-skillclaw`.
+- `npm test` in `web/company-console` passed 48/48 non-live tests, with 16 existing live tests skipped by env gating.
+- `git status --short .npm memory .gitignore ...` no longer lists `.npm/` or `memory/task_trail.jsonl`; only `.gitignore` itself is modified.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes: the token exposure is closed, DB preview is default-deny and allowlist-gated, dictation provider selection now changes behavior, commit-unsafe runtime files are ignored, and SkillOpt/SkillClaw are adapted through the existing governed trace-to-skill lane.
+- **If not, what still needs improvement?** Live DB preview and Groq audio checks were not run because they require real external credentials/URLs; the local behavior is covered by compile, unit, route, and type checks.
+
+## Current Task
+
+### Task
+
+- **Request:** Implement Lasdw6/BaseLayer and verify latest paperclipai/paperclip updates for missing workspace pieces.
+- **Owner:** Codex
+- **Start time:** 2026-06-02T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: compare BaseLayer plus latest Paperclip against this workspace, implement the missing high-value pieces with tests or clear verification.
+Risk 1: upstream repos have broad/ambiguous scope -> if this happens: narrow to concrete features that map to existing Company OS/Paperclip integration paths.
+Risk 2: network/source access is incomplete -> if this happens: use GitHub web sources first, then request shell network only if cloning is necessary.
+Risk 3: large existing worktree may include user changes -> if this happens: keep edits scoped, never revert unrelated files, and call out any overlap before touching it.
+Abort if: implementing requires secrets, destructive migration rollback, or external deployment.
+
+### Plan
+
+- [x] 1) Inspect current Paperclip/BaseLayer-related workspace code and docs.
+- [x] 2) Review latest upstream BaseLayer and Paperclip changes.
+- [x] 3) Map missing features to existing Company OS surfaces.
+- [x] 4) Implement scoped missing pieces.
+- [x] 5) Run focused verification and record evidence.
+
+### Upstream Evidence
+
+- **BaseLayer:** reviewed `Lasdw6/BaseLayer` README and provider API scaffold. Relevant current contract: `/v1` provider routes for health, hosts, stats, sessions create/list/get/delete/activity; API-key auth; idempotency keys for create/delete; runtimeProfile/region scheduling; provider-owned metadata; public `/v1`-only safety mode.
+- **Paperclip latest:** reviewed `paperclipai/paperclip` latest release `v2026.525.0` (released 2026-05-25). Relevant deltas: Modal sandbox-provider plugin, workspace diff plugin, routine-scoped secret metadata, Local Cloud Upstream sync, ACPX-Claude diagnostics, scoped permissions, secret binding picker, cheap recovery fencing, worktree init fix, MCP server direction.
+
+### Changes
+
+- Added `baselayer_browser` to the Company OS connector catalog (`provider_key=baselayer`, category `browser`, native runtime `provider_api`).
+- Added native worker tool `baselayer_browser_session` for BaseLayer `/v1` health/hosts/stats/list/create/get/delete/activity.
+- Registered the BaseLayer tool in the native tool registry.
+- Redacted token-shaped `connector_accounts.auth_state` values from account list/create responses while preserving safe hints/metadata.
+- Updated the Connectors console defaults to BaseLayer-shaped account metadata and surfaced the BaseLayer worker tool on its catalog card.
+- Documented BaseLayer operator usage and the Paperclip 2026-05-25 delta/gap ledger.
+
+### Verification Evidence
+
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed.
+- `bash scripts/cargo-reliable.sh test connectors::tests --lib` passed 4/4 matching tests, including the new BaseLayer catalog and auth redaction tests.
+- `bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes` passed 46/46.
+- `npx tsc --noEmit` in `web/company-console` passed.
+- `npm test` in `web/company-console` passed 48/48 non-live tests, 16 live tests skipped by existing env gating.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a scoped integration slice: BaseLayer is available as a connector and native tool without vendoring its Docker/Firecracker runtime, and the Paperclip-latest gap ledger records what remains.
+- **If not, what still needs improvement?** Live BaseLayer smoke requires a running BaseLayer control plane/node-agent. Next practical check: set `HSM_BASELAYER_API_URL`/`HSM_BASELAYER_API_KEY`, call `baselayer_browser_session` with `action=health`, then run create/get/activity/delete with an idempotency key.
+
+## Current Task
+
+### Task
+
+- **Request:** Implement a Nemotron-Labs-Diffusion SGLang provider lane for Company OS agent-chat.
+- **Owner:** Codex
+- **Start time:** 2026-05-29T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: add the Nemotron/SGLang provider lane, config, smoke wrappers, runtime badge metadata, and focused tests/docs so the repo has a runnable first spike.
+Risk 1: existing provider code assumes only OpenRouter/Ollama -> if this happens: introduce a minimal OpenAI-compatible abstraction instead of scattering provider checks.
+Risk 2: launching SGLang depends on GPU/Docker/network not available here -> if this happens: make scripts dry-run/diagnostic friendly and verify static behavior locally.
+Risk 3: tests depend on package manager state or unavailable deps -> if this happens: run the narrowest available checks and report anything blocked with the exact command.
+Abort if: the existing agent-chat path has a conflicting local redesign that would make provider edits unsafe without user direction.
+
+### Plan
+
+- [x] 1) Add failing provider/runtime tests for `sglang`.
+- [x] 2) Implement the OpenAI-compatible Next provider helper and wire chat/stream/temporal routes.
+- [x] 3) Add Rust runtime-provider visibility for `sglang`.
+- [x] 4) Add Nemotron SGLang env, launch/smoke wrappers, docs, and eval lane notes.
+- [x] 5) Run focused verification and record evidence.
+
+### Verification Evidence
+
+- **RED proof:** `node --test web/company-console/scripts/agent-chat-provider.test.mjs` initially failed with missing `agent-chat-provider.mjs`; `bash scripts/cargo-reliable.sh test resolved_chain_respects_env_override_and_filters_missing_keys --lib` initially failed expecting `sglang` but got `ollama`.
+- **Provider tests:** `npm --prefix web/company-console run test:provider` passed 4/4.
+- **Stream regression:** `npm --prefix web/company-console run test:stream-shaping` passed 8/8.
+- **Shell syntax:** `bash -n scripts/nemotron-sglang-up.sh scripts/nemotron-sglang-smoke.sh scripts/nemotron-sglang-eval-matrix.sh` passed.
+- **Rust focused test:** `bash scripts/cargo-reliable.sh test resolved_chain_respects_env_override_and_filters_missing_keys --lib` passed 1/1.
+- **Frontend build:** `npm --prefix web/company-console run build` passed.
+- **Format note:** `cargo fmt --check` is not clean in this workspace because of existing formatting drift across unrelated dirty files; no repo-wide formatting was applied.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a first integration lane: provider selection is tested, OpenAI-compatible request shaping is centralized, runtime metadata surfaces `sglang` and decode policy, and scripts/docs give a runnable smoke/eval path.
+- **If not, what still needs improvement?** A live SGLang/Nemotron GPU smoke was not run in-session; once the server is up, run `bash scripts/nemotron-sglang-smoke.sh` and then the eval matrix.
+
+## Current Task
+
+### Task
+
+- **Request:** Run the new context-engineering skills over the Company OS harness and see what can be improved.
+- **Owner:** Codex
+- **Start time:** 2026-05-29T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: run the new context-engineering playbooks as an audit over the Company OS harness and land the smallest high-confidence improvements verifiable locally.
+Risk 1: the audit turns into a vague wishlist -> if this happens: tie every finding to a concrete file, contract, and verification command.
+Risk 2: a tempting fix needs live Company OS services or credentials -> if this happens: capture it as a follow-up and keep this pass to static/testable changes.
+Risk 3: accidentally churn unrelated dirty files -> if this happens: restrict edits to the skill/audit trail or one clearly connected harness file.
+Abort if: the next useful step requires destructive state changes or killing unrelated local services.
+
+### Plan
+
+- [x] 1) Load the four context-engineering playbooks.
+- [x] 2) Audit harness, context, and tool contracts for quick wins.
+- [x] 3) Implement the smallest verified improvements.
+- [x] 4) Run focused verification and record findings.
+
+### Findings
+
+- **Harness/tool event parity:** Rust and most Claude-style paths use `tool_complete`, while some Company harness paths emit or expected `tool_completion`. This could hide tool completions or undercount tool evidence in stream policy, operator events, extracted harness scoring, and meta-harness scoring.
+- **Context degradation fallback:** `rlm_repl` had a conservative reasoning-preamble stripper covered by tests, but the no-`DONE:` fallback did not use it. If fallback output ever leaked to the operator, analysis-style leading lines could survive.
+- **Next candidates:** add activation fixtures for `context-engineering/*` skill selection; document `tool_complete` as canonical with `tool_completion` as accepted legacy alias; run a live agent-chat smoke to verify aliases on real NDJSON.
+- **Scorer error path:** `evaluate_turn.py`'s exception handler referenced an undefined backend helper, which would obscure the real exception if the script crashed.
+
+### Changes
+
+- Normalized `tool_complete`, `tool_completion`, and `tool_end` aliases in:
+  - `web/company-console/app/lib/agent-chat-stream-policy.mjs`
+  - `web/company-console/app/lib/agent-chat-company-harness.ts`
+  - `web/company-console/app/lib/agent-chat-stream-server.ts`
+  - `web/company-console/app/lib/operator-stream-events.ts`
+  - `scripts/meta-harness/evaluate_turn.py`
+  - `services/agent-chat-harness/src/runner.ts`
+- Added alias regression tests in `web/company-console/scripts/agent-chat-stream-shaping.test.mjs` and `scripts/meta-harness/test_evaluate_turn_worker_boundary.py`.
+- Wired `src/company_os/rlm_repl.rs` fallback answer extraction through `strip_reasoning_preamble` and added a Rust regression test.
+- Fixed the `evaluate_turn.py` exception payload to call `_meta_harness_execute_backend()`.
+
+### Verification Evidence
+
+- `npm --prefix web/company-console run test:stream-shaping` passed 8/8.
+- `PYTHONPYCACHEPREFIX=/private/tmp/hsm-meta-pyc python3 -m unittest scripts/meta-harness/test_evaluate_turn_worker_boundary.py` passed 5/5.
+- `PYTHONPYCACHEPREFIX=/private/tmp/hsm-meta-pyc python3 -m py_compile scripts/meta-harness/evaluate_turn.py` passed.
+- `npm --prefix web/company-console run build` passed.
+- `npm --prefix services/agent-chat-harness run typecheck` passed.
+- `bash scripts/cargo-reliable.sh test answer_extraction_tests --lib` passed 9/9.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a focused first run of the skills: it found and fixed a concrete event-contract drift plus one operator-answer hardening gap, both with regression coverage.
+- **If not, what still needs improvement?** Live smoke remains useful because static tests prove alias handling, not that a real worker stream is currently producing the best event shape.
+
+## Current Task
+
+### Task
+
+- **Request:** Add a selective HSM-adapted context-engineering skill pack for the Company OS harness layer.
+- **Owner:** Codex
+- **Start time:** 2026-05-29T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: add a small HSM-adapted context-engineering skill pack and align it with existing Company OS harness contracts, with verification evidence.
+Risk 1: accidentally vendor raw upstream prose instead of adapted HSM playbooks -> if this happens: stop and rewrite the files around local docs/code references before finalizing.
+Risk 2: existing harness code already implements some items differently than assumed -> if this happens: inspect first, then scope edits to docs/skills instead of forcing code churn.
+Risk 3: tests or smoke checks require unavailable services -> if this happens: run the nearest local static/check command and report the exact unavailable dependency.
+Abort if: a required upstream source or local canonical doc is unavailable and the local contract cannot be verified from repo files.
+
+### Plan
+
+- [x] 1) Read local Agent Skill and harness-contract guidance.
+- [x] 2) Verify the harness touchpoints for DONE extraction, mirror sanitization, event grammar, and eval gates.
+- [x] 3) Add curated context-engineering playbooks under `skills/context-engineering/`.
+- [x] 4) Validate skill catalog compatibility and run focused checks.
+
+### Verification Evidence
+
+- **Skill guidance read:** `skill-creator` and repo `skills/llm-tool-skill-reasoning/SKILL.md`.
+- **Harness touchpoints verified:** `src/company_os/rlm_repl.rs` extracts text after the last `DONE:` marker; `web/company-console/app/lib/agent-chat-server.ts` sanitizes worker mirror text and prefers `DONE:`; `scripts/meta-harness/evaluate_turn.py` / `failure_taxonomy.py` score `finalized`, `execution_verified`, `tool_calls`, timeout, and context-loss signals.
+- **Playbooks added:** `skills/context-engineering/harness-engineering/SKILL.md`, `context-degradation/SKILL.md`, `context-compression/SKILL.md`, and `tool-design/SKILL.md`.
+- **Catalog proof:** `env HSMII_HOME=/Users/cno/hyper-stigmergic-morphogenesisII cargo run --bin hsm_skills -- list` showed all four nested `context-engineering/...` slugs; `show context-engineering/harness-engineering` loaded the body.
+- **Parser tests:** `bash scripts/cargo-reliable.sh test skill_markdown --lib` passed 5/5 skill parser tests.
+- **Note:** `cargo run --bin hsm_skills ...` emitted an existing `strip_reasoning_preamble` dead-code warning in `src/company_os/rlm_repl.rs`; no skill catalog failure.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for Phase A doctrine: the pack is selective, HSM-adapted, progressively disclosed, and points at existing harness/code contracts rather than replacing them.
+- **If not, what still needs improvement?** Future Phase C can add skill-activation regression fixtures for when these playbooks should load.
+
+## Current Task
+
+### Task
+
+- **Request:** Deeply analyze whether the smolagent/meta-harness/Harbor PMRA path can run Company OS agent-chat capabilities.
+- **Owner:** Codex
+- **Start time:** 2026-05-23T15:30:00Z
+- **Risk level:** medium
+
+### Preflight
+
+Goal: determine whether the PMRA abliterated meta-harness/Harbor path can actually launch and exercise Company OS agent-chat capabilities end to end, with concrete gaps and verification steps.
+Risk 1: harness docs drift from scripts/code -> if this happens: inspect the actual scripts/configs and treat docs as secondary.
+Risk 2: "all capability" is too broad to prove in one sweep -> if this happens: map capabilities into testable buckets and identify missing coverage explicitly.
+Risk 3: running the full Harbor/Company OS stack may require services/network/credentials -> if this happens: run static/smoke checks first, then name the blocked command or approval needed.
+Abort if: a destructive or credential-consuming action is required before a read-only capability map exists.
+
+### Plan
+
+- [x] 1) Map docs and scripts for PMRA, smol-code, meta-harness, Harbor, and Company OS agent-chat.
+- [x] 2) Compare canonical entrypoints to actual environment/model wiring.
+- [x] 3) Run safe static checks and bounded live verification.
+- [x] 4) Record whether the current PMRA path proves capability coverage.
+
+### Verification Evidence
+
+- **Static checks:** `PYTHONPYCACHEPREFIX=/private/tmp/hsm-meta-pyc python3 -m py_compile ...` passed for meta-harness scripts; `python3 -m unittest scripts/meta-harness/test_evaluate_turn_worker_boundary.py scripts/meta-harness/test_company_os_refiner_pass.py scripts/meta-harness/test_company_os_overlay_from_delta.py scripts/meta-harness/test_flash_evolve_eval.py` passed 9 tests.
+- **Model/runtime:** `ollama list` shows `huihui-qwen35-4b-pmra:latest`; `bash scripts/company-os-harness.sh profile` prints PMRA Ollama with `HSM_META_HARNESS_EXECUTE=smol_code`, `backend=native_hermes`, embed/rerank disabled.
+- **Bug fixed:** `scripts/harbor-ollama.sh` and `scripts/run-meta-harness-ollama-8.sh` now accept Ollama's implicit `:latest` suffix when checking the PMRA tag, matching `scripts/company-os-up.sh`.
+- **Fresh Harbor PMRA run:** `HARBOR_JOB_NAME=hsm-pmra-verdict-check-20260523 bash scripts/harbor-ollama.sh eval/harbor-tasks/hsm-verdict-gate` used `ollama/huihui-qwen35-4b-pmra` but failed with `AgentTimeoutError`, mean `0.0`, no `/app/verdict.txt`; trajectory shows invalid/missing JSON command batches.
+- **Fresh Company OS smoke:** `MH_MIN_MEAN_SCORE=0 MH_MIN_FINALIZE_RATE=0 bash scripts/company-os-harness.sh smoke` brought Company OS up and confirmed runtime `provider=ollama model=huihui-qwen35-4b-pmra`, but candidate `iter00_154951` scored mean `0.133`, finalize rate `0.0`, mean tool calls `0.0`; two tasks errored before NDJSON and the one NDJSON had repeated `EXEC_ERROR: invalid syntax`.
+- **Fresh exact-GGUF pull:** `ollama pull hf.co/Asystemoffields/Huihui-Qwen3.5-4B-Abliterated-PMRA-GGUF:latest` downloaded blob `0d7fff15074b8146c37ce3d74adb7d377bb6c686b543840da468c1b683baeb03`; `shasum -a 256` matched the expected artifact SHA for `huihui_qwen35_4b_abliterated_pmra_calib_weight_blend.gguf`. The pull script now falls back to this manifest+alias path because direct `ollama create` from the filename Modelfile fails under Ollama 0.24 with `invalid model name`.
+- **Fresh native agent-chat meta-harness:** `MH_MIN_MEAN_SCORE=0 MH_MIN_FINALIZE_RATE=0 bash scripts/company-os-harness.sh smoke-react` confirmed `execute=agent_chat backend=native_hermes` with PMRA. Candidate `iter00_164550` wrote `results/eng_repo_intel.ndjson`: it reached `skill_dispatch` for `repo-intel`, then `No worker tool activity observed within telemetry window`; persisted worker reply says `worker timed out after 300s`, `tool_calls=0`, `finalized=false`. Remaining smoke was stopped after preserving this failed native artifact.
+- **Fresh Harbor after exact pull:** `HARBOR_JOB_NAME=hsm-pmra-after-fresh-pull-20260523 bash scripts/harbor-ollama.sh eval/harbor-tasks/hsm-verdict-gate` used `ollama/huihui-qwen35-4b-pmra` and failed with mean `0.0`, `AgentTimeoutError`, no `/app/verdict.txt`; trajectory shows the model returned no valid JSON command batch.
+
+### Review
+
+- **Would a staff engineer approve this?** No for claiming PMRA can run full Company OS agent-chat capabilities. Yes for the harness evidence: services launch, model wiring is now correctly PMRA, and failures are captured as artifacts.
+- **If not, what still needs improvement?** Add PMRA-specific structured-output/tool-call adaptation or route capability evals through a model/agent wrapper that reliably emits JSON/Python before using Harbor/meta-harness as a promotion gate.
+
+## Current Task
+
+### Task
+
+- **Request:** Run the Company OS meta-harness, informed by Stanford IRIS / Superagentic meta-harness references.
+- **Owner:** Codex
+- **Start time:** 2026-05-22T23:35:00Z
+- **Risk level:** medium
+
+### Preflight
+
+Goal: run the local Company OS meta-harness end to end and produce artifact evidence for the result.
+Risk 1: local Company OS services are down -> if this happens: start the documented stack and verify health before running.
+Risk 2: external meta-harness repos imply a different runner -> if this happens: inspect references and map only relevant concepts to local scripts.
+Risk 3: run stalls before artifacts -> if this happens: capture partial artifacts and run status instead of waiting indefinitely.
+Abort if: the harness requires destructive state changes, paid external services, or killing unrelated user processes.
+
+### Plan
+
+- [x] 1) Inspect linked meta-harness references and local run docs.
+- [x] 2) Verify or start Company OS services.
+- [x] 3) Run the local meta-harness with bounded settings.
+- [x] 4) Inspect result artifacts and summarize evidence.
+
+### Verification Evidence
+
+- **References:** Stanford IRIS `meta-harness` and Superagentic `metaharness` were treated as conceptual references for optimizing the harness around a model; the local Company OS `scripts/meta-harness` runner was used for execution.
+- **Services:** Company Console `http://127.0.0.1:3050/api/agent-chat-runtime` reported `qwen3.5:4b`; Company OS `http://127.0.0.1:3847/api/company/health` reported Postgres OK.
+- **Command run:** `env NEXT_URL=http://127.0.0.1:3050 HSM_URL=http://127.0.0.1:3847 HSM_OPERATOR_WORKER_TIMEOUT_SEC=300 HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS=360000 HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS=900000 HSM_META_HARNESS_PENDING_WORKER_WAIT_MS=360000 HSM_META_HARNESS_FORCE_WORKER=1 python3 scripts/meta-harness/meta_harness.py --pack docs/company-os/examples/company-eval-pack.example.yaml --candidate-id iter_meta_refs_20260522T2335Z --min-mean-score 0 --min-finalize-rate 0`
+- **Artifacts:** `/Users/cno/.hsm/meta-harness/candidates/iter_meta_refs_20260522T2335Z/` contains `summary.json`, `results.json`, `failure_taxonomy.json`, three `results/*.ndjson`, and three refiner delta JSON files.
+- **Result:** mean score `0.087`, finalize rate `0.0`, error rate `1.0`, mean latency `304.83s`, mean tool calls `0.0`.
+- **Root signal:** each NDJSON shows force-worker routing succeeded, then persisted worker observation ended with `worker timed out after 300s` and `tool_calls=0`. The harness completed and wrote artifacts; the worker loop did not perform the required tools.
+- **Classifier guardrail:** updated the meta-harness scoring taxonomy so explicit `worker timed out after ...` is classified as `TIMEOUT_INFRA` on future/replayed scoring, not plain `TOOL_INACTION`. Verified with `python3 -m unittest scripts/meta-harness/test_evaluate_turn_worker_boundary.py` and `py_compile`.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for executing the harness and preserving artifacts; no for product readiness, because the 4B worker loop still times out before acting.
+- **If not, what still needs improvement?** Fix the native worker loop / local Ollama path so it emits tool calls or fails fast instead of consuming the full 300s worker deadline.
+
+## Current Task
+
+### Task
+
+- **Request:** Eliminate the avoidable Company OS worker telemetry timeout; worker dispatch should not time out before the worker's own deadline.
+- **Owner:** Codex
+- **Start time:** 2026-05-22T23:20:00Z
+- **Risk level:** medium
+
+### Preflight
+
+Goal: align Company Console telemetry waits with the execute-worker timeout so slow local 4B worker runs can reach terminal status before the web layer gives up.
+Risk 1: treat timeout classification as the fix -> if this happens: trace Rust worker timeout vs Next telemetry timeout and patch the earlier deadline.
+Risk 2: make routes wait indefinitely -> if this happens: cap waits at the configured max and preserve terminal error reporting.
+Risk 3: break hosted route/runtime limits -> if this happens: keep defaults bounded and verify Next build.
+Abort if: live verification requires killing unrelated user processes or deleting Company OS state.
+
+### Plan
+
+- [x] 1) Trace worker timeout and web telemetry timeout defaults.
+- [x] 2) Patch JSON and NDJSON routes to derive telemetry wait from worker timeout.
+- [x] 3) Keep timeout error metadata as a guardrail, not the primary path.
+- [x] 4) Run focused tests and build.
+
+### Verification Evidence
+
+- **Root cause:** Rust `execute-worker` defaults to `HSM_OPERATOR_WORKER_TIMEOUT_SEC=300`, while Company Console routes defaulted `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS=120000`. The web layer could give up at 120s before the worker reached its own 300s deadline.
+- **Fix:** Both `agent-chat-reply` JSON and NDJSON stream routes now default telemetry wait to `worker_timeout + 60s`, capped at 900s and still overrideable with `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS` / `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS`.
+- **Commands run:** `npm --prefix web/company-console run test:agent-chat`; `npm --prefix web/company-console run test:stream-shaping`; `PYTHONPYCACHEPREFIX=/private/tmp/hsm-meta-pyc python3 -m unittest scripts/meta-harness/test_evaluate_turn_worker_boundary.py`; `npm --prefix web/company-console run build`.
+- **Live status:** local `127.0.0.1:3050` and `127.0.0.1:3847` were down before this patch, so no fresh live turn was claimed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes: it fixes the earlier deadline that caused false telemetry timeout before worker completion.
+- **If not, what still needs improvement?** Fresh live meta-harness rerun once Company OS services are started.
+
+## Current Task
+
+### Task
+
+- **Request:** Fix or run the live Company OS meta-harness after worker-dispatch runs stayed `running` and no NDJSON artifacts were produced.
+- **Owner:** Codex
+- **Start time:** 2026-05-22T22:45:18Z
+- **Risk level:** medium
+
+### Preflight
+
+Goal: fix the live Company OS meta-harness completion boundary so worker-dispatch runs close in a state `evaluate_turn.py` can observe, then rerun a live smoke to produce NDJSON evidence.
+Risk 1: the stuck state is caused by a long-running worker loop rather than polling logic -> if this happens: inspect run/task status APIs and add a bounded timeout/failure artifact path before touching execution semantics.
+Risk 2: status fields differ between `agent_runs`, task `run`, and stream `done` payloads -> if this happens: normalize the smallest shared terminal contract in the observer/scorer.
+Risk 3: fixing the harness masks a real runtime failure -> if this happens: preserve explicit error/pending evidence in NDJSON instead of marking completion optimistically.
+Abort if: the fix would require deleting live Company OS state or killing unrelated user processes.
+
+### Plan
+
+- [x] 1) Inspect live harness and worker completion code paths.
+- [x] 2) Identify why verified worker runs remain running.
+- [x] 3) Patch minimal completion/observation contract.
+- [x] 4) Run targeted tests and live smoke.
+- [x] 5) Record evidence and remaining failure mode.
+
+### Verification Evidence
+
+- **Root cause:** `dispatchSkillToWorker` marked `meta.execution_verified=true` as soon as worker evidence was observed, before a terminal task/run status existed. If the telemetry window expired before the task snapshot reached `success`/`error`, meta-harness-forced dispatches could remain `running`, so `evaluate_turn.py` waited without a turn artifact.
+- **Fix:** Worker evidence now only moves `execution_mode` to `worker`; `execution_verified` stays false until terminal finalization. Meta-harness-forced stream/JSON dispatches opt into terminal telemetry timeout, which patches the worker-dispatch run to `status=error`, `finished_at=true`, `execution_verified=false`, `telemetry_timeout=true`, and emits an NDJSON `type:error`.
+- **Auth fix:** `scripts/meta-harness/evaluate_turn.py` now attaches `Authorization: Bearer $OPERATOR_SECRET` (or `$HSM_OPERATOR_SECRET`) when present, so it can hit production-mode Company Console routes as well as dev-open routes.
+- **Commands run:** `npm --prefix web/company-console run test:agent-chat`; `npm --prefix web/company-console run test:stream-shaping`; `npm --prefix web/company-console run build`; `PYTHONPYCACHEPREFIX=/private/tmp/hsm-meta-pyc python3 -m py_compile scripts/meta-harness/evaluate_turn.py`; authenticated live `evaluate_turn.py` against built Company Console on `127.0.0.1:3051`; authenticated live eval-pack run against built Company Console on `127.0.0.1:3051`.
+- **Live direct evidence:** `/private/tmp/hsm-evaluate-turn-debug.ndjson` was written with runtime/config, router phase, worker phase, and a terminal error line for run `e6d86dbf-1509-4038-82a4-4c088acaf59d`. The persisted worker-dispatch run had `status=error`, `finished_at=2026-05-22 22:38:15.038703+00`, `execution_verified=false`, and `telemetry_timeout=true`.
+- **Live pack evidence:** Candidate `/Users/cno/.hsm/meta-harness/candidates/iter_pack_fix_verify_20260522c` contains `results.json`, `summary.json`, three `results/*.ndjson` files, `failure_taxonomy.json`, and three refiner delta artifacts. It completed with mean score `0.035`, finalize rate `0.0`, error rate `1.0`, dominant failure `TOOL_INACTION`, and no hang.
+- **Remaining product failure:** The harness now completes truthfully, but the local Ollama worker path still fails the eval-pack tasks because the worker dispatch does not surface successful tool calls/final answers in time. Next fix should target worker tool execution/permissions/prompting, not the meta-harness completion contract.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for fixing the stuck meta-harness boundary and preserving honest failure evidence; no for overall agent quality because `TOOL_INACTION` remains.
+- **If not, what still needs improvement?** Make forced worker dispatch actually execute the expected Company OS tools and finalize, especially `company_task_create`, `company_memory_search`, and `validate-delivery`.
+
+## Current Task
+
+### Task
+
+- **Request:** Run the Company OS meta-harness and Harbor verification path, and prove Harbor is actually being used correctly.
+- **Owner:** Codex
+- **Start time:** 2026-05-22T21:12:44Z
+- **Risk level:** medium
+
+### Preflight
+
+Goal: run the live Company OS meta-harness plus Harbor `hsm-verdict-gate`, then verify artifacts prove both harness paths worked end to end.
+Risk 1: Harbor or required services are not running -> if this happens: inspect launch docs/scripts and start the minimum local stack needed.
+Risk 2: the commands pass without truly exercising Harbor -> if this happens: inspect Harbor job summary/trajectory/reward artifacts and rerun with explicit job naming.
+Risk 3: build/test failures are environment-specific -> if this happens: use repo wrappers and capture exact failing command/log evidence.
+Abort if: a command would require destructive changes or external paid/network resources without an existing approved path.
+
+### Plan
+
+- [x] 1) Inspect the meta-harness and Harbor wrappers/docs for the canonical run path.
+- [x] 2) Check local prerequisites: Company OS URLs, Ollama model, Docker, and Harbor CLI.
+- [x] 3) Run the combined `scripts/run-meta-harness-then-harbor-ollama.sh` path or the equivalent split commands with explicit logs.
+- [x] 4) Inspect meta-harness artifacts for result, NDJSON, and refiner output evidence.
+- [x] 5) Inspect Harbor job artifacts for task path, agent/model, trajectory, verifier reward, and summary evidence.
+- [x] 6) Record the verification result and any follow-up fixes.
+
+### Verification Evidence
+
+- **Commands run:** `sed`/`rg` reads of meta-harness and Harbor docs/scripts; localhost readiness checks for `http://127.0.0.1:3050/` and `http://127.0.0.1:3847/api/company/health`; `ollama list`; `docker info`; `command -v harbor`; `bash scripts/company-os-up.sh`; `LOG=/tmp/hsm-meta-harness-then-harbor-20260522T2115Z.log HARBOR_JOB_NAME=hsm-harbor-verify-20260522T2115Z bash scripts/run-meta-harness-then-harbor-ollama.sh`; recent Company OS agent-run inspection; `HARBOR_JOB_NAME=hsm-harbor-verify-20260522T2125Z bash scripts/harbor-ollama.sh eval/harbor-tasks/hsm-verdict-gate`; `jq`/`cat` inspection of Harbor job artifacts; `python3 scripts/meta-harness/meta_harness.py --pack docs/company-os/examples/company-eval-pack.example.yaml --candidate-id iter_pack_verify_20260522T2212Z --min-mean-score -1 --min-finalize-rate -1`; `python3 scripts/meta-harness/test_company_os_refiner_pass.py`; `python3 scripts/meta-harness/test_flash_evolve_eval.py`; `python3 scripts/meta-harness/test_company_os_overlay_from_delta.py`.
+- **Readiness:** Company OS API health reported Postgres OK and Ollama worker runtime (`qwen3.5:4b`); Next served the Company Console; Docker was healthy with Colima; Harbor CLI resolved at `/Users/cno/.local/bin/harbor`; Ollama had `qwen3.5:4b` and `qwen3-embedding:0.6b`.
+- **Meta-harness live result:** The full combined wrapper started candidate `iter00_211437` but did not produce a first-turn NDJSON artifact under `/Users/cno/.hsm/meta-harness/candidates/iter00_211437/results/` before being interrupted. Company OS agent-runs showed the top-level `hsm` run moved to `error` while the associated `worker-dispatch` run stayed `running` despite metadata containing `execution_verified: true`.
+- **Meta-harness eval-pack retry:** `iter_pack_verify_20260522T2212Z` loaded 3 declarative tasks and created live Company OS run records, but again wrote no turn artifact before interruption; the associated worker-dispatch-chat run remained `running`.
+- **Meta-harness offline checks:** Refiner pass, FlashEvolve bounded eval, and overlay-from-delta tests all passed.
+- **Harbor result:** Harbor job `jobs/hsm-harbor-verify-20260522T2125Z` completed 1/1 trials with mean reward `1.000`, `n_errors = 0`, agent `terminus-2`, model `ollama/qwen3.5:4b`, Docker environment, and task path `eval/harbor-tasks/hsm-verdict-gate`.
+- **Harbor artifact proof:** `jobs/hsm-harbor-verify-20260522T2125Z/hsm-verdict-gate__8Gd87gQ/result.json` recorded verifier reward `1.0`, agent provider `ollama`, model `qwen3.5:4b`, task checksum, and timing; `verifier/reward.txt` contained `1`; `verifier/test-stdout.txt` showed 4 pytest tests passed; `agent/trajectory.json` showed the agent read `build_log.txt`, wrote `PASS` to `/app/verdict.txt`, and Harbor dumped the trajectory.
+
+### Review
+
+- **Would a staff engineer approve this?** Harbor usage: yes. Full meta-harness + Company OS worker completion: no.
+- **If not, what still needs improvement?** Fix the live worker completion contract so worker-dispatch runs transition from `running` to a terminal status that `evaluate_turn.py` can observe; add a timeout/failure artifact when a turn stalls before NDJSON is written.
+
+## Current Task
+
+### Task
+
 - **Request:** Remediate the thermo-nuclear code quality review for the 31-commit Company OS/Qwen3/Harbor branch.
 - **Owner:** Codex
 - **Start time:** 2026-05-22T00:00:00Z

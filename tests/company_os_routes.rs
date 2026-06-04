@@ -166,6 +166,24 @@ async fn route_apply_role_template() {
     .await;
 }
 
+#[tokio::test]
+async fn route_trigger_manual_deliver() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trigger-subscriptions/00000000-0000-0000-0000-000000000002/deliver",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_webhook_trigger_deliver() {
+    assert_route_exists(
+        "POST",
+        "/api/company/webhooks/triggers/00000000-0000-0000-0000-000000000002",
+    )
+    .await;
+}
+
 // ── executor_bridge sub-module (was dead before fix) ────────────────────────
 
 #[tokio::test]
@@ -217,6 +235,213 @@ async fn route_improvement_runs() {
     assert_route_exists(
         "GET",
         "/api/company/companies/00000000-0000-0000-0000-000000000001/improvement-runs",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_deltas() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/deltas",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_delta_review() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/deltas/00000000-0000-0000-0000-000000000002/review",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_active() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/active",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_activate_delta() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/deltas/00000000-0000-0000-0000-000000000002/activate",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_trace_skill_promotions() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trace-skill-promotions",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_context_map_proposals() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/context-map-proposals",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_context_map_proposal_verify() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/context-map-proposals/00000000-0000-0000-0000-000000000003/verify",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_trace_skill_proposal() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/traces/00000000-0000-0000-0000-000000000002/skill-proposals",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_trace_skill_verify() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trace-skill-promotions/00000000-0000-0000-0000-000000000003/verify",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_reflex_queue() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trace-skill-promotions/reflex-queue",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_schema_catalog_sources() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/schema-catalog/sources",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_trace_router_active() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trace-router/active",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_blob_artifacts_list() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/blob-artifacts",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_trace_skill_re_run() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/trace-skill-promotions/00000000-0000-0000-0000-000000000003/re-run",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_db_intelligence_preview() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/intelligence/db-preview",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_verify() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/deltas/00000000-0000-0000-0000-000000000002/verify",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_cxo_dashboards() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/intelligence/dashboards",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_cxo_db_preview_promote() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/intelligence/db-preview/promote",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_console() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime/console",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_mesh_pairing() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime/mesh-pairing",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_intelligence_attentions() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/intelligence/attentions",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_intelligence_dreams() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/intelligence/dreams",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_runtime_policy_import_best_config() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/runtime-policy/import-best-config",
     )
     .await;
 }

@@ -15,6 +15,7 @@ import {
   FolderOpen,
   FolderPlus,
   MessageSquare,
+  Mic,
   RefreshCw,
   Send,
   Trash2,
@@ -42,17 +43,28 @@ import {
   promoteRunFeedbackToTask,
 } from "@/app/lib/company-runtime-client";
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
-import { useCompanyAgents, useCompanyTasks } from "@/app/lib/hsm-queries";
+import { useCompanyAgents, useCompanyTasks, useMemoryArtifacts } from "@/app/lib/hsm-queries";
+import { DocumentSourcesNotebook } from "@/app/components/console/DocumentSourcesNotebook";
+import { MarkdownWithSourceFootnotes } from "@/app/components/console/MarkdownWithSourceFootnotes";
+import type { NotebookSource } from "@/app/lib/notebook-sources";
+import { indexedArtifacts } from "@/app/lib/notebook-sources";
 import {
   asArray,
   asObject,
   canTransitionRunLoopState,
+  formatRunExecutionLabel,
   parseExecutionMode,
+  parseRunExecution,
   parseRunLoopState,
   parseRunStatus,
+  type ExecutionBackend,
+  type ExecutionMode,
+  type ExecutionPhase,
   type RunStatus as ContractRunStatus,
 } from "@/app/lib/runtime-contract";
 import { cn } from "@/app/lib/utils";
+import { MemorySourceCitations } from "@/app/components/console/MemorySourceCitations";
+import { parseMemorySearchCitations } from "@/app/lib/memory-source-citations";
 import {
   AnthropicToolUseWireAssembler,
   extractAnthropicStreamTextEffect,
@@ -64,6 +76,7 @@ import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntime
 import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
 import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
 import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
+import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
 
 /** Routing / dispatch lines in context_notes — not the roster persona's substantive chat reply. */
 function isWorkerDispatchRoutingStubText(text: string): boolean {
@@ -105,6 +118,30 @@ const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
     </div>
   );
 });
+
+/** Scrollable preview — avoids `line-clamp` cutting mid-word (e.g. "wo…"). */
+function ScrollablePreviewText({
+  text,
+  className,
+  maxHeightClass = "max-h-48",
+}: {
+  text: string;
+  className?: string;
+  maxHeightClass?: string;
+}) {
+  return (
+    <p
+      className={cn(
+        "overflow-y-auto whitespace-pre-wrap break-words",
+        maxHeightClass,
+        className,
+      )}
+      title={text.length > 400 ? text : undefined}
+    >
+      {text}
+    </p>
+  );
+}
 
 /** Defers markdown reconciliation so high-frequency token updates do not block the main thread each chunk. */
 function WorkspaceMarkdownStreamBody({ text, className }: { text: string; className?: string }) {
@@ -153,7 +190,10 @@ type LiveRun = {
   status: RunStatus;
   summary: string | null;
   taskId?: string | null;
-  executionMode?: "worker" | "llm_simulated" | "pending" | "unknown";
+  executionMode?: ExecutionMode;
+  executionBackend?: ExecutionBackend;
+  executionPhase?: ExecutionPhase;
+  executionLabel?: string;
   executionVerified?: boolean;
   pendingInteractions?: Array<{
     kind?: "approval" | "elicitation";
@@ -325,6 +365,10 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
     event.success === false || /error|fail|blocked|denied/i.test(event.message ?? "");
   const phase = formatRuntimeEventLabel(event).toUpperCase();
   const toolName = (event.tool_name ?? "").trim().toLowerCase();
+  const memoryCitations =
+    toolName === "company_memory_search"
+      ? parseMemorySearchCitations(event.message)
+      : [];
   const showInputPayload =
     !isInternalHarnessToolName(event.tool_name) && toolName !== "bash" && toolName !== "shell";
   const inputJson =
@@ -356,15 +400,21 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
           )}
         </p>
         {event.message ? (
-          <p
+          <ScrollablePreviewText
+            text={event.message}
+            maxHeightClass={
+              /worker reply:/i.test(event.message) || /typed-controller:/i.test(event.message)
+                ? "max-h-[min(70vh,28rem)]"
+                : "max-h-32"
+            }
             className={cn(
-              "mt-0.5 line-clamp-2 font-sans text-[11px] leading-snug",
+              "mt-0.5 font-sans text-[11px] leading-snug",
               isErr ? "text-[#c45a5a]" : "text-[#666666]",
             )}
-            title={event.message}
-          >
-            {event.message}
-          </p>
+          />
+        ) : null}
+        {memoryCitations.length > 0 ? (
+          <MemorySourceCitations citations={memoryCitations} className="mt-2" />
         ) : null}
         {inputJson ? (
           <details className="mt-1 group/payload">
@@ -388,10 +438,14 @@ function OperatorHarnessTurnCard({
   items,
   thinking,
   chatPersona,
+  notebookSources,
+  onSourceClick,
 }: {
   items: HarnessTurnItem[];
   thinking: boolean;
   chatPersona: string;
+  notebookSources?: NotebookSource[];
+  onSourceClick?: (s: NotebookSource) => void;
 }) {
   const renderText = useCallback((raw: string) => formatLiveAgentTranscriptText(raw), []);
   return (
@@ -413,8 +467,10 @@ function OperatorHarnessTurnCard({
           <div key={`h-txt-${it.seq}`} className="chat-bubble chat-bubble--agent">
             <div className="nd-stream-assistant__body">
               <div className="min-w-0 flex-1">
-                <WorkspaceMarkdownStreamBody
+                <MarkdownWithSourceFootnotes
                   text={renderText(it.text)}
+                  sources={notebookSources}
+                  onSourceClick={onSourceClick}
                 />
               </div>
               {streamCaret ? (
@@ -522,6 +578,20 @@ type AgentRow = {
   title: string | null;
   role: string | null;
 };
+
+function liveRunExecutionFromMeta(
+  meta: Record<string, unknown> | null | undefined,
+  status?: RunStatus,
+): Pick<LiveRun, "executionMode" | "executionBackend" | "executionPhase" | "executionLabel"> {
+  const exec = parseRunExecution(meta, status);
+  return {
+    executionMode: exec.mode,
+    executionBackend: exec.backend,
+    executionPhase: exec.phase,
+    executionLabel: formatRunExecutionLabel(exec),
+  };
+}
+
 
 function rowSubtitle(row: AgentRow): string {
   const t = row.title?.trim();
@@ -1337,6 +1407,8 @@ export function WorkspaceRightRail() {
 
   const { data: agents = [], isLoading: agentsLoading } = useCompanyAgents(apiBase, companyId);
   const { data: tasks = [], isLoading: tasksLoading } = useCompanyTasks(apiBase, companyId);
+  const { data: notebookArtifacts = [] } = useMemoryArtifacts(apiBase, companyId);
+  const notebookSourceCount = indexedArtifacts(notebookArtifacts).length;
 
   const [channels, setChannels] = useState<Record<string, ChannelPersist>>({});
   const [draft, setDraft] = useState("");
@@ -1359,7 +1431,9 @@ export function WorkspaceRightRail() {
   const [runActionBusy, setRunActionBusy] = useState(false);
   const [runActionErr, setRunActionErr] = useState<string | null>(null);
   const [interactionDrafts, setInteractionDrafts] = useState<Record<string, string>>({});
-  const [railTab, setRailTab] = useState<"agents" | "files">("agents");
+  const [railTab, setRailTab] = useState<"agents" | "files" | "sources">("agents");
+  const [turnNotebookSources, setTurnNotebookSources] = useState<NotebookSource[]>([]);
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
   const [fileBrowserFocusPath, setFileBrowserFocusPath] = useState<string | null>(null);
   /** Set when the server compacted the note history on the last send. */
   const [compactionBanner, setCompactionBanner] = useState<{
@@ -1544,6 +1618,28 @@ export function WorkspaceRightRail() {
       ? (focusedPersona || agentChatPersonaRef.current).trim()
       : "";
 
+  const activeAgentTaskId = chatPersona ? (channels[chatPersona]?.taskId ?? "").trim() : "";
+  const activeTaskTitle = activeAgentTaskId
+    ? (tasks.find((t) => t.id === activeAgentTaskId)?.title ?? "").trim()
+    : "";
+
+  const dictation = useOperatorDictation({
+    companyId: companyId ?? "",
+    persona: chatPersona || undefined,
+    taskTitle: activeTaskTitle || undefined,
+    context: draft.trim() ? `Draft in composer:\n${draft.trim().slice(-1200)}` : undefined,
+    disabled: sending || !companyId,
+    onTranscript: (text) => {
+      setSendErr(null);
+      setDraft((prev) => {
+        const sep = prev.trim() ? (prev.endsWith(" ") ? "" : " ") : "";
+        return `${prev}${sep}${text}`;
+      });
+      chatInputRef.current?.focus();
+    },
+    onError: (message) => setSendErr(message),
+  });
+
   // Stop polling and reset in-flight UI only when the *agent session* changes (id), not when roster data refetches.
   useEffect(() => {
     if (pollingRef.current) clearInterval(pollingRef.current);
@@ -1557,6 +1653,7 @@ export function WorkspaceRightRail() {
     runtimeSeenRef.current.clear();
     setRunActionErr(null);
     resetStreamAppend();
+    setTurnNotebookSources([]);
     turnHarnessRef.current.reset();
     toolWireAssemblerRef.current.reset();
     harnessToolDedupeRef.current.clear();
@@ -1687,7 +1784,7 @@ export function WorkspaceRightRail() {
                   status: st,
                   summary,
                   taskId: runTaskId,
-                  executionMode: runMode,
+                  ...liveRunExecutionFromMeta((run?.meta as Record<string, unknown> | undefined) ?? null, st),
                   pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
                     ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
                     : [],
@@ -1703,7 +1800,7 @@ export function WorkspaceRightRail() {
                   status: st,
                   summary: summary ?? r.summary,
                   taskId: runTaskId,
-                  executionMode: runMode,
+                  ...liveRunExecutionFromMeta((run?.meta as Record<string, unknown> | undefined) ?? null, st),
                   pendingInteractions: Array.isArray(run?.meta?.pending_interactions)
                     ? (run?.meta?.pending_interactions as LiveRun["pendingInteractions"])
                     : r.pendingInteractions,
@@ -2342,7 +2439,10 @@ export function WorkspaceRightRail() {
             continue;
           }
           const t = typeof ev.type === "string" ? ev.type : "";
-          if (t === "runtime") {
+          if (t === "notebook_sources") {
+            const srcs = Array.isArray(ev.sources) ? (ev.sources as NotebookSource[]) : [];
+            if (srcs.length > 0) setTurnNotebookSources(srcs);
+          } else if (t === "runtime") {
             if (ev.payload) {
               ingestRuntimeFromPayload(ev.payload);
             } else if (ev.kind === "agent_chat_config" || typeof ev.label === "string") {
@@ -2876,6 +2976,22 @@ export function WorkspaceRightRail() {
     visibleNotes,
   ]);
 
+  const lastAgentNoteKey = useMemo(() => {
+    for (let i = transcriptItems.length - 1; i >= 0; i--) {
+      const item = transcriptItems[i];
+      if (item.kind !== "note") continue;
+      const actor = item.note.actor;
+      if (actor === "operator" || actor === "operator_resume") continue;
+      return item.key;
+    }
+    return null;
+  }, [transcriptItems]);
+
+  const onNotebookSourceClick = useCallback((s: NotebookSource) => {
+    setHighlightedSourceId(s.memoryId ?? s.id);
+    setRailTab("sources");
+  }, []);
+
   const activeSessionState = liveRun?.status ?? (thinking || sending ? "running" : "idle");
   const currentTurnNumber = Math.max(1, threadNotes.filter((n) => n.actor === "operator").length);
   const activeToolCount = mergeRuntimeToolEventsByCallId(liveToolEvents).length;
@@ -2929,6 +3045,22 @@ export function WorkspaceRightRail() {
           </button>
           <button
             type="button"
+            title="Notebook document sources"
+            onClick={() => setRailTab("sources")}
+            className={cn(
+              "rounded-md px-3 py-1 font-sans text-[12px] font-medium transition-colors",
+              railTab === "sources" ? "bg-white/[0.1] text-[#e0e0e0]" : "text-[#555555] hover:text-[#999999]",
+            )}
+          >
+            Sources
+            {notebookSourceCount > 0 ? (
+              <span className="ml-1.5 rounded-full bg-[#8ab4ff]/15 px-1.5 py-0.5 font-mono text-[9px] text-[#8ab4ff]">
+                {notebookSourceCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
             title="Workspace files"
             onClick={() => setRailTab("files")}
             className={cn(
@@ -2975,14 +3107,14 @@ export function WorkspaceRightRail() {
           </Badge>
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#a8a8a8]">
             Run · {liveRun.skill}
-            {liveRun.executionMode ? <span className="text-[#555555]"> · {liveRun.executionMode}</span> : null}
+            {liveRun.executionLabel ? <span className="text-[#555555]"> · {liveRun.executionLabel}</span> : null}
           </span>
         </CollapsibleTrigger>
         <CollapsibleContent className="space-y-2 border-t border-[#1a1a1a] px-3 pb-3 pt-2">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1 space-y-1">
               <p className="font-mono text-[9px] text-[#777777]">
-                mode {liveRun.executionMode ?? "unknown"}
+                mode {liveRun.executionLabel ?? liveRun.executionMode ?? "pending"}
                 {liveRun.executionVerified ? " · verified" : " · unverified"}
                 {liveRun.taskId ? (
                   <>
@@ -2998,7 +3130,11 @@ export function WorkspaceRightRail() {
                 ) : null}
               </p>
               {liveRun.summary ? (
-                <p className="line-clamp-4 font-mono text-[9px] text-[#888888]">{liveRun.summary}</p>
+                <ScrollablePreviewText
+                  text={liveRun.summary}
+                  maxHeightClass="max-h-40"
+                  className="font-mono text-[9px] text-[#888888]"
+                />
               ) : (
                 <p className="font-mono text-[9px] text-[#555555]">Tool traces stream in the transcript above.</p>
               )}
@@ -3201,9 +3337,11 @@ export function WorkspaceRightRail() {
                     {selectedTask.run.log_tail?.trim() ? (
                       <div className="mt-2 border-t border-[#2c2c2e] pt-2">
                         <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#636366]">Outcome</p>
-                        <p className="line-clamp-4 font-sans text-[12px] leading-relaxed text-[#8e8e93]">
-                          {selectedTask.run.log_tail.trim()}
-                        </p>
+                        <ScrollablePreviewText
+                          text={selectedTask.run.log_tail.trim()}
+                          maxHeightClass="max-h-48"
+                          className="font-sans text-[12px] leading-relaxed text-[#8e8e93]"
+                        />
                       </div>
                     ) : null}
                   </div>
@@ -3218,9 +3356,11 @@ export function WorkspaceRightRail() {
               {selectedTask.specification?.trim() ? (
                 <div className="mb-3">
                   <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#636366]">Objective</p>
-                  <p className="line-clamp-4 font-sans text-[13px] leading-relaxed text-[#8e8e93]">
-                    {selectedTask.specification.trim()}
-                  </p>
+                  <ScrollablePreviewText
+                    text={selectedTask.specification.trim()}
+                    maxHeightClass="max-h-40"
+                    className="font-sans text-[13px] leading-relaxed text-[#8e8e93]"
+                  />
                 </div>
               ) : null}
 
@@ -3262,7 +3402,14 @@ export function WorkspaceRightRail() {
         </div>
       ) : null}
 
-      {railTab === "files" ? (
+      {railTab === "sources" && companyId ? (
+        <DocumentSourcesNotebook
+          apiBase={apiBase}
+          companyId={companyId}
+          highlightedSourceId={highlightedSourceId}
+          onSelectSource={(a) => setHighlightedSourceId(("memory_id" in a && a.memory_id) ? a.memory_id : a.id)}
+        />
+      ) : railTab === "files" ? (
         <WorkspaceRailFileBrowser
           apiBase={apiBase}
           companyId={companyId}
@@ -3454,19 +3601,33 @@ export function WorkspaceRightRail() {
                     const n = item.note;
                     const isUser = n.actor === "operator" || n.actor === "operator_resume";
                     const renderedNoteText = isUser ? n.text : formatLiveAgentTranscriptText(n.text);
+                    const useNotebookFootnotes =
+                      !isUser && item.key === lastAgentNoteKey && turnNotebookSources.length > 0;
                     return (
                       <div key={item.key} className={cn("flex flex-col", isUser ? "items-end" : "items-start")}>
                         <div className={cn("chat-bubble", isUser ? "chat-bubble--user" : "chat-bubble--agent")}>
                           {item.typing && typeoutNote ? (
                             <div className="nd-stream-assistant__body">
                               <div className="min-w-0 flex-1">
-                                <WorkspaceMarkdownBody
-                                  text={
-                                    isUser
-                                      ? typeoutNote.text.slice(0, typeoutIdx)
-                                      : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
-                                  }
-                                />
+                                {useNotebookFootnotes ? (
+                                  <MarkdownWithSourceFootnotes
+                                    text={
+                                      isUser
+                                        ? typeoutNote.text.slice(0, typeoutIdx)
+                                        : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
+                                    }
+                                    sources={turnNotebookSources}
+                                    onSourceClick={onNotebookSourceClick}
+                                  />
+                                ) : (
+                                  <WorkspaceMarkdownBody
+                                    text={
+                                      isUser
+                                        ? typeoutNote.text.slice(0, typeoutIdx)
+                                        : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIdx))
+                                    }
+                                  />
+                                )}
                               </div>
                               {typeoutIdx < typeoutNote.text.length ? (
                                 <span
@@ -3475,6 +3636,12 @@ export function WorkspaceRightRail() {
                                 />
                               ) : null}
                             </div>
+                          ) : useNotebookFootnotes ? (
+                            <MarkdownWithSourceFootnotes
+                              text={renderedNoteText}
+                              sources={turnNotebookSources}
+                              onSourceClick={onNotebookSourceClick}
+                            />
                           ) : (
                             <WorkspaceMarkdownBody text={renderedNoteText} />
                           )}
@@ -3502,6 +3669,8 @@ export function WorkspaceRightRail() {
                     items={harnessSnapshot}
                     thinking={thinking}
                     chatPersona={chatPersona}
+                    notebookSources={turnNotebookSources}
+                    onSourceClick={onNotebookSourceClick}
                   />
                 ) : null}
               </div>
@@ -3616,8 +3785,25 @@ export function WorkspaceRightRail() {
                 placeholder={`Message ${chatPersona}…`}
                 rows={1}
                 disabled={sending}
-                className="chat-composer__input min-h-[44px] max-h-[160px] pr-12"
+                className="chat-composer__input min-h-[44px] max-h-[160px] pr-20"
               />
+              <button
+                type="button"
+                disabled={sending || dictation.busy}
+                title={dictation.listening ? "Stop dictation" : "Dictate (FreeFlow-style)"}
+                aria-pressed={dictation.listening}
+                className={cn(
+                  "absolute bottom-2.5 right-11 flex size-8 items-center justify-center rounded-lg transition-colors",
+                  dictation.listening
+                    ? "bg-[#0a84ff] text-white"
+                    : dictation.processing
+                      ? "text-[#666666]"
+                      : "text-[#888888] hover:bg-[#2c2c2e] hover:text-[#cccccc]",
+                )}
+                onClick={() => dictation.toggleListening()}
+              >
+                <Mic className="size-4" strokeWidth={1.5} />
+              </button>
               <button
                 type="button"
                 disabled={sending || !draft.trim()}
@@ -3635,6 +3821,7 @@ export function WorkspaceRightRail() {
             </div>
             <p className="chat-composer__hint">
               <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
+              {dictation.busy ? " · dictating…" : " · mic for voice input"}
             </p>
           </div>
         </div>

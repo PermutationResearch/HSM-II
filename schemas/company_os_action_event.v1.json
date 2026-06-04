@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_action_event.v1.json",
+  "title": "Company OS Action Event v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "run_id", "event_seq", "event_type", "ts", "payload"],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.action_event.v1"
+    },
+    "grammar": {
+      "const": "operator_stream_v1"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Typed action/event name such as state_transition, tool_start, tool_complete, artifact_grade, or terminal_outcome."
+    },
+    "phase": {
+      "type": ["string", "null"]
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "lane": {
+      "type": ["string", "null"]
+    },
+    "backend": {
+      "type": ["string", "null"]
+    },
+    "model": {
+      "type": ["string", "null"]
+    },
+    "tool_name": {
+      "type": ["string", "null"]
+    },
+    "duration_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "error_code": {
+      "type": ["string", "null"]
+    },
+    "fallback_reason": {
+      "type": ["string", "null"]
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

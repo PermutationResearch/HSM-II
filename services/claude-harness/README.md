@@ -1,4 +1,10 @@
-# Claude harness (`services/claude-harness`)
+# Company execution harness (`services/claude-harness`)
+
+**Default:** model-agnostic **`HSM_HARNESS_DRIVER=company`** → `execute-worker` + Ollama/OpenRouter/any gateway model.
+
+**Optional:** `HSM_HARNESS_DRIVER=claude` → Claude Code CLI (`claude -p`).
+
+# Claude harness (legacy title)
 
 Runs **Claude Code** (`claude -p --output-format stream-json`) and maps lines to **`CompletionEvent`** (same JSON shape as `src/runtime_control.rs`) so the Company Console and Rust runtime gates stay consistent.
 

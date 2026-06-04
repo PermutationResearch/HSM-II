@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 
 use crate::console::ConsoleState;
 
+use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::no_db;
 
 pub fn router() -> Router<ConsoleState> {
@@ -645,22 +646,17 @@ async fn persist_apply_artifacts_tx(
     target_surface: &str,
     patch_kind: &str,
     rationale: &str,
-) -> Result<(), sqlx::Error> {
-    let memory_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_memory_entries
-           (company_id, scope, title, body, tags, source, kind, entity_type, entity_id, source_type)
-           VALUES ($1, 'shared', $2, $3, $4, 'self_improvement', 'general', 'proposal', $5, 'api')
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(format!("Self-improvement fix: {patch_kind}"))
-    .bind(format!(
-        "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRationale: {rationale}"
-    ))
-    .bind(vec!["self-improvement".to_string(), patch_kind.to_string()])
-    .bind(proposal_id.to_string())
-    .fetch_one(&mut **tx)
-    .await?;
+    actor: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let mut mem_req = MemoryWriteRequest::self_improvement_proposal(
+        company_id,
+        proposal_id,
+        patch_kind,
+        target_surface,
+        rationale,
+        actor,
+    );
+    let memory_id = memory_arbitrator::write_memory_tx(tx, &mut mem_req).await?;
 
     let skill_slug = format!(
         "self-improve-{}",
@@ -670,7 +666,6 @@ async fn persist_apply_artifacts_tx(
     let body = format!(
         "# {skill_title}\n\n- Proposal: `{proposal_id}`\n- Surface: `{target_surface}`\n\n## Rule\n\n{rationale}\n\n## Usage\n\nApply when similar failures recur in this domain."
     );
-    let _ = memory_id;
     sqlx::query(
         r#"INSERT INTO self_improvement_skills
            (company_id, proposal_id, slug, title, body_markdown, target_surface)
@@ -689,7 +684,7 @@ async fn persist_apply_artifacts_tx(
     .bind(target_surface)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(memory_id)
 }
 
 async fn post_apply_proposal(
@@ -860,33 +855,38 @@ async fn post_apply_proposal(
     .await
     .map_err(si_db_err)?;
 
-    if let Err(e) = persist_apply_artifacts_tx(
+    let actor = body.approved_by.as_deref().unwrap_or("self_improvement");
+    let memory_id = match persist_apply_artifacts_tx(
         &mut tx,
         company_id,
         proposal_id,
         &target_surface,
         &patch_kind,
         &rationale,
+        actor,
     )
     .await
     {
-        tracing::error!(target: "hsm.self_improvement", error = %e, "apply artifact persistence failed");
-        let _ = sqlx::query(
-            r#"UPDATE self_improvement_applies
-               SET outcome='failed', evidence = evidence || $3::jsonb
-               WHERE id=$1 AND company_id=$2"#,
-        )
-        .bind(apply_id)
-        .bind(company_id)
-        .bind(SqlxJson(json!({"artifact_error": e.to_string()})))
-        .execute(&mut *tx)
-        .await;
-        tx.commit().await.map_err(si_db_err)?;
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Failed to persist apply artifacts"})),
-        ));
-    }
+        Ok(id) => id,
+        Err(e) => {
+            tracing::error!(target: "hsm.self_improvement", error = %e, "apply artifact persistence failed");
+            let _ = sqlx::query(
+                r#"UPDATE self_improvement_applies
+                   SET outcome='failed', evidence = evidence || $3::jsonb
+                   WHERE id=$1 AND company_id=$2"#,
+            )
+            .bind(apply_id)
+            .bind(company_id)
+            .bind(SqlxJson(json!({"artifact_error": e.to_string()})))
+            .execute(&mut *tx)
+            .await;
+            tx.commit().await.map_err(si_db_err)?;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Failed to persist apply artifacts"})),
+            ));
+        }
+    };
     sqlx::query(
         r#"UPDATE self_improvement_proposals
            SET status='applied', applied_at=now(), updated_at=now()
@@ -899,6 +899,12 @@ async fn post_apply_proposal(
     .map_err(si_db_err)?;
 
     tx.commit().await.map_err(si_db_err)?;
+
+    let embed_title = format!("Self-improvement fix: {patch_kind}");
+    let embed_body = format!(
+        "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRationale: {rationale}"
+    );
+    memory_arbitrator::spawn_memory_embed(pool, memory_id, embed_title, embed_body);
 
     let _ = super::promotion_gates::record_governance_event(
         pool,

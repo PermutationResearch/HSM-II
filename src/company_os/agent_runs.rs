@@ -176,7 +176,9 @@ fn normalize_execution_mode(s: &str) -> Result<&'static str, &'static str> {
         "worker" => Ok("worker"),
         "llm_simulated" => Ok("llm_simulated"),
         "pending" => Ok("pending"),
-        _ => Err("execution_mode must be worker|llm_simulated|pending"),
+        "smol_code" => Ok("smol_code"),
+        "ax_gate" => Ok("ax_gate"),
+        _ => Err("execution_mode must be worker|llm_simulated|pending|smol_code|ax_gate"),
     }
 }
 

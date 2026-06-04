@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "name": "HSM-II Complete Company OS",
+  "release_candidate": "Company OS v1 — Local-First Spine",
+  "release_posture": "Ship the Rust-native monolith. Power Mode exposes safe advanced surfaces on localhost; execution-changing and provider-backed lanes remain explicit. Rustler stays a thin optional bridge.",
+  "truth_statement": "Company OS is the local-first operating spine for HSM-II: Company Console, hsm_console, Postgres, agent-chat, the native ReAct worker, company tools, memory, workspace, connectors, governance, traces, and eval/promotion. Optional lanes extend the spine but do not define it.",
+  "canonical_command": "bash scripts/company-os-up.sh",
+  "canonical_docs": [
+    "docs/company-os/COMPLETE_COMPANY_OS.md",
+    "docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md",
+    "docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md",
+    "docs/company-os/native-snapshot-gepa-harness.md",
+    "docs/company-os/native-sdk-agent-runtime-contract.md",
+    "docs/company-os/native-dynamic-workflows.md",
+    "config/COMPANY_OS_HARNESS.md",
+    "config/COMPANY_OS_INTEGRATIONS.md"
+  ],
+  "default_profile": {
+    "provider": "openrouter",
+    "model": "openai/gpt-oss-120b:free",
+    "execution_backend": "native",
+    "worker_backend": "native_hermes",
+    "worker_backend_note": "Historical backend token for the HSM-II native ReAct worker, not an external Hermes runtime.",
+    "claude_harness": false,
+    "executor": false,
+    "opencode_escalation": false,
+    "openrouter": true
+  },
+  "console_power_mode": {
+    "localhost_default": true,
+    "safe_visible_surfaces": [
+      "snapshots",
+      "promotion_experiments",
+      "gepa",
+      "dynamic_workflows",
+      "trace_router",
+      "colgrep",
+      "runtime_mesh"
+    ],
+    "explicit_opt_in_surfaces": [
+      "rlm_repl",
+      "ralph_loop",
+      "browser_snapshots",
+      "cloud_provider_lanes"
+    ],
+    "degradation_contract": "Missing optional services appear as off, experimental, or missing_provider runtime badges and do not block the core spine."
+  },
+  "mandatory_components": [
+    {
+      "id": "company_console",
+      "name": "Company Console",
+      "status": "default",
+      "purpose": "Operator UI for workspace, agent-chat, runtime, intelligence, connectors, and runs.",
+      "entrypoints": [
+        "web/company-console",
+        "http://127.0.0.1:3050"
+      ]
+    },
+    {
+      "id": "hsm_console",
+      "name": "hsm_console Company OS API",
+      "status": "default",
+      "purpose": "Axum API for Company OS, worker execution, memory, tools, governance, traces, and health.",
+      "entrypoints": [
+        "src/bin/hsm_console.rs",
+        "src/company_os/mod.rs",
+        "http://127.0.0.1:3847"
+      ]
+    },
+    {
+      "id": "postgres_world_model",
+      "name": "Postgres world model",
+      "status": "default",
+      "purpose": "Canonical ledger for companies, tasks, goals, runs, memory, connectors, policies, artifacts, and promotion state.",
+      "entrypoints": [
+        "migrations",
+        "compose/company-os-postgres.yml",
+        "HSM_COMPANY_OS_DATABASE_URL"
+      ]
+    },
+    {
+      "id": "agent_chat",
+      "name": "Operator agent-chat",
+      "status": "default",
+      "purpose": "Conversation surface that routes substantive work through Company OS worker execution.",
+      "entrypoints": [
+        "web/company-console/app/api/agent-chat-reply/route.ts",
+        "web/company-console/app/lib/agent-chat-server.ts"
+      ]
+    },
+    {
+      "id": "native_worker",
+      "name": "HSM-II native ReAct worker",
+      "status": "default",
+      "purpose": "Default agent loop for tools, finalization, evidence, and policy-aware work.",
+      "entrypoints": [
+        "src/company_os/http_worker.rs",
+        "src/company_os/rlm_repl.rs"
+      ]
+    },
+    {
+      "id": "company_tools",
+      "name": "Company tool registry",
+      "status": "default",
+      "purpose": "Capability boundary for memory, workspace, task, feedback, retrieval evidence, native snapshots, catalog, and connector actions.",
+      "entrypoints": [
+        "src/tools/company_os_tools.rs",
+        "src/tools/registry.rs",
+        "src/tools/mod.rs"
+      ]
+    },
+    {
+      "id": "memory_workspace",
+      "name": "Memory and workspace",
+      "status": "default",
+      "purpose": "Shared company memory, retrieval, workspace files, document/context artifacts, and source citations.",
+      "entrypoints": [
+        "src/company_os/company_memory.rs",
+        "src/company_os/memory_retrieval.rs",
+        "src/company_os/workspace_files.rs",
+        "src/company_os/workspace_catalog.rs"
+      ]
+    },
+    {
+      "id": "governance_eval",
+      "name": "Governance, traces, and eval",
+      "status": "default",
+      "purpose": "Human gates, policy, run telemetry, trace capture, separate verifier, and promotion hooks.",
+      "entrypoints": [
+        "src/company_os/http_governance.rs",
+        "src/company_os/run_execution_events.rs",
+        "src/company_os/trace_store.rs",
+        "src/company_os/separate_verifier.rs",
+        "scripts/meta-harness/meta_harness.py"
+      ]
+    }
+  ],
+  "work_modes": [
+    "research_brief",
+    "repo_diagnosis",
+    "decision_memo",
+    "document_extract",
+    "task_plan",
+    "direct_answer"
+  ],
+  "value_harness_contract": {
+    "routing": "Every agent-chat turn receives work_mode, context_budget, artifact_schema, cheap_grader, and promotion_gate metadata.",
+    "retrieval": "Use company_retrieval_program_run to compose bounded memory/workspace retrieval and persist evidence artifacts.",
+    "final_output": "Workers are instructed to end with an artifact-shaped output and explicit terminal_outcome.",
+    "promotion": "Trace-to-skill promotion should require repeated cheap-graded success, default minimum 3.",
+    "external_harness_dependency": "OpenHands is not a Company OS dependency. OpenHands-style harness roles map to HSM-II native ReAct, company tools, run events, snapshots, eval packs, and promotion gates.",
+    "snapshot_engine": "company_snapshot_session_run captures/lists/gets workflow_snapshot artifacts; the native /snapshots API stores durable frozen state with hash/version metadata and replay envelopes.",
+    "native_sdk": "company-os-sdk exposes OpenAPI plus Python/TypeScript clients for Company OS, including typed run events and markdown agent definitions.",
+    "markdown_agents": "schemas/company_os_agent_definition.v1.json and src/company_os/agent_definitions.rs define markdown agents with inline tool, MCP, context-budget, and runtime declarations.",
+    "ephemeral_sessions": "company_workspace_session_run creates/gets/closes native ephemeral workspace sessions with uploads/artifacts directories and typed metadata.",
+    "typed_events": "schemas/company_os_action_event.v1.json is the canonical action/event envelope exposed by run_execution_events.",
+    "dynamic_workflows": "company_dynamic_workflow_run creates bounded workflow_plan artifacts for classify/act, fan-out/synthesize, adversarial verification, generate/filter, tournament, loop-until-done, triage quarantine, and lightweight eval patterns.",
+    "asupersync": "asupersync is exposed as an optional experimental structured-concurrency adapter lane, not the current default runtime.",
+    "browser_snapshot_shim": "company_browser_snapshot_capture calls a configured headless_chrome/fantoccini-compatible shim via HSM_BROWSER_SHIM_URL and can persist captures through the native snapshot API.",
+    "gepa_service": "POST /api/company/companies/{company_id}/gepa/optimize is the first-class Company OS boundary for an optional GEPA optimizer microservice.",
+    "promotion_registry": "POST/GET /promotion-experiments records candidate/baseline experiments over held-out snapshot IDs with promote and rollback decisions.",
+    "python_ffi": "The PyO3 bridge is feature-gated with cargo feature python-ffi; default Company OS keeps Python out of process."
+  },
+  "latest_live_proof": {
+    "status": "passed",
+    "profile": "openrouter_free",
+    "command": "HSM_OPENROUTER_STACK=1 HSM_OPENROUTER_FREE_MODEL='openai/gpt-oss-120b:free' HSM_WORKER_FREE_OPENROUTER_MODEL='openai/gpt-oss-120b:free' HSM_NEW_OPERATOR_AUTO_UP=1 bash scripts/company-os-new-operator-smoke.sh",
+    "report": "/tmp/hsm-company-os-new-operator-smoke.json",
+    "proves": [
+      "Company OS API reachable",
+      "Company Console reachable",
+      "clean database company/task bootstrap",
+      "runtime optional lane badges visible",
+      "agent-chat worker run creates persisted turn_plan",
+      "artifact_grade and promotion_gate persist on agent_runs.meta"
+    ]
+  },
+  "operator_value_bar": {
+    "one_company_os": "A feature is product surface only when it reads/writes Company OS state for a company_id or is clearly labeled optional/experimental.",
+    "dri_first": "High-stakes or cross-cutting work should bind to a DRI, goal, task, governance event, or requires_human decision path.",
+    "artifact_over_activity": "Runs are useful when they produce decision-changing artifacts with evidence, not merely tool activity or long traces.",
+    "workspace_representation": "The workspace should show the same operating loop as agent-chat: intent, context budget, evidence, terminal outcome, owner/DRI, and next decision."
+  },
+  "anti_bloat_guardrails": [
+    {
+      "pattern": "multi_lane_harness_complexity",
+      "rule": "Native ReAct is default; RLM, Claude/Ax, Harbor, OpenRouter, SGLang, and OpenCode remain opt-in lanes with explicit badges and reasons."
+    },
+    {
+      "pattern": "big_context_injection",
+      "rule": "Work modes set context budgets; retrieval must produce bounded evidence artifacts instead of dumping large context into prompts."
+    },
+    {
+      "pattern": "always_on_graph_layers",
+      "rule": "Graph/intelligence layers are context or proposal producers only; Postgres Company OS remains the ledger."
+    },
+    {
+      "pattern": "agent_swarms",
+      "rule": "Spawn agents only when the task graph, DRI, or capability references justify delegation; no swarm as a default posture."
+    },
+    {
+      "pattern": "generic_memory_everywhere",
+      "rule": "Memory writes must be scoped and source-tagged; traces/evals become memory or skills only through promotion gates."
+    },
+    {
+      "pattern": "expensive_reranker_api_defaults",
+      "rule": "Local/cheap retrieval defaults first; paid rerankers and cloud APIs are opt-in with visible cost reasons."
+    },
+    {
+      "pattern": "activity_evals",
+      "rule": "Evals should grade artifact quality, evidence, terminal outcome, and operator decision impact before raw activity."
+    },
+    {
+      "pattern": "decisionless_dashboards",
+      "rule": "Dashboards must change an operator decision or expose a required action; otherwise they are documentation or experimental."
+    }
+  ],
+  "optional_components": [
+    {
+      "id": "rlm_repl_executor",
+      "name": "RLM REPL executor",
+      "status": "opt_in",
+      "purpose": "Code-agent lane with executor service and tools.call bridge.",
+      "enable_with": [
+        "HSM_CONSOLE_CODE_AGENT=rlm_repl",
+        "HSM_EXECUTOR=1"
+      ]
+    },
+    {
+      "id": "smol_code",
+      "name": "smol_code meta-harness",
+      "status": "opt_in",
+      "purpose": "Scored Python code-agent eval path, not console dispatch.",
+      "enable_with": [
+        "HSM_META_HARNESS_EXECUTE=smol_code",
+        "bash scripts/company-os-harness.sh smoke-code"
+      ]
+    },
+    {
+      "id": "claude_ax_harness",
+      "name": "Claude/Ax harness",
+      "status": "opt_in",
+      "purpose": "Sidecar harness, Ax typed turn, and optional Claude CLI path.",
+      "enable_with": [
+        "HSM_CLAUDE_HARNESS=1",
+        "HSM_EXECUTION_BACKEND=claude"
+      ]
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter cloud lane",
+      "status": "opt_in",
+      "purpose": "Cloud/free-model provider lane.",
+      "enable_with": [
+        "HSM_AGENT_CHAT_PROVIDER=openrouter",
+        "OPENROUTER_API_KEY"
+      ]
+    },
+    {
+      "id": "baselayer",
+      "name": "BaseLayer connector",
+      "status": "connected_requires_provider",
+      "purpose": "Browser/session connector and worker tool backed by an external BaseLayer control plane.",
+      "enable_with": [
+        "HSM_BASELAYER_API_URL",
+        "HSM_BASELAYER_API_KEY"
+      ]
+    },
+    {
+      "id": "intel_prefixes",
+      "name": "codegraph, graphify, GraphJin, OSINT",
+      "status": "opt_in_or_service_backed",
+      "purpose": "Additional context prefixes for repo/company/data intelligence.",
+      "enable_with": [
+        "HSM_CODEGRAPH_URL",
+        "HSM_GRAPHIFY_URL",
+        "HSM_GRAPHJIN_URL",
+        "HSM_OSIRIS_ENABLED=1"
+      ]
+    },
+    {
+      "id": "harbor",
+      "name": "Harbor verifier",
+      "status": "opt_in",
+      "purpose": "Separate containerized evaluation/verdict lane.",
+      "enable_with": [
+        "bash scripts/company-os-harness.sh harbor"
+      ]
+    },
+    {
+      "id": "sglang",
+      "name": "SGLang/Nemotron lane",
+      "status": "experimental_opt_in",
+      "purpose": "Alternative local provider and eval matrix.",
+      "enable_with": [
+        "config/nemotron-sglang.env",
+        "bash scripts/nemotron-sglang-up.sh"
+      ]
+    }
+  ],
+  "known_gaps": [
+    {
+      "id": "tracked_surface_cleanup",
+      "description": "Several Company OS config, script, doc, skill, and UI files are currently untracked in this worktree. Decide which are product surface and add them, or mark them experimental."
+    },
+    {
+      "id": "paperclip_parity",
+      "description": "Workspace diff viewer, routine-scoped secret binding, managed worktree reseed, and dedicated MCP server remain product gaps."
+    }
+  ]
+}

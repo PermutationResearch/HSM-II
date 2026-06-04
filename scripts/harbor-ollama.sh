@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Harbor task run using local Ollama (Qwen3.5-4B chat by default).
+# Harbor task run using an explicitly selected local Ollama model.
 #
 # Prerequisites:
-#   ollama pull qwen3.5:4b
+#   bash scripts/ollama-pull-chat-model.sh
 #   ollama pull qwen3-embedding:0.6b
 #   Docker Desktop running
 #   uv tool install harbor  (or pip install harbor)
@@ -22,8 +22,13 @@ source "$REPO_ROOT/scripts/ensure-harbor-litellm-deps.sh"
 
 TASK_PATH="${1:-eval/harbor-tasks/hsm-verdict-gate}"
 AGENT="${HARBOR_AGENT:-terminus-2}"
-MODEL="${HARBOR_MODEL:-ollama/qwen3.5:4b}"
+MODEL="${HARBOR_MODEL:-${OLLAMA_MODEL:+ollama/${OLLAMA_MODEL}}}"
 JOB_NAME="${HARBOR_JOB_NAME:-hsm-ollama-$(date +%H%M%S)}"
+
+if [[ -z "$MODEL" ]]; then
+  echo "error: set HARBOR_MODEL=ollama/<installed-local-model> before using this optional lane." >&2
+  exit 1
+fi
 resolve_ollama_api_base() {
   local preset="${OLLAMA_API_BASE:-}"
   # Harbor terminus-2 / LiteLLM call Ollama from the macOS/Linux host process, not from task containers.
@@ -49,8 +54,8 @@ if ! command -v ollama >/dev/null 2>&1; then
 fi
 
 CHAT_TAG="${MODEL#ollama/}"
-if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fxq "$CHAT_TAG"; then
-  echo "error: Ollama model '$CHAT_TAG' not installed. Run: ollama pull $CHAT_TAG" >&2
+if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -E "^${CHAT_TAG}(:latest)?$" >/dev/null 2>&1; then
+  echo "error: Ollama model '$CHAT_TAG' not installed. Run: bash scripts/ollama-pull-chat-model.sh" >&2
   ollama list >&2 || true
   exit 1
 fi

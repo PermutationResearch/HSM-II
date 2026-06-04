@@ -7,7 +7,7 @@
 
 services:
   company-os-postgres:
-    image: postgres:16-alpine
+    image: ${HSM_COMPANY_OS_POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     container_name: hsm-company-os-postgres
     ports:
       - "55432:5432"

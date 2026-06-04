@@ -6,6 +6,11 @@
  */
 
 import type { AgentChatBackend, StigNote } from "@/app/lib/agent-chat-server";
+import {
+  buildChatCompletionRequest,
+  extractChatCompletionText,
+  isOpenAiCompatibleBackend,
+} from "@/app/lib/agent-chat-provider.mjs";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 
@@ -93,40 +98,11 @@ async function chatCompletionNonStream(params: {
   temperature: number;
 }): Promise<string> {
   const { backend, messages, maxTokens, temperature } = params;
-  const url =
-    backend.provider === "openrouter"
-      ? `${backend.baseUrl}/chat/completions`
-      : `${backend.baseUrl}/api/chat`;
-  const res = await fetch(url, {
+  const req = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: false });
+  const res = await fetch(req.url, {
     method: "POST",
-    headers:
-      backend.provider === "openrouter"
-        ? {
-            Authorization: `Bearer ${backend.apiKey}`,
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://hsm.ai",
-            "X-Title": "HSM Company Console",
-          }
-        : { "Content-Type": "application/json" },
-    body: JSON.stringify(
-      backend.provider === "openrouter"
-        ? {
-            model: backend.model,
-            messages,
-            max_tokens: maxTokens,
-            temperature,
-            stream: false,
-          }
-        : {
-            model: backend.model,
-            messages,
-            stream: false,
-            options: {
-              temperature,
-              num_predict: maxTokens,
-            },
-          },
-    ),
+    headers: req.headers,
+    body: req.body,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
@@ -134,7 +110,9 @@ async function chatCompletionNonStream(params: {
   }
   const dataRaw = await res.json().catch(() => ({}));
   const dataObj = asObject(dataRaw);
-  const text = extractReplyFromChatCompletionPayload(dataObj);
+  const text = isOpenAiCompatibleBackend(backend)
+    ? extractChatCompletionText(dataObj)
+    : extractReplyFromChatCompletionPayload(dataObj);
   return text ?? "";
 }
 

@@ -10,6 +10,7 @@ members = [
     ".",
     "external_integrations/hermes/hermes-bridge",
     "crates/hsm-api-contract",
+    "native/company_os_native",
 ]
 resolver = "2"
 
@@ -122,11 +123,13 @@ reedline = "0.10"
 dirs = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 lbug = { version = "0.15.2", optional = true }
+pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 
 [features]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]
+python-ffi = ["dep:pyo3"]
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }

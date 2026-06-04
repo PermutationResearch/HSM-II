@@ -8,6 +8,7 @@ pub const ARTIFACT_TYPES: &[&str] = &[
     "policy_snippet",
     "briefing",
     "runbook",
+    "context_map",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +113,7 @@ pub fn normalize_artifact_type(raw: Option<&str>) -> Result<String, &'static str
     if ARTIFACT_TYPES.contains(&t.as_str()) {
         Ok(t)
     } else {
-        Err("artifact_type must be one of: general, playbook, kpi, policy_snippet, briefing, runbook")
+        Err("artifact_type must be one of: general, playbook, kpi, policy_snippet, briefing, runbook, context_map")
     }
 }
 

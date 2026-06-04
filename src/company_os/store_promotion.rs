@@ -21,7 +21,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::no_db;
+use super::verify_company;
 
 const MAX_BATCH_SIZE: usize = 500;
 
@@ -126,26 +128,6 @@ struct LadybugBeliefInput {
     owner_namespace: Option<String>,
 }
 
-// ── Shared guard: verify company exists ──────────────────────────────────
-
-async fn verify_company(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(false);
-    if !exists {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    }
-    Ok(())
-}
-
 // ── RooDB → Postgres promotion (C1: transactional, I2: company check, I5: no leak) ──
 
 async fn promote_roodb_skills(
@@ -182,6 +164,7 @@ async fn promote_roodb_skills(
     let mut promoted = 0u32;
     let mut skipped = 0u32;
     let mut rows: Vec<Value> = Vec::new();
+    let mut embed_after_commit: Vec<(Uuid, String, String)> = Vec::new();
 
     for skill in &skills {
         let already = sqlx::query_scalar::<_, bool>(
@@ -222,20 +205,18 @@ async fn promote_roodb_skills(
             t
         };
 
-        let mem_id = sqlx::query_scalar::<_, Uuid>(
-            r#"INSERT INTO company_memory_entries
-               (company_id, scope, title, body, tags, source, kind, source_type, source_uri)
-               VALUES ($1, 'shared', $2, $3, $4, 'roodb_promotion', 'skill', 'api', $5)
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(&title)
-        .bind(&body_text)
-        .bind(&tags)
-        .bind(format!("roodb://skills/{}", skill.skill_id))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let mut mem_req = MemoryWriteRequest::store_promotion_roodb(
+            company_id,
+            title,
+            body_text,
+            tags,
+            format!("roodb://skills/{}", skill.skill_id),
+            &body.promoted_by,
+        );
+        let mem_id = memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+            .await
+            .map_err(db_err)?;
+        embed_after_commit.push((mem_id, mem_req.title, mem_req.body));
 
         let promo_id = sqlx::query_scalar::<_, Uuid>(
             r#"INSERT INTO store_promotions
@@ -262,6 +243,11 @@ async fn promote_roodb_skills(
     }
 
     tx.commit().await.map_err(db_err)?;
+
+    let pool_embed = pool.clone();
+    for (id, title, body) in embed_after_commit {
+        memory_arbitrator::spawn_memory_embed(&pool_embed, id, title, body);
+    }
 
     Ok(Json(json!({
         "ok": true,
@@ -302,6 +288,7 @@ async fn import_ladybug_bundle(
     let mut imported = 0u32;
     let mut skipped = 0u32;
     let mut rows: Vec<Value> = Vec::new();
+    let mut embed_after_commit: Vec<(Uuid, String, String)> = Vec::new();
 
     for (idx, belief) in body.beliefs.iter().enumerate() {
         let source_id = belief
@@ -330,12 +317,6 @@ async fn import_ladybug_bundle(
             .clone()
             .unwrap_or_else(|| truncate_title(&belief.content, 120));
 
-        let kind = if belief.tags.iter().any(|t| t == "skill") {
-            "skill"
-        } else {
-            "belief"
-        };
-
         let tags: Vec<String> = {
             let mut t = belief.tags.clone();
             t.push("ladybug_import".to_string());
@@ -352,24 +333,21 @@ async fn import_ladybug_bundle(
             .clone()
             .unwrap_or_else(|| "ladybug_import".into());
 
-        let mem_id = sqlx::query_scalar::<_, Uuid>(
-            r#"INSERT INTO company_memory_entries
-               (company_id, scope, title, body, tags, source, summary_l0, summary_l1, kind, source_type, source_uri)
-               VALUES ($1, 'shared', $2, $3, $4, $5, $6, $7, $8, 'file', $9)
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(&title)
-        .bind(&belief.content)
-        .bind(&tags)
-        .bind(&source_label)
-        .bind(&belief.abstract_l0)
-        .bind(&belief.overview_l1)
-        .bind(kind)
-        .bind(format!("ladybug://beliefs/{}", source_id))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let mut mem_req = MemoryWriteRequest::store_promotion_ladybug(
+            company_id,
+            title.clone(),
+            belief.content.clone(),
+            tags,
+            source_label,
+            format!("ladybug://beliefs/{}", source_id),
+            belief.abstract_l0.clone(),
+            belief.overview_l1.clone(),
+            &body.promoted_by,
+        );
+        let mem_id = memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+            .await
+            .map_err(db_err)?;
+        embed_after_commit.push((mem_id, mem_req.title, mem_req.body));
 
         let promo_id = sqlx::query_scalar::<_, Uuid>(
             r#"INSERT INTO store_promotions
@@ -396,6 +374,11 @@ async fn import_ladybug_bundle(
     }
 
     tx.commit().await.map_err(db_err)?;
+
+    let pool_embed = pool.clone();
+    for (id, title, body) in embed_after_commit {
+        memory_arbitrator::spawn_memory_embed(&pool_embed, id, title, body);
+    }
 
     Ok(Json(json!({
         "ok": true,

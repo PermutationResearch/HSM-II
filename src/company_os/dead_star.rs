@@ -29,12 +29,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-fn no_db() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "error": "company database not configured" })),
-    )
-}
+use super::no_db;
 
 // ── Contributor rows ──────────────────────────────────────────────────────────
 

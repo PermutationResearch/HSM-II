@@ -520,26 +520,37 @@ async fn create_memory(
     )
     .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
 
+    let req = super::memory_arbitrator::MemoryWriteRequest::http_create(
+        company_id,
+        scope,
+        body.company_agent_id,
+        title,
+        body_trim,
+        body.tags,
+        source,
+        kind,
+        context_key,
+        artifact_type,
+        s0,
+        s1,
+        Some("human".into()),
+    );
+
+    let memory_id = super::memory_arbitrator::write_memory(pool, req)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+
     let row = sqlx::query_as::<_, CompanyMemoryRow>(
-        r#"INSERT INTO company_memory_entries
-           (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind,
-            context_key, artifact_type)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
-                     summary_l0, summary_l1, kind, created_at::text, updated_at::text"#,
+        r#"SELECT id, company_id, scope, company_agent_id, title, body, tags, source,
+                  summary_l0, summary_l1, kind, created_at::text, updated_at::text
+           FROM company_memory_entries WHERE id = $1"#,
     )
-    .bind(company_id)
-    .bind(&scope)
-    .bind(body.company_agent_id)
-    .bind(&title)
-    .bind(&body_trim)
-    .bind(&body.tags)
-    .bind(&source)
-    .bind(s0)
-    .bind(s1)
-    .bind(&kind)
-    .bind(context_key.as_deref())
-    .bind(&artifact_type)
+    .bind(memory_id)
     .fetch_one(pool)
     .await
     .map_err(|e| {
@@ -548,14 +559,6 @@ async fn create_memory(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-
-    let pool_e = pool.clone();
-    let mid = row.id;
-    let t = row.title.clone();
-    let b = row.body.clone();
-    tokio::spawn(async move {
-        hybrid::embed_row_after_write(pool_e, mid, t, b).await;
-    });
 
     Ok((StatusCode::CREATED, Json(json!({ "entry": row }))))
 }

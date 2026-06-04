@@ -1,7 +1,7 @@
 //! Read/write files under a company's Paperclip `hsmii_home` from the console (path-safe).
 
 use axum::{
-    extract::{Path as PathParam, Query, State},
+    extract::{Multipart, Path as PathParam, Query, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -20,6 +20,8 @@ use super::no_db;
 
 const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
+/// Binary uploads (PDF, Office exports, images for path storage).
+const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 800;
 
 pub fn router() -> Router<ConsoleState> {
@@ -47,6 +49,167 @@ pub fn router() -> Router<ConsoleState> {
                 .put(put_workspace_file)
                 .delete(delete_workspace_file),
         )
+        .route(
+            "/api/company/companies/:company_id/workspace/upload",
+            post(post_workspace_upload),
+        )
+        .route(
+            "/api/company/companies/:company_id/workspace/colgrep",
+            get(get_workspace_colgrep_status).post(post_workspace_colgrep),
+        )
+        .route(
+            "/api/company/companies/:company_id/workspace/document-parse",
+            get(get_workspace_document_parse_status).post(post_workspace_document_parse),
+        )
+}
+
+#[derive(Deserialize)]
+struct DocumentParseQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn get_workspace_document_parse_status(State(_st): State<ConsoleState>) -> Json<Value> {
+    Json(serde_json::to_value(super::document_parse::parser_status()).unwrap_or(json!({})))
+}
+
+async fn post_workspace_document_parse(
+    State(st): State<ConsoleState>,
+    PathParam(company_id): PathParam<Uuid>,
+    Query(q): Query<DocumentParseQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rel = q.path.trim();
+    if rel.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "query path= required" })),
+        ));
+    }
+    let home = resolve_company_home(pool, company_id).await?;
+    let home_canon = canonical_home(&home).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let rel_path =
+        parse_rel_path(rel).map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    let file_abs = resolve_under_home(&home_canon, &rel_path)
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    if !file_abs.is_file() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "not a file", "path": rel })),
+        ));
+    }
+    let file_abs_clone = file_abs.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        super::document_parse::extract_document_path(&file_abs_clone)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("parse task failed: {e}") })),
+        )
+    })?;
+    match out {
+        Ok(result) => Ok(Json(json!({
+            "ok": true,
+            "path": rel,
+            "engine": result.engine,
+            "extension": result.extension,
+            "char_count": result.text.chars().count(),
+            "preview": result.text.chars().take(4000).collect::<String>(),
+        }))),
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": e,
+                "parsers": super::document_parse::parser_status(),
+            })),
+        )),
+    }
+}
+
+async fn resolve_company_home(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(home_opt) = home_cell else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    let Some(home_str) = home_opt.filter(|s| !s.trim().is_empty()) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "company has no hsmii_home; set it on the company record" })),
+        ));
+    };
+    let home = Path::new(home_str.trim());
+    if !home.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "hsmii_home is not a directory", "hsmii_home": home_str })),
+        ));
+    }
+    Ok(home.to_path_buf())
+}
+
+async fn get_workspace_colgrep_status(
+    State(st): State<ConsoleState>,
+    PathParam(company_id): PathParam<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let _home = resolve_company_home(pool, company_id).await?;
+    Ok(Json(json!({
+        "enabled": super::colgrep_bridge::colgrep_enabled(),
+        "available": super::colgrep_bridge::colgrep_available(),
+        "bin": super::colgrep_bridge::colgrep_bin(),
+    })))
+}
+
+async fn post_workspace_colgrep(
+    State(st): State<ConsoleState>,
+    PathParam(company_id): PathParam<Uuid>,
+    Json(body): Json<super::colgrep_bridge::ColgrepRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let home = resolve_company_home(pool, company_id).await?;
+    let home_clone = home.clone();
+    let req = body;
+    let out = tokio::task::spawn_blocking(move || {
+        super::colgrep_bridge::run_colgrep_for_home(&home_clone, &req)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("colgrep task join failed: {e}") })),
+        )
+    })?;
+    match out {
+        Ok(v) => Ok(Json(v)),
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e, "available": super::colgrep_bridge::colgrep_available() })),
+        )),
+    }
 }
 
 /// `Ok(None)` = company row missing; `Ok(Some(None|""))` = no usable home.
@@ -674,10 +837,29 @@ async fn post_mkdir_workspace(
     })))
 }
 
+fn sanitize_upload_filename(raw: &str) -> Result<String, &'static str> {
+    let name = raw.trim().replace('\\', "/");
+    let base = Path::new(&name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return Err("invalid filename");
+    }
+    if base.contains('/') || base.contains('\0') {
+        return Err("filename must not contain path separators");
+    }
+    Ok(base.to_string())
+}
+
 #[derive(Deserialize)]
 struct PutFileBody {
     path: String,
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    content_base64: Option<String>,
 }
 
 async fn put_workspace_file(
@@ -694,10 +876,34 @@ async fn put_workspace_file(
             Json(json!({ "error": "path is required" })),
         ));
     }
-    if body.content.len() > MAX_WRITE_BYTES {
+    let write_bytes = if let Some(b64) = body
+        .content_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid content_base64" })),
+                )
+            })?
+    } else {
+        let content = body.content.as_deref().unwrap_or("").to_string();
+        if content.len() > MAX_WRITE_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": format!("content larger than {MAX_WRITE_BYTES} bytes") })),
+            ));
+        }
+        content.into_bytes()
+    };
+    if write_bytes.len() > MAX_UPLOAD_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": format!("content larger than {MAX_WRITE_BYTES} bytes") })),
+            Json(json!({ "error": format!("payload larger than {MAX_UPLOAD_BYTES} bytes") })),
         ));
     }
     let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
@@ -755,16 +961,215 @@ async fn put_workspace_file(
             Json(json!({ "error": "path escapes workspace root" })),
         ));
     }
-    crate::fs_atomic::write_atomic(&file_abs, body.content.as_bytes()).map_err(|e| {
+    crate::fs_atomic::write_atomic(&file_abs, &write_bytes).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({
+    let mut out = json!({
         "ok": true,
         "path": rel_display(&home_canon, &file_abs),
-    })))
+        "byte_len": write_bytes.len(),
+        "encoding": if body.content_base64.is_some() { "base64" } else { "utf-8" },
+    });
+    if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
+        match super::pdf_text::extract_pdf_text_detailed(&write_bytes) {
+            Ok(detail) => {
+                out["pdf_text_chars"] = json!(detail.text.chars().count());
+                out["pdf_extract_ok"] = json!(true);
+                out["pdf_extract_method"] = json!(match detail.method {
+                    super::pdf_text::PdfExtractMethod::Native => "native",
+                    super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
+                    super::pdf_text::PdfExtractMethod::Ocr => "ocr",
+                });
+            }
+            Err(e) => {
+                out["pdf_extract_ok"] = json!(false);
+                out["pdf_extract_error"] = json!(e);
+            }
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    /// Relative directory under `hsmii_home` (e.g. `agents/corey/docs`).
+    #[serde(default)]
+    dir: String,
+    /// When `1` or `true`, queue memory ingest for the saved file.
+    #[serde(default)]
+    auto_index: Option<String>,
+}
+
+async fn post_workspace_upload(
+    State(st): State<ConsoleState>,
+    PathParam(company_id): PathParam<Uuid>,
+    Query(q): Query<UploadQuery>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(home_opt) = home_cell else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    };
+    let Some(home_str) = home_opt.filter(|s| !s.is_empty()) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "company has no hsmii_home" })),
+        ));
+    };
+    let home = Path::new(home_str.trim());
+    let home_canon = canonical_home(home).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut filename: Option<String> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        match field.name() {
+            Some("file") => {
+                filename = field.file_name().map(|s| s.to_string());
+                let data = field.bytes().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
+                if data.len() > MAX_UPLOAD_BYTES {
+                    return Err((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Json(
+                            json!({ "error": format!("file larger than {MAX_UPLOAD_BYTES} bytes") }),
+                        ),
+                    ));
+                }
+                file_bytes = Some(data.to_vec());
+            }
+            Some("filename") => {
+                if let Ok(text) = field.text().await {
+                    let t = text.trim();
+                    if !t.is_empty() {
+                        filename = Some(t.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let bytes = file_bytes.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "multipart field 'file' required" })),
+        )
+    })?;
+    let safe_name = sanitize_upload_filename(filename.as_deref().unwrap_or("upload.bin"))
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    let dir_rel = parse_rel_path(q.dir.trim())
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    let file_rel = if dir_rel.as_os_str().is_empty() {
+        PathBuf::from(&safe_name)
+    } else {
+        dir_rel.join(&safe_name)
+    };
+    let file_abs = resolve_under_home(&home_canon, &file_rel)
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    let parent = file_abs.parent().ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid file path" })),
+        )
+    })?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let parent_canon = std::fs::canonicalize(parent).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if !parent_canon.starts_with(&home_canon) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "path escapes workspace root" })),
+        ));
+    }
+    crate::fs_atomic::write_atomic(&file_abs, &bytes).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let path_disp = rel_display(&home_canon, &file_abs);
+    let mut out = json!({
+        "ok": true,
+        "path": path_disp,
+        "byte_len": bytes.len(),
+        "filename": safe_name,
+    });
+    let mut extracted_text: Option<String> = None;
+    if file_abs.extension().and_then(|e| e.to_str()) == Some("pdf") {
+        match super::pdf_text::extract_pdf_text_detailed(&bytes) {
+            Ok(detail) => {
+                out["pdf_extract_ok"] = json!(true);
+                out["pdf_text_chars"] = json!(detail.text.chars().count());
+                out["pdf_extract_method"] = json!(match detail.method {
+                    super::pdf_text::PdfExtractMethod::Native => "native",
+                    super::pdf_text::PdfExtractMethod::StreamFallback => "stream",
+                    super::pdf_text::PdfExtractMethod::Ocr => "ocr",
+                });
+                if let Some(n) = detail.page_count {
+                    out["pdf_ocr_pages"] = json!(n);
+                }
+                extracted_text = Some(detail.text);
+            }
+            Err(e) => {
+                out["pdf_extract_ok"] = json!(false);
+                out["pdf_extract_error"] = json!(e);
+            }
+        }
+    }
+    let auto_index = q
+        .auto_index
+        .as_deref()
+        .map(|s| matches!(s.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    if auto_index {
+        match super::memory_engine::enqueue_workspace_file_ingest(
+            pool,
+            company_id,
+            &path_disp,
+            extracted_text,
+        )
+        .await
+        {
+            Ok(ingest) => {
+                out["ingest"] = ingest;
+            }
+            Err(e) => {
+                out["ingest"] = json!({ "queued": false, "error": e.to_string() });
+            }
+        }
+    }
+    Ok(Json(out))
 }
 
 /// One Markdown instruction file under an agent pack folder (`agents/<name>/…`).

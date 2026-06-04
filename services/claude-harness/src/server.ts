@@ -5,6 +5,7 @@ import {
   getSessionHistory,
   runTask,
 } from './runner.js';
+import { runCompanyTask } from './company_runner.js';
 import { mirrorExecutionEvent } from './execution_events.js';
 import { optimizeAxTurn, runAxTurn } from './ax_runner.js';
 import type {
@@ -61,8 +62,20 @@ async function handleRun(
     'X-Task-Id': runReq.task_id,
   });
 
+  const driver = (
+    runReq.driver ??
+    process.env['HSM_HARNESS_DRIVER'] ??
+    'company'
+  )
+    .trim()
+    .toLowerCase();
+
   try {
-    for await (const event of runTask(runReq)) {
+    const events =
+      driver === 'claude' || driver === 'claude_cli'
+        ? runTask(runReq)
+        : runCompanyTask(runReq);
+    for await (const event of events) {
       writeNdjson(res, event, runReq.task_id);
     }
   } catch (err) {

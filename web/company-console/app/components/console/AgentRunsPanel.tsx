@@ -12,6 +12,7 @@ import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
 import { Input } from "@/app/components/ui/input";
 import { useSelfImprovementSummary } from "@/app/lib/hsm-queries";
+import { formatRunExecutionLabel, parseRunExecution } from "@/app/lib/runtime-contract";
 
 // ── API types ────────────────────────────────────────────────────────────────
 
@@ -84,10 +85,14 @@ function fmtTs(ts: string | null): string {
   }
 }
 
-function executionMode(run: AgentRun): "worker" | "llm_simulated" | "pending" | "unknown" {
-  const raw = typeof run.meta?.execution_mode === "string" ? run.meta.execution_mode : "";
-  if (raw === "worker" || raw === "llm_simulated" || raw === "pending") return raw;
-  return "unknown";
+function executionModeLabel(run: AgentRun): string {
+  const meta = run.meta && typeof run.meta === "object" ? (run.meta as Record<string, unknown>) : {};
+  const status = typeof run.status === "string" ? run.status : undefined;
+  const runStatus =
+    status === "success" || status === "error" || status === "cancelled" || status === "running"
+      ? status
+      : undefined;
+  return formatRunExecutionLabel(parseRunExecution(meta, runStatus));
 }
 
 function executionVerified(run: AgentRun): boolean {
@@ -117,6 +122,62 @@ function parseRunArtifacts(meta: Record<string, unknown>): RunArtifactFile[] {
     });
   }
   return out;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function metaString(meta: Record<string, unknown>, key: string): string | null {
+  const value = meta[key];
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function contractField(meta: Record<string, unknown>, key: string): Record<string, unknown> {
+  return asRecord(meta[key]);
+}
+
+function runWorkMode(meta: Record<string, unknown>): string {
+  const plan = contractField(meta, "turn_plan");
+  return typeof plan.work_mode === "string" ? plan.work_mode : "unknown";
+}
+
+function runTerminalOutcome(run: AgentRun): string {
+  const grade = contractField(run.meta ?? {}, "artifact_grade");
+  if (typeof grade.terminal_outcome === "string" && grade.terminal_outcome) {
+    return grade.terminal_outcome;
+  }
+  if (run.status === "success") return "success";
+  if (run.status === "running") return "pending";
+  return run.status;
+}
+
+function runEvidenceArtifactState(meta: Record<string, unknown>): string {
+  const grade = contractField(meta, "artifact_grade");
+  if (grade.evidence_artifact_seen === true) return "artifact seen";
+  const budget = contractField(contractField(meta, "turn_plan"), "context_budget");
+  if (budget.requireEvidenceArtifact === false) return "not required";
+  return "missing";
+}
+
+function nextOperatorDecision(run: AgentRun): string {
+  const meta = run.meta ?? {};
+  const grade = contractField(meta, "artifact_grade");
+  const gate = contractField(meta, "promotion_gate");
+  if (run.status === "running") return "Wait for terminal outcome.";
+  if (run.status === "error" || run.status === "cancelled") return "Review failure and decide retry, block, or human escalation.";
+  if (gate.promote_eligible === true) return "Review this trace for skill promotion.";
+  if (grade.passed === true) return "Keep as successful evidence; repeat before promotion.";
+  if (Object.keys(grade).length > 0) return "Add feedback or rerun with stronger artifact evidence.";
+  return "Inspect run details before making a decision.";
+}
+
+function gradeVariant(passed: unknown): "default" | "secondary" | "destructive" | "outline" {
+  if (passed === true) return "default";
+  if (passed === false) return "destructive";
+  return "outline";
 }
 
 // ── Run detail (feedback + promote) ──────────────────────────────────────────
@@ -211,6 +272,16 @@ function RunDetail({
   const feedback = data?.feedback ?? [];
   const liveRun = data?.run ?? run;
   const artifacts = parseRunArtifacts(liveRun.meta ?? {});
+  const meta = liveRun.meta ?? {};
+  const turnPlan = contractField(meta, "turn_plan");
+  const contextBudget = contractField(turnPlan, "context_budget");
+  const grade = contractField(meta, "artifact_grade");
+  const promotionGate = contractField(meta, "promotion_gate");
+  const workMode = runWorkMode(meta);
+  const ownerOrDri =
+    metaString(meta, "dri_key") ??
+    metaString(meta, "owner_persona") ??
+    (liveRun.company_agent_id ? `agent ${liveRun.company_agent_id.slice(0, 8)}…` : null);
   const recursiveReqPath =
     typeof liveRun.meta?.recursive_requirements_path === "string"
       ? liveRun.meta.recursive_requirements_path
@@ -228,7 +299,7 @@ function RunDetail({
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted-foreground font-mono">
         <span>started {fmtTs(run.started_at)}</span>
         {run.finished_at && <span>finished {fmtTs(run.finished_at)}</span>}
-        <span>mode {executionMode(run)}</span>
+        <span>mode {executionModeLabel(run)}</span>
         <span>{executionVerified(liveRun) ? "verified execution" : "unverified execution"}</span>
         {run.summary && <span className="text-foreground/80">{run.summary}</span>}
         {run.external_run_id && (
@@ -248,6 +319,57 @@ function RunDetail({
           </Link>
         </div>
       ) : null}
+
+      {/* Company OS contract */}
+      <div className="rounded border border-admin-border bg-black/10 p-3">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <p className="text-[11px] font-medium text-foreground/75">Company OS contract</p>
+          <Badge variant="outline" className="font-mono text-[9px]">
+            {workMode}
+          </Badge>
+          <Badge variant={gradeVariant(grade.passed)} className="font-mono text-[9px]">
+            grade {grade.passed === true ? "pass" : grade.passed === false ? "fail" : "pending"}
+          </Badge>
+          <Badge variant={promotionGate.promote_eligible === true ? "default" : "outline"} className="font-mono text-[9px]">
+            promotion {promotionGate.promote_eligible === true ? "eligible" : "gated"}
+          </Badge>
+        </div>
+        <div className="grid gap-2 md:grid-cols-3">
+          <div className="rounded border border-admin-border/70 bg-black/20 p-2">
+            <p className="text-[9px] uppercase text-muted-foreground">Intent / budget</p>
+            <p className="mt-1 font-mono text-[10px] text-foreground">
+              {typeof turnPlan.operator_intent === "string" ? turnPlan.operator_intent : "unknown"}
+            </p>
+            <p className="mt-1 font-mono text-[9px] text-muted-foreground">
+              {typeof contextBudget.maxContextChars === "number" ? `${contextBudget.maxContextChars} chars` : "budget n/a"} ·{" "}
+              {typeof contextBudget.maxToolCalls === "number" ? `${contextBudget.maxToolCalls} tools` : "tools n/a"} ·{" "}
+              {typeof contextBudget.maxEvidenceItems === "number" ? `${contextBudget.maxEvidenceItems} evidence` : "evidence n/a"}
+            </p>
+          </div>
+          <div className="rounded border border-admin-border/70 bg-black/20 p-2">
+            <p className="text-[9px] uppercase text-muted-foreground">Evidence / outcome</p>
+            <p className="mt-1 font-mono text-[10px] text-foreground">{runEvidenceArtifactState(meta)}</p>
+            <p className="mt-1 font-mono text-[9px] text-muted-foreground">
+              terminal {runTerminalOutcome(liveRun)} · {typeof grade.evidence_items === "number" ? `${grade.evidence_items} items` : "ungraded"}
+            </p>
+          </div>
+          <div className="rounded border border-admin-border/70 bg-black/20 p-2">
+            <p className="text-[9px] uppercase text-muted-foreground">Owner / next decision</p>
+            <p className="mt-1 font-mono text-[10px] text-foreground">{ownerOrDri ?? "DRI unresolved"}</p>
+            <p className="mt-1 text-[10px] text-muted-foreground">{nextOperatorDecision(liveRun)}</p>
+          </div>
+        </div>
+        {Array.isArray(grade.reasons) && grade.reasons.length > 0 ? (
+          <p className="mt-2 font-mono text-[9px] text-amber-300">
+            grade reasons: {grade.reasons.map(String).join(", ")}
+          </p>
+        ) : null}
+        {typeof promotionGate.observed_successes === "number" ? (
+          <p className="mt-2 font-mono text-[9px] text-muted-foreground">
+            repeated successes: {promotionGate.observed_successes}/{typeof promotionGate.min_successes === "number" ? promotionGate.min_successes : 3}
+          </p>
+        ) : null}
+      </div>
 
       {/* Run artifacts */}
       <div>
@@ -590,7 +712,7 @@ export function AgentRunsPanel({
                     <span className="font-mono text-[10px] text-muted-foreground">
                       {run.external_system}
                       <span className="block text-[9px] text-muted-foreground/80">
-                        {executionMode(run)}
+                        {executionModeLabel(run)}
                       </span>
                     </span>
                   </button>

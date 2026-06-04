@@ -2,6 +2,7 @@
  * Agent-chat runtime snapshot for operator UI demos (local / small-model visibility).
  */
 
+import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { isThinHarnessModel, readAgentChatBackend } from "@/app/lib/agent-chat-server";
 
 /** Parse parameter size in billions from common model id patterns (`qwen2.5:1.5b`, `3b-instruct`, etc.). */
@@ -28,7 +29,21 @@ export type AgentChatRuntimeSnapshot = {
     thinHarness: boolean;
     paramBillions: number | null;
     smallModel: boolean;
+    decoding_mode?: string | null;
+    console_backend?: string;
   } | null;
+  integrations?: {
+    rlm_repl: boolean;
+    smol_code_harness: boolean;
+    codegraph: boolean;
+    graphjin: boolean;
+    graphify: boolean;
+    osiris: boolean;
+    opencode_escalation: boolean;
+    ax_sidecar: boolean;
+  };
+  /** OpenNeko-style stack: GraphJin/graphify intel + Ax + selected worker model */
+  unifiedStack?: string;
   worker: {
     ollama_model: string;
     llm_providers: string[];
@@ -46,6 +61,7 @@ export type AgentChatRuntimeSnapshot = {
 function formatProviderLabel(provider: string): string {
   if (provider === "ollama") return "Ollama (local)";
   if (provider === "openrouter") return "OpenRouter";
+  if (provider === "sglang") return "SGLang (local)";
   return provider;
 }
 
@@ -81,18 +97,56 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
         thinHarness: isThinHarnessModel(chatBackend.model),
         paramBillions: parseModelParamBillions(chatBackend.model),
         smallModel: isSmallLocalModel(chatBackend.model),
+        decoding_mode:
+          chatBackend.provider === "sglang"
+            ? process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora"
+            : null,
       }
     : null;
 
-  const workerModel =
-    typeof workerRaw?.ollama_model === "string" && workerRaw.ollama_model.trim()
-      ? workerRaw.ollama_model.trim()
-      : null;
   const workerProviders = Array.isArray(workerRaw?.llm_providers)
     ? workerRaw.llm_providers.filter((p): p is string => typeof p === "string")
     : [];
   const workerPrimary =
     typeof workerRaw?.primary_provider === "string" ? workerRaw.primary_provider : workerProviders[0] ?? "ollama";
+  const workerDefaultModel =
+    typeof workerRaw?.default_llm_model === "string" && workerRaw.default_llm_model.trim()
+      ? workerRaw.default_llm_model.trim()
+      : null;
+  const workerOllamaModel =
+    typeof workerRaw?.ollama_model === "string" && workerRaw.ollama_model.trim()
+      ? workerRaw.ollama_model.trim()
+      : null;
+  const workerModel = workerPrimary === "ollama" ? workerOllamaModel : workerDefaultModel ?? workerOllamaModel;
+
+  const consoleBackend = resolveConsoleWorkerBackend("repo-intel", "");
+  const chatModel =
+    (chat?.model ?? process.env.HSM_AGENT_CHAT_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? "openai/gpt-oss-120b:free").trim() ||
+    "openai/gpt-oss-120b:free";
+  const integrations = {
+    rlm_repl: consoleBackend === "rlm_repl",
+    smol_code_harness: (process.env.HSM_META_HARNESS_EXECUTE ?? "").trim().toLowerCase() === "smol_code",
+    codegraph: process.env.HSM_CODEGRAPH_ENABLED !== "0",
+    graphjin: process.env.HSM_GRAPHJIN_ENABLED === "1",
+    graphify: process.env.HSM_GRAPHIFY_ENABLED !== "0",
+    osiris: process.env.HSM_OSIRIS_ENABLED === "1",
+    opencode_escalation: process.env.HSM_OPENCODE_ESCALATION === "1",
+    ax_sidecar: process.env.HSM_CLAUDE_HARNESS === "1",
+  };
+  const intelLayers = [
+    integrations.codegraph ? "codegraph" : null,
+    integrations.graphjin ? "graphjin" : null,
+    integrations.graphify ? "graphify" : null,
+    integrations.osiris ? "osiris" : null,
+  ].filter(Boolean);
+  const unifiedStack = [
+    `${chatModel} · ${integrationRuntimeLabel(consoleBackend)}`,
+    intelLayers.length ? `intel: ${intelLayers.join("+")}` : "intel: ledger+tools",
+    chat?.provider === "sglang" ? `decode: ${chat.decoding_mode ?? "linear_spec_lora"}` : null,
+    integrations.ax_sidecar ? "Ax /run-ax" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const worker = workerModel
     ? {
@@ -101,6 +155,7 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
         primary_provider: workerPrimary,
         paramBillions: parseModelParamBillions(workerModel),
         smallModel: isSmallLocalModel(workerModel),
+        console_backend: integrationRuntimeLabel(consoleBackend),
       }
     : null;
 
@@ -108,16 +163,17 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   const demoParamB = worker?.paramBillions ?? chat?.paramBillions ?? null;
   const smallModelDemo = Boolean(worker?.smallModel || chat?.smallModel);
 
-  const label = buildLabel({
+  const baseLabel = buildLabel({
     worker: worker ? formatProviderLabel(worker.primary_provider) : undefined,
     chat: chat && !worker ? formatProviderLabel(chat.provider) : undefined,
     model: demoModel,
     paramB: demoParamB,
   });
+  const label = chat?.provider === "sglang" ? `${baseLabel} · ${chat.decoding_mode ?? "linear_spec_lora"}` : baseLabel;
 
   const demoLine = smallModelDemo
-    ? "Small local model · full worker loop (tools + memory) — same path as meta-harness smoke"
-    : "Worker tools + Company OS memory · meta-harness uses this stream";
+    ? `Unified Company OS on ${chatModel} · tools + intel prefixes · meta-harness smoke`
+    : `Worker tools + Company OS memory · ${unifiedStack}`;
 
-  return { chat, worker, label, demoLine, smallModelDemo };
+  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack };
 }

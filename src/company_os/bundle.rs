@@ -558,24 +558,29 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
         if scope == "agent" && kind == "broadcast" {
             continue;
         }
-        sqlx::query(
-            r#"INSERT INTO company_memory_entries
-               (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
-        )
-        .bind(company_id)
-        .bind(scope)
-        .bind(agent_uuid)
-        .bind(m.title.trim())
-        .bind(m.body.trim())
-        .bind(&m.tags)
-        .bind(source)
-        .bind(m.summary_l0.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-        .bind(m.summary_l1.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-        .bind(kind)
-        .execute(&mut *tx)
-        .await
-        .context("insert company_memory_entries")?;
+        let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::bundle_import(
+            company_id,
+            scope.to_string(),
+            agent_uuid,
+            m.title.trim().to_string(),
+            m.body.trim().to_string(),
+            m.tags.clone(),
+            source.to_string(),
+            kind.to_string(),
+            m.summary_l0
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            m.summary_l1
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
+        super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+            .await
+            .context("insert company_memory_entries")?;
     }
 
     for t in &req.tasks {

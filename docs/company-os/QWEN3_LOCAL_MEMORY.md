@@ -4,7 +4,7 @@ Matches the recommended trio:
 
 | Role | Model | Notes |
 |------|--------|--------|
-| Chat | **Qwen3.5-4B** (Q4_K_XL) | Operator chat / execute-worker |
+| Chat | **Huihui Qwen3.5-4B PMRA** GGUF (~2GB) | Operator chat / execute-worker |
 | Embedding | **Qwen3-Embedding-0.6B** (Q8) | Company memory hybrid search |
 | Reranking | **Qwen3-Reranker-0.6B** (Q8) | Top-k rerank after FTS+vector fusion |
 
@@ -37,15 +37,16 @@ python3 scripts/memory-rerank-bridge.py
 ## Ollama (same models, single daemon)
 
 ```bash
+bash scripts/ollama-pull-chat-model.sh
 ollama pull qwen3-embedding:0.6b
-# Chat: import or pull your Qwen3.5-4B tag (e.g. from GGUF via Modelfile)
+bash scripts/ollama-pull-chat-model.sh   # Huihui PMRA GGUF
 ```
 
 ```bash
 HSM_EMBED_MODEL=qwen3-embedding:0.6b
 HSM_EMBED_DIM=768
-HSM_AGENT_CHAT_MODEL=qwen3.5:4b   # your installed tag
-OLLAMA_MODEL=qwen3.5:4b
+HSM_AGENT_CHAT_MODEL=<explicit-installed-local-model>
+OLLAMA_MODEL=<explicit-installed-local-model>
 HSM_MEMORY_RERANK_URL=http://127.0.0.1:8765/rerank
 ```
 

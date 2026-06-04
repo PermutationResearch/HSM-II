@@ -28,7 +28,11 @@ import {
   LayoutDashboard,
   Layers,
   Network,
+  Settings,
+  Sparkles,
   Star,
+  TrendingUp,
+  Camera,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -65,6 +69,9 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
 import { WorkspaceProjectsNav } from "@/app/components/console/WorkspaceProjectsNav";
 import { WorkspaceHubLinks } from "@/app/components/workspace/WorkspaceHubLinks";
+import { PowerModeBanner, PowerModeControl } from "@/app/components/console/PowerModeControl";
+import { usePowerMode } from "@/app/context/PowerModeContext";
+import { POWER_MODE_NAV } from "@/app/lib/power-mode";
 
 type NavItem = { href: string; label: string; icon: LucideIcon; title: string };
 
@@ -96,7 +103,16 @@ const WORKSPACE_NAV_MORE: NavItem[] = [
   { href: "/workspace/intelligence", label: "Activity", icon: BrainCircuit, title: "Goals and workflow feed" },
   { href: "/workspace/graph", label: "Map", icon: Network, title: "How knowledge connects" },
   { href: "/workspace/architecture", label: "System", icon: Layers, title: "Architecture and configuration" },
+  { href: "/workspace/settings", label: "Settings", icon: Settings, title: "Power Mode and console preferences" },
 ];
+
+const POWER_NAV_ICONS: Record<string, LucideIcon> = {
+  "/workspace/snapshots": Camera,
+  "/workspace/promotion": TrendingUp,
+  "/workspace/gepa": Sparkles,
+  "/workspace/dynamic-plans": GitBranch,
+  "/workspace/settings": Settings,
+};
 
 function workspaceNavActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false;
@@ -259,6 +275,18 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     postgresConfigured,
     propertiesSelection,
   } = useWorkspace();
+  const { isFeatureVisible } = usePowerMode();
+
+  const visiblePowerNav = useMemo(
+    () =>
+      POWER_MODE_NAV.filter((item) => isFeatureVisible(item.feature)).map((item) => ({
+        href: item.href,
+        label: item.label,
+        icon: POWER_NAV_ICONS[item.href] ?? Zap,
+        title: item.title,
+      })),
+    [isFeatureVisible],
+  );
 
   /** Keep Select controlled for component lifetime using a stable sentinel. */
   const companySelectValue = useMemo(
@@ -355,8 +383,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
   const moreSectionHasActiveRoute = useMemo(
-    () => WORKSPACE_NAV_MORE.some((item) => workspaceNavActive(pathname, item.href)),
-    [pathname],
+    () =>
+      WORKSPACE_NAV_MORE.some((item) => workspaceNavActive(pathname, item.href)) ||
+      visiblePowerNav.some((item) => workspaceNavActive(pathname, item.href)),
+    [pathname, visiblePowerNav],
   );
 
   const runCommand = useCallback(
@@ -456,6 +486,30 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                     </Link>
                   );
                 })}
+                {visiblePowerNav.length > 0 ? (
+                  <>
+                    <p className="px-2.5 pb-0.5 pt-2 font-mono text-[9px] uppercase tracking-wide text-amber-500/80">
+                      Power Mode
+                    </p>
+                    {visiblePowerNav.map(({ href, label, icon: Icon, title }) => {
+                      const active = workspaceNavActive(pathname, href);
+                      return (
+                        <Link
+                          key={href}
+                          href={href}
+                          title={title}
+                          className={cn(
+                            "nd-ws-nav-link text-[12.5px]",
+                            active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
+                          )}
+                        >
+                          <Icon className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-55")} strokeWidth={1.5} aria-hidden />
+                          {label}
+                        </Link>
+                      );
+                    })}
+                  </>
+                ) : null}
               </div>
             </details>
             <div className="mt-1 border-t border-[color:var(--apple-sidebar-border)] pt-2">
@@ -576,6 +630,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </Breadcrumb>
           )}
 
+          <PowerModeControl />
+
           <div className="flex w-[min(100%,200px)] shrink-0 items-center gap-2">
             <label htmlFor="workspace-company-select" className="sr-only">
               Company
@@ -650,6 +706,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </>
           ) : null}
         </header>
+
+        <PowerModeBanner />
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <main className="pc-workspace-canvas nd-ws-main min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 md:pl-8 md:pr-8">

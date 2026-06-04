@@ -15,6 +15,7 @@ import {
   useConnectorSessionTemplates,
   useConnectorSessions,
   useCreateTriggerSubscriptionMutation,
+  useDeliverTriggerSubscriptionMutation,
   useDiscoverConnectorsMutation,
   usePutConnectorAccountMutation,
   usePutSessionTemplateMutation,
@@ -41,25 +42,31 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   const putTemplateMut = usePutSessionTemplateMutation(apiBase, companyId);
   const applyRoleMut = useApplyRoleTemplateMutation(apiBase, companyId);
   const createTriggerMut = useCreateTriggerSubscriptionMutation(apiBase, companyId);
+  const deliverTriggerMut = useDeliverTriggerSubscriptionMutation(apiBase, companyId);
 
   const [discoverQ, setDiscoverQ] = useState("");
   const [discoverHits, setDiscoverHits] = useState<Record<string, unknown>[] | null>(null);
 
   const [tplRole, setTplRole] = useState("operator");
   const [tplLabel, setTplLabel] = useState("Default operator");
-  const [tplToolkits, setTplToolkits] = useState("slack,github,notion");
+  const [tplToolkits, setTplToolkits] = useState("slack,github,notion,baselayer");
 
   const [applySession, setApplySession] = useState("default");
   const [applyRole, setApplyRole] = useState("operator");
 
-  const [trConn, setTrConn] = useState("slack");
-  const [trProv, setTrProv] = useState("slack");
+  const [trConn, setTrConn] = useState("baselayer_browser");
+  const [trProv, setTrProv] = useState("baselayer");
   const [trEvent, setTrEvent] = useState("tick");
+  const [trKind, setTrKind] = useState<"poll" | "schedule" | "webhook" | "manual">("poll");
+  const [trInterval, setTrInterval] = useState("120");
+  const [trWebhookSecret, setTrWebhookSecret] = useState("");
   const [trTitle, setTrTitle] = useState("Scheduled connector check");
 
-  const [acctProvider, setAcctProvider] = useState("");
-  const [acctRef, setAcctRef] = useState("");
-  const [acctAuthJson, setAcctAuthJson] = useState('{\n  "access_token": ""\n}');
+  const [acctProvider, setAcctProvider] = useState("baselayer");
+  const [acctRef, setAcctRef] = useState("local");
+  const [acctAuthJson, setAcctAuthJson] = useState(
+    '{\n  "api_base": "http://127.0.0.1:3000/v1",\n  "api_key": "",\n  "runtime_profile": "baselayer-firecracker-headless-shell"\n}',
+  );
   const [acctRefresh, setAcctRefresh] = useState("");
 
   const mcpUrl = catalog?.summary?.mcp_gateway_url;
@@ -98,20 +105,35 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
     });
   }
 
-  async function createPollTrigger() {
+  async function createTrigger() {
+    const filter_spec: Record<string, unknown> = {};
+    if (trKind === "poll" || trKind === "schedule") {
+      const n = parseInt(trInterval, 10);
+      filter_spec.interval_sec = Number.isFinite(n) && n >= 30 ? n : 120;
+    }
+    if (trKind === "webhook") {
+      const secret = trWebhookSecret.trim();
+      if (!secret) throw new Error("webhook_secret is required for webhook triggers");
+      filter_spec.webhook_secret = secret;
+    }
     await createTriggerMut.mutateAsync({
       connector_key: trConn.trim(),
       provider_key: trProv.trim(),
       event_type: trEvent.trim(),
-      trigger_kind: "poll",
-      filter_spec: { interval_sec: 120 },
+      trigger_kind: trKind,
+      filter_spec,
       action_type: "create_task",
       action_payload: {
         title: trTitle.trim(),
-        specification: "Created by Company OS trigger subscription (poll).",
+        specification: `Created by Company OS trigger subscription (${trKind}).`,
         priority: 0,
       },
     });
+  }
+
+  function webhookIngressUrl(subscriptionId: string) {
+    const base = apiBase.replace(/\/$/, "");
+    return `${base}/api/company/webhooks/triggers/${subscriptionId}`;
   }
 
   async function upsertAccount() {
@@ -153,8 +175,8 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
               PKCE: <code className="rounded bg-muted px-1">POST /api/mcp/oauth/pkce/start</code> →
               callback → <code className="rounded bg-muted px-1">POST /api/mcp/oauth/pkce/exchange</code> →
               PUT <code className="rounded bg-muted px-1">/connector-accounts</code> with{" "}
-              <code className="rounded bg-muted px-1">refresh_token</code> and{" "}
-              <code className="rounded bg-muted px-1">auth_state.access_token</code>.
+              <code className="rounded bg-muted px-1">refresh_token</code> or vault/env-backed
+              credential metadata. Responses redact token-shaped <code className="rounded bg-muted px-1">auth_state</code>.
             </p>
           </div>
         </div>
@@ -195,6 +217,11 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
                     <Badge variant="secondary">{t.auth_mode}</Badge>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">{t.category}</p>
+                  {t.provider_key === "baselayer" ? (
+                    <p className="mt-2 rounded border border-admin-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground">
+                      Agent tool: <code>baselayer_browser_session</code>
+                    </p>
+                  ) : null}
                   <dl className="mt-2 grid grid-cols-3 gap-1 text-xs">
                     <dt className="text-muted-foreground">Cfg</dt>
                     <dd className="col-span-2">{t.configured_connectors ?? 0}</dd>
@@ -389,10 +416,25 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Triggers & delivery log</CardTitle>
-          <CardDescription>Poll triggers with create_task run on the automation worker (~15s).</CardDescription>
+          <CardDescription>
+            Poll/schedule (~15s automation tick), webhook ingress (secret header), and manual deliver.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <Label>trigger_kind</Label>
+              <select
+                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
+                value={trKind}
+                onChange={(e) => setTrKind(e.target.value as typeof trKind)}
+              >
+                <option value="poll">poll</option>
+                <option value="schedule">schedule</option>
+                <option value="webhook">webhook</option>
+                <option value="manual">manual</option>
+              </select>
+            </div>
             <div>
               <Label>connector_key</Label>
               <Input value={trConn} onChange={(e) => setTrConn(e.target.value)} />
@@ -409,9 +451,26 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
               <Label>task title</Label>
               <Input value={trTitle} onChange={(e) => setTrTitle(e.target.value)} />
             </div>
+            {trKind === "poll" || trKind === "schedule" ? (
+              <div>
+                <Label>interval_sec</Label>
+                <Input value={trInterval} onChange={(e) => setTrInterval(e.target.value)} />
+              </div>
+            ) : null}
+            {trKind === "webhook" ? (
+              <div className="sm:col-span-2">
+                <Label>webhook_secret</Label>
+                <Input
+                  type="password"
+                  value={trWebhookSecret}
+                  onChange={(e) => setTrWebhookSecret(e.target.value)}
+                  placeholder="X-Company-OS-Trigger-Secret"
+                />
+              </div>
+            ) : null}
           </div>
-          <Button type="button" disabled={createTriggerMut.isPending} onClick={() => void createPollTrigger()}>
-            {createTriggerMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add poll trigger"}
+          <Button type="button" disabled={createTriggerMut.isPending} onClick={() => void createTrigger()}>
+            {createTriggerMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add trigger"}
           </Button>
           {createTriggerMut.error ? (
             <p className="text-sm text-destructive">{createTriggerMut.error.message}</p>
@@ -420,12 +479,33 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
           <div>
             <p className="mb-2 text-sm font-medium">Subscriptions</p>
             {trgLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
-            <ul className="max-h-40 space-y-1 overflow-y-auto text-xs">
+            <ul className="max-h-56 space-y-2 overflow-y-auto text-xs">
               {triggers.map((t) => (
-                <li key={t.id} className="font-mono">
-                  {t.trigger_kind} {t.connector_key}/{t.provider_key} · {t.status}{" "}
-                  {t.last_delivered_at ? `· last ${t.last_delivered_at}` : ""}
-                  {t.last_error ? <span className="text-destructive"> · {t.last_error}</span> : null}
+                <li key={t.id} className="rounded border border-admin-border px-2 py-1.5 font-mono">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {t.trigger_kind} {t.connector_key}/{t.provider_key} · {t.status}
+                      {t.last_delivered_at ? ` · last ${t.last_delivered_at}` : ""}
+                      {t.last_error ? (
+                        <span className="text-destructive"> · {t.last_error}</span>
+                      ) : null}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={deliverTriggerMut.isPending}
+                      onClick={() => void deliverTriggerMut.mutateAsync({ subscriptionId: t.id })}
+                    >
+                      Deliver now
+                    </Button>
+                  </div>
+                  {t.trigger_kind === "webhook" ? (
+                    <p className="mt-1 break-all text-[10px] text-muted-foreground">
+                      POST {webhookIngressUrl(t.id)}
+                    </p>
+                  ) : null}
                 </li>
               ))}
             </ul>

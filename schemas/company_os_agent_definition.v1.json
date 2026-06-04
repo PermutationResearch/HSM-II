@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_agent_definition.v1.json",
+  "title": "Company OS Markdown Agent Definition v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "slug", "name"],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.agent_definition.v1"
+    },
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "work_mode": {
+      "type": "string",
+      "description": "Agent-chat work mode, for example decision_memo, research_brief, implementation, or incident_response."
+    },
+    "context_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_prompt_tokens": { "type": "integer", "minimum": 1 },
+        "max_tool_output_tokens": { "type": "integer", "minimum": 1 },
+        "max_evidence_items": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "required": { "type": "boolean", "default": false },
+          "permission": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "mcp": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name"],
+        "anyOf": [
+          { "required": ["command"] },
+          { "required": ["url"] }
+        ],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "command": { "type": "string" },
+          "url": { "type": "string" },
+          "args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "env_keys": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "tools": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "ephemeral_workspace": { "type": "boolean", "default": false },
+        "session_ttl_secs": { "type": "integer", "minimum": 1 },
+        "model": { "type": "string" }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

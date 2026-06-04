@@ -956,12 +956,18 @@ async fn extract_text_from_file(
         "csv" => csv_to_text(&raw_lossy, ','),
         "tsv" => csv_to_text(&raw_lossy, '\t'),
         "html" | "htm" => strip_html_tags(&raw_lossy),
-        "pdf" => {
-            let fallback = fallback_binary_text(&bytes);
-            if fallback.trim().is_empty() {
-                anyhow::bail!("pdf ingest needs extracted_text until a parser is configured");
-            }
-            fallback
+        "pdf" => super::document_parse::extract_pdf(&bytes)
+            .map(|r| normalize_whitespace(&r.text))
+            .map_err(anyhow::Error::msg)?,
+        ext if super::document_parse::is_officemd_extension(ext) => {
+            super::document_parse::extract_officemd(&bytes, ext)
+                .map(|r| normalize_whitespace(&r.text))
+                .map_err(anyhow::Error::msg)?
+        }
+        ext if super::document_parse::is_liteparse_extension(ext) && ext != "pdf" => {
+            super::document_parse::extract_liteparse(&bytes, ext)
+                .map(|r| normalize_whitespace(&r.text))
+                .map_err(anyhow::Error::msg)?
         }
         _ => fallback_binary_text(&bytes),
     };
@@ -1048,45 +1054,40 @@ async fn persist_memory_from_artifact(
         artifact_type_from_tags(&payload.tags).unwrap_or_else(|| "general".to_string());
 
     let mut tx = pool.begin().await?;
-    let memory_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_memory_entries (
-               company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind,
-               source_type, source_uri, document_date, event_date, valid_from, valid_to,
-               entity_type, entity_id, contains_pii, redacted_body, source_artifact_count, chunk_count,
-               context_key, artifact_type
-           ) VALUES (
-               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-               $11, $12, $13, $14, $15, $16,
-               $17, $18, $19, $20, 1, $21,
-               $22, $23
-           )
-           RETURNING id"#,
-    )
-    .bind(artifact.company_id)
-    .bind(&scope)
-    .bind(payload.company_agent_id)
-    .bind(&title)
-    .bind(&cleaned)
-    .bind(&payload.tags)
-    .bind(format!("ingest:{}", artifact.source_type))
-    .bind(summary_l0)
-    .bind(summary_l1)
-    .bind(&kind)
-    .bind(&artifact.source_type)
-    .bind(artifact.source_uri.as_deref())
-    .bind(payload.document_date)
-    .bind(payload.event_date)
-    .bind(payload.valid_from)
-    .bind(payload.valid_to)
-    .bind(payload.entity_type.as_deref())
-    .bind(payload.entity_id.as_deref())
-    .bind(contains_pii)
-    .bind(redacted.as_deref())
-    .bind(i32::try_from(chunks.len()).unwrap_or(i32::MAX))
-    .bind(context_key.as_deref())
-    .bind(&artifact_type)
-    .fetch_one(&mut *tx)
-    .await?;
+    let chunk_count = i32::try_from(chunks.len()).unwrap_or(i32::MAX);
+    let mut mem_req = super::memory_arbitrator::MemoryWriteRequest {
+        company_id: artifact.company_id,
+        scope: scope.clone(),
+        company_agent_id: payload.company_agent_id,
+        title: title.clone(),
+        body: cleaned.clone(),
+        tags: payload.tags.clone(),
+        source: format!("ingest:{}", artifact.source_type),
+        kind: Some(kind.clone()),
+        context_key: context_key.clone(),
+        artifact_type: Some(artifact_type.clone()),
+        summary_l0: summary_l0.clone(),
+        summary_l1: summary_l1.clone(),
+        source_type: Some(artifact.source_type.clone()),
+        source_uri: artifact.source_uri.clone(),
+        entity_type: payload.entity_type.clone(),
+        entity_id: payload.entity_id.clone(),
+        provenance: super::memory_arbitrator::MemoryWriteProvenance {
+            written_by: Some("memory_engine".into()),
+            ..Default::default()
+        },
+        is_latest: None,
+        ingest: Some(super::memory_arbitrator::MemoryIngestExtra {
+            document_date: payload.document_date,
+            event_date: payload.event_date,
+            valid_from: payload.valid_from,
+            valid_to: payload.valid_to,
+            contains_pii,
+            redacted_body: redacted.clone(),
+            chunk_count,
+        }),
+    };
+    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await?;
 
     sqlx::query(
         r#"UPDATE memory_artifacts
@@ -1198,6 +1199,7 @@ async fn persist_memory_from_artifact(
     .await?;
 
     tx.commit().await?;
+    super::memory_arbitrator::spawn_memory_embed(pool, memory_id, title, cleaned);
     Ok((memory_id, embed_queue))
 }
 
@@ -1333,6 +1335,47 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
     }
     drop(permit);
     Ok(())
+}
+
+/// Queue ingest for a file already stored under the company `hsmii_home` workspace.
+pub async fn enqueue_workspace_file_ingest(
+    pool: &PgPool,
+    company_id: Uuid,
+    rel_path: &str,
+    extracted_text: Option<String>,
+) -> Result<Value, sqlx::Error> {
+    let raw_path = rel_path.trim();
+    let media_type = StdPath::new(raw_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_else(|| "text".to_string());
+    let payload = IngestArtifactPayload {
+        source_kind: IngestSourceKind::File,
+        scope: Some("shared".to_string()),
+        company_agent_id: None,
+        title: None,
+        tags: vec![],
+        kind: None,
+        source_uri: Some(raw_path.to_string()),
+        file_path: Some(raw_path.to_string()),
+        media_type,
+        provider: Some("workspace_upload".to_string()),
+        extracted_text,
+        metadata: json!({ "origin": "workspace_upload" }),
+        document_date: None,
+        event_date: None,
+        valid_from: None,
+        valid_to: None,
+        entity_type: None,
+        entity_id: None,
+    };
+    let artifact = create_artifact_job(pool, company_id, &payload).await?;
+    enqueue_artifact_processing(pool.clone(), artifact.id).await;
+    Ok(json!({
+        "artifact": artifact,
+        "queued": true,
+    }))
 }
 
 async fn create_and_enqueue(

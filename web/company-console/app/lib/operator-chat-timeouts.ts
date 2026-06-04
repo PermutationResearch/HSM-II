@@ -5,8 +5,8 @@
  *
  * Worker-side wait for execute-worker telemetry is capped separately in
  * `agent-chat-stream-server.ts` / `agent-chat-reply/route.ts` via
- * `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS` (default 120s; max from
- * `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS`, default 900s for local Ollama).
+ * `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS` (default: worker timeout + 60s,
+ * capped at 900s; max from `HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS`).
  * Hosted routes must outlive that window so responses are not truncated.
  */
 

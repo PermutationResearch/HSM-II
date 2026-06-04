@@ -6,6 +6,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { AgentWorkspaceTaskHistory } from "@/app/components/console/AgentWorkspaceTaskHistory";
+import { WorkspaceDocumentUpload } from "@/app/components/console/WorkspaceDocumentUpload";
 import { WorkspaceNewIssueDialog } from "@/app/components/console/WorkspaceNewIssueDialog";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -514,15 +515,6 @@ export function AgentWorkspacePanel({
           </Button>
           {workspaceMode === "manage" ? (
             <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled
-                title="Binary upload is not implemented in company-console yet"
-              >
-                Upload
-              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => void newFolder()}>
                 <FolderPlus className="mr-1 h-3.5 w-3.5" aria-hidden />
                 New folder
@@ -534,6 +526,16 @@ export function AgentWorkspacePanel({
           ) : null}
         </div>
       </div>
+
+      {workspaceMode === "manage" ? (
+        <WorkspaceDocumentUpload
+          apiBase={apiBase}
+          companyId={companyId}
+          uploadDir={browsePath}
+          disabled={listLoading}
+          onUploaded={() => void loadList()}
+        />
+      ) : null}
 
       <Input
         value={filterQuery}

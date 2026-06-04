@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -213,6 +213,37 @@ fn model_routing_enabled() -> bool {
 
 fn approx_tokens_from_chars(chars: usize) -> usize {
     chars.div_ceil(4)
+}
+
+fn llm_turn0_max_attempts() -> u32 {
+    let from_env = std::env::var("HSM_LLM_TURN0_RETRIES")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| (1..=8).contains(&n));
+    if let Some(n) = from_env {
+        return n;
+    }
+    let ollama_eval = std::env::var("HSM_OLLAMA_EVAL")
+        .ok()
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if ollama_eval { 3 } else { 1 }
+}
+
+/// Agent-facing tool failure text — include `result` when set (partial multi-step tools).
+fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
+    if output.success {
+        return output.result.clone();
+    }
+    let err = output
+        .error
+        .as_deref()
+        .unwrap_or("Tool execution failed");
+    if output.result.trim().is_empty() {
+        format!("ERROR: {err}")
+    } else {
+        format!("ERROR: {err}\n\nDetails: {}", output.result)
+    }
 }
 
 fn tool_prompt_cap_from_env() -> usize {
@@ -2501,14 +2532,47 @@ impl EnhancedPersonalAgent {
         let mut task_fields_satisfied = false;
 
         for turn in 0..max_turns {
-            let llm_result = self
+            let turn0_attempts = if turn == 0 {
+                llm_turn0_max_attempts()
+            } else {
+                1
+            };
+            let mut llm_result = self
                 .llm
                 .chat(&system_prompt, &current_query, &conversation)
                 .await;
+            let mut attempt = 1u32;
+            while (llm_result.timed_out || llm_result.text.is_empty()) && attempt < turn0_attempts {
+                let backoff_secs = 2u64.saturating_pow(attempt.min(4));
+                warn!(
+                    "LLM turn {} attempt {}/{} failed (timed_out={}, empty={}); retry in {}s",
+                    turn,
+                    attempt,
+                    turn0_attempts,
+                    llm_result.timed_out,
+                    llm_result.text.is_empty(),
+                    backoff_secs
+                );
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                attempt += 1;
+                llm_result = self
+                    .llm
+                    .chat(&system_prompt, &current_query, &conversation)
+                    .await;
+            }
 
             if llm_result.timed_out || llm_result.text.is_empty() {
                 if turn == 0 {
-                    final_content = format!("LLM unavailable for agentic execution of: '{}'", task);
+                    let preview: String = task.chars().take(240).collect();
+                    final_content = format!(
+                        "LLM unavailable for agentic execution after {} attempt(s) on turn 0 \
+                         (timed_out={}, empty={}, prompt_chars={}): {}…",
+                        attempt,
+                        llm_result.timed_out,
+                        llm_result.text.is_empty(),
+                        task.len(),
+                        preview
+                    );
                 }
                 break;
             }
@@ -2818,14 +2882,7 @@ impl EnhancedPersonalAgent {
                         let tool_output = if result.output.success {
                             result.output.result.clone()
                         } else {
-                            format!(
-                                "ERROR: {}",
-                                result
-                                    .output
-                                    .error
-                                    .as_deref()
-                                    .unwrap_or("Tool execution failed")
-                            )
+                            format_tool_output_for_agent(&result.output)
                         };
 
                         // ── SFT capture: record tool result ────────────────

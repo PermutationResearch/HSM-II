@@ -107,8 +107,11 @@ export async function resolveContinualPromptAddendum(
   return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
-/** Thin operator turns → ReAct (`native_hermes`); substantive work → RLM REPL. */
+/** Thin operator turns → ReAct (`native_hermes`); substantive work → RLM REPL (OpenRouter/Claude). */
 export function resolveExecuteWorkerBackendForPrompt(prompt: string): "rlm_repl" | "native_hermes" {
+  if ((process.env.HSM_AGENT_CHAT_PROVIDER ?? "").trim().toLowerCase() === "ollama") {
+    return "native_hermes";
+  }
   const t = prompt.trim();
   if (!t) return "native_hermes";
   if (
@@ -134,12 +137,16 @@ export function buildExecuteWorkerPayload(params: {
   activeConfig?: ActiveHarnessConfig | null;
   /** `rlm_repl` = executor REPL + host tools; `native_hermes` = ReAct agent loop (thin chat). */
   backend?: "rlm_repl" | "native_hermes";
+  workerLane?: "worker_lite" | "worker_full";
 }): Record<string, unknown> {
   const body: Record<string, unknown> = {
     actor: params.actor,
     skill_slug: params.skillSlug,
     prompt: params.prompt,
   };
+  if (params.workerLane) {
+    body.worker_lane = params.workerLane;
+  }
   const envBackend = process.env.HSM_EXECUTE_WORKER_BACKEND?.trim();
   const backend =
     params.backend?.trim() ||
@@ -202,7 +209,9 @@ export async function runAxGateTurn(params: {
     model,
   };
   if (provider === "ollama") {
-    body.url = (process.env.OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/$/, "");
+    let ollamaBase = (process.env.HSM_AX_OLLAMA_URL ?? process.env.OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/$/, "");
+    if (!ollamaBase.endsWith("/v1")) ollamaBase = `${ollamaBase}/v1`;
+    body.url = ollamaBase;
   } else {
     const key =
       (process.env.HSM_AX_API_KEY ?? "").trim() ||
@@ -282,6 +291,8 @@ export async function persistTurnArtifactToFilOne(params: {
         task_id: params.taskId,
         run_id: params.runId,
         content_type: "application/json",
+        artifact_type: "agent_chat_turn",
+        host_id: process.env.HSM_HARNESS_HOST_ID ?? process.env.HOSTNAME,
         body: JSON.stringify(params.payload),
         label: "agent_chat_turn",
       }),

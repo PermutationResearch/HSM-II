@@ -72,15 +72,37 @@ fn object_key(cfg: &S3Config, company_id: Uuid, task_id: Uuid, label: &str) -> S
     )
 }
 
-pub async fn put_json_blob(
+fn company_level_key(
+    cfg: &S3Config,
     company_id: Uuid,
-    task_id: Uuid,
-    label: &str,
-    body: &[u8],
-) -> Result<BlobPutResult, String> {
-    let cfg = load_s3_config()?;
-    let key = object_key(&cfg, company_id, task_id, label);
+    artifact_type: &str,
+    host_id: Option<&str>,
+    run_label: Option<&str>,
+) -> String {
+    let prefix = cfg.key_prefix.trim().trim_matches('/');
+    let safe_type: String = artifact_type
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let host = host_id.unwrap_or("unknown-host");
+    let safe_host: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let run = run_label.unwrap_or("run");
+    let safe_run: String = run
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let date = chrono::Utc::now().format("%Y%m%d");
+    format!(
+        "{prefix}/company/{company_id}/{safe_type}/{date}/{safe_host}/{safe_run}/{}.json",
+        Uuid::new_v4()
+    )
+}
 
+async fn put_bytes_at_key(key: &str, body: &[u8]) -> Result<BlobPutResult, String> {
+    let cfg = load_s3_config()?;
     let region = s3::Region::Custom {
         region: cfg.region.clone(),
         endpoint: cfg.endpoint.clone(),
@@ -101,26 +123,62 @@ pub async fn put_json_blob(
     }
 
     bucket
-        .put_object(&key, body)
+        .put_object(key, body)
         .await
         .map_err(|e| format!("s3 put_object: {e}"))?;
 
     Ok(BlobPutResult {
-        key: key.clone(),
+        key: key.to_string(),
         bucket: cfg.bucket.clone(),
         bytes: body.len(),
     })
 }
 
+/// Task-scoped JSON blob (agent-chat turns, per-task traces).
+pub async fn put_json_blob(
+    company_id: Uuid,
+    task_id: Uuid,
+    label: &str,
+    body: &[u8],
+) -> Result<BlobPutResult, String> {
+    let cfg = load_s3_config()?;
+    let key = object_key(&cfg, company_id, task_id, label);
+    put_bytes_at_key(&key, body).await
+}
+
+/// Company-scoped blob (nightly harness bundles, cross-machine regression, trace batch exports).
+pub async fn put_company_blob(
+    company_id: Uuid,
+    artifact_type: &str,
+    host_id: Option<&str>,
+    run_label: Option<&str>,
+    body: &[u8],
+) -> Result<BlobPutResult, String> {
+    let cfg = load_s3_config()?;
+    let key = company_level_key(&cfg, company_id, artifact_type, host_id, run_label);
+    put_bytes_at_key(&key, body).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct BlobStoreRequest {
-    pub company_id: Uuid,
-    pub task_id: Uuid,
+    pub company_id: uuid::Uuid,
     #[serde(default)]
-    pub run_id: Option<Uuid>,
+    pub task_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub run_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub trace_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub label: Option<String>,
     pub body: String,
     #[serde(default)]
     pub content_type: Option<String>,
+    #[serde(default)]
+    pub artifact_type: Option<String>,
+    #[serde(default)]
+    pub host_id: Option<String>,
+    #[serde(default)]
+    pub run_label: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
 }

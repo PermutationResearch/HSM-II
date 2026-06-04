@@ -152,6 +152,10 @@ config/*.local
 # Local harness runtime (approvals, etc.)
 .hsmii/
 
+# Local agent/runtime trails and npm cache noise
+/.npm/
+/memory/task_trail.jsonl
+
 # Viz vendor libraries (loaded from CDN)
 viz/vendor/
 

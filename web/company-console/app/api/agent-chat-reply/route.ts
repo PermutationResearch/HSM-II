@@ -9,6 +9,8 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 
+import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
+
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import {
   buildStrictToolFlowTrace,
@@ -19,6 +21,7 @@ import {
   detectSkillDispatch,
   dispatchSkillToWorker,
   executeTaskAction,
+  AGENT_RUN_SUMMARY_MAX_CHARS,
   finalizeAgentRun,
   createAgentRun,
   operatorChatQuickToolPromptMode,
@@ -26,7 +29,6 @@ import {
   parseSentinelReputationCommand,
   parseTaskManagementAction,
   querySentinelReputation,
-  OR_BASE,
   parseOptimizeCommand,
   readAgentChatBackend,
   resolveAgentForPersona,
@@ -35,6 +37,11 @@ import {
   UPSTREAM,
   upsertThreadSessionState,
 } from "@/app/lib/agent-chat-server";
+import {
+  buildChatCompletionRequest,
+  extractChatCompletionText,
+  isOpenAiCompatibleBackend,
+} from "@/app/lib/agent-chat-provider.mjs";
 import {
   buildTimelineCorpus,
   looksLikeTemporalQuestion,
@@ -77,12 +84,29 @@ interface RequestBody {
   forceWorkerDispatch?: boolean;
 }
 
+const OPERATOR_WORKER_TIMEOUT_MS = Math.min(
+  Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60),
+  3600,
+) * 1000;
+const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(OPERATOR_WORKER_TIMEOUT_MS + 60_000, 900_000);
 const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? "300000", 10) || 300000, 300_000),
-  300_000,
+  Math.max(
+    Number.parseInt(
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      10,
+    ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
+    300_000,
+  ),
+  900_000,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? "120000", 10) || 120000, 5000),
+  Math.max(
+    Number.parseInt(
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      10,
+    ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
+    5000,
+  ),
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
@@ -127,6 +151,7 @@ export async function POST(req: NextRequest) {
   }
 
   const { taskId, persona, companyId, notes } = body;
+  const powerMode = parsePowerModeCookieHeader(req.headers.get("cookie"));
   const lastOperatorText = [...notes].reverse().find((n) => n.actor === "operator")?.text ?? "";
   const policyCheck = evaluateStrictActionPolicy(lastOperatorText);
   if (policyCheck.blocked) {
@@ -186,6 +211,7 @@ export async function POST(req: NextRequest) {
       taskId,
       persona,
       skillSlug: detectedSkill,
+      powerMode,
       externalSystem: "worker-dispatch",
       persistAgentNote: true,
       // Validation/build skills may run cargo check or npm build — at least 4 min; env can raise further (capped above).
@@ -193,6 +219,7 @@ export async function POST(req: NextRequest) {
         ? Math.max(240_000, OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS)
         : OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS,
       requireWorkerEvidence: true,
+      terminalOnTelemetryTimeout: body.forceWorkerDispatch === true,
       runSummary: `Skill turn via agent loop runtime: ${detectedSkill}`,
       extraMeta: {
         trigger: "operator_chat",
@@ -208,7 +235,19 @@ export async function POST(req: NextRequest) {
       },
     });
     if (!result.ok) {
-      return NextResponse.json({ error: result.error, run_id: result.runId ?? undefined }, { status: result.httpStatus });
+      return NextResponse.json(
+        {
+          error: result.error,
+          run_id: result.runId ?? undefined,
+          execution_mode: result.executionMode,
+          worker_evidence: result.workerEvidence,
+          execution_verified: result.executionVerified,
+          telemetry_timeout: result.telemetryTimeout,
+          evidence_pending: result.evidencePending,
+          high_value_evidence_pending: result.highValueEvidencePending,
+        },
+        { status: result.httpStatus },
+      );
     }
     runId = result.runId;
     await upsertThreadSessionState({
@@ -399,6 +438,7 @@ export async function POST(req: NextRequest) {
         taskId,
         persona,
         skillSlug: "operator-chat",
+        powerMode,
         externalSystem: "worker-dispatch-chat",
         persistAgentNote: true,
         waitForTelemetryMs:
@@ -406,6 +446,7 @@ export async function POST(req: NextRequest) {
             ? OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS
             : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
         requireWorkerEvidence: true,
+        terminalOnTelemetryTimeout: body.forceWorkerDispatch === true,
         runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
         extraMeta: {
           trigger: "operator_chat",
@@ -423,7 +464,19 @@ export async function POST(req: NextRequest) {
         },
       });
       if (!result.ok) {
-        return NextResponse.json({ error: result.error, run_id: result.runId ?? undefined }, { status: result.httpStatus });
+        return NextResponse.json(
+          {
+            error: result.error,
+            run_id: result.runId ?? undefined,
+            execution_mode: result.executionMode,
+            worker_evidence: result.workerEvidence,
+            execution_verified: result.executionVerified,
+            telemetry_timeout: result.telemetryTimeout,
+            evidence_pending: result.evidencePending,
+            high_value_evidence_pending: result.highValueEvidencePending,
+          },
+          { status: result.httpStatus },
+        );
       }
       await upsertThreadSessionState({
         companyId,
@@ -496,6 +549,10 @@ export async function POST(req: NextRequest) {
       enrichedSystem = `${system}\n\n${compact}`;
     }
   }
+  if (chatBackend.provider === "sglang") {
+    const mode = process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora";
+    enrichedSystem = `${enrichedSystem}\n\n## Nemotron SGLang\nOpenAI-compatible local SGLang backend. Decoding policy: ${mode}.`;
+  }
 
   // Compact the note history so long threads don't overflow the context window.
   const compaction = compactNotesForLlm(notes);
@@ -545,7 +602,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Empty response from LLM" }, { status: 502 });
     }
     if (runId && companyId && detectedSkill) {
-      await finalizeAgentRun(companyId, runId, reply.slice(0, 1000), "success");
+      await finalizeAgentRun(companyId, runId, reply.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS), "success");
     }
     const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
       method: "POST",
@@ -566,41 +623,18 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const llmRes = await fetch(
-    chatBackend.provider === "openrouter" ? `${OR_BASE}/chat/completions` : `${chatBackend.baseUrl}/api/chat`,
-    {
-      method: "POST",
-      headers:
-        chatBackend.provider === "openrouter"
-          ? {
-              Authorization: `Bearer ${chatBackend.apiKey}`,
-              "Content-Type": "application/json",
-              "HTTP-Referer": "https://hsm.ai",
-              "X-Title": "HSM Company Console",
-            }
-          : {
-              "Content-Type": "application/json",
-            },
-      body: JSON.stringify(
-        chatBackend.provider === "openrouter"
-          ? {
-              model: chatBackend.model,
-              messages: [{ role: "system", content: enrichedSystem }, ...messages],
-              max_tokens: detectedSkill ? 1024 : 768,
-              temperature: detectedSkill ? 0.4 : 0.7,
-            }
-          : {
-              model: chatBackend.model,
-              messages: [{ role: "system", content: enrichedSystem }, ...messages],
-              stream: false,
-              options: {
-                temperature: detectedSkill ? 0.4 : 0.7,
-                num_predict: detectedSkill ? 1024 : 768,
-              },
-            },
-      ),
-    },
-  );
+  const llmReq = buildChatCompletionRequest({
+    backend: chatBackend,
+    messages: [{ role: "system", content: enrichedSystem }, ...messages],
+    maxTokens: detectedSkill ? 1024 : 768,
+    temperature: detectedSkill ? 0.4 : 0.7,
+    stream: false,
+  });
+  const llmRes = await fetch(llmReq.url, {
+    method: "POST",
+    headers: llmReq.headers,
+    body: llmReq.body,
+  });
 
   if (!llmRes.ok) {
     const errText = await llmRes.text().catch(() => llmRes.statusText);
@@ -615,7 +649,9 @@ export async function POST(req: NextRequest) {
   const errorObj = asObject(dataObj?.error);
   const data = {
     error: typeof errorObj?.message === "string" ? { message: errorObj.message } : undefined,
-    content: extractReplyFromChatCompletionPayload(dataObj),
+    content: isOpenAiCompatibleBackend(chatBackend)
+      ? extractChatCompletionText(dataObj)
+      : extractReplyFromChatCompletionPayload(dataObj),
   };
 
   if (data.error) {
@@ -631,7 +667,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (runId && companyId && detectedSkill) {
-    await finalizeAgentRun(companyId, runId, reply.slice(0, 1000), "success");
+    await finalizeAgentRun(companyId, runId, reply.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS), "success");
   }
 
   const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {

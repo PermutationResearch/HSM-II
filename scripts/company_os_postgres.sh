@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start/stop local Postgres for Company OS (matches .env.example URL on port 55432).
+# Start/stop local pgvector-enabled Postgres for Company OS (matches .env.example URL on port 55432).
+# Override image with HSM_COMPANY_OS_POSTGRES_IMAGE when needed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE="$ROOT/compose/company-os-postgres.yml"

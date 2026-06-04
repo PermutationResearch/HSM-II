@@ -11,6 +11,57 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Skill identity captured at run start (slug + body hash for Reflex pairing).
+#[derive(Clone, Debug, Default)]
+pub struct SkillSnapshotAtRun {
+    pub slug: String,
+    pub body_hash: String,
+    pub body_excerpt: String,
+}
+
+/// Load skill body from `company_skills` for snapshot at trace flush.
+pub async fn load_skill_snapshot(
+    pool: &PgPool,
+    company_id: Uuid,
+    slug: &str,
+) -> Option<SkillSnapshotAtRun> {
+    let normalized = slug.trim();
+    if normalized.is_empty() || normalized.eq_ignore_ascii_case("operator-chat") {
+        return None;
+    }
+    let row: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT COALESCE(body, ''), COALESCE(description, '')
+           FROM company_skills
+           WHERE company_id = $1 AND lower(slug) = lower($2)
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(normalized)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (body, description) = row?;
+    let combined = if body.trim().is_empty() {
+        description
+    } else {
+        body
+    };
+    if combined.trim().is_empty() {
+        return Some(SkillSnapshotAtRun {
+            slug: normalized.to_string(),
+            body_hash: crate::company_os::trace2skill_bridge::sha256_hex(""),
+            body_excerpt: String::new(),
+        });
+    }
+    let excerpt: String = combined.chars().take(4096).collect();
+    Some(SkillSnapshotAtRun {
+        slug: normalized.to_string(),
+        body_hash: crate::company_os::trace2skill_bridge::sha256_hex(&combined),
+        body_excerpt: excerpt,
+    })
+}
+
 /// One event inside a run (LLM call, tool invocation, routing decision, etc.).
 #[derive(Clone, Debug)]
 pub struct TraceStep {
@@ -69,6 +120,7 @@ pub struct TraceWriter {
     pub actor: String,
     pub prompt_hash: String,
     pub context_snapshot: Value,
+    pub skill_snapshot: Option<SkillSnapshotAtRun>,
     steps: Vec<TraceStep>,
 }
 
@@ -81,6 +133,7 @@ impl TraceWriter {
         actor: String,
         prompt: &str,
         context_snapshot: Value,
+        skill_snapshot: Option<SkillSnapshotAtRun>,
     ) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(prompt.as_bytes());
@@ -93,6 +146,7 @@ impl TraceWriter {
             actor,
             prompt_hash,
             context_snapshot,
+            skill_snapshot,
             steps: Vec::new(),
         }
     }
@@ -108,12 +162,18 @@ impl TraceWriter {
         failure_class: Option<&str>,
         stats: RunStats,
     ) -> Option<Uuid> {
+        let steps = self.steps.clone();
+        let skill_snapshot = self.skill_snapshot.clone();
+        let skill_excerpt = skill_snapshot.as_ref().map(|s| s.body_excerpt.as_str());
+        let error_taxonomy =
+            crate::company_os::trace2skill_bridge::build_error_taxonomy(&steps, outcome);
         let result: Result<Uuid, sqlx::Error> = async {
             let trace_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO agent_run_traces
                    (company_id, run_id, task_id, actor, prompt_hash, context_snapshot,
-                    outcome, failure_class, total_turns, total_tool_calls, total_tokens, latency_ms)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                    outcome, failure_class, total_turns, total_tool_calls, total_tokens, latency_ms,
+                    skill_snapshot_slug, skill_snapshot_body_hash, error_taxonomy)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
                    RETURNING id"#,
             )
             .bind(self.company_id)
@@ -128,6 +188,9 @@ impl TraceWriter {
             .bind(stats.total_tool_calls)
             .bind(stats.total_tokens)
             .bind(stats.latency_ms)
+            .bind(skill_snapshot.as_ref().map(|s| s.slug.as_str()))
+            .bind(skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
+            .bind(SqlxJson(&error_taxonomy))
             .fetch_one(&self.pool)
             .await?;
 
@@ -147,6 +210,36 @@ impl TraceWriter {
                 .execute(&self.pool)
                 .await?;
             }
+
+            crate::company_os::trace2skill_bridge::propose_skill_from_trace(
+                &self.pool,
+                self.company_id,
+                trace_id,
+                self.task_id,
+                &self.actor,
+                outcome,
+                &steps,
+                skill_snapshot.as_ref(),
+                skill_excerpt,
+            )
+            .await;
+
+            if let Some(tid) = self.task_id {
+                crate::company_os::trace2skill_bridge::record_re_run_outcome(
+                    &self.pool, tid, trace_id, outcome,
+                )
+                .await;
+            }
+
+            super::context_map_peek::propose_context_map_from_trace(
+                &self.pool,
+                self.company_id,
+                trace_id,
+                self.task_id,
+                outcome,
+                &steps,
+            )
+            .await;
 
             Ok(trace_id)
         }
@@ -249,6 +342,28 @@ pub async fn sample_neighbor_traces(
     .fetch_all(pool)
     .await
     .unwrap_or_default()
+}
+
+/// Extract shell exit code from common tool result strings.
+pub fn parse_exit_code_from_tool_message(message: &str) -> Option<i64> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("exit code 0") {
+        return Some(0);
+    }
+    for marker in ["exit code ", "exit code: ", "exit_code="] {
+        if let Some(idx) = lower.find(marker) {
+            let rest = &message[idx + marker.len()..];
+            let digits: String = rest
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit() && *c != '-')
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            if let Ok(n) = digits.parse() {
+                return Some(n);
+            }
+        }
+    }
+    None
 }
 
 /// Build a compact context_snapshot from the keys present at run time.

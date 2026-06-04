@@ -74,6 +74,7 @@ pub mod browser_use_tool;
 pub mod calculation_tools;
 pub mod email_tools;
 pub mod git_tools;
+pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
 
@@ -150,10 +151,13 @@ pub use batch_tools::{ExecuteToolsBatchTool, EXECUTE_TOOLS_BATCH};
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_os_tools;
 pub use company_os_tools::{
-    CompanyAgentRunFeedbackTool, CompanyCreateTaskTool, CompanyListTasksTool,
-    CompanyMemoryAppendTool, CompanyMemorySearchTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
-    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
+    BaseLayerBrowserSessionTool, CompanyAgentRunFeedbackTool, CompanyBrowserSnapshotCaptureTool,
+    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyListTasksTool,
+    CompanyMemoryAppendTool, CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool,
+    CompanyMemoryListArtifactsTool, CompanyMemorySearchTool, CompanyPromoteFeedbackToTaskTool,
+    CompanyRetrievalProgramRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
+    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
+    CompanyUpdateTaskTool, CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -212,6 +216,35 @@ impl ToolOutput {
     pub fn with_metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
         self
+    }
+
+    /// `(success, message)` for runtime telemetry and trace capture.
+    /// Bash may set `success: true` on the ToolOutput while embedding a non-zero `exit_code` in metadata.
+    pub fn completion_telemetry(&self) -> (bool, String) {
+        if !self.success {
+            return (
+                false,
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| "tool failed".to_string()),
+            );
+        }
+        if let Some(code) = self
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("exit_code"))
+            .and_then(|v| v.as_i64())
+        {
+            if code != 0 {
+                let snippet: String = self.result.chars().take(800).collect();
+                return (false, snippet);
+            }
+        }
+        if self.result.contains("Command failed (exit code") {
+            let snippet: String = self.result.chars().take(800).collect();
+            return (false, snippet);
+        }
+        (true, "tool completed".to_string())
     }
 }
 
@@ -339,8 +372,31 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));
+    registry.register(Arc::new(BaseLayerBrowserSessionTool::new()));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanySchemaCatalogTool::new(),
+    ));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanySchemaSearchTool::new(),
+    ));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanySchemaDescribeTool::new(),
+    ));
+    registry.register(Arc::new(schema_catalog_tools::CompanySqlQueryTool::new()));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanySchemaEvolutionTool::new(),
+    ));
     registry.register(Arc::new(CompanyMemorySearchTool::new()));
     registry.register(Arc::new(CompanyMemoryAppendTool::new()));
+    registry.register(Arc::new(CompanyMemoryIngestFileTool::new()));
+    registry.register(Arc::new(CompanyMemoryIngestWebTool::new()));
+    registry.register(Arc::new(CompanyMemoryListArtifactsTool::new()));
+    registry.register(Arc::new(WorkspaceColgrepTool::new()));
+    registry.register(Arc::new(CompanyRetrievalProgramRunTool::new()));
+    registry.register(Arc::new(CompanySnapshotSessionRunTool::new()));
+    registry.register(Arc::new(CompanyWorkspaceSessionRunTool::new()));
+    registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
+    registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));

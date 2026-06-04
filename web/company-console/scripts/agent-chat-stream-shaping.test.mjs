@@ -74,6 +74,19 @@ test("runtime stream keeps IDE and skill/Hermes tool events", () => {
   );
 });
 
+test("runtime stream accepts canonical and legacy tool completion aliases", () => {
+  for (const event_type of ["tool_complete", "tool_completion", "tool_end"]) {
+    assert.equal(
+      shouldExposeRuntimePayload({
+        event_type,
+        tool_name: "company_list_tasks",
+        message: "done",
+      }),
+      true,
+    );
+  }
+});
+
 test("execution completion reply is concise with proof and not companion planning chatter", () => {
   const planning =
     "Got it—starting the day’s work. I’ll begin by inspecting the repository layout and then run grep.";

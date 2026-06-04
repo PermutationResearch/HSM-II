@@ -1,5 +1,35 @@
 export type RunStatus = "running" | "success" | "error" | "cancelled";
-export type ExecutionMode = "worker" | "llm_simulated" | "pending" | "unknown";
+
+/** Which engine executed the turn (orthogonal to lifecycle phase). */
+export type ExecutionBackend = "native" | "smol_code" | "ax" | "chat" | "unknown";
+
+/** Lifecycle phase for agent-run execution telemetry. */
+export type ExecutionPhase = "pending" | "running" | "done";
+
+/**
+ * Legacy wire token on `agent_runs.meta.execution_mode`.
+ * Prefer `RunExecution` + `formatRunExecutionMeta` for new code.
+ */
+export type ExecutionMode =
+  | "pending"
+  | "worker"
+  | "llm_simulated"
+  | "smol_code"
+  | "ax_gate";
+
+export const EXECUTION_MODES = [
+  "pending",
+  "worker",
+  "llm_simulated",
+  "smol_code",
+  "ax_gate",
+] as const satisfies readonly ExecutionMode[];
+
+export type RunExecution = {
+  backend: ExecutionBackend;
+  phase: ExecutionPhase;
+  mode: ExecutionMode;
+};
 export type RunLoopState =
   | "running"
   | "waiting_tool"
@@ -36,6 +66,8 @@ export type PendingElicitationCheckpoint = {
 
 export type AgentRunMeta = {
   execution_mode?: ExecutionMode | string;
+  execution_backend?: ExecutionBackend | string;
+  execution_phase?: ExecutionPhase | string;
   loop_state?: RunLoopState | string;
   needs_human?: boolean;
   pending_approval_checkpoint?: PendingApprovalCheckpoint | null;
@@ -130,10 +162,105 @@ export function canTransitionRunLoopState(from: RunLoopState, to: RunLoopState):
   return ALLOWED_LOOP_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
+export function isExecutionMode(input: unknown): input is ExecutionMode {
+  return typeof input === "string" && (EXECUTION_MODES as readonly string[]).includes(input);
+}
+
 export function parseExecutionMode(input: unknown): ExecutionMode {
-  const v = typeof input === "string" ? input : "";
-  if (v === "worker" || v === "llm_simulated" || v === "pending") return v;
+  const v = typeof input === "string" ? input.trim() : "";
+  if (isExecutionMode(v)) return v;
+  return "pending";
+}
+
+export function parseExecutionBackend(input: unknown): ExecutionBackend {
+  const v = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if (v === "native" || v === "smol_code" || v === "ax" || v === "chat") return v;
   return "unknown";
+}
+
+export function parseExecutionPhase(input: unknown): ExecutionPhase {
+  const v = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if (v === "pending" || v === "running" || v === "done") return v;
+  return "running";
+}
+
+export function backendPhaseFromMode(
+  mode: ExecutionMode,
+  runStatus?: RunStatus,
+): Pick<RunExecution, "backend" | "phase"> {
+  switch (mode) {
+    case "pending":
+      return { backend: "unknown", phase: "pending" };
+    case "worker":
+      return {
+        backend: "native",
+        phase: runStatus === "success" || runStatus === "error" ? "done" : "running",
+      };
+    case "llm_simulated":
+      return { backend: "chat", phase: "done" };
+    case "smol_code":
+      return {
+        backend: "smol_code",
+        phase: runStatus === "success" || runStatus === "error" ? "done" : "running",
+      };
+    case "ax_gate":
+      return { backend: "ax", phase: "done" };
+    default:
+      return { backend: "unknown", phase: "pending" };
+  }
+}
+
+export function wireExecutionMode(backend: ExecutionBackend, phase: ExecutionPhase): ExecutionMode {
+  if (phase === "pending") return "pending";
+  switch (backend) {
+    case "native":
+      return "worker";
+    case "smol_code":
+      return "smol_code";
+    case "ax":
+      return "ax_gate";
+    case "chat":
+      return "llm_simulated";
+    default:
+      return "pending";
+  }
+}
+
+export function runExecutionFromParts(
+  backend: ExecutionBackend,
+  phase: ExecutionPhase,
+): RunExecution {
+  return { backend, phase, mode: wireExecutionMode(backend, phase) };
+}
+
+export function parseRunExecution(
+  meta: Record<string, unknown> | null | undefined,
+  runStatus?: RunStatus,
+): RunExecution {
+  const m = meta ?? {};
+  if (m.execution_backend != null || m.execution_phase != null) {
+    const backend = parseExecutionBackend(m.execution_backend);
+    const phase = parseExecutionPhase(m.execution_phase);
+    return runExecutionFromParts(backend, phase);
+  }
+  const mode = parseExecutionMode(m.execution_mode);
+  const { backend, phase } = backendPhaseFromMode(mode, runStatus);
+  return { backend, phase, mode };
+}
+
+export function formatRunExecutionMeta(
+  exec: RunExecution,
+): Pick<AgentRunMeta, "execution_mode" | "execution_backend" | "execution_phase"> {
+  return {
+    execution_mode: exec.mode,
+    execution_backend: exec.backend,
+    execution_phase: exec.phase,
+  };
+}
+
+export function formatRunExecutionLabel(exec: RunExecution): string {
+  if (exec.phase === "pending" && exec.backend === "unknown") return "pending";
+  return `${exec.backend} · ${exec.phase}`;
 }
 
 export function parseRunStatus(input: unknown): RunStatus {

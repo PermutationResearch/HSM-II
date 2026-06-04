@@ -62,7 +62,11 @@ function resolveProvider(
       process.env['HSM_AGENT_CHAT_MODEL']?.trim() ||
       process.env['OLLAMA_MODEL']?.trim() ||
       undefined;
-    return { name, apiKey: '', model, url: url ?? 'http://127.0.0.1:11434' };
+    let base = (url ?? 'http://127.0.0.1:11434').replace(/\/$/, '');
+    if (!base.endsWith('/v1')) {
+      base = `${base}/v1`;
+    }
+    return { name, apiKey: '', model, url: base };
   }
   const apiKey =
     override?.api_key?.trim() ||
@@ -86,7 +90,7 @@ function buildAxAI(p: ResolvedAxProvider): unknown {
   // enum. Ax validates the name at runtime.
   const config: Record<string, unknown> = { name: p.name };
   if (p.apiKey) config['apiKey'] = p.apiKey;
-  if (p.model) config['model'] = p.model;
+  if (p.model) config['config'] = { model: p.model };
   if (p.url) config['url'] = p.url;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return new (AxAI as any)(config);

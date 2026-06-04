@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{Tool, ToolOutput};
+use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
 
 /// Process-wide scope for execute-worker (survives tokio task hops; one active worker per process is typical).
 fn company_tool_scope_store() -> &'static Mutex<Option<(String, String)>> {
@@ -120,13 +121,23 @@ impl Drop for CompanyToolScopeGuard {
 const TOOL_REQUIRES_HUMAN: &str = "company_task_requires_human";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
 const TOOL_MEMORY_APPEND: &str = "company_memory_append";
+const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
+const TOOL_MEMORY_INGEST_WEB: &str = "company_memory_ingest_web";
+const TOOL_MEMORY_LIST_ARTIFACTS: &str = "company_memory_list_artifacts";
+const TOOL_WORKSPACE_COLGREP: &str = "workspace_colgrep";
 const TOOL_RUN_FEEDBACK: &str = "company_run_feedback_append";
 const TOOL_PROMOTE_FEEDBACK: &str = "company_promote_feedback_to_task";
 const TOOL_CATALOG_DISCOVER: &str = "company_tool_discover";
 const TOOL_CATALOG_DESCRIBE: &str = "company_tool_describe";
 const TOOL_CATALOG_CALL: &str = "company_tool_call";
+const TOOL_BASELAYER_SESSION: &str = "baselayer_browser_session";
+const TOOL_RETRIEVAL_PROGRAM_RUN: &str = "company_retrieval_program_run";
+const TOOL_SNAPSHOT_SESSION_RUN: &str = "company_snapshot_session_run";
+const TOOL_WORKSPACE_SESSION_RUN: &str = "company_workspace_session_run";
+const TOOL_DYNAMIC_WORKFLOW_RUN: &str = "company_dynamic_workflow_run";
+const TOOL_BROWSER_SNAPSHOT_CAPTURE: &str = "company_browser_snapshot_capture";
 
-fn company_api_base() -> String {
+pub(crate) fn company_api_base() -> String {
     std::env::var("HSM_COMPANY_API_BASE")
         .or_else(|_| std::env::var("HSM_API_URL"))
         .or_else(|_| std::env::var("HSM_HYPERGRAPH_URL"))
@@ -159,7 +170,7 @@ fn resolve_task_id(params: &Value) -> Option<String> {
         .or_else(scope_task_id)
 }
 
-fn resolve_company_id_param(params: &Value) -> Option<String> {
+pub(crate) fn resolve_company_id_param(params: &Value) -> Option<String> {
     params
         .get("company_id")
         .and_then(|v| v.as_str())
@@ -195,6 +206,291 @@ fn company_client() -> Client {
         .timeout(std::time::Duration::from_secs(45))
         .build()
         .expect("reqwest client")
+}
+
+fn env_first(keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
+}
+
+fn baselayer_api_base(params: &Value) -> String {
+    params
+        .get("api_base")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| env_first(&["HSM_BASELAYER_API_URL", "BASELAYER_API_URL"]))
+        .unwrap_or_else(|| "http://127.0.0.1:3000/v1".to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn baselayer_apply_auth(
+    mut req: reqwest::RequestBuilder,
+    params: &Value,
+) -> reqwest::RequestBuilder {
+    let api_key = params
+        .get("api_key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| env_first(&["HSM_BASELAYER_API_KEY", "BASELAYER_API_KEY"]));
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+    req
+}
+
+fn baselayer_json_body(params: &Value) -> Value {
+    let provider = params.get("provider").cloned().unwrap_or_else(|| json!({}));
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "browser".to_string(),
+        json!(params
+            .get("browser")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chromium")),
+    );
+    if let Some(v) = params.get("keep_alive").and_then(|v| v.as_bool()) {
+        body.insert("keepAlive".to_string(), json!(v));
+    }
+    if let Some(v) = params.get("timeout_sec").and_then(|v| v.as_u64()) {
+        body.insert("timeoutSec".to_string(), json!(v));
+    }
+    if let Some(v) = params.get("idle_timeout_sec").and_then(|v| v.as_u64()) {
+        body.insert("idleTimeoutSec".to_string(), json!(v));
+    }
+    for (param_key, body_key) in [
+        ("runtime_profile", "runtimeProfile"),
+        ("region", "region"),
+        ("workload_class", "workloadClass"),
+    ] {
+        if let Some(s) = params
+            .get(param_key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body.insert(body_key.to_string(), json!(s));
+        }
+    }
+    if provider.is_object() && !provider.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        body.insert("provider".to_string(), provider);
+    }
+    Value::Object(body)
+}
+
+fn baselayer_session_id(params: &Value) -> Option<String> {
+    params
+        .get("session_id")
+        .or_else(|| params.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub struct BaseLayerBrowserSessionTool {
+    client: Client,
+}
+
+impl BaseLayerBrowserSessionTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for BaseLayerBrowserSessionTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for BaseLayerBrowserSessionTool {
+    fn name(&self) -> &str {
+        TOOL_BASELAYER_SESSION
+    }
+
+    fn description(&self) -> &str {
+        "Manage self-hosted BaseLayer browser sessions through its provider /v1 API: health, hosts, stats, list, create, get, delete, and activity hints."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["health", "hosts", "stats", "list", "create", "get", "delete", "activity"],
+                    "description": "BaseLayer provider API operation."
+                },
+                "api_base": {
+                    "type": "string",
+                    "description": "BaseLayer /v1 base URL. Defaults to HSM_BASELAYER_API_URL, BASELAYER_API_URL, then http://127.0.0.1:3000/v1."
+                },
+                "api_key": {
+                    "type": "string",
+                    "description": "Optional provider API key. Prefer HSM_BASELAYER_API_KEY or BASELAYER_API_KEY."
+                },
+                "session_id": {"type": "string", "description": "Required for get/delete/activity."},
+                "browser": {"type": "string", "description": "Browser kind for create; default chromium."},
+                "runtime_profile": {"type": "string", "description": "BaseLayer runtimeProfile filter, e.g. baselayer-firecracker-headless-shell."},
+                "region": {"type": "string", "description": "Preferred BaseLayer region."},
+                "keep_alive": {"type": "boolean", "description": "Create keepAlive flag."},
+                "timeout_sec": {"type": "integer", "description": "Create timeoutSec."},
+                "idle_timeout_sec": {"type": "integer", "description": "Create idleTimeoutSec."},
+                "idempotency_key": {"type": "string", "description": "Idempotency-Key for create/delete replay protection."},
+                "provider": {
+                    "type": "object",
+                    "description": "Provider-owned metadata: upstreamProvider, providerSessionId, tenantId, projectId, workflowId, workloadClass."
+                },
+                "activity_state": {
+                    "type": "string",
+                    "enum": ["active-navigation", "interactive-idle", "soak-idle"],
+                    "description": "Activity hint for action=activity."
+                },
+                "query": {
+                    "type": "object",
+                    "description": "Query params for list: status, limit, providerSessionId, workflowId, tenantId, projectId, upstreamProvider, runtimeProfile, region."
+                }
+            },
+            "required": ["action"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let action = params
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if action.is_empty() {
+            return ToolOutput::error("baselayer_browser_session: action is required");
+        }
+        let base = baselayer_api_base(&params);
+        let mut req = match action {
+            "health" => self.client.get(format!("{base}/health")),
+            "hosts" => self.client.get(format!("{base}/hosts")),
+            "stats" => self.client.get(format!("{base}/stats")),
+            "list" => {
+                let mut req = self.client.get(format!("{base}/sessions"));
+                if let Some(query) = params.get("query").and_then(|v| v.as_object()) {
+                    let pairs = query
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            if let Some(s) = v.as_str() {
+                                Some((k.clone(), s.to_string()))
+                            } else if v.is_number() || v.is_boolean() {
+                                Some((k.clone(), v.to_string()))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    req = req.query(&pairs);
+                }
+                req
+            }
+            "create" => {
+                let mut req = self
+                    .client
+                    .post(format!("{base}/sessions"))
+                    .json(&baselayer_json_body(&params));
+                if let Some(key) = params
+                    .get("idempotency_key")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("Idempotency-Key", key);
+                }
+                req
+            }
+            "get" => {
+                let Some(session_id) = baselayer_session_id(&params) else {
+                    return ToolOutput::error(
+                        "baselayer_browser_session: session_id is required for get",
+                    );
+                };
+                self.client.get(format!("{base}/sessions/{session_id}"))
+            }
+            "delete" => {
+                let Some(session_id) = baselayer_session_id(&params) else {
+                    return ToolOutput::error(
+                        "baselayer_browser_session: session_id is required for delete",
+                    );
+                };
+                let mut req = self.client.delete(format!("{base}/sessions/{session_id}"));
+                if let Some(key) = params
+                    .get("idempotency_key")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("Idempotency-Key", key);
+                }
+                req
+            }
+            "activity" => {
+                let Some(session_id) = baselayer_session_id(&params) else {
+                    return ToolOutput::error(
+                        "baselayer_browser_session: session_id is required for activity",
+                    );
+                };
+                let state = params
+                    .get("activity_state")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("interactive-idle");
+                self.client
+                    .post(format!("{base}/sessions/{session_id}/activity"))
+                    .json(&json!({ "state": state }))
+            }
+            other => {
+                return ToolOutput::error(format!(
+                    "baselayer_browser_session: unsupported action {other}"
+                ));
+            }
+        };
+        req = baselayer_apply_auth(req, &params);
+        match req.send().await {
+            Ok(res) => {
+                let status = res.status();
+                let headers = res.headers().clone();
+                let text = res.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "baselayer_browser_session HTTP {}: {}",
+                        status,
+                        text.chars().take(800).collect::<String>()
+                    ));
+                }
+                let parsed = serde_json::from_str::<Value>(&text)
+                    .unwrap_or_else(|_| json!({ "text": text }));
+                let server_timing = headers
+                    .get("server-timing")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                ToolOutput::success(parsed.to_string()).with_metadata(json!({
+                    "provider": "baselayer",
+                    "action": action,
+                    "api_base": base,
+                    "server_timing": server_timing,
+                }))
+            }
+            Err(e) => ToolOutput::error(format!("baselayer_browser_session request failed: {e}")),
+        }
+    }
 }
 
 pub struct CompanyToolDiscoverTool {
@@ -503,10 +799,7 @@ async fn resolve_from_llm_context(
     Ok((company_id, agent_id))
 }
 
-async fn resolve_company_id_for_tool(
-    client: &Client,
-    params: &Value,
-) -> Result<String, String> {
+async fn resolve_company_id_for_tool(client: &Client, params: &Value) -> Result<String, String> {
     if let Some(cid) = resolve_company_id_param(params) {
         return Ok(cid);
     }
@@ -807,10 +1100,8 @@ impl Tool for CompanyMemorySearchTool {
                 }
             }
         }
-        let extra_refs: Vec<(&str, &str)> = extra_query
-            .iter()
-            .map(|(k, v)| (*k, v.as_str()))
-            .collect();
+        let extra_refs: Vec<(&str, &str)> =
+            extra_query.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
         let result = match mode.as_str() {
             "shared" => {
@@ -1680,8 +1971,8 @@ impl Tool for CompanyUpdateTaskTool {
          the next agent. Use `assign_to` to hand the task off (validated against team roster). \
          Use `due_at` (ISO 8601) to set or update a deadline. Use `blocked_by_task_id` to \
          declare a blocker dependency. \
-         Calls PATCH /api/company/tasks/{task_id} and/or \
-         POST /api/company/tasks/{task_id}/stigmergic-note."
+         Calls PATCH /api/company/tasks/{task_id}/state, PATCH …/sla, POST …/checkout, \
+         PATCH …/blocker, and/or POST …/stigmergic-note."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1733,7 +2024,7 @@ impl Tool for CompanyUpdateTaskTool {
         let mut results: Vec<String> = Vec::new();
         let mut had_error = false;
 
-        // 1. Update state if provided
+        // 1. Update state — PATCH /api/company/tasks/{id}/state (not bare /tasks/{id}).
         if let Some(state) = params
             .get("state")
             .and_then(|v| v.as_str())
@@ -1747,6 +2038,7 @@ impl Tool for CompanyUpdateTaskTool {
                 "cancelled",
                 "blocked",
                 "closed",
+                "waiting_admin",
             ];
             if !valid_states.contains(&state) {
                 return ToolOutput::error(format!(
@@ -1756,34 +2048,8 @@ impl Tool for CompanyUpdateTaskTool {
                 ));
             }
 
-            let url = format!("{base}/api/company/tasks/{task_id}");
-            let mut state_body = json!({ "state": state, "actor": actor });
-            // Include assignment and deadline in the same PATCH if provided
-            if let Some(s) = params
-                .get("assign_to")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                state_body["checked_out_by"] = json!(s);
-            }
-            if let Some(s) = params
-                .get("due_at")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                state_body["due_at"] = json!(s);
-            }
-            if let Some(s) = params
-                .get("blocked_by_task_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                state_body["blocked_by_task_id"] = json!(s);
-            }
-            let body = state_body;
+            let url = format!("{base}/api/company/tasks/{task_id}/state");
+            let body = json!({ "state": state, "actor": actor });
             let req = apply_company_bearer(
                 self.client
                     .patch(&url)
@@ -1799,9 +2065,8 @@ impl Tool for CompanyUpdateTaskTool {
                     } else {
                         had_error = true;
                         results.push(format!(
-                            "state update failed HTTP {}: {}",
-                            status.as_u16(),
-                            text.chars().take(300).collect::<String>()
+                            "state update failed {}",
+                            company_tool_http_error(status, &text)
                         ));
                     }
                 }
@@ -1812,83 +2077,110 @@ impl Tool for CompanyUpdateTaskTool {
             }
         }
 
-        // 1b. If no state change but assignment/deadline/blocker fields were provided, PATCH them
-        let has_meta_update = params
-            .get("state")
+        // 1b. assign_to → POST /checkout
+        if let Some(agent_ref) = params
+            .get("assign_to")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .is_none()
-            && (params
-                .get("assign_to")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some()
-                || params
-                    .get("due_at")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_some()
-                || params
-                    .get("blocked_by_task_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_some());
-
-        if has_meta_update {
-            let url = format!("{base}/api/company/tasks/{task_id}");
-            let mut meta_body = json!({ "actor": actor });
-            if let Some(s) = params
-                .get("assign_to")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                meta_body["checked_out_by"] = json!(s);
-            }
-            if let Some(s) = params
-                .get("due_at")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                meta_body["due_at"] = json!(s);
-            }
-            if let Some(s) = params
-                .get("blocked_by_task_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                meta_body["blocked_by_task_id"] = json!(s);
-            }
+        {
+            let url = format!("{base}/api/company/tasks/{task_id}/checkout");
+            let body = json!({ "agent_ref": agent_ref, "ttl_sec": 3600 });
             let req = apply_company_bearer(
                 self.client
-                    .patch(&url)
+                    .post(&url)
                     .header("Content-Type", "application/json")
-                    .json(&meta_body),
+                    .json(&body),
             );
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
-                        results.push("metadata updated (assignment/deadline/blocker)".to_string());
+                        results.push(format!("assigned → {agent_ref}"));
                     } else {
                         had_error = true;
                         results.push(format!(
-                            "metadata update failed HTTP {}: {}",
-                            status.as_u16(),
-                            text.chars().take(300).collect::<String>()
+                            "assign failed {}",
+                            company_tool_http_error(status, &text)
                         ));
                     }
                 }
                 Err(e) => {
                     had_error = true;
-                    results.push(format!("metadata update request failed: {e}"));
+                    results.push(format!("assign request failed: {e}"));
+                }
+            }
+        }
+
+        // 1c. due_at → PATCH /sla
+        if let Some(due_at) = params
+            .get("due_at")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let url = format!("{base}/api/company/tasks/{task_id}/sla");
+            let body = json!({ "due_at": due_at });
+            let req = apply_company_bearer(
+                self.client
+                    .patch(&url)
+                    .header("Content-Type", "application/json")
+                    .json(&body),
+            );
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        results.push(format!("due_at → {due_at}"));
+                    } else {
+                        had_error = true;
+                        results.push(format!(
+                            "due_at update failed {}",
+                            company_tool_http_error(status, &text)
+                        ));
+                    }
+                }
+                Err(e) => {
+                    had_error = true;
+                    results.push(format!("due_at update request failed: {e}"));
+                }
+            }
+        }
+
+        // 1d. blocked_by_task_id → PATCH /blocker
+        if let Some(blocker_id) = params
+            .get("blocked_by_task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let url = format!("{base}/api/company/tasks/{task_id}/blocker");
+            let body = json!({ "blocked_by_task_id": blocker_id, "actor": actor });
+            let req = apply_company_bearer(
+                self.client
+                    .patch(&url)
+                    .header("Content-Type", "application/json")
+                    .json(&body),
+            );
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        results.push(format!("blocked_by → {blocker_id}"));
+                    } else {
+                        had_error = true;
+                        results.push(format!(
+                            "blocker update failed {}",
+                            company_tool_http_error(status, &text)
+                        ));
+                    }
+                }
+                Err(e) => {
+                    had_error = true;
+                    results.push(format!("blocker update request failed: {e}"));
                 }
             }
         }
@@ -1913,13 +2205,13 @@ impl Tool for CompanyUpdateTaskTool {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
-                        results.push("note appended".to_string());
+                        let n = note_text.chars().count();
+                        results.push(format!("note appended ({n} chars)"));
                     } else {
                         had_error = true;
                         results.push(format!(
-                            "note append failed HTTP {}: {}",
-                            status.as_u16(),
-                            text.chars().take(300).collect::<String>()
+                            "note append failed {}",
+                            company_tool_http_error(status, &text)
                         ));
                     }
                 }
@@ -1937,12 +2229,1430 @@ impl Tool for CompanyUpdateTaskTool {
         }
 
         let summary = results.join("; ");
+        let meta = json!({ "task_id": task_id, "operations": results });
         if had_error {
-            ToolOutput::error(format!("company_update_task partial: {summary}"))
+            // Populate both fields so UIs that only show `error` still get the full per-op summary
+            // (e.g. "note appended" when state PATCH wrongly 404'd on the old bare /tasks/{id} path).
+            ToolOutput {
+                success: false,
+                result: summary.clone(),
+                error: Some(format!("company_update_task partial: {summary}")),
+                metadata: Some(meta),
+            }
         } else {
-            ToolOutput::success(format!("company_update_task ok: {summary}"))
-                .with_metadata(json!({ "task_id": task_id }))
+            ToolOutput::success(format!("company_update_task ok: {summary}")).with_metadata(meta)
         }
+    }
+}
+
+/// Format HTTP error bodies for tool output without aggressive truncation.
+fn company_tool_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    let body = body.trim();
+    if body.is_empty() {
+        format!(
+            "HTTP {} (empty body — check route and task_id)",
+            status.as_u16()
+        )
+    } else if body.chars().count() > 1200 {
+        format!(
+            "HTTP {}: {}…",
+            status.as_u16(),
+            body.chars().take(1200).collect::<String>()
+        )
+    } else {
+        format!("HTTP {}: {}", status.as_u16(), body)
+    }
+}
+
+// ── Document sources (NotebookLM-style ingest + retrieval) ───────────────────
+
+/// Ingest a workspace file into chunked, searchable company memory.
+pub struct CompanyMemoryIngestFileTool {
+    client: Client,
+}
+
+impl CompanyMemoryIngestFileTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_memory_http_client(),
+        }
+    }
+}
+
+impl Default for CompanyMemoryIngestFileTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyMemoryIngestFileTool {
+    fn name(&self) -> &str {
+        TOOL_MEMORY_INGEST_FILE
+    }
+
+    fn description(&self) -> &str {
+        "Ingest a file from the company workspace into searchable memory (chunked + embedded). \
+         Like NotebookLM sources: put files under the company hsmii_home, then call this with a relative path. \
+         Text: .md, .txt, .html, .json. Office: .docx/.xlsx/.pptx/.csv via OfficeMD (required on console host). \
+         PDF/images: LiteParse (`lit`) when on PATH; PDF falls back to Poppler/OCR (pdf_text). \
+         Optional extracted_text override for PDF. After ingest, use company_memory_search. \
+         POST …/memory/ingest/file."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "path": { "type": "string", "description": "Relative path under company workspace (e.g. docs/plan.md)." },
+                "title": { "type": "string" },
+                "extracted_text": { "type": "string", "description": "Optional PDF override when OCR/pdftotext is insufficient." },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "scope": { "type": "string", "description": "shared (default) or agent." },
+                "kind": { "type": "string", "description": "general | playbook | policy_snippet | briefing (default general)." }
+            },
+            "required": ["path"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let company_id = match resolve_company_id_param(&p) {
+            Some(c) => c,
+            None => {
+                let base = company_api_base();
+                let Some(tid) = resolve_task_id(&p) else {
+                    return ToolOutput::error(
+                        "company_memory_ingest_file: company_id or task_id required",
+                    );
+                };
+                match resolve_from_llm_context(&self.client, &base, &tid).await {
+                    Ok((cid, _)) => cid,
+                    Err(e) => return ToolOutput::error(e),
+                }
+            }
+        };
+        let path = match p.get("path").and_then(|v| v.as_str()).map(str::trim) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => return ToolOutput::error("company_memory_ingest_file: path required"),
+        };
+        let body = json!({
+            "path": path,
+            "title": p.get("title"),
+            "extracted_text": p.get("extracted_text"),
+            "tags": p.get("tags"),
+            "scope": p.get("scope").and_then(|v| v.as_str()).unwrap_or("shared"),
+            "kind": p.get("kind"),
+        });
+        let url = format!(
+            "{}/api/company/companies/{company_id}/memory/ingest/file",
+            company_api_base()
+        );
+        match self.client.post(&url).json(&body).send().await {
+            Ok(r) if r.status().is_success() => {
+                ToolOutput::success(r.text().await.unwrap_or_default())
+            }
+            Ok(r) => ToolOutput::error(format!(
+                "company_memory_ingest_file HTTP {}: {}",
+                r.status(),
+                r.text().await.unwrap_or_default()
+            )),
+            Err(e) => ToolOutput::error(format!("company_memory_ingest_file: {e}")),
+        }
+    }
+}
+
+/// Ingest a web URL into searchable company memory.
+pub struct CompanyMemoryIngestWebTool {
+    client: Client,
+}
+
+impl CompanyMemoryIngestWebTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_memory_http_client(),
+        }
+    }
+}
+
+impl Default for CompanyMemoryIngestWebTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyMemoryIngestWebTool {
+    fn name(&self) -> &str {
+        TOOL_MEMORY_INGEST_WEB
+    }
+
+    fn description(&self) -> &str {
+        "Fetch a URL and ingest its text into chunked, searchable company memory (NotebookLM-style web source). \
+         POST …/memory/ingest/web. Then company_memory_search in chat."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "url": { "type": "string" },
+                "title": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "scope": { "type": "string" }
+            },
+            "required": ["url"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let company_id = match resolve_company_id_param(&p) {
+            Some(c) => c,
+            None => {
+                let base = company_api_base();
+                let Some(tid) = resolve_task_id(&p) else {
+                    return ToolOutput::error(
+                        "company_memory_ingest_web: company_id or task_id required",
+                    );
+                };
+                match resolve_from_llm_context(&self.client, &base, &tid).await {
+                    Ok((cid, _)) => cid,
+                    Err(e) => return ToolOutput::error(e),
+                }
+            }
+        };
+        let url = match p.get("url").and_then(|v| v.as_str()).map(str::trim) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => return ToolOutput::error("company_memory_ingest_web: url required"),
+        };
+        let body = json!({
+            "url": url,
+            "title": p.get("title"),
+            "tags": p.get("tags"),
+            "scope": p.get("scope").and_then(|v| v.as_str()).unwrap_or("shared"),
+        });
+        let endpoint = format!(
+            "{}/api/company/companies/{company_id}/memory/ingest/web",
+            company_api_base()
+        );
+        match self.client.post(&endpoint).json(&body).send().await {
+            Ok(r) if r.status().is_success() => {
+                ToolOutput::success(r.text().await.unwrap_or_default())
+            }
+            Ok(r) => ToolOutput::error(format!(
+                "company_memory_ingest_web HTTP {}: {}",
+                r.status(),
+                r.text().await.unwrap_or_default()
+            )),
+            Err(e) => ToolOutput::error(format!("company_memory_ingest_web: {e}")),
+        }
+    }
+}
+
+/// List ingested document artifacts (status, chunks, memory link).
+pub struct CompanyMemoryListArtifactsTool {
+    client: Client,
+}
+
+impl CompanyMemoryListArtifactsTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_memory_http_client(),
+        }
+    }
+}
+
+impl Default for CompanyMemoryListArtifactsTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyMemoryListArtifactsTool {
+    fn name(&self) -> &str {
+        TOOL_MEMORY_LIST_ARTIFACTS
+    }
+
+    fn description(&self) -> &str {
+        "List document sources ingested into company memory (queued/completed/failed). \
+         GET …/memory/artifacts."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "status": { "type": "string", "description": "Optional filter: queued | processing | completed | failed." }
+            }
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let company_id = match resolve_company_id_param(&p) {
+            Some(c) => c,
+            None => {
+                let base = company_api_base();
+                let Some(tid) = resolve_task_id(&p) else {
+                    return ToolOutput::error(
+                        "company_memory_list_artifacts: company_id or task_id required",
+                    );
+                };
+                match resolve_from_llm_context(&self.client, &base, &tid).await {
+                    Ok((cid, _)) => cid,
+                    Err(e) => return ToolOutput::error(e),
+                }
+            }
+        };
+        let mut url = format!(
+            "{}/api/company/companies/{company_id}/memory/artifacts",
+            company_api_base()
+        );
+        if let Some(st) = p
+            .get("status")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            url.push_str(&format!("?status={}", urlencoding::encode(st)));
+        }
+        match self.client.get(&url).send().await {
+            Ok(r) if r.status().is_success() => {
+                ToolOutput::success(r.text().await.unwrap_or_default())
+            }
+            Ok(r) => {
+                ToolOutput::error(format!("company_memory_list_artifacts HTTP {}", r.status()))
+            }
+            Err(e) => ToolOutput::error(format!("company_memory_list_artifacts: {e}")),
+        }
+    }
+}
+
+// ── ColGREP workspace code search ─────────────────────────────────────────────
+
+/// Semantic / hybrid code search over the company repo via ColGREP CLI (optional).
+pub struct WorkspaceColgrepTool {
+    client: Client,
+}
+
+impl WorkspaceColgrepTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_memory_http_client(),
+        }
+    }
+}
+
+impl Default for WorkspaceColgrepTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for WorkspaceColgrepTool {
+    fn name(&self) -> &str {
+        TOOL_WORKSPACE_COLGREP
+    }
+
+    fn description(&self) -> &str {
+        "Semantic and hybrid code search over the company's hsmii_home workspace using ColGREP \
+         (tree-sitter units + ColBERT + FTS5 RRF). Prefer this over plain grep when you need \
+         'where is X implemented' or cross-file behavior by meaning. Requires HSM_COLGREP_ENABLED=1 \
+         and `colgrep` on PATH. Actions: search (default), init (build index), status. \
+         Use company_memory_search for ingested docs/PDFs; use grep for exact literal matches only."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "query": { "type": "string", "description": "Natural-language search (required for search)." },
+                "pattern": { "type": "string", "description": "Optional regex pre-filter (colgrep -e)." },
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "init", "status"],
+                    "description": "search (default), init (index hsmii_home), status."
+                },
+                "k": { "type": "integer", "description": "Max results (default 15)." },
+                "include": { "type": "string", "description": "Glob filter e.g. *.rs or src/**/*.ts." },
+                "semantic_only": { "type": "boolean" },
+                "code_only": { "type": "boolean" },
+                "path": { "type": "string", "description": "Relative subdir under workspace to scope search." }
+            },
+            "required": []
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let company_id = match resolve_company_id_param(&p) {
+            Some(c) => c,
+            None => {
+                let base = company_api_base();
+                let Some(tid) = resolve_task_id(&p) else {
+                    return ToolOutput::error("workspace_colgrep: company_id or task_id required");
+                };
+                match resolve_from_llm_context(&self.client, &base, &tid).await {
+                    Ok((cid, _)) => cid,
+                    Err(e) => return ToolOutput::error(e),
+                }
+            }
+        };
+        let body = json!({
+            "query": p.get("query"),
+            "pattern": p.get("pattern"),
+            "action": p.get("action").and_then(|v| v.as_str()).unwrap_or("search"),
+            "k": p.get("k").and_then(|v| v.as_u64()).unwrap_or(15),
+            "include": p.get("include"),
+            "semantic_only": p.get("semantic_only").and_then(|v| v.as_bool()).unwrap_or(false),
+            "code_only": p.get("code_only").and_then(|v| v.as_bool()).unwrap_or(false),
+            "path": p.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+        });
+        let url = format!(
+            "{}/api/company/companies/{company_id}/workspace/colgrep",
+            company_api_base()
+        );
+        match self.client.post(&url).json(&body).send().await {
+            Ok(r) if r.status().is_success() => {
+                ToolOutput::success(r.text().await.unwrap_or_default())
+            }
+            Ok(r) => ToolOutput::error(format!(
+                "workspace_colgrep HTTP {}: {}",
+                r.status(),
+                r.text().await.unwrap_or_default()
+            )),
+            Err(e) => ToolOutput::error(format!("workspace_colgrep: {e}")),
+        }
+    }
+}
+
+// ── company_retrieval_program_run ────────────────────────────────────────────
+
+/// Bounded retrieval program: compose cheap Company OS retrieval primitives and persist evidence.
+pub struct CompanyRetrievalProgramRunTool {
+    memory_search: CompanyMemorySearchTool,
+    workspace_colgrep: WorkspaceColgrepTool,
+    memory_append: CompanyMemoryAppendTool,
+}
+
+impl CompanyRetrievalProgramRunTool {
+    pub fn new() -> Self {
+        Self {
+            memory_search: CompanyMemorySearchTool::new(),
+            workspace_colgrep: WorkspaceColgrepTool::new(),
+            memory_append: CompanyMemoryAppendTool::new(),
+        }
+    }
+}
+
+impl Default for CompanyRetrievalProgramRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn truncate_json_string(value: &Value, max_chars: usize) -> String {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    text.chars().take(max_chars).collect()
+}
+
+fn tool_output_value(out: &ToolOutput) -> Value {
+    if let Some(meta) = out.metadata.clone() {
+        if let Some(body) = meta.get("body").and_then(|v| v.as_str()) {
+            return serde_json::from_str(body).unwrap_or_else(|_| json!({ "body": body }));
+        }
+        return meta;
+    }
+    serde_json::from_str(&out.result).unwrap_or_else(|_| json!({ "text": out.result }))
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyRetrievalProgramRunTool {
+    fn name(&self) -> &str {
+        TOOL_RETRIEVAL_PROGRAM_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Run a bounded retrieval program for Company OS knowledge work. It composes cheap memory search and optional workspace search, then persists a shared evidence artifact. Use before finalizing research_brief, repo_diagnosis, decision_memo, or document_extract work modes when evidence is needed."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string", "description": "Company UUID, or use task_id / HSM_COMPANY_ID." },
+                "task_id": { "type": "string", "description": "Task UUID to resolve company scope." },
+                "goal": { "type": "string", "description": "Retrieval goal in one sentence." },
+                "work_mode": {
+                    "type": "string",
+                    "enum": ["research_brief", "repo_diagnosis", "decision_memo", "document_extract", "task_plan", "direct_answer"],
+                    "description": "Current Company OS work mode."
+                },
+                "query": { "type": "string", "description": "Primary query; defaults to goal." },
+                "context_key": { "type": "string", "description": "Optional company memory context partition." },
+                "artifact_type": { "type": "string", "description": "Optional company memory artifact type filter." },
+                "include_workspace": { "type": "boolean", "description": "Also run workspace_colgrep when true." },
+                "workspace_include": { "type": "string", "description": "Optional workspace glob filter." },
+                "max_evidence_items": { "type": "integer", "description": "Bound evidence items, default 6, max 12." },
+                "persist": { "type": "boolean", "description": "Persist evidence artifact to shared memory, default true." }
+            },
+            "required": ["goal"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let goal = p
+            .get("goal")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if goal.is_empty() {
+            return ToolOutput::error("company_retrieval_program_run: goal is required");
+        }
+        let query = p
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(goal);
+        let work_mode = p
+            .get("work_mode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("research_brief");
+        let max_evidence_items = p
+            .get("max_evidence_items")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(6)
+            .clamp(1, 12) as usize;
+        let include_workspace = p
+            .get("include_workspace")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(matches!(work_mode, "repo_diagnosis"));
+        let persist = p.get("persist").and_then(|v| v.as_bool()).unwrap_or(true);
+
+        let mut memory_params = json!({
+            "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+            "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+            "mode": "shared",
+            "q": query,
+            "surface": "l0_l1",
+            "path": "auto"
+        });
+        if let Some(v) = p
+            .get("context_key")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            memory_params["context_key"] = json!(v);
+        }
+        if let Some(v) = p
+            .get("artifact_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            memory_params["artifact_type"] = json!(v);
+        }
+        let memory_out = self.memory_search.execute(memory_params).await;
+        let memory_value = tool_output_value(&memory_out);
+
+        let workspace_value = if include_workspace {
+            let mut workspace_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                "query": query,
+                "k": max_evidence_items
+            });
+            if let Some(v) = p
+                .get("workspace_include")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                workspace_params["include"] = json!(v);
+            }
+            let out = self.workspace_colgrep.execute(workspace_params).await;
+            Some(json!({
+                "ok": out.success,
+                "data": tool_output_value(&out),
+                "error": out.error,
+            }))
+        } else {
+            None
+        };
+
+        let artifact = json!({
+            "schema_version": "1",
+            "artifact_kind": "retrieval_evidence",
+            "work_mode": work_mode,
+            "goal": goal,
+            "query": query,
+            "budget": {
+                "max_evidence_items": max_evidence_items,
+                "include_workspace": include_workspace
+            },
+            "memory": {
+                "ok": memory_out.success,
+                "data": memory_value,
+                "error": memory_out.error
+            },
+            "workspace": workspace_value,
+            "terminal_outcome": if memory_out.success { "success" } else { "tool_error" }
+        });
+
+        let mut persisted = Value::Null;
+        if persist {
+            let append_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                "scope": "shared",
+                "title": format!("Retrieval evidence: {goal}"),
+                "body": truncate_json_string(&artifact, 12000),
+                "tags": ["artifact:briefing", "ctx:retrieval", format!("work_mode:{work_mode}")],
+                "source": "company_retrieval_program_run",
+                "kind": "general"
+            });
+            let append_out = self.memory_append.execute(append_params).await;
+            persisted = json!({
+                "ok": append_out.success,
+                "error": append_out.error,
+                "metadata": append_out.metadata,
+            });
+        }
+
+        ToolOutput::success("retrieval evidence artifact ready").with_metadata(json!({
+            "artifact": artifact,
+            "persisted": persisted,
+            "cheap_grade_hint": {
+                "evidence_artifact": true,
+                "work_mode": work_mode,
+                "terminal_outcome": if memory_out.success { "success" } else { "tool_error" }
+            }
+        }))
+    }
+}
+
+// ── company_snapshot_session_run ─────────────────────────────────────────────
+
+/// Native snapshot harness primitive: capture/list/get reproducible workflow snapshots.
+///
+/// This intentionally stores snapshots as scoped Company OS memory artifacts first,
+/// avoiding OpenHands/FastAPI dependencies while preserving replay/eval provenance.
+pub struct CompanySnapshotSessionRunTool {
+    memory_append: CompanyMemoryAppendTool,
+    memory_search: CompanyMemorySearchTool,
+}
+
+impl CompanySnapshotSessionRunTool {
+    pub fn new() -> Self {
+        Self {
+            memory_append: CompanyMemoryAppendTool::new(),
+            memory_search: CompanyMemorySearchTool::new(),
+        }
+    }
+}
+
+impl Default for CompanySnapshotSessionRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn snapshot_session_id(params: &Value) -> String {
+    params
+        .get("session_id")
+        .or_else(|| params.get("snapshot_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn snapshot_tags(
+    params: &Value,
+    session_id: &str,
+    workflow: &str,
+    source_system: &str,
+) -> Vec<String> {
+    let mut tags = vec![
+        "artifact:snapshot".to_string(),
+        "ctx:snapshot".to_string(),
+        format!("snapshot_id:{session_id}"),
+    ];
+    if !workflow.is_empty() {
+        tags.push(format!("workflow:{workflow}"));
+    }
+    if !source_system.is_empty() {
+        tags.push(format!("source_system:{source_system}"));
+    }
+    if let Some(labels) = params.get("labels").and_then(|v| v.as_array()) {
+        for label in labels {
+            if let Some(s) = label.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                tags.push(format!("label:{s}"));
+            }
+        }
+    }
+    tags
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanySnapshotSessionRunTool {
+    fn name(&self) -> &str {
+        TOOL_SNAPSHOT_SESSION_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Native Company OS snapshot harness tool. Capture, list, or get frozen workflow snapshots \
+         for reproducible agent evals and GEPA/DSPy skill optimization. Stores snapshots as shared \
+         Company OS memory artifacts and, when possible, the native /snapshots replay service; \
+         does not depend on OpenHands or a FastAPI snapshot server."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["capture", "list", "get"],
+                    "description": "capture stores a snapshot; list/get search prior snapshots."
+                },
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "session_id": { "type": "string", "description": "Stable snapshot/session id. Generated on capture if omitted." },
+                "workflow": { "type": "string", "description": "Workflow name, e.g. expense_approval or vendor_onboarding." },
+                "source_system": { "type": "string", "description": "Frozen system/source name, e.g. erp_dashboard, policy_wiki, crm." },
+                "uri": { "type": "string", "description": "Optional source or replay URI for this snapshot." },
+                "state": { "type": "object", "description": "Structured frozen state: records, DOM summary, email/wiki data, policy rows, etc." },
+                "dom_summary": { "type": "string", "description": "Optional downsampled DOM/text summary." },
+                "screenshot_ref": { "type": "string", "description": "Optional screenshot/blob/file reference." },
+                "golden_labels": { "type": "object", "description": "Optional human labels or expected outputs for eval/GEPA." },
+                "persist_snapshot_service": { "type": "boolean", "description": "Also persist to the native /snapshots API. Default true when company_id is available." },
+                "labels": { "type": "array", "items": { "type": "string" } },
+                "query": { "type": "string", "description": "Search query for list/get. Defaults to workflow/session tags." },
+                "limit": { "type": "integer", "description": "List limit, default 10." }
+            },
+            "required": ["action"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let action = p
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let workflow = p
+            .get("workflow")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let source_system = p
+            .get("source_system")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+
+        match action {
+            "capture" => {
+                let session_id = snapshot_session_id(&p);
+                let artifact = json!({
+                    "schema_version": "1",
+                    "artifact_kind": "workflow_snapshot",
+                    "snapshot_id": session_id,
+                    "workflow": workflow,
+                    "source_system": source_system,
+                    "uri": p.get("uri").cloned().unwrap_or(Value::Null),
+                    "state": p.get("state").cloned().unwrap_or_else(|| json!({})),
+                    "dom_summary": p.get("dom_summary").cloned().unwrap_or(Value::Null),
+                    "screenshot_ref": p.get("screenshot_ref").cloned().unwrap_or(Value::Null),
+                    "golden_labels": p.get("golden_labels").cloned().unwrap_or_else(|| json!({})),
+                    "captured_at": chrono::Utc::now().to_rfc3339(),
+                    "terminal_outcome": "success"
+                });
+                let title = if workflow.is_empty() {
+                    format!("Workflow snapshot: {session_id}")
+                } else {
+                    format!("Workflow snapshot: {workflow} / {session_id}")
+                };
+                let append_params = json!({
+                    "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                    "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                    "scope": "shared",
+                    "title": title,
+                    "body": truncate_json_string(&artifact, 20000),
+                    "tags": snapshot_tags(&p, &session_id, workflow, source_system),
+                    "source": "company_snapshot_session_run",
+                    "kind": "general"
+                });
+                let append_out = self.memory_append.execute(append_params).await;
+                let persisted = json!({
+                    "ok": append_out.success,
+                    "error": append_out.error,
+                    "metadata": append_out.metadata,
+                });
+                let persist_snapshot_service = p
+                    .get("persist_snapshot_service")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let mut replay_service = Value::Null;
+                if persist_snapshot_service {
+                    if let Some(company_id) = resolve_company_id_param(&p) {
+                        let base = company_api_base();
+                        let url = format!("{base}/api/company/companies/{company_id}/snapshots");
+                        let body = json!({
+                            "task_id": p.get("task_id").and_then(|v| v.as_str()),
+                            "workflow": workflow,
+                            "source_system": source_system,
+                            "state": artifact.get("state").cloned().unwrap_or_else(|| json!({})),
+                            "dom_summary": artifact.get("dom_summary").cloned().unwrap_or(Value::Null),
+                            "screenshot_ref": artifact.get("screenshot_ref").cloned().unwrap_or(Value::Null),
+                            "golden_labels": artifact.get("golden_labels").cloned().unwrap_or_else(|| json!({})),
+                            "metadata": {
+                                "source": "company_snapshot_session_run",
+                                "snapshot_id": session_id,
+                                "uri": p.get("uri").cloned().unwrap_or(Value::Null),
+                            }
+                        });
+                        let client = company_client();
+                        let rb = apply_company_bearer(client.post(&url).json(&body));
+                        replay_service = match rb.send().await {
+                            Ok(resp) => {
+                                let status = resp.status();
+                                let txt = resp.text().await.unwrap_or_default();
+                                let parsed = serde_json::from_str::<Value>(&txt)
+                                    .unwrap_or_else(|_| json!({"text": txt}));
+                                json!({"ok": status.is_success(), "status": status.as_u16(), "response": parsed})
+                            }
+                            Err(e) => json!({"ok": false, "error": e.to_string()}),
+                        };
+                    }
+                }
+                ToolOutput::success("workflow snapshot captured").with_metadata(json!({
+                    "artifact": artifact,
+                    "persisted": persisted,
+                    "replay_service": replay_service,
+                    "cheap_grade_hint": {
+                        "snapshot_artifact": true,
+                        "terminal_outcome": if append_out.success { "success" } else { "tool_error" }
+                    }
+                }))
+            }
+            "list" | "get" => {
+                let session_id = p
+                    .get("session_id")
+                    .or_else(|| p.get("snapshot_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                let default_query = if !session_id.is_empty() {
+                    format!("snapshot_id:{session_id}")
+                } else if !workflow.is_empty() {
+                    format!("artifact:snapshot workflow:{workflow}")
+                } else {
+                    "artifact:snapshot".to_string()
+                };
+                let query = p
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&default_query);
+                let limit = if action == "get" {
+                    1
+                } else {
+                    p.get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(10)
+                        .clamp(1, 50)
+                };
+                let search_params = json!({
+                    "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                    "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                    "mode": "shared",
+                    "q": query,
+                    "surface": "l0_l1",
+                    "path": "auto",
+                    "limit": limit
+                });
+                let out = self.memory_search.execute(search_params).await;
+                ToolOutput {
+                    success: out.success,
+                    result: out.result,
+                    error: out.error,
+                    metadata: Some(json!({
+                        "action": action,
+                        "query": query,
+                        "snapshot_id": if session_id.is_empty() { Value::Null } else { json!(session_id) },
+                        "search": out.metadata,
+                    })),
+                }
+            }
+            _ => ToolOutput::error(
+                "company_snapshot_session_run: action must be capture, list, or get",
+            ),
+        }
+    }
+}
+
+// ── company_workspace_session_run ────────────────────────────────────────────
+
+/// Create and inspect ephemeral workspace/session roots for native Company OS runs.
+pub struct CompanyWorkspaceSessionRunTool;
+
+impl CompanyWorkspaceSessionRunTool {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for CompanyWorkspaceSessionRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn workspace_session_root() -> std::path::PathBuf {
+    env_first(&["HSM_COMPANY_EPHEMERAL_SESSION_ROOT"])
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("hsm-company-os-sessions"))
+}
+
+fn workspace_session_id(params: &Value) -> String {
+    params
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn workspace_session_path(session_id: &str) -> std::path::PathBuf {
+    workspace_session_root().join(crate::harness::sanitize_thread_id(session_id))
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyWorkspaceSessionRunTool {
+    fn name(&self) -> &str {
+        TOOL_WORKSPACE_SESSION_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Native Company OS ephemeral workspace/session runtime. Create or inspect an isolated \
+         filesystem session for ReAct/tool runs, with uploads/artifacts directories and a typed \
+         metadata file. Use this instead of external harness workspace services."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "get", "close"],
+                    "description": "create initializes a session; get reads metadata; close marks metadata closed without deleting files."
+                },
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "session_id": { "type": "string", "description": "Stable session id. Generated on create if omitted." },
+                "purpose": { "type": "string", "description": "Short reason this workspace exists." },
+                "ttl_secs": { "type": "integer", "description": "Ephemeral session TTL hint. Default 3600." },
+                "owner": { "type": "string", "description": "Operator or agent that owns the session." },
+                "metadata": { "type": "object", "description": "Additional non-secret session metadata." }
+            },
+            "required": ["action"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let action = p
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let session_id = workspace_session_id(&p);
+        let root = workspace_session_path(&session_id);
+        let uploads = root.join("uploads");
+        let artifacts = root.join("artifacts");
+        let metadata_path = root.join("session.json");
+
+        match action {
+            "create" => {
+                if let Err(e) = std::fs::create_dir_all(&uploads)
+                    .and_then(|_| std::fs::create_dir_all(&artifacts))
+                {
+                    return ToolOutput::error(format!(
+                        "company_workspace_session_run create failed: {e}"
+                    ));
+                }
+                let ttl_secs = p.get("ttl_secs").and_then(|v| v.as_u64()).unwrap_or(3600);
+                let now = chrono::Utc::now();
+                let meta = json!({
+                    "schema": "hsm.company_os.workspace_session.v1",
+                    "session_id": session_id,
+                    "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                    "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                    "purpose": p.get("purpose").cloned().unwrap_or(Value::Null),
+                    "owner": p.get("owner").cloned().unwrap_or_else(|| json!(resolve_actor(&p))),
+                    "status": "open",
+                    "ephemeral": true,
+                    "created_at": now.to_rfc3339(),
+                    "expires_at": (now + chrono::Duration::seconds(ttl_secs.min(i64::MAX as u64) as i64)).to_rfc3339(),
+                    "root": root,
+                    "uploads_dir": uploads,
+                    "artifacts_dir": artifacts,
+                    "metadata": p.get("metadata").cloned().unwrap_or_else(|| json!({})),
+                });
+                let bytes = match serde_json::to_vec_pretty(&meta) {
+                    Ok(b) => b,
+                    Err(e) => return ToolOutput::error(format!("metadata encode failed: {e}")),
+                };
+                if let Err(e) = std::fs::write(&metadata_path, bytes) {
+                    return ToolOutput::error(format!(
+                        "company_workspace_session_run metadata write failed: {e}"
+                    ));
+                }
+                ToolOutput::success("ephemeral workspace session created")
+                    .with_metadata(json!({ "session": meta, "metadata_path": metadata_path }))
+            }
+            "get" => match std::fs::read_to_string(&metadata_path) {
+                Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                    Ok(meta) => ToolOutput::success("ephemeral workspace session loaded")
+                        .with_metadata(json!({ "session": meta, "metadata_path": metadata_path })),
+                    Err(e) => ToolOutput::error(format!("session metadata parse failed: {e}")),
+                },
+                Err(e) => {
+                    ToolOutput::error(format!("company_workspace_session_run get failed: {e}"))
+                }
+            },
+            "close" => {
+                let raw = match std::fs::read_to_string(&metadata_path) {
+                    Ok(raw) => raw,
+                    Err(e) => {
+                        return ToolOutput::error(format!(
+                            "company_workspace_session_run close failed: {e}"
+                        ))
+                    }
+                };
+                let mut meta: Value = match serde_json::from_str(&raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return ToolOutput::error(format!("session metadata parse failed: {e}"))
+                    }
+                };
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("status".to_string(), json!("closed"));
+                    obj.insert(
+                        "closed_at".to_string(),
+                        json!(chrono::Utc::now().to_rfc3339()),
+                    );
+                }
+                let bytes = match serde_json::to_vec_pretty(&meta) {
+                    Ok(b) => b,
+                    Err(e) => return ToolOutput::error(format!("metadata encode failed: {e}")),
+                };
+                if let Err(e) = std::fs::write(&metadata_path, bytes) {
+                    return ToolOutput::error(format!(
+                        "company_workspace_session_run close write failed: {e}"
+                    ));
+                }
+                ToolOutput::success("ephemeral workspace session closed")
+                    .with_metadata(json!({ "session": meta, "metadata_path": metadata_path }))
+            }
+            _ => ToolOutput::error(
+                "company_workspace_session_run: action must be create, get, or close",
+            ),
+        }
+    }
+}
+
+// ── company_dynamic_workflow_run ─────────────────────────────────────────────
+
+/// Native dynamic workflow planner for bounded, task-specific harnesses.
+pub struct CompanyDynamicWorkflowRunTool {
+    memory_append: CompanyMemoryAppendTool,
+}
+
+impl CompanyDynamicWorkflowRunTool {
+    pub fn new() -> Self {
+        Self {
+            memory_append: CompanyMemoryAppendTool::new(),
+        }
+    }
+}
+
+impl Default for CompanyDynamicWorkflowRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyDynamicWorkflowRunTool {
+    fn name(&self) -> &str {
+        TOOL_DYNAMIC_WORKFLOW_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Plan or record a bounded native Company OS dynamic workflow. Use this for research, \
+         verification, triage, evals, migrations, or tournament-style selection when one ReAct \
+         turn is likely to drift. Produces a typed workflow_plan artifact with budgets, DRI, \
+         quarantine, evidence, stop conditions, and promotion gate. It does not auto-spawn swarms."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["plan", "record"], "description": "plan returns the artifact; record also persists it to shared Company OS memory when company_id is available." },
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "goal": { "type": "string", "description": "Measurable workflow goal." },
+                "pattern": { "type": "string", "enum": ["classify_and_act", "fan_out_and_synthesize", "adversarial_verification", "generate_and_filter", "tournament", "loop_until_done", "triage_quarantine", "lightweight_eval"] },
+                "items": { "type": "array", "items": {}, "description": "Optional work items to partition, rank, verify, or triage." },
+                "rubric": { "type": "string" },
+                "dri": { "type": "string", "description": "Owner/DRI for the workflow outcome." },
+                "token_budget": { "type": "integer", "description": "Total token budget hint, default 10000." },
+                "max_agents": { "type": "integer", "description": "Hard cap on concurrent workers/judges, default 3, max 8." },
+                "max_iterations": { "type": "integer", "description": "Loop cap, default 3, max 10." },
+                "requires_quarantine": { "type": "boolean", "description": "Force untrusted-input quarantine." },
+                "adversarial_verification": { "type": "boolean", "description": "Require verifier/challenger step." },
+                "use_ephemeral_sessions": { "type": "boolean", "description": "Recommend company_workspace_session_run for isolated scratch state." },
+                "persist": { "type": "boolean", "description": "Persist as shared memory artifact. Defaults true for action=record." },
+                "metadata": { "type": "object" }
+            },
+            "required": ["action", "goal"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let action = p
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if action != "plan" && action != "record" {
+            return ToolOutput::error(
+                "company_dynamic_workflow_run: action must be plan or record",
+            );
+        }
+        let goal = match p
+            .get("goal")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(goal) => goal,
+            None => return ToolOutput::error("company_dynamic_workflow_run: goal required"),
+        };
+        let items = p
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let explicit_pattern = p.get("pattern").and_then(|v| v.as_str());
+        let pattern = dynamic_workflow_pattern(goal, explicit_pattern, items.len());
+        let max_agents = p
+            .get("max_agents")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3)
+            .clamp(1, 8);
+        let token_budget = p
+            .get("token_budget")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10_000)
+            .clamp(1_000, 100_000);
+        let max_iterations = p
+            .get("max_iterations")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3)
+            .clamp(1, 10);
+        let quarantine = p
+            .get("requires_quarantine")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(pattern == "triage_quarantine");
+        let adversarial = p
+            .get("adversarial_verification")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(matches!(
+                pattern.as_str(),
+                "adversarial_verification" | "lightweight_eval" | "tournament"
+            ));
+        let workflow_id = uuid::Uuid::new_v4().to_string();
+        let artifact = json!({
+            "schema": "hsm.company_os.dynamic_workflow.v1",
+            "artifact_kind": "workflow_plan",
+            "workflow_id": workflow_id,
+            "goal": goal,
+            "pattern": pattern,
+            "dri": p.get("dri").cloned().unwrap_or_else(|| json!(resolve_actor(&p))),
+            "budgets": {
+                "token_budget": token_budget,
+                "max_agents": max_agents,
+                "max_iterations": max_iterations,
+                "item_count": items.len()
+            },
+            "runtime": {
+                "default_lane": "native_react",
+                "structured_concurrency": "rust_tokio_current",
+                "asupersync_status": "optional_future_lane_not_dependency",
+                "use_ephemeral_sessions": p.get("use_ephemeral_sessions").and_then(|v| v.as_bool()).unwrap_or(items.len() > 1),
+                "snapshot_tool": "company_snapshot_session_run",
+                "session_tool": "company_workspace_session_run"
+            },
+            "safety": {
+                "quarantine_untrusted_inputs": quarantine,
+                "adversarial_verification": adversarial,
+                "no_auto_swarm": true,
+                "human_gate_required_for_destructive_actions": true
+            },
+            "steps": dynamic_workflow_steps(&pattern, items.len(), adversarial),
+            "stop_conditions": [
+                "terminal_outcome is success, needs_human, blocked, tool_error, or timeout",
+                "budget exhausted",
+                "no new verified findings",
+                "human gate required"
+            ],
+            "artifact_requirements": {
+                "evidence_required": true,
+                "final_schema_required": true,
+                "promotion_gate": "repeated successful cheap-graded traces only"
+            },
+            "rubric": p.get("rubric").cloned().unwrap_or(Value::Null),
+            "items": items,
+            "metadata": p.get("metadata").cloned().unwrap_or_else(|| json!({})),
+            "created_at": chrono::Utc::now().to_rfc3339(),
+            "terminal_outcome": "success"
+        });
+
+        let persist = p
+            .get("persist")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(action == "record");
+        let mut persisted = Value::Null;
+        if persist {
+            let append_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                "scope": "shared",
+                "title": format!("Dynamic workflow plan: {goal}"),
+                "body": truncate_json_string(&artifact, 20000),
+                "tags": ["artifact:workflow_plan", "ctx:dynamic_workflow", format!("workflow_pattern:{pattern}")],
+                "source": "company_dynamic_workflow_run",
+                "kind": "general"
+            });
+            let append_out = self.memory_append.execute(append_params).await;
+            persisted = json!({
+                "ok": append_out.success,
+                "error": append_out.error,
+                "metadata": append_out.metadata,
+            });
+        }
+
+        ToolOutput::success("dynamic workflow artifact ready").with_metadata(json!({
+            "artifact": artifact,
+            "persisted": persisted,
+            "cheap_grade_hint": {
+                "workflow_artifact": true,
+                "pattern": pattern,
+                "terminal_outcome": "success"
+            }
+        }))
+    }
+}
+
+// ── company_browser_snapshot_capture ─────────────────────────────────────────
+
+/// Browser snapshot shim client. The actual browser can be a Rust sidecar
+/// using `headless_chrome`, `fantoccini`, or a provider-compatible wrapper.
+pub struct CompanyBrowserSnapshotCaptureTool {
+    client: Client,
+}
+
+impl CompanyBrowserSnapshotCaptureTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyBrowserSnapshotCaptureTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn browser_shim_url() -> Option<String> {
+    env_first(&["HSM_BROWSER_SHIM_URL", "HSM_HEADLESS_BROWSER_SHIM_URL"])
+        .map(|s| s.trim_end_matches('/').to_string())
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyBrowserSnapshotCaptureTool {
+    fn name(&self) -> &str {
+        TOOL_BROWSER_SNAPSHOT_CAPTURE
+    }
+
+    fn description(&self) -> &str {
+        "Capture a browser/workflow snapshot through a configured Rust browser shim \
+         (headless_chrome/fantoccini-compatible sidecar) and optionally persist it \
+         to the native Company OS snapshot service with hash/version metadata."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string" },
+                "task_id": { "type": "string" },
+                "run_id": { "type": "string" },
+                "url": { "type": "string", "description": "Page or replay URL to capture." },
+                "workflow": { "type": "string" },
+                "source_system": { "type": "string", "description": "Defaults to browser_shim." },
+                "browser": { "type": "string", "description": "chromium/firefox/webkit hint for the shim." },
+                "wait_ms": { "type": "integer" },
+                "metadata": { "type": "object" },
+                "persist": { "type": "boolean", "description": "Persist to /snapshots. Default true." }
+            },
+            "required": ["url"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let Some(shim) = browser_shim_url() else {
+            return ToolOutput::error(
+                "company_browser_snapshot_capture: set HSM_BROWSER_SHIM_URL to a headless_chrome/fantoccini-compatible Rust shim",
+            );
+        };
+        let Some(url) = p
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return ToolOutput::error("company_browser_snapshot_capture: url required");
+        };
+        let workflow = p
+            .get("workflow")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("browser_capture");
+        let source_system = p
+            .get("source_system")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("browser_shim");
+        let capture_payload = json!({
+            "url": url,
+            "workflow": workflow,
+            "browser": p.get("browser").cloned().unwrap_or_else(|| json!("chromium")),
+            "wait_ms": p.get("wait_ms").cloned().unwrap_or_else(|| json!(1000)),
+            "metadata": p.get("metadata").cloned().unwrap_or_else(|| json!({})),
+        });
+        let capture_url = format!("{shim}/capture");
+        let resp = match self
+            .client
+            .post(&capture_url)
+            .json(&capture_payload)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) => return ToolOutput::error(format!("browser shim request failed: {e}")),
+        };
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let captured =
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "text": text }));
+        if !status.is_success() {
+            return ToolOutput::error(format!(
+                "browser shim HTTP {}: {}",
+                status.as_u16(),
+                truncate_json_string(&captured, 1200)
+            ));
+        }
+        let artifact = json!({
+            "schema": "hsm.company_os.browser_snapshot.v1",
+            "artifact_kind": "browser_snapshot",
+            "workflow": workflow,
+            "source_system": source_system,
+            "uri": url,
+            "state": captured.get("state").cloned().unwrap_or_else(|| captured.clone()),
+            "dom_summary": captured.get("dom_summary").cloned().unwrap_or(Value::Null),
+            "screenshot_ref": captured.get("screenshot_ref").cloned().unwrap_or(Value::Null),
+            "captured_at": chrono::Utc::now().to_rfc3339(),
+            "terminal_outcome": "success"
+        });
+        let persist = p.get("persist").and_then(|v| v.as_bool()).unwrap_or(true);
+        let mut persisted = Value::Null;
+        if persist {
+            if let Some(company_id) = resolve_company_id_param(&p) {
+                let base = company_api_base();
+                let snapshot_url = format!("{base}/api/company/companies/{company_id}/snapshots");
+                let body = json!({
+                    "task_id": p.get("task_id").and_then(|v| v.as_str()),
+                    "run_id": p.get("run_id").and_then(|v| v.as_str()),
+                    "workflow": workflow,
+                    "source_system": source_system,
+                    "state": artifact.get("state").cloned().unwrap_or_else(|| json!({})),
+                    "dom_summary": artifact.get("dom_summary").cloned().unwrap_or(Value::Null),
+                    "screenshot_ref": artifact.get("screenshot_ref").cloned().unwrap_or(Value::Null),
+                    "metadata": {
+                        "source": "company_browser_snapshot_capture",
+                        "uri": url,
+                    }
+                });
+                let rb = apply_company_bearer(self.client.post(&snapshot_url).json(&body));
+                persisted = match rb.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let txt = resp.text().await.unwrap_or_default();
+                        let parsed = serde_json::from_str::<Value>(&txt)
+                            .unwrap_or_else(|_| json!({"text": txt}));
+                        json!({"ok": status.is_success(), "status": status.as_u16(), "response": parsed})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                };
+            }
+        }
+        ToolOutput::success("browser snapshot captured").with_metadata(json!({
+            "artifact": artifact,
+            "persisted": persisted,
+        }))
     }
 }
 
@@ -1971,6 +3681,15 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyToolCallTool::new()));
         ins(Arc::new(CompanyMemorySearchTool::new()));
         ins(Arc::new(CompanyMemoryAppendTool::new()));
+        ins(Arc::new(CompanyMemoryIngestFileTool::new()));
+        ins(Arc::new(CompanyMemoryIngestWebTool::new()));
+        ins(Arc::new(CompanyMemoryListArtifactsTool::new()));
+        ins(Arc::new(WorkspaceColgrepTool::new()));
+        ins(Arc::new(CompanyRetrievalProgramRunTool::new()));
+        ins(Arc::new(CompanySnapshotSessionRunTool::new()));
+        ins(Arc::new(CompanyWorkspaceSessionRunTool::new()));
+        ins(Arc::new(CompanyDynamicWorkflowRunTool::new()));
+        ins(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
         ins(Arc::new(CompanyListTasksTool::new()));
         ins(Arc::new(CompanyCreateTaskTool::new()));
         ins(Arc::new(CompanyUpdateTaskTool::new()));
@@ -1999,7 +3718,8 @@ impl super::Tool for CompanyToolsBatchTool {
          are not interdependent. All calls run concurrently by default (mode=parallel). \
          Set mode=sequential to run in order and stop on the first error. \
          Supported tools: company_tool_discover, company_tool_describe, company_tool_call, \
-         company_memory_search, company_memory_append, company_list_tasks, company_create_task, \
+         company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
+         company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_create_task, \
          company_update_task, company_task_requires_human, company_run_feedback_append, \
          company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
     }
@@ -2086,8 +3806,7 @@ impl super::Tool for CompanyToolsBatchTool {
             let tool = match self.tools.get(&tool_name) {
                 Some(t) => t.clone(),
                 None => {
-                    let mut names: Vec<&str> =
-                        self.tools.keys().map(|s| s.as_str()).collect();
+                    let mut names: Vec<&str> = self.tools.keys().map(|s| s.as_str()).collect();
                     names.sort();
                     return super::ToolOutput::error(format!(
                         "company_tools_batch: calls[{i}] unknown tool '{tool_name}'. \
@@ -2114,8 +3833,7 @@ impl super::Tool for CompanyToolsBatchTool {
         let results: Vec<Value> = if sequential {
             let mut out = Vec::with_capacity(resolved.len());
             for c in &resolved {
-                let params =
-                    prepare_company_tool_params(&c.tool_name, c.call_params.clone());
+                let params = prepare_company_tool_params(&c.tool_name, c.call_params.clone());
                 let result = c.tool.execute(params).await;
                 let ok = result.success;
                 out.push(json!({
@@ -2298,7 +4016,7 @@ impl Tool for CompanyListTasksTool {
                                 lines.join("\n")
                             }
                         }
-                        _ => text.chars().take(2000).collect::<String>(),
+                        _ => text.chars().take(12_000).collect::<String>(),
                     };
                     ToolOutput::success(summary).with_metadata(json!({ "company_id": company_id }))
                 } else {
@@ -2318,6 +4036,12 @@ impl Tool for CompanyListTasksTool {
 mod company_tool_scope_tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{Mutex, OnceLock};
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
 
     #[test]
     fn inject_company_tool_defaults_from_scope() {
@@ -2338,6 +4062,83 @@ mod company_tool_scope_tests {
         assert_eq!(
             params.get("task_id").and_then(|v| v.as_str()),
             Some("22222222-2222-2222-2222-222222222222")
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_session_create_get_close_round_trip() {
+        let _guard = env_lock().lock().expect("env lock");
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HSM_COMPANY_EPHEMERAL_SESSION_ROOT", dir.path());
+        let tool = CompanyWorkspaceSessionRunTool::new();
+        let created = tool
+            .execute(json!({
+                "action": "create",
+                "session_id": "unit-session",
+                "purpose": "test",
+                "ttl_secs": 60
+            }))
+            .await;
+        assert!(created.success, "{created:?}");
+        let meta = created.metadata.as_ref().expect("metadata");
+        let session = meta.get("session").expect("session");
+        assert_eq!(session.get("status").and_then(|v| v.as_str()), Some("open"));
+        assert_eq!(
+            session.get("schema").and_then(|v| v.as_str()),
+            Some("hsm.company_os.workspace_session.v1")
+        );
+
+        let loaded = tool
+            .execute(json!({"action": "get", "session_id": "unit-session"}))
+            .await;
+        assert!(loaded.success, "{loaded:?}");
+
+        let closed = tool
+            .execute(json!({"action": "close", "session_id": "unit-session"}))
+            .await;
+        assert!(closed.success, "{closed:?}");
+        let closed_meta = closed.metadata.as_ref().expect("closed metadata");
+        assert_eq!(
+            closed_meta
+                .get("session")
+                .and_then(|s| s.get("status"))
+                .and_then(|v| v.as_str()),
+            Some("closed")
+        );
+        std::env::remove_var("HSM_COMPANY_EPHEMERAL_SESSION_ROOT");
+    }
+
+    #[tokio::test]
+    async fn dynamic_workflow_plan_returns_typed_artifact() {
+        let tool = CompanyDynamicWorkflowRunTool::new();
+        let out = tool
+            .execute(json!({
+                "action": "plan",
+                "goal": "Verify every factual claim in the launch report against source evidence",
+                "items": ["claim one", "claim two"],
+                "persist": false
+            }))
+            .await;
+        assert!(out.success, "{out:?}");
+        let artifact = out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("artifact"))
+            .expect("artifact");
+        assert_eq!(
+            artifact.get("schema").and_then(|v| v.as_str()),
+            Some("hsm.company_os.dynamic_workflow.v1")
+        );
+        assert_eq!(
+            artifact.get("pattern").and_then(|v| v.as_str()),
+            Some("adversarial_verification")
+        );
+        assert_eq!(
+            artifact
+                .get("safety")
+                .and_then(|v| v.get("no_auto_swarm"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
         );
     }
 }

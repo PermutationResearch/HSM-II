@@ -152,6 +152,25 @@ def _has_network_error(ndjson_lines: list[dict]) -> bool:
     return False
 
 
+def _has_worker_telemetry_timeout(ndjson_lines: list[dict]) -> bool:
+    """Worker dispatch started but did not produce terminal observable evidence."""
+    for line in ndjson_lines:
+        if line.get("telemetry_timeout") is True:
+            return True
+        if line.get("type") not in ("error", "done", "harness_observation"):
+            continue
+        msg = str(line.get("message") or line.get("reply") or "").lower()
+        if "did not reach terminal status within the telemetry window" in msg:
+            return True
+        if "no worker tool activity observed within telemetry window" in msg:
+            return True
+        if "worker timed out after" in msg:
+            return True
+        if "worker" in msg and "telemetry" in msg and "timeout" in msg:
+            return True
+    return False
+
+
 def _extract_final_text(ndjson_lines: list[dict]) -> str:
     """Get the final answer text from the trace."""
     text = ""
@@ -233,6 +252,8 @@ def classify_failure(
     error = metrics.get("error", False)
     latency = metrics.get("latency_s", 0.0)
     streamed_chars = metrics.get("streamed_chars", 0)
+    worker_evidence_observed = bool(metrics.get("worker_evidence_observed"))
+    telemetry_timeout = bool(metrics.get("telemetry_timeout")) or _has_worker_telemetry_timeout(ndjson_lines)
 
     # ── PASS: Score meets threshold ──────────────────────────────────────────
     if blended >= threshold and kpi_score >= threshold:
@@ -258,6 +279,30 @@ def classify_failure(
                 ][:3],
             },
             suggestion="Network failure during eval — retry or check connectivity to Company OS API.",
+        )
+
+    # ── WORKER TELEMETRY / COMPLETION TIMEOUT ────────────────────────────────
+    if telemetry_timeout and not finalized:
+        return FailureClassification(
+            failure_type=FailureType.TIMEOUT_INFRA,
+            intervention=InterventionType.INFRA_FIX,
+            confidence=0.93,
+            evidence={
+                "latency_s": latency,
+                "finalized": finalized,
+                "tool_calls": tool_calls,
+                "worker_evidence_observed": worker_evidence_observed,
+                "telemetry_timeout": telemetry_timeout,
+                "error_lines": [
+                    l for l in ndjson_lines
+                    if l.get("type") in ("error", "harness_observation")
+                ][:3],
+            },
+            suggestion=(
+                "Worker dispatch did not reach terminal observable completion. "
+                "This is a worker telemetry/completion boundary issue, not prompt-only tool inaction. "
+                "Check execute-worker lifecycle, task_run status transitions, and high-value tool evidence capture."
+            ),
         )
 
     # ── TIMEOUT_INFRA ────────────────────────────────────────────────────────

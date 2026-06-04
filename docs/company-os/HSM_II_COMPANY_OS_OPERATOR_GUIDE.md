@@ -18,7 +18,7 @@ From there the natural move is **self-improvement with receipts**: the agent can
 
 **Where people want this to go** (and what the substrate is for): teams building toward **autonomous operating companies**—agents that don’t only answer tickets but **grow** how the business runs (and, when you wire the tools and policy, **outbound** work like campaigns or partnerships). **Today’s repo** is the **control plane + execution + ledger** for that story; it is **not** a turnkey “AI runs my ads while I sleep” product until **you** connect models, keys, skills, and governance you trust.
 
-**Models and keys:** **Ollama** on your machine, or **your** API keys (default path **OpenRouter**; other lanes in **`company-os-up.sh`**). **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`** + **`.env.example`** for the boring truth.
+**Models and keys:** default startup uses **Ollama** on your machine. Bring your own API keys only for explicit cloud lanes such as **OpenRouter**; see **`company-os-up.sh`**, **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`**, and **`.env.example`** for the boring truth.
 
 ### Why you’d actually open the repo {#why-try-it}
 
@@ -122,9 +122,9 @@ bash scripts/company-os-up.sh
 
 - Rust + Node
 - Postgres (Docker compose from the script, or **`HSM_COMPANY_OS_DATABASE_URL`**)
-- **`.env`** with **`OPENROUTER_API_KEY`** or **`HSM_OPENROUTER_API_KEY`** for the default **OpenRouter** execution path (or configure **Ollama** per script header)
+- Ollama with a local chat model (`bash scripts/ollama-pull-chat-model.sh`), or explicit cloud provider keys if you opt into a cloud lane
 
-**Execution backends (important):** the same script configures **`HSM_EXECUTION_BACKEND`**. Default is **`openrouter`** (native Rust worker loop with free/cheap models unless you override). Set **`HSM_EXECUTION_BACKEND=claude`** when you want the **TypeScript `claude-harness` + executor** path (local Claude CLI, harness on **3848** by default). The script’s banner prints which lane is active.
+**Execution backends (important):** the same script configures **`HSM_EXECUTION_BACKEND`**. Default is **`native`**: local Ollama + HSM-II's in-process worker loop, with no Hermes/Claude/OpenCode/OpenRouter dependency. Set **`HSM_AGENT_CHAT_PROVIDER=openrouter`** for cloud routing, or **`HSM_EXECUTION_BACKEND=claude`** when you explicitly want the optional TypeScript `claude-harness` + executor path (local Claude CLI, harness on **3848** by default). The script’s banner prints which lane is active.
 
 **Health check:**
 
@@ -175,6 +175,27 @@ Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **lef
 | Watch work happen | **Agent runs**, stream events, task trail, spend |
 
 Paperclip’s site is a polished hosted handbook; **this repo’s truth is the code + the `docs/` tree**. Treat this file as the **onboarding map**; follow the linked documents for migrations, env vars, and edge cases.
+
+## Upstream Paperclip Delta Checked On 2026-06-02
+
+Latest checked upstream release: `paperclipai/paperclip` `v2026.525.0` (released 2026-05-25).
+
+What HSM-II now adopts or already has:
+
+| Paperclip update | HSM-II / Company OS status |
+| --- | --- |
+| First-party sandbox-provider plugins (Modal alongside E2B, Cloudflare, Daytona) | BaseLayer is now added as a browser-hosting connector + native worker tool. Modal/E2B/Cloudflare-style sandbox-provider plugins remain a future connector/plugin lane. |
+| Workspace diffs as a first-class viewer plugin | HSM-II has workspace files, colgrep, run traces, and git tools. A split/unified diff viewer plugin is not implemented yet. |
+| Routine env secrets with persisted revisions and safe metadata | Company OS has connector accounts, credentials, governance, and runtime policy deltas. Routine-scoped secret precedence (`agent < project < routine`) is not yet modeled as a first-class contract. |
+| Local Cloud Upstream sync | HSM-II has import/export, bundles, hosted docs, and SDKs. A conflict-preview local-to-cloud activation workflow is not implemented yet. |
+| ACPX-Claude local adapter diagnostics | HSM-II has Claude harness/agent-chat integration; ACPX-specific adapter support is not implemented yet. |
+| Scoped agent permissions and protected assignment controls | Company OS has governance events, DRI assignments, HITL, approvals, and task ownership. Principal/grant-backed protected assignment is a gap. |
+| SecretBindingPicker in plugin config forms | Connector account responses now redact token-shaped `auth_state`; a reusable frontend secret-binding picker remains a gap. |
+| Cheap recovery model fenced off from deliverable mutations | HSM-II has runtime policy, trace/reflex queues, and governance gates. A dedicated cheap-recovery mutation guard is a gap. |
+| Worktree reseed and safer worktree init | HSM-II uses workspace roots and task attachments; Paperclip-style managed worktree reseed is not yet a first-class command. |
+| MCP server exposing the Paperclip API | HSM-II has native tools, MCP bridge pieces, SDK/OpenAPI, and tool catalog. A dedicated Company OS MCP server package remains a follow-up. |
+
+This delta is intentionally product-level. When a feature becomes code, move it into the narrower contract doc for that subsystem.
 
 ---
 

@@ -1,8 +1,18 @@
 // ─── Request/Response ───────────────────────────────────────────────────────
 
+/** `company` = any model via hsm_console execute-worker; `claude` = Claude Code CLI. */
+export type HarnessDriver = 'company' | 'claude';
+
 export interface RunRequest {
   task_id: string;
   prompt: string;
+  /** `company` (default): model-agnostic execute-worker. `claude`: Claude Code CLI. */
+  driver?: HarnessDriver;
+  company_id?: string;
+  skill_slug?: string;
+  worker_backend?: string;
+  worker_lane?: string;
+  run_id?: string;
   /** Working directory for the claude subprocess (defaults to cwd of this process). */
   cwd?: string;
   /** Maximum agent turns (forwarded as --max-turns). */

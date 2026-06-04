@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::verify_company;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -93,29 +94,6 @@ struct ToolExecRow {
     resumed_from: Option<Uuid>,
     created_at: String,
     updated_at: String,
-}
-
-async fn verify_company(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let ok: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    if !ok {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ));
-    }
-    Ok(())
 }
 
 fn sanitize_tool_key(raw: &str) -> String {

@@ -185,6 +185,7 @@ async fn post_controlled_execute(
                 ralph_iterations: body.ralph_iterations,
                 risk_level: body.risk_level,
                 backend: body.backend.clone(),
+                worker_lane: None,
             };
             let out = super::post_execute_task_worker(State(st), Path(task_id), Json(worker_body))
                 .await?;
@@ -202,6 +203,7 @@ async fn post_controlled_execute(
                 ralph_iterations: body.ralph_iterations,
                 risk_level: body.risk_level,
                 backend: Some("rlm_repl".to_string()),
+                worker_lane: None,
             };
             let out = super::post_execute_task_worker(State(st), Path(task_id), Json(worker_body))
                 .await?;
@@ -214,13 +216,38 @@ async fn post_controlled_execute(
         "claude_harness" | "ax_harness" => {
             dispatch_harness_backend(&st, task_id, &backend, &body).await
         }
-        "remote_daemon" => Ok(Json(json!({
-            "backend": "remote_daemon",
-            "started": false,
-            "task_id": task_id,
-            "message": "Checkout the task to a daemon agent_ref; hsm-daemon polls and executes.",
-            "hint": "GET /api/company/execution/registry lists online daemons",
-        }))),
+        "remote_daemon" => {
+            let Some(ref pool) = st.company_db else {
+                return Err(no_db());
+            };
+            let company_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT company_id FROM tasks WHERE id = $1")
+                    .bind(task_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?;
+            let Some(company_id) = company_id else {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "task not found" })),
+                ));
+            };
+            let dispatch =
+                super::runtime_mesh::dispatch_task_to_executor(pool, company_id, task_id).await?;
+            Ok(Json(json!({
+                "backend": "remote_daemon",
+                "started": true,
+                "task_id": task_id,
+                "controller": "company_os",
+                "dispatch": dispatch,
+                "message": "Task assigned to mesh executor; hsm-daemon will poll and run CLI.",
+            })))
+        }
         other => Err((
             StatusCode::BAD_REQUEST,
             Json(json!({

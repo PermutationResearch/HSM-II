@@ -152,6 +152,32 @@ PAPER_ALIGNED_SMOKE_LABELS: Tuple[str, ...] = (
     "stigmergic_recall",
 )
 
+# GEPA-evolved prompts (iter00_180220 failures) — see gepa_task_prompt_optimizer.py
+GEPA_SMOKE_LABELS: Tuple[str, ...] = (
+    "eng_validate_delivery",
+    "qa_validate",
+    "eng_perf",
+)
+
+DEFAULT_GEPA_OVERRIDES_PATH = REPO_ROOT / "config/gepa-meta-harness-overrides.json"
+
+
+# Local Ollama: shorter prompts + explicit finalize_response (see config/qwen3-ollama.env).
+OLLAMA_PAPER_SMOKE_OVERRIDES: dict[str, str] = {
+    "eng_repo_intel": (
+        "Use company_memory_search for 'architecture' or 'repo', then list the top 3 risks "
+        "in at most 8 bullets and call finalize_response with that summary."
+    ),
+    "research_harness_papers": (
+        "Give a brief on 2 agent-harness optimization ideas (no web required). "
+        "At most 6 bullets, then call finalize_response."
+    ),
+    "stigmergic_recall": (
+        "Use company_memory_search for recent work, summarize in at most 5 bullets, "
+        "then call finalize_response."
+    ),
+}
+
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
@@ -177,21 +203,109 @@ def validate_candidate_id(raw: str) -> str:
     return candidate_id
 
 
+
+def _ollama_paper_smoke_enabled() -> bool:
+    flag = os.environ.get("HSM_META_HARNESS_OLLAMA_PAPER_SMOKE", "").strip().lower()
+    if flag in ("0", "false", "no"):
+        return False
+    if flag in ("1", "true", "yes"):
+        return True
+    return os.environ.get("HSM_AGENT_CHAT_PROVIDER", "").strip().lower() == "ollama"
+
+
+def _gepa_overrides_path() -> Path:
+    env = os.environ.get("HSM_META_HARNESS_GEPA_OVERRIDES_PATH", "").strip()
+    if env:
+        return Path(env).expanduser().resolve()
+    return DEFAULT_GEPA_OVERRIDES_PATH
+
+
+def _gepa_overrides_env_enabled() -> bool:
+    flag = os.environ.get("HSM_META_HARNESS_GEPA_OVERRIDES", "").strip().lower()
+    return flag in ("1", "true", "yes")
+
+
+def _load_gepa_overrides_map(*, required: bool = False) -> dict[str, str]:
+    path = _gepa_overrides_path()
+    if not path.is_file():
+        if required:
+            print(
+                f"error: GEPA overrides required but missing at {path} "
+                f"(run: python3 scripts/meta-harness/gepa_task_prompt_optimizer.py "
+                f"--candidate-dir ~/.hsm/meta-harness/candidates/iter00_180220 --no-llm)",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        msg = f"warning: could not load GEPA overrides from {path}: {exc}"
+        if required:
+            print(f"error: {msg}", file=sys.stderr)
+            sys.exit(2)
+        print(msg, file=sys.stderr)
+        return {}
+    overrides = data.get("overrides")
+    if not isinstance(overrides, dict):
+        if required:
+            print(f"error: GEPA overrides file missing 'overrides' map: {path}", file=sys.stderr)
+            sys.exit(2)
+        return {}
+    out = {str(k): str(v).strip() for k, v in overrides.items() if str(v).strip()}
+    if required and not out:
+        print(f"error: GEPA overrides file is empty: {path}", file=sys.stderr)
+        sys.exit(2)
+    return out
+
+
+def _apply_prompt_overrides(tasks: list, *, apply_gepa: bool = False) -> list:
+    """Apply GEPA-evolved prompts (priority) then Ollama paper-smoke hints."""
+    gepa_map: dict[str, str] = {}
+    if apply_gepa or _gepa_overrides_env_enabled():
+        gepa_map = _load_gepa_overrides_map(required=apply_gepa)
+    paper_enabled = _ollama_paper_smoke_enabled()
+    out: list = []
+    for task in tasks:
+        row = dict(task)
+        label = str(row.get("label") or "")
+        if label in gepa_map:
+            row["prompt"] = gepa_map[label]
+        elif paper_enabled:
+            override = OLLAMA_PAPER_SMOKE_OVERRIDES.get(label)
+            if override:
+                row["prompt"] = override
+        out.append(row)
+    return out
+
+
 def select_eval_tasks(args) -> list:
     """Resolve which EVAL_TASKS rows to run from CLI flags."""
+    by_label = {t["label"]: t for t in EVAL_TASKS}
+    if getattr(args, "gepa_smoke", False):
+        out = []
+        for lab in GEPA_SMOKE_LABELS:
+            if lab not in by_label:
+                print(f"error: gepa_smoke label missing from EVAL_TASKS: {lab}", file=sys.stderr)
+                sys.exit(2)
+            out.append(by_label[lab])
+        return _apply_prompt_overrides(out, apply_gepa=True)
     if getattr(args, "paper_smoke", False):
-        by_label = {t["label"]: t for t in EVAL_TASKS}
         out = []
         for lab in PAPER_ALIGNED_SMOKE_LABELS:
             if lab not in by_label:
                 print(f"error: paper_smoke label missing from EVAL_TASKS: {lab}", file=sys.stderr)
                 sys.exit(2)
             out.append(by_label[lab])
-        return out
+        return _apply_prompt_overrides(out, apply_gepa=False)
     if args.single_turn:
-        return EVAL_TASKS[:1]
-    n = min(max(1, args.tasks), len(EVAL_TASKS))
-    return EVAL_TASKS[:n]
+        tasks = EVAL_TASKS[:1]
+    else:
+        n = min(max(1, args.tasks), len(EVAL_TASKS))
+        tasks = EVAL_TASKS[:n]
+    if _gepa_overrides_env_enabled():
+        return _apply_prompt_overrides(tasks, apply_gepa=True)
+    return tasks
 
 
 # ── Harness snapshots ─────────────────────────────────────────────────────────
@@ -226,6 +340,108 @@ def read_harness_excerpt() -> str:
     return "\n\n---\n\n".join(excerpts)
 
 # ── Single-turn evaluation ─────────────────────────────────────────────────────
+
+
+def _ollama_prewarm_between_tasks() -> bool:
+    flag = os.environ.get("HSM_META_HARNESS_OLLAMA_PREWARM_BETWEEN_TASKS", "").strip().lower()
+    if flag in ("0", "false", "no"):
+        return False
+    if flag in ("1", "true", "yes"):
+        return True
+    return os.environ.get("HSM_OLLAMA_EVAL", "").strip().lower() in ("1", "true", "yes")
+
+
+def _looks_like_openrouter_slug(name: str) -> bool:
+    return "/" in name or name.endswith(":free")
+
+
+def _resolve_ollama_chat_model_for_prewarm() -> str:
+    """PMRA chat tag for local Ollama harness — never qwen3.5:4b or OpenRouter slugs."""
+    default_chat = "qwen3.5:4b"
+    provider = os.environ.get("HSM_AGENT_CHAT_PROVIDER", "").strip().lower()
+    ollama_eval = os.environ.get("HSM_OLLAMA_EVAL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if provider != "ollama" and not ollama_eval:
+        stale = {"qwen3.5:4b", ""}
+        for key in (
+            "OLLAMA_MODEL",
+            "HSM_AGENT_CHAT_MODEL",
+            "HSM_QWEN3_OLLAMA_CHAT",
+            "DEFAULT_LLM_MODEL",
+        ):
+            val = os.environ.get(key, "").strip()
+            if val not in stale:
+                return val
+        return default_chat
+    for key in (
+        "HSM_QWEN3_OLLAMA_CHAT",
+        "OLLAMA_MODEL",
+        "HSM_AGENT_CHAT_MODEL",
+        "DEFAULT_LLM_MODEL",
+    ):
+        val = os.environ.get(key, "").strip()
+        if not val or val == "qwen3.5:4b" or _looks_like_openrouter_slug(val):
+            continue
+        return val
+    return default_chat
+
+
+def _ollama_chat_model_env() -> dict:
+    """Env for child processes — always PMRA tag, never deleted qwen3.5:4b."""
+    model = _resolve_ollama_chat_model_for_prewarm()
+    env = os.environ.copy()
+    for key in (
+        "OLLAMA_MODEL",
+        "HSM_AGENT_CHAT_MODEL",
+        "HSM_QWEN3_OLLAMA_CHAT",
+        "DEFAULT_LLM_MODEL",
+    ):
+        env[key] = model
+    return env
+
+
+def _apply_ollama_chat_model_env() -> str:
+    env = _ollama_chat_model_env()
+    for key in (
+        "OLLAMA_MODEL",
+        "HSM_AGENT_CHAT_MODEL",
+        "HSM_QWEN3_OLLAMA_CHAT",
+        "DEFAULT_LLM_MODEL",
+    ):
+        os.environ[key] = env[key]
+    return env["OLLAMA_MODEL"]
+
+
+def _ollama_prewarm_between_eval_tasks() -> None:
+    script = Path(__file__).resolve().parent.parent / "ollama-prewarm.sh"
+    if not script.is_file():
+        return
+    print("  [prewarm] Ollama between tasks…", flush=True)
+    import subprocess
+
+    subprocess.run(
+        ["bash", str(script)],
+        check=False,
+        cwd=str(script.parent.parent),
+        env=_ollama_chat_model_env(),
+    )
+
+
+# Map meta-harness labels → console skill slugs for intel prefix assembly.
+META_HARNESS_LABEL_SKILL: dict[str, str] = {
+    "eng_repo_intel": "repo-intel",
+    "eng_validate_delivery": "validate-delivery",
+    "eng_review": "orchestrate-review",
+    "research_harness_papers": "orchestrate-review",
+    "coord_priorities": "orchestrate-review",
+    "qa_validate": "validate-delivery",
+    "stigmergic_recall": "orchestrate-review",
+    "eng_perf": "perf-analyzer",
+}
+
 
 async def run_eval_turn(
     company_id: str,
@@ -265,13 +481,21 @@ async def run_eval_turn(
             "--kpi-weight", str(pack_scoring.get("kpi_weight", 0.65)),
         ]
 
+    if turn_idx > 0 and _ollama_prewarm_between_tasks():
+        _ollama_prewarm_between_eval_tasks()
+
     print(f"  [{turn_idx+1:02d}] {task['label']} ({task['persona']})…", end=" ", flush=True)
     t0 = time.monotonic()
 
+    env = _ollama_chat_model_env()
+    env["HSM_META_HARNESS_SKILL_SLUG"] = META_HARNESS_LABEL_SKILL.get(
+        task["label"], "repo-intel"
+    )
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=env,
     )
     stdout, stderr = await proc.communicate()
     elapsed = time.monotonic() - t0
@@ -671,6 +895,7 @@ async def run_iteration(
 
 
 async def main():
+    _apply_ollama_chat_model_env()
     ap = argparse.ArgumentParser(description="Meta-Harness for Company OS agent-chat")
     ap.add_argument("--company-id", type=validate_company_id, default="0b1aeb33-4f4e-4c70-8d83-a66d087e24c5",
                     help="Company OS company ID (default: agentsys-engineering)")
@@ -683,8 +908,16 @@ async def main():
         action="store_true",
         help=f"Run the 3-task paper-aligned search set: {', '.join(PAPER_ALIGNED_SMOKE_LABELS)} (tool + synthesis + memory recall; Lee et al. 2026 harness dimensions)",
     )
+    ap.add_argument(
+        "--gepa-smoke",
+        action="store_true",
+        help=(
+            f"Run GEPA-evolved prompts for failing tasks: {', '.join(GEPA_SMOKE_LABELS)} "
+            f"(loads {DEFAULT_GEPA_OVERRIDES_PATH.relative_to(REPO_ROOT)})"
+        ),
+    )
     ap.add_argument("--tasks", type=int, default=len(EVAL_TASKS),
-                    help=f"Number of eval tasks to run from the start of EVAL_TASKS (max {len(EVAL_TASKS)}; ignored if --paper-smoke)")
+                    help=f"Number of eval tasks to run from the start of EVAL_TASKS (max {len(EVAL_TASKS)}; ignored if --paper-smoke or --gepa-smoke)")
     ap.add_argument("--candidate-id", type=validate_candidate_id, default="",
                     help="Override candidate ID (default: auto-generated)")
     ap.add_argument("--min-mean-score", type=float, default=-1.0,
@@ -735,6 +968,13 @@ async def main():
     )
     args = ap.parse_args()
 
+    from preflight_ollama import preflight_ollama
+    from preflight_stack import preflight_stack
+
+    preflight_ollama(REPO_ROOT)
+    if os.environ.get("HSM_EVAL_CACHE_READ_ONLY", "").strip() not in ("1", "true", "yes"):
+        preflight_stack()
+
     # ── Load company eval pack (if provided) ──────────────────────────────────
     pack = None
     pack_scoring: dict | None = None
@@ -769,8 +1009,10 @@ async def main():
         print(f"Loaded eval pack: {pack['company']['name']}  ({len(tasks)} tasks)")
     else:
         company_id = args.company_id
-        if args.paper_smoke and args.single_turn:
-            print("warning: --paper-smoke overrides --single-turn", file=sys.stderr)
+        if args.paper_smoke and args.gepa_smoke:
+            print("warning: --gepa-smoke overrides --paper-smoke", file=sys.stderr)
+        if (args.paper_smoke or args.gepa_smoke) and args.single_turn:
+            print("warning: smoke flags override --single-turn", file=sys.stderr)
         tasks = select_eval_tasks(args)
 
     print(f"Meta-Harness — Company OS agent-chat")

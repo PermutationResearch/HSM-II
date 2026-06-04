@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 const ALL_PROVIDERS: &[&str] = &[
     "openrouter",
     "openai",
+    "sglang",
     "anthropic",
     "xai",
     "gemini",
@@ -73,6 +74,8 @@ fn resolve_provider_chain() -> ResolvedChain {
             {
                 if let Some(canon) = ALL_PROVIDERS.iter().find(|p| **p == token) {
                     out.push(*canon);
+                } else if token == "nemotron_sglang" {
+                    out.push("sglang");
                 }
             }
             if out.is_empty() {
@@ -118,6 +121,12 @@ fn default_order() -> Vec<&'static str> {
     if env_nonempty("OPENAI_API_KEY") {
         out.push("openai");
     }
+    if env_nonempty("HSM_SGLANG_BASE_URL")
+        || env_nonempty("HSM_NEMOTRON_SGLANG_BASE_URL")
+        || env_is("HSM_AGENT_CHAT_PROVIDER", &["sglang", "nemotron_sglang"])
+    {
+        out.push("sglang");
+    }
     if env_nonempty("ANTHROPIC_API_KEY") {
         out.push("anthropic");
     }
@@ -137,12 +146,28 @@ fn provider_available(p: &str) -> bool {
             env_nonempty("OPENROUTER_API_KEY") || env_nonempty("HSM_OPENROUTER_API_KEY")
         }
         "openai" => env_nonempty("OPENAI_API_KEY"),
+        "sglang" => {
+            env_nonempty("HSM_SGLANG_API_KEY")
+                || env_nonempty("HSM_SGLANG_BASE_URL")
+                || env_nonempty("HSM_NEMOTRON_SGLANG_BASE_URL")
+                || env_is("HSM_AGENT_CHAT_PROVIDER", &["sglang", "nemotron_sglang"])
+        }
         "anthropic" => env_nonempty("ANTHROPIC_API_KEY"),
         "xai" => env_nonempty("XAI_API_KEY"),
         "gemini" => env_nonempty("GEMINI_API_KEY") || env_nonempty("GOOGLE_API_KEY"),
         "ollama" => true,
         _ => false,
     }
+}
+
+fn env_is(key: &str, values: &[&str]) -> bool {
+    std::env::var(key)
+        .ok()
+        .map(|s| {
+            let needle = s.trim().to_ascii_lowercase();
+            values.iter().any(|v| *v == needle)
+        })
+        .unwrap_or(false)
 }
 
 fn env_nonempty(key: &str) -> bool {
@@ -162,6 +187,10 @@ mod tests {
             "OPENROUTER_API_KEY",
             "HSM_OPENROUTER_API_KEY",
             "OPENAI_API_KEY",
+            "HSM_SGLANG_API_KEY",
+            "HSM_SGLANG_BASE_URL",
+            "HSM_NEMOTRON_SGLANG_BASE_URL",
+            "HSM_AGENT_CHAT_PROVIDER",
             "ANTHROPIC_API_KEY",
             "XAI_API_KEY",
             "GEMINI_API_KEY",
@@ -213,6 +242,16 @@ mod tests {
         std::env::set_var("HSM_LLM_PROVIDER_ORDER", "");
         let r = resolve_provider_chain();
         assert_eq!(r.source, "default");
+
+        // 6. SGLang is an OpenAI-compatible local provider, so it should be
+        //    visible as its own runtime lane with a dummy/local key.
+        clear_provider_env();
+        std::env::set_var("HSM_LLM_PROVIDER_ORDER", "sglang");
+        std::env::set_var("HSM_SGLANG_API_KEY", "local-sglang");
+        let r = resolve_provider_chain();
+        assert_eq!(r.chain, vec!["sglang"]);
+        assert_eq!(r.primary, "sglang");
+        assert_eq!(r.source, "env_override");
 
         clear_provider_env();
     }

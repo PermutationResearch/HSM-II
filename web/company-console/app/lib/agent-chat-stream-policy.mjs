@@ -52,13 +52,41 @@ export function shouldExposeRuntimePayload(payload) {
   }
 
   // Primary tool lifecycle — hide only orchestration hooks, not IDE vs skill tool names.
-  if (eventType === "tool_start" || eventType === "tool_complete" || eventType === "tool_error") {
+  if (
+    eventType === "tool_start" ||
+    eventType === "tool_complete" ||
+    eventType === "tool_completion" ||
+    eventType === "tool_error" ||
+    eventType === "tool_end"
+  ) {
     const tool = normalizeToolName(payload.tool_name);
     if (!tool) return false;
     return !isInternalToolName(tool);
   }
 
   return false;
+}
+
+const REASONING_PREAMBLE_CUES = [
+  "we need to", "we should", "we have", "we can", "we see", "let's", "let us", "let me",
+  "i need to", "i should", "i'll", "i will", "first,", "okay,", "ok,", "so,", "now,",
+  "the user", "it might", "it looks like", "it seems", "actually", "however,", "probably",
+  "maybe ", "analysis:", "reasoning:", "thinking:", "plan:",
+];
+
+function stripLeadingReasoningLines(text) {
+  const t = typeof text === "string" ? text.trim() : "";
+  if (!t) return t;
+  const lines = t.split("\n");
+  let start = 0;
+  while (start < lines.length) {
+    const l = lines[start].trim().toLowerCase();
+    if (!l) { start += 1; continue; }
+    if (REASONING_PREAMBLE_CUES.some((c) => l.startsWith(c))) { start += 1; continue; }
+    break;
+  }
+  const kept = lines.slice(start).join("\n").trim();
+  return kept || t;
 }
 
 export function isCompanionPlanningNarration(text) {
@@ -90,6 +118,12 @@ function cleanedWorkerSummary(summary) {
     .filter((line) => !/^\s*worker (start|error|success|reply):/i.test(line))
     .join("\n")
     .trim();
+  const doneIdx = s.toLowerCase().lastIndexOf("done:");
+  if (doneIdx >= 0) {
+    const after = s.slice(doneIdx + "done:".length).replace(/^['",\s]+/, "").trim();
+    if (after) s = after;
+  }
+  s = stripLeadingReasoningLines(s);
   if (/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(s)) {
     const anchors = [
       /\bHere(?:'s| is)\b/i,

@@ -7,58 +7,94 @@
 //!
 //! Enable with `HSM_COMPANY_OS_DATABASE_URL=postgres://...`. Migrations in `migrations/` run on startup.
 
+pub mod agent_definitions;
 mod agent_runs;
 mod agent_runtime;
 mod agents;
+mod blob_artifacts;
 pub mod board;
 mod bundle;
 pub mod canonical_promotion;
+pub mod colgrep_bridge;
 mod company_memory;
 mod company_memory_hybrid;
 mod company_ralph;
 mod connectors;
+pub mod context_map_peek;
+mod context_map_promotion;
 mod context_policy;
 mod context_repo;
 pub mod credential_service;
+pub mod cxo_insights;
 pub mod daemon_auth;
+mod db_intelligence;
 pub mod dead_star;
+pub mod document_parse;
+mod env_flags;
 mod eval_harness;
 mod eval_packs;
 pub mod execution_controller;
 pub mod execution_log;
 mod executor_bridge;
+mod gepa_service;
 mod hitl_scheduler;
 mod http_api;
+mod http_goals;
+mod http_governance;
+mod http_helpers;
+mod http_tasks;
+mod http_worker;
 pub mod identity;
+mod intelligence_operator;
 pub mod intelligence_signals;
 pub mod markdown_toc;
+pub mod memory_arbitrator;
 mod memory_engine;
 pub mod memory_jsonld;
 mod memory_retrieval;
 mod memory_summaries;
 pub mod model_gateway;
 pub mod models_api;
+pub mod native_api;
+pub mod dynamic_workflow;
+pub mod asupersync_region;
 pub mod onboarding_contracts;
 mod openapi_connector;
 mod paperclip_import;
 pub mod paperclip_sync;
 mod patch_registry;
+mod pdf_text;
 mod promotion_gates;
+mod promotion_registry;
+mod python_ffi;
 mod rlm_repl;
 mod rlm_tools_bridge;
+pub mod run_execution_events;
+mod runtime_console;
 pub mod runtime_daemons;
+mod runtime_mesh;
 mod runtime_policy;
+mod runtime_policy_activation;
+pub mod runtime_policy_apply;
+mod runtime_policy_deltas;
+pub mod schema_catalog;
 pub mod self_improvement;
 mod sentinel;
 mod separate_verifier;
+mod snapshot_service;
 mod spend;
 mod store_promotion;
+mod structured_runtime;
 pub mod tenant;
 mod tool_catalog;
+pub mod trace2skill_bridge;
+pub mod trace_router;
+mod trace_skill_promotion;
 pub mod trace_store;
 mod traces;
 mod trigger_delivery;
 mod typed_combinator_controller;
+pub mod worker_lane;
 pub mod workflow_contract;
 mod workflow_state;
 mod workspace_catalog;
@@ -70,19 +106,20 @@ use axum::{
     middleware::Next,
     response::sse::{Event, KeepAlive, Sse},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 pub use bundle::{export_bundle, import_bundle as run_import_bundle, CompanyBundle, ImportRequest};
 use chrono::{Datelike, Utc};
 use futures_util::stream;
+pub use runtime_policy_activation::active_runtime_policy_document;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 pub use spend::spawn_record_llm_spend;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::types::Json as SqlxJson;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 use std::path::{Path as StdPath, PathBuf};
 use uuid::Uuid;
 
@@ -147,10 +184,14 @@ pub fn start_paperclip_reconcile_worker(_state: ConsoleState) {
     // No-op for now; explicit sync endpoints remain the source of truth.
 }
 
-pub(super) use http_api::{
-    build_llm_vision_alignment_addon, compute_goal_ancestry_tx, derive_issue_key_prefix,
-    next_task_display_number_tx, no_db, normalize_capability_refs, post_execute_task_worker,
-    post_task_run_telemetry, workspace_attachment_paths_json, ExecuteTaskWorkerBody,
-    PostRunTelemetryBody, TaskRow,
-};
+pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
 pub use http_api::{router, start_automation_worker, start_oauth_refresh_worker};
+pub(super) use http_goals::compute_goal_ancestry_tx;
+pub(super) use http_helpers::{bad_request, db_err, no_db, not_found, verify_company};
+pub(super) use http_tasks::{
+    next_task_display_number_tx, normalize_capability_refs, workspace_attachment_paths_json,
+    TaskRow,
+};
+pub(super) use http_worker::{
+    post_execute_task_worker, post_task_run_telemetry, ExecuteTaskWorkerBody, PostRunTelemetryBody,
+};

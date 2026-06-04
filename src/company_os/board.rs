@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::no_db;
+
 // ── Column definitions ────────────────────────────────────────────────────────
 
 /// A Kanban column definition — maps a DB task state to a display label.
@@ -108,13 +110,6 @@ struct BoardRunSnapRow {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-fn no_db() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "error": "company database not configured" })),
-    )
-}
 
 fn task_to_card(t: &BoardTaskRow, snap: Option<&BoardRunSnapRow>) -> Value {
     json!({

@@ -23,6 +23,7 @@ use crate::console::ConsoleState;
 use crate::skill_markdown::{enumerate_skill_md_under_root, external_skill_dir_roots_from_env};
 
 use super::no_db;
+use super::{db_err, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -120,33 +121,6 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/thread-sessions/:session_key/join",
             axum::routing::post(post_join_thread_session),
         )
-}
-
-fn db_err(context: &str, error: &sqlx::Error) -> (StatusCode, Json<Value>) {
-    tracing::error!(target: "hsm.workspace_catalog", %context, ?error, "workspace catalog db error");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Internal database error" })),
-    )
-}
-
-async fn verify_company(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| db_err("verify_company", &e))?;
-    if exists {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "company not found" })),
-        ))
-    }
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -2071,21 +2045,22 @@ async fn import_legacy_agent_data(
                 .unwrap_or_else(|| format!("legacy_migration:{source}"));
             let scope = normalize_memory_scope(mem.scope.as_deref());
             let kind = normalize_memory_kind_for_import(mem.kind.as_deref());
-            let result = sqlx::query(
-                r#"INSERT INTO company_memory_entries
-                   (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind)
-                   VALUES ($1, $2, NULL, $3, $4, $5, $6, NULL, NULL, $7)"#,
-            )
-            .bind(company_id)
-            .bind(scope)
-            .bind(title)
-            .bind(body_text)
-            .bind(mem.tags.as_ref())
-            .bind(mem_source)
-            .bind(kind)
-            .execute(pool)
-            .await;
-            if result.is_ok() {
+            let mem_req = super::memory_arbitrator::MemoryWriteRequest::bundle_import(
+                company_id,
+                scope.to_string(),
+                None,
+                title.to_string(),
+                body_text.to_string(),
+                mem.tags.clone().unwrap_or_default(),
+                mem_source,
+                kind.to_string(),
+                None,
+                None,
+            );
+            if super::memory_arbitrator::write_memory(pool, mem_req)
+                .await
+                .is_ok()
+            {
                 imported_memories += 1;
             }
         }

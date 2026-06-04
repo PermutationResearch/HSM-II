@@ -1,17 +1,51 @@
-//! Poll/schedule trigger delivery: creates tasks from `action_type = create_task` subscriptions.
+//! Trigger subscription delivery — poll/schedule (automation tick), webhooks, and manual fire.
 //!
-//! `filter_spec.interval_sec` — seconds between runs (default 300, minimum 30).
-//! `action_payload` — `{ "title", "specification"?, "owner_persona"?, "checked_out_by"?, "priority"? }`.
+//! Supported `action_type`: `create_task` (`action_payload.title`, optional `specification`, `owner_persona`, …).
+//! `filter_spec.interval_sec` — minimum seconds between poll/schedule deliveries (default 300, min 30).
+//! `filter_spec.webhook_secret` — required for unauthenticated webhook ingress (header `X-Company-OS-Trigger-Secret`).
 
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Json, Router,
+};
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::next_task_display_number_tx;
+use crate::console::ConsoleState;
 
-#[derive(sqlx::FromRow)]
-struct TriggerSubRow {
+use super::next_task_display_number_tx;
+use super::{no_db, verify_company};
+
+#[derive(Clone, Debug)]
+pub struct TriggerDeliveryContext {
+    pub event_payload: Option<Value>,
+    /// When true, skip interval gating (manual/webhook).
+    pub force: bool,
+}
+
+impl Default for TriggerDeliveryContext {
+    fn default() -> Self {
+        Self {
+            event_payload: None,
+            force: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TriggerDeliveryOutcome {
+    pub outcome: String,
+    pub detail: Value,
+    pub task_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow, Clone)]
+pub(crate) struct TriggerSubRow {
     id: Uuid,
     company_id: Uuid,
     trigger_kind: String,
@@ -19,6 +53,7 @@ struct TriggerSubRow {
     action_payload: SqlxJson<Value>,
     filter_spec: SqlxJson<Value>,
     last_delivered_at: Option<chrono::DateTime<chrono::Utc>>,
+    status: String,
 }
 
 async fn log_delivery(
@@ -59,9 +94,342 @@ async fn emit_governance_trigger(
     .await;
 }
 
+fn interval_due(sub: &TriggerSubRow) -> bool {
+    let interval_sec = sub
+        .filter_spec
+        .0
+        .get("interval_sec")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(300)
+        .max(30);
+    match sub.last_delivered_at {
+        None => true,
+        Some(last) => last + chrono::Duration::seconds(interval_sec as i64) <= Utc::now(),
+    }
+}
+
+async fn load_subscription(
+    pool: &PgPool,
+    company_id: Uuid,
+    subscription_id: Uuid,
+) -> Result<Option<TriggerSubRow>, sqlx::Error> {
+    sqlx::query_as::<_, TriggerSubRow>(
+        r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
+                  last_delivered_at, status
+           FROM company_trigger_subscriptions
+           WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(subscription_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+}
+
+async fn load_subscription_by_id(
+    pool: &PgPool,
+    subscription_id: Uuid,
+) -> Result<Option<TriggerSubRow>, sqlx::Error> {
+    sqlx::query_as::<_, TriggerSubRow>(
+        r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
+                  last_delivered_at, status
+           FROM company_trigger_subscriptions
+           WHERE id = $1"#,
+    )
+    .bind(subscription_id)
+    .fetch_optional(pool)
+    .await
+}
+
+fn webhook_secret_matches(
+    filter_spec: &Value,
+    headers: &HeaderMap,
+    body_secret: Option<&str>,
+) -> bool {
+    let expected = filter_spec
+        .get("webhook_secret")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(expected) = expected else {
+        return false;
+    };
+    let header = headers
+        .get("x-company-os-trigger-secret")
+        .or_else(|| headers.get("X-Company-OS-Trigger-Secret"))
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim);
+    if header == Some(expected) {
+        return true;
+    }
+    body_secret.map(str::trim) == Some(expected)
+}
+
+pub(crate) async fn deliver_subscription(
+    pool: &PgPool,
+    sub: &TriggerSubRow,
+    ctx: TriggerDeliveryContext,
+) -> TriggerDeliveryOutcome {
+    if sub.status != "active" {
+        let detail = json!({ "reason": "subscription_not_active", "status": sub.status });
+        log_delivery(pool, sub.company_id, sub.id, "skipped", detail.clone()).await;
+        return TriggerDeliveryOutcome {
+            outcome: "skipped".into(),
+            detail,
+            task_id: None,
+        };
+    }
+
+    if !ctx.force && matches!(sub.trigger_kind.as_str(), "poll" | "schedule") && !interval_due(sub)
+    {
+        let detail = json!({ "reason": "interval_not_elapsed" });
+        return TriggerDeliveryOutcome {
+            outcome: "skipped".into(),
+            detail,
+            task_id: None,
+        };
+    }
+
+    if sub.action_type.trim().to_ascii_lowercase() != "create_task" {
+        let detail = json!({
+            "reason": "unsupported_action_type",
+            "action_type": sub.action_type,
+        });
+        log_delivery(pool, sub.company_id, sub.id, "skipped", detail.clone()).await;
+        return TriggerDeliveryOutcome {
+            outcome: "skipped".into(),
+            detail,
+            task_id: None,
+        };
+    }
+
+    let mut title = sub
+        .action_payload
+        .0
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Trigger task")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        title = "Trigger task".into();
+    }
+
+    let mut spec = sub
+        .action_payload
+        .0
+        .get("specification")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Automated task from connector trigger subscription.")
+        .to_string();
+    if let Some(ref event) = ctx.event_payload {
+        if !event.is_null() {
+            spec.push_str("\n\n## Trigger event\n");
+            spec.push_str(
+                &serde_json::to_string_pretty(event).unwrap_or_else(|_| event.to_string()),
+            );
+        }
+    }
+
+    let owner = sub
+        .action_payload
+        .0
+        .get("owner_persona")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string);
+    let checked = sub
+        .action_payload
+        .0
+        .get("checked_out_by")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string);
+    let priority = sub
+        .action_payload
+        .0
+        .get("priority")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(-1000, 1000) as i32;
+
+    let mut tx: Transaction<'_, Postgres> = match pool.begin().await {
+        Ok(t) => t,
+        Err(e) => {
+            let msg = e.to_string();
+            log_delivery(
+                pool,
+                sub.company_id,
+                sub.id,
+                "error",
+                json!({ "error": msg }),
+            )
+            .await;
+            return TriggerDeliveryOutcome {
+                outcome: "error".into(),
+                detail: json!({ "error": msg }),
+                task_id: None,
+            };
+        }
+    };
+
+    let display_n = match next_task_display_number_tx(&mut tx, sub.company_id).await {
+        Ok(n) => n,
+        Err(e) => {
+            let msg = e.to_string();
+            let _ = tx.rollback().await;
+            log_delivery(
+                pool,
+                sub.company_id,
+                sub.id,
+                "error",
+                json!({ "error": msg }),
+            )
+            .await;
+            return TriggerDeliveryOutcome {
+                outcome: "error".into(),
+                detail: json!({ "error": msg }),
+                task_id: None,
+            };
+        }
+    };
+
+    let insert_res: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
+        r#"INSERT INTO tasks (company_id, primary_goal_id, project_id, goal_ancestry, title,
+              specification, workspace_attachment_paths, capability_refs,
+              owner_persona, checked_out_by, parent_task_id, spawned_by_rule_id,
+              blocked_by_task_id, due_at, display_number, priority)
+           VALUES ($1, NULL, NULL, $2::jsonb, $3, $4, '[]'::jsonb, '[]'::jsonb, $5, $6, NULL, NULL, NULL, NULL, $7, $8)
+           RETURNING id"#,
+    )
+    .bind(sub.company_id)
+    .bind(json!([]))
+    .bind(&title)
+    .bind(&spec)
+    .bind(&owner)
+    .bind(&checked)
+    .bind(display_n)
+    .bind(priority)
+    .fetch_one(&mut *tx)
+    .await;
+
+    match insert_res {
+        Ok(task_id) => {
+            if let Err(e) = tx.commit().await {
+                let msg = e.to_string();
+                log_delivery(
+                    pool,
+                    sub.company_id,
+                    sub.id,
+                    "error",
+                    json!({ "error": msg }),
+                )
+                .await;
+                return TriggerDeliveryOutcome {
+                    outcome: "error".into(),
+                    detail: json!({ "error": msg }),
+                    task_id: None,
+                };
+            }
+            let _ = sqlx::query(
+                r#"UPDATE company_trigger_subscriptions
+                   SET last_delivered_at = now(), last_error = NULL, updated_at = now()
+                   WHERE id = $1"#,
+            )
+            .bind(sub.id)
+            .execute(pool)
+            .await;
+            let detail = json!({
+                "task_id": task_id,
+                "title": title,
+                "trigger_kind": sub.trigger_kind,
+            });
+            log_delivery(pool, sub.company_id, sub.id, "success", detail.clone()).await;
+            emit_governance_trigger(
+                pool,
+                sub.company_id,
+                sub.id,
+                "trigger_delivered",
+                json!({ "task_id": task_id, "title": title }),
+            )
+            .await;
+            tracing::info!(
+                target: "hsm_trigger_delivery",
+                subscription_id = %sub.id,
+                company_id = %sub.company_id,
+                task_id = %task_id,
+                "delivered trigger → task"
+            );
+            TriggerDeliveryOutcome {
+                outcome: "success".into(),
+                detail,
+                task_id: Some(task_id),
+            }
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            let msg = e.to_string();
+            let _ = sqlx::query(
+                r#"UPDATE company_trigger_subscriptions
+                   SET last_error = $2, updated_at = now()
+                   WHERE id = $1"#,
+            )
+            .bind(sub.id)
+            .bind(&msg)
+            .execute(pool)
+            .await;
+            log_delivery(
+                pool,
+                sub.company_id,
+                sub.id,
+                "error",
+                json!({ "error": msg }),
+            )
+            .await;
+            emit_governance_trigger(
+                pool,
+                sub.company_id,
+                sub.id,
+                "trigger_delivery_failed",
+                json!({ "error": msg }),
+            )
+            .await;
+            tracing::warn!(
+                target: "hsm_trigger_delivery",
+                subscription_id = %sub.id,
+                error = %msg,
+                "trigger delivery failed"
+            );
+            TriggerDeliveryOutcome {
+                outcome: "error".into(),
+                detail: json!({ "error": msg }),
+                task_id: None,
+            }
+        }
+    }
+}
+
+pub async fn deliver_subscription_by_id(
+    pool: &PgPool,
+    company_id: Uuid,
+    subscription_id: Uuid,
+    ctx: TriggerDeliveryContext,
+) -> Result<TriggerDeliveryOutcome, sqlx::Error> {
+    let Some(sub) = load_subscription(pool, company_id, subscription_id).await? else {
+        return Ok(TriggerDeliveryOutcome {
+            outcome: "skipped".into(),
+            detail: json!({ "reason": "subscription_not_found" }),
+            task_id: None,
+        });
+    };
+    Ok(deliver_subscription(pool, &sub, ctx).await)
+}
+
 pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     let subs = sqlx::query_as::<_, TriggerSubRow>(
-        r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec, last_delivered_at
+        r#"SELECT id, company_id, trigger_kind, action_type, action_payload, filter_spec,
+                  last_delivered_at, status
            FROM company_trigger_subscriptions
            WHERE status = 'active'
              AND trigger_kind IN ('poll', 'schedule')
@@ -72,172 +440,150 @@ pub async fn trigger_subscription_tick(pool: &PgPool) -> Result<(), sqlx::Error>
     .await?;
 
     for s in subs {
-        let interval_sec = s
-            .filter_spec
-            .0
-            .get("interval_sec")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(300)
-            .max(30);
-        if let Some(last) = s.last_delivered_at {
-            if last + chrono::Duration::seconds(interval_sec as i64) > Utc::now() {
-                continue;
-            }
-        }
-
-        if s.action_type.trim().to_ascii_lowercase() != "create_task" {
-            log_delivery(
-                pool,
-                s.company_id,
-                s.id,
-                "skipped",
-                json!({ "reason": "unsupported_action_type", "action_type": s.action_type }),
-            )
-            .await;
-            continue;
-        }
-
-        let title = s
-            .action_payload
-            .0
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Trigger task")
-            .trim()
-            .to_string();
-        if title.is_empty() {
-            log_delivery(
-                pool,
-                s.company_id,
-                s.id,
-                "skipped",
-                json!({ "reason": "empty_title" }),
-            )
-            .await;
-            continue;
-        }
-        let spec = s
-            .action_payload
-            .0
-            .get("specification")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Automated task from connector trigger subscription.")
-            .to_string();
-        let owner = s
-            .action_payload
-            .0
-            .get("owner_persona")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_string);
-        let checked = s
-            .action_payload
-            .0
-            .get("checked_out_by")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_string);
-        let priority = s
-            .action_payload
-            .0
-            .get("priority")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0)
-            .clamp(-1000, 1000) as i32;
-
-        let mut tx: Transaction<'_, Postgres> = pool.begin().await?;
-        let display_n = next_task_display_number_tx(&mut tx, s.company_id).await?;
-
-        let insert_res: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
-            r#"INSERT INTO tasks (company_id, primary_goal_id, project_id, goal_ancestry, title,
-                  specification, workspace_attachment_paths, capability_refs,
-                  owner_persona, checked_out_by, parent_task_id, spawned_by_rule_id,
-                  blocked_by_task_id, due_at, display_number, priority)
-               VALUES ($1, NULL, NULL, $2::jsonb, $3, $4, '[]'::jsonb, '[]'::jsonb, $5, $6, NULL, NULL, NULL, NULL, $7, $8)
-               RETURNING id"#,
+        deliver_subscription(
+            pool,
+            &s,
+            TriggerDeliveryContext {
+                force: false,
+                ..Default::default()
+            },
         )
-        .bind(s.company_id)
-        .bind(json!([]))
-        .bind(&title)
-        .bind(&spec)
-        .bind(&owner)
-        .bind(&checked)
-        .bind(display_n)
-        .bind(priority)
-        .fetch_one(&mut *tx)
         .await;
-
-        match insert_res {
-            Ok(task_id) => {
-                tx.commit().await?;
-                sqlx::query(
-                    r#"UPDATE company_trigger_subscriptions
-                       SET last_delivered_at = now(), last_error = NULL, updated_at = now()
-                       WHERE id = $1"#,
-                )
-                .bind(s.id)
-                .execute(pool)
-                .await?;
-                log_delivery(
-                    pool,
-                    s.company_id,
-                    s.id,
-                    "success",
-                    json!({
-                        "task_id": task_id,
-                        "title": title,
-                        "trigger_kind": s.trigger_kind,
-                    }),
-                )
-                .await;
-                emit_governance_trigger(
-                    pool,
-                    s.company_id,
-                    s.id,
-                    "trigger_delivered",
-                    json!({ "task_id": task_id, "title": title }),
-                )
-                .await;
-                tracing::info!(
-                    target: "hsm_trigger_delivery",
-                    subscription_id = %s.id,
-                    company_id = %s.company_id,
-                    task_id = %task_id,
-                    "delivered trigger → task"
-                );
-            }
-            Err(e) => {
-                let _ = tx.rollback().await;
-                let msg = e.to_string();
-                sqlx::query(
-                    r#"UPDATE company_trigger_subscriptions
-                       SET last_error = $2, updated_at = now()
-                       WHERE id = $1"#,
-                )
-                .bind(s.id)
-                .bind(&msg)
-                .execute(pool)
-                .await?;
-                log_delivery(pool, s.company_id, s.id, "error", json!({ "error": msg })).await;
-                emit_governance_trigger(
-                    pool,
-                    s.company_id,
-                    s.id,
-                    "trigger_delivery_failed",
-                    json!({ "error": msg }),
-                )
-                .await;
-                tracing::warn!(
-                    target: "hsm_trigger_delivery",
-                    subscription_id = %s.id,
-                    error = %msg,
-                    "trigger delivery failed"
-                );
-            }
-        }
     }
 
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct ManualDeliverBody {
+    #[serde(default)]
+    event: Option<Value>,
+}
+
+async fn post_manual_trigger_deliver(
+    State(st): State<ConsoleState>,
+    Path((company_id, subscription_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ManualDeliverBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let result = deliver_subscription_by_id(
+        pool,
+        company_id,
+        subscription_id,
+        TriggerDeliveryContext {
+            event_payload: body.event,
+            force: true,
+        },
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "outcome": result.outcome,
+        "detail": result.detail,
+        "task_id": result.task_id,
+    })))
+}
+
+#[derive(Deserialize)]
+struct WebhookDeliverBody {
+    #[serde(default)]
+    secret: Option<String>,
+    #[serde(flatten)]
+    event: Value,
+}
+
+async fn post_webhook_trigger_deliver(
+    State(st): State<ConsoleState>,
+    Path(subscription_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<WebhookDeliverBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let Some(sub) = load_subscription_by_id(pool, subscription_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "subscription not found" })),
+        ));
+    };
+
+    if sub.trigger_kind != "webhook" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "subscription is not webhook kind",
+                "trigger_kind": sub.trigger_kind,
+            })),
+        ));
+    }
+
+    let body_secret = body
+        .secret
+        .as_deref()
+        .or_else(|| body.event.get("secret").and_then(|v| v.as_str()));
+    if !webhook_secret_matches(&sub.filter_spec.0, &headers, body_secret) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid or missing webhook secret",
+                "hint": "Set filter_spec.webhook_secret and send header X-Company-OS-Trigger-Secret",
+            })),
+        ));
+    }
+
+    let event_payload =
+        if body.event.is_object() && body.event.as_object().is_some_and(|o| !o.is_empty()) {
+            Some(body.event.clone())
+        } else {
+            None
+        };
+
+    let result = deliver_subscription(
+        pool,
+        &sub,
+        TriggerDeliveryContext {
+            event_payload,
+            force: true,
+        },
+    )
+    .await;
+
+    Ok(Json(json!({
+        "outcome": result.outcome,
+        "detail": result.detail,
+        "task_id": result.task_id,
+    })))
+}
+
+/// Authenticated manual/operator delivery.
+pub fn router() -> Router<ConsoleState> {
+    Router::new().route(
+        "/api/company/companies/:company_id/trigger-subscriptions/:subscription_id/deliver",
+        post(post_manual_trigger_deliver),
+    )
+}
+
+/// Public webhook ingress (secret-validated per subscription).
+pub fn public_webhook_router() -> Router<ConsoleState> {
+    Router::new().route(
+        "/api/company/webhooks/triggers/:subscription_id",
+        post(post_webhook_trigger_deliver),
+    )
 }

@@ -18,6 +18,7 @@ import type {
   HsmConnectorCatalogResponse,
   HsmConnectorSession,
   HsmConnectorSessionTemplate,
+  HsmReflexQueueItem,
   HsmTriggerSubscription,
   HsmTriggerDelivery,
   HsmExecutorStatus,
@@ -807,6 +808,33 @@ export function useCreateTriggerSubscriptionMutation(apiBase: string, companyId:
   });
 }
 
+export function useDeliverTriggerSubscriptionMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { subscriptionId: string; event?: Record<string, unknown> }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/trigger-subscriptions/${args.subscriptionId}/deliver`,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(args.event ? { event: args.event } : {}),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `trigger deliver ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "trigger-subscriptions", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "trigger-delivery-log", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
+    },
+  });
+}
+
 export function useExecutorStatus(apiBase: string, enabled = true) {
   return useQuery({
     queryKey: ["hsm", "executor-status", apiBase],
@@ -818,5 +846,88 @@ export function useExecutorStatus(apiBase: string, enabled = true) {
     enabled,
     staleTime: 10_000,
     retry: false,
+  });
+}
+
+export function useReflexQueue(apiBase: string, companyId: string | null, all = false) {
+  return useQuery({
+    queryKey: ["hsm", "reflex-queue", apiBase, companyId, all],
+    queryFn: async () => {
+      if (!companyId) return [] as HsmReflexQueueItem[];
+      const qs = all ? "?all=1" : "";
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/trace-skill-promotions/reflex-queue${qs}`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `reflex-queue ${r.status}`));
+      return asArray(j.reflex_queue) as HsmReflexQueueItem[];
+    },
+    enabled: Boolean(companyId),
+    refetchInterval: 8000,
+  });
+}
+
+export function useReRunTraceSkillPromotionMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { promotionId: string; taskId: string; skillSlug?: string }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/trace-skill-promotions/${args.promotionId}/re-run`,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            task_id: args.taskId,
+            skill_slug: args.skillSlug,
+            actor: "reflex-console",
+          }),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `reflex re-run ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "reflex-queue", apiBase, companyId] });
+    },
+  });
+}
+
+export function useVerifyTraceSkillPromotionMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: {
+      promotionId: string;
+      decision: "approve" | "reject";
+      notes?: string;
+      requireReRunSuccess?: boolean;
+    }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/trace-skill-promotions/${args.promotionId}/verify`,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            decision: args.decision,
+            verifier: "reflex-console",
+            notes: args.notes,
+            require_re_run_success: args.requireReRunSuccess,
+          }),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `trace-skill verify ${r.status}`));
+      return j;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "reflex-queue", apiBase, companyId] });
+      void qc.invalidateQueries({ queryKey: ["hsm", "trace-skill-promotions", apiBase, companyId] });
+    },
   });
 }

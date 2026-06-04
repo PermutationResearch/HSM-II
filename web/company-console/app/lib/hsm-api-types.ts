@@ -566,6 +566,7 @@ export type HsmConnectorAccount = {
   credential_provider_key?: string | null;
   scopes: string[];
   config_meta: Record<string, unknown>;
+  has_auth_state?: boolean;
   auth_state?: Record<string, unknown>;
   token_refresh_status?: string | null;
   token_expires_at?: string | null;
@@ -730,4 +731,27 @@ export type HsmOperatorInbox = {
     confidence?: number;
     [key: string]: unknown;
   }>;
+};
+
+export type HsmReflexQueueItem = {
+  id: string;
+  company_id: string;
+  trace_id: string;
+  proposed_skill_slug: string;
+  proposed_name: string;
+  proposed_description: string;
+  proposed_body: string;
+  proposed_by: string;
+  source_outcome: string;
+  error_taxonomy: Record<string, unknown>;
+  skill_snapshot_slug?: string | null;
+  skill_snapshot_body_hash?: string | null;
+  re_run_task_id?: string | null;
+  re_run_trace_id?: string | null;
+  re_run_outcome?: string | null;
+  re_run_at?: string | null;
+  trace_task_id?: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
 };

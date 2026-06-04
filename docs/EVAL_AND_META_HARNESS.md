@@ -6,6 +6,10 @@ For **Company OS agent-chat** regression (locked **`NEXT_URL` / `HSM_URL`**, met
 
 For cross-company declarative eval packs, YAML schema, KPI scorer bindings, and the Company OS agent-chat scoring/promotion contract, see [`company-os/eval-pack-and-scoring-contract.md`](./company-os/eval-pack-and-scoring-contract.md).
 
+For standardized academic model-quality benchmarks through EleutherAI
+`lm-evaluation-harness`, see
+[`company-os/lm-evaluation-harness-lane.md`](./company-os/lm-evaluation-harness-lane.md).
+
 **FlashEvolve (async evolution orchestration)** — [arXiv:2605.08520](https://arxiv.org/pdf/2605.08520) targets wall-clock cost of GEPA/Meta-Harness loops via queued overlapping stages. HSM-II runs those stages synchronously today; FlashEvolve is the planned throughput layer. See [`company-os/ax-harness-evolution-stack.md`](./company-os/ax-harness-evolution-stack.md).
 
 For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`](./HSM_NATIVE_BENCH.md).
@@ -19,8 +23,9 @@ For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`]
 | **`hsm-eval`** | **Inner eval runtime** — runs the benchmark suite with `HsmRunner` vs a vanilla LLM baseline, writes metrics and optional JSONL traces. | You want a **single** measurement pass, a fixed `HsmRunnerConfig`, or to **validate** a JSON harness file (e.g. after meta-harness) with `--hsm-config`. |
 | **`hsm_meta_harness`** | **Outer search (phase 1)** — samples or loads **many** `HsmRunnerConfig` candidates, compares each to baseline, ranks by objective, exports **Pareto frontier**, optionally writes **`best_config.json`** and can **promote** a file to `config/hsm_harness.default.json`. | You want to **search** harness knobs (memory injection, budgets, thresholds, etc.) against the same verifiable tasks, not tweak weights. |
 | **`hsm_outer_loop`** | **Outer-loop infrastructure** — compile gate, **SQLite** over `runs/runs_index.jsonl`, **queries**, **proposer** context for agents, **external** Rust benchmark batches (e.g. YC-bench, side repos). | You need to **index/query** past runs, feed a coding agent **context** from history, or run **non-in-tree** harnesses from JSON specs. |
+| **`scripts/lm-eval-company-os.sh`** | **Academic model-quality lane** — wraps EleutherAI `lm_eval` presets and writes artifacts under `runs/lm-eval/`. | You want standardized MMLU/GSM8K/HellaSwag/TruthfulQA-style scores for model choice or release reporting. |
 
-**Mental model:** `hsm-eval` = one experiment; `hsm_meta_harness` = many candidates + leaderboard; `hsm_outer_loop` = archive/DB/tooling around runs (and external benchmarks), not the core HSM-vs-baseline eval loop itself.
+**Mental model:** `hsm-eval` = one HSM-native experiment; `hsm_meta_harness` = many candidates + leaderboard; `hsm_outer_loop` = archive/DB/tooling around runs; `lm_eval` = standardized academic model quality, not Company OS workflow quality.
 
 ---
 
@@ -28,7 +33,7 @@ For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`]
 
 - **`HsmRunnerConfig`** is the tunable policy object used by **`HsmRunner`** inside **`hsm-eval`**, **`hsm_meta_harness`**, and related eval binaries (`hsm_native_eval`, `hsm_longmemeval`, etc.).
 - **`personal_agent`**, **`hsm_console`**, and the main Telegram/API agent stack **do not** automatically load `config/hsm_harness.default.json` or `HSM_META_HARNESS_CONFIG`. Their memory and tool behavior use **different** configuration paths.
-- Therefore: **meta-harness and `hsm-eval` are eval-side tooling.** A promoted **`best_config.json`** (or copied **`config/hsm_harness.default.json`**) is **not** wired into the live bot until an explicit integration maps those fields into the runtime you run in production.
+- Therefore: **meta-harness and `hsm-eval` are eval-side tooling.** A promoted **`best_config.json`** is mapped to live Postgres policy via **`POST .../runtime-policy/import-best-config`** (active `runtime_policy_versions`; agent-chat + worker read `GET .../runtime-policy/active`). A promoted **`best_config.json`** (or copied **`config/hsm_harness.default.json`**) is **not** wired into the live bot until an explicit integration maps those fields into the runtime you run in production.
 
 **Practical implication:** Treat **`best_config.json`** as the artifact you **re-test** with `hsm-eval --hsm-config path/to/best_config.json` and, if you change product behavior manually, as documentation of what worked on benchmarks — not as a switch that flips `personal_agent` today.
 

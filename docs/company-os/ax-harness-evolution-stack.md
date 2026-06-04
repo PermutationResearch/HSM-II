@@ -100,7 +100,7 @@ Rendering (Adapters)   ← stream-json, NDJSON events, tools, structured Ax fiel
 
 **Paper:** [Continual Harness: Online Adaptation for Self-Improving Foundation Agents](https://arxiv.org/pdf/2605.09998) (May 2026).
 
-**Claim:** Coding agents already have rich harnesses (Claude Code, OpenHands); embodied/long-horizon agents need **reset-free** refinement of prompt, sub-agents, skills, and memory from trajectory windows every **F** steps (after warm-up **W**).
+**Claim:** Coding agents already have rich harness patterns; Company OS should implement the durable version natively. Embodied/long-horizon agents need **reset-free** refinement of prompt, sub-agents, skills, and memory from trajectory windows every **F** steps (after warm-up **W**) without depending on an external agent harness.
 
 **HSM-II mapping** (`H = (p, G, K, M)`):
 

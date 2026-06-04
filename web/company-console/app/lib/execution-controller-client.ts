@@ -84,6 +84,25 @@ export async function listExecutionBackends(
   return { backends };
 }
 
+export async function dispatchTaskToGpuExecutor(
+  apiBase: string,
+  companyId: string,
+  taskId: string,
+): Promise<Record<string, unknown>> {
+  const res = await fetch(
+    `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}/dispatch`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_select_executor: true, checkout: true }),
+    },
+  );
+  const json = await readJson(res);
+  if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
+  return (asObject(json) ?? {}) as Record<string, unknown>;
+}
+
+/** Uses execution controller; `remote_daemon` auto-dispatches to mesh executor. */
 export async function executeViaController(
   apiBase: string,
   taskId: string,

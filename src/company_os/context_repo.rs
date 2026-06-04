@@ -366,26 +366,19 @@ async fn post_publish(
         Some((pid, mid)) => (Some(pid), Some(mid)),
         None => (None, None),
     };
-    let tags = json!(["context-repo", format!("session:{sk}")]);
-    let source = "context_repo:snapshot".to_string();
     let (s0, s1) = derive_summary_l0_l1(&title, &canonical);
     let mut tx = pool.begin().await.map_err(|e| db_err("publish_tx", &e))?;
-    let memory_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_memory_entries
-           (company_id, scope, company_agent_id, title, body, tags, source, summary_l0, summary_l1, kind, is_latest)
-           VALUES ($1, 'shared', NULL, $2, $3, $4, $5, $6, $7, 'general', true)
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(&title)
-    .bind(&canonical)
-    .bind(SqlxJson(tags.clone()))
-    .bind(&source)
-    .bind(s0)
-    .bind(s1)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| db_err("publish_insert_memory", &e))?;
+    let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::context_repo_snapshot(
+        company_id,
+        title.clone(),
+        canonical.clone(),
+        sk,
+        s0,
+        s1,
+    );
+    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
+        .await
+        .map_err(|e| db_err("publish_insert_memory", &e))?;
     if let Some(old_id) = old_memory_id {
         let eid: Uuid = sqlx::query_scalar(
             r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)

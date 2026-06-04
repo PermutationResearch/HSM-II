@@ -25,16 +25,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::no_db;
+
 const DAEMON_OFFLINE_AFTER_SECS: i64 = 60;
-
-fn no_db() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "error": "company database not configured" })),
-    )
-}
-
-// ── DB rows ───────────────────────────────────────────────────────────────────
 
 #[derive(sqlx::FromRow, Serialize)]
 struct DaemonRow {
@@ -49,6 +42,8 @@ struct DaemonRow {
     status: String,
     daemon_version: Option<String>,
     metadata: SqlxJson<Value>,
+    execution_backend: Option<String>,
+    execution_endpoint: Option<String>,
     registered_at: chrono::DateTime<chrono::Utc>,
     last_heartbeat_at: chrono::DateTime<chrono::Utc>,
 }
@@ -130,6 +125,7 @@ async fn register_daemon(
              last_heartbeat_at = now()
            RETURNING id, company_id, device_id, agent_ref, host, platform, detected_clis,
                      poll_interval_secs, status, daemon_version, metadata,
+                     execution_backend, execution_endpoint,
                      registered_at, last_heartbeat_at"#,
     )
     .bind(company_id)
@@ -241,6 +237,7 @@ async fn list_daemons(
     let rows = sqlx::query_as::<_, DaemonRow>(
         r#"SELECT id, company_id, device_id, agent_ref, host, platform, detected_clis,
                   poll_interval_secs, status, daemon_version, metadata,
+                  execution_backend, execution_endpoint,
                   registered_at, last_heartbeat_at
            FROM runtime_daemons
            WHERE company_id = $1
@@ -360,6 +357,8 @@ fn daemon_to_json(r: &DaemonRow, now: chrono::DateTime<chrono::Utc>) -> Value {
         "registered_at": r.registered_at.to_rfc3339(),
         "last_heartbeat_at": r.last_heartbeat_at.to_rfc3339(),
         "seconds_since_heartbeat": age,
+        "execution_backend": r.execution_backend,
+        "execution_endpoint": r.execution_endpoint,
     })
 }
 

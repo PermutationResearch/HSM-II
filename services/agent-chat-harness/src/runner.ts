@@ -119,7 +119,7 @@ export function summarizeTurn(lines: ConsoleNdjsonLine[], elapsedMs: number): Ag
           } else {
             toolStartsWithoutCallId++;
           }
-        } else if (evType === 'tool_complete' || evType === 'tool_error' || evType === 'tool_end') {
+        } else if (evType === 'tool_complete' || evType === 'tool_completion' || evType === 'tool_error' || evType === 'tool_end') {
           if (callId) {
             if (!toolStartCallIds.has(callId)) toolCount++;
           } else {

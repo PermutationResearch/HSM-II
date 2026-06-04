@@ -1,0 +1,21 @@
+{
+  "summary": "Example offline GraphJin context for Company OS intel prefixes (no live gateway required).",
+  "schema_hints": [
+    "companies.id",
+    "goals.company_id",
+    "tasks.goal_id",
+    "agent_runs.task_id"
+  ],
+  "code_refs": [
+    {
+      "path": "src/company_os/http_api.rs",
+      "symbol": "company_routes",
+      "detail": "HTTP surface for ledger CRUD"
+    },
+    {
+      "path": "web/company-console/app/lib/agent-chat-server.ts",
+      "symbol": "buildIntelContextPrefix",
+      "detail": "Injects intel before worker dispatch"
+    }
+  ]
+}

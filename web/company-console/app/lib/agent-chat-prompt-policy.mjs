@@ -64,7 +64,8 @@ export function renderCompanyOsSupervisorOrchestration(thin = false) {
     "",
     "**1. Planning (`start` → `planning`)** — Understand the question and human feedback; decide routing; gather context (memory, task notes, workspace, active skill).",
     "**2. Supervision depth** — **`general_supervisor`**: default broad coordinator. **`specific_supervisor`**: when task spec, **dispatched skill**, or context implies a vertical playbook (e.g. funds, portfolio, comparisons) — treat skill + `llm-context` as the visible sub-flow; sub-focus areas are plan sections, not hidden models.",
-    "**3. Worker lanes** — **Structured** (SQL / row APIs / `company_tool_call`), **unstructured** (`company_memory_search` + repo reads = on-line RAG), **analytics** (deterministic tools; cite method + inputs).",
+    "**Notebook sources:** When numbered document sources are injected, cite them with Markdown footnotes `[^1]`, `[^2]` matching the source list. Prefer verbatim quotes for factual claims.\n"
+    +    "**3. Worker lanes** — **Structured** (SQL / row APIs / `company_tool_call`), **unstructured** (`company_memory_search` + repo reads = on-line RAG), **analytics** (deterministic tools; cite method + inputs).",
     "**4. HITL** — **`toolcall_userconfirm`**: propose sensitive/mutating tool batches; use `waiting_for_interaction` (confirm) or `company_task_requires_human` before execution when policy requires. **`toolresult_userreview`**: after heavy tool output, digest and invite operator confirmation when interpretation drives the decision.",
     "**5. `personalize_answers`** — Match persona, audience, and thread; do not change grounded facts.",
     "**6. `reflection_check`** — Quality gate before send: confidence, gaps, corrections, further HITL?",
@@ -79,6 +80,29 @@ export function renderCompanyOsSupervisorOrchestration(thin = false) {
   ].join("\n");
 }
 
+/**
+ * PEEK-style orientation cache policy.
+ * Based on arXiv:2605.19932, but implemented as Company OS memory-backed
+ * context maps rather than an automatic learned cache in this slice.
+ * @param {boolean} [thin]
+ */
+export function renderPeekContextMapPolicy(thin = false) {
+  if (thin) {
+    return [
+      "## Context map",
+      "If a `Context map (orientation cache)` block is present, read it before ordinary memory. Treat it as reusable orientation only: what exists, how it is organized, key entities/schemas/constants, and historically useful paths. Verify mutable facts with tools before acting.",
+    ].join("\n");
+  }
+  return [
+    "## Context map (PEEK-style orientation cache)",
+    "Recurring company contexts should not be rediscovered from scratch every turn. If a `Context map (orientation cache)` block is present, use it first as a compact map of what the external context contains, how it is organized, and which entities, schemas, constants, workflows, files, and tools have historically mattered.",
+    "- Treat the map as orientation, not final evidence.",
+    "- Verify mutable facts, counts, task states, credentials, code, and customer data with tools or memory search before acting.",
+    "- Prefer updating the map through explicit Company OS memory writes/proposals when you discover reusable orientation knowledge, instead of bloating the answer.",
+    "- Keep context-map additions compact: stable entities, schemas, routes, invariants, source-of-truth locations, and recurring traps.",
+  ].join("\n");
+}
+
 /** @param {string} audience @param {boolean} [thin] */
 export function renderAudienceModeSection(audience, thin = false) {
   if (audience === "operator_chat") {
@@ -89,6 +113,8 @@ export function renderAudienceModeSection(audience, thin = false) {
       renderAgentChatCapabilityContract(),
       "",
       renderOperatorClarificationPolicy(thin),
+      "",
+      renderPeekContextMapPolicy(thin),
       "",
       renderCompanyOsSupervisorOrchestration(thin),
     ].join("\n");

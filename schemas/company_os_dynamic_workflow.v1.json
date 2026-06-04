@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_dynamic_workflow.v1.json",
+  "title": "Company OS Dynamic Workflow Plan v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "artifact_kind", "workflow_id", "goal", "pattern", "budgets", "steps", "terminal_outcome"],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.dynamic_workflow.v1"
+    },
+    "artifact_kind": {
+      "const": "workflow_plan"
+    },
+    "workflow_id": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pattern": {
+      "enum": [
+        "classify_and_act",
+        "fan_out_and_synthesize",
+        "adversarial_verification",
+        "generate_and_filter",
+        "tournament",
+        "loop_until_done",
+        "triage_quarantine",
+        "lightweight_eval"
+      ]
+    },
+    "dri": {
+      "type": ["string", "null"]
+    },
+    "budgets": {
+      "type": "object",
+      "required": ["token_budget", "max_agents", "max_iterations", "item_count"],
+      "properties": {
+        "token_budget": { "type": "integer", "minimum": 1000 },
+        "max_agents": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "max_iterations": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "item_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "default_lane": { "const": "native_react" },
+        "asupersync_status": { "type": "string" },
+        "snapshot_tool": { "const": "company_snapshot_session_run" },
+        "session_tool": { "const": "company_workspace_session_run" }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "required": ["no_auto_swarm", "human_gate_required_for_destructive_actions"],
+      "properties": {
+        "quarantine_untrusted_inputs": { "type": "boolean" },
+        "adversarial_verification": { "type": "boolean" },
+        "no_auto_swarm": { "const": true },
+        "human_gate_required_for_destructive_actions": { "const": true }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "role", "action"],
+        "properties": {
+          "id": { "type": "string" },
+          "role": { "type": "string" },
+          "action": { "type": "string" }
+        }
+      }
+    },
+    "stop_conditions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "artifact_requirements": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "terminal_outcome": {
+      "enum": ["success", "needs_human", "blocked", "tool_error", "timeout"]
+    }
+  }
+}

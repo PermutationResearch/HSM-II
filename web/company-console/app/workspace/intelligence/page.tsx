@@ -11,6 +11,8 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { AttentionsDreamsPanel } from "@/app/components/console/AttentionsDreamsPanel";
+import { DbCxoPanel } from "@/app/components/workspace/DbCxoPanel";
 import {
   useCompanyGoals,
   useCompanyIntelligenceSummary,
@@ -563,12 +565,15 @@ export default function IntelligencePage() {
             ))}
       </div>
 
+      <AttentionsDreamsPanel />
+
       {/* ── Tabbed sections ───────────────────────────────────── */}
       <Tabs defaultValue="self-improvement" className="w-full">
         <TabsList className="border-admin-border">
           <TabsTrigger value="self-improvement" className="text-xs">Improvements</TabsTrigger>
           <TabsTrigger value="promote" className="text-xs">Skills</TabsTrigger>
           <TabsTrigger value="memory" className="text-xs">Memory</TabsTrigger>
+          <TabsTrigger value="db-cxo" className="text-xs">DB → CXO</TabsTrigger>
           <TabsTrigger value="signals" className="text-xs">Activity</TabsTrigger>
           <TabsTrigger value="goals" className="text-xs">Goals</TabsTrigger>
         </TabsList>
@@ -1438,6 +1443,11 @@ export default function IntelligencePage() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* ── Tab: DB → CXO ───────────────────────────────────── */}
+        <TabsContent value="db-cxo" className="pt-2">
+          <DbCxoPanel apiBase={apiBase} companyId={companyId} />
         </TabsContent>
 
         {/* ── Tab: Signals & feed ─────────────────────────────── */}

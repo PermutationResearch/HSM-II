@@ -1,0 +1,25 @@
+[package]
+name = "company_os_native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Company OS native API + optional Rustler NIF adapters (library-only until BEAM path is selected)"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+hyper-stigmergy = { path = "../.." }
+serde_json = "1.0"
+uuid = { version = "1.6", features = ["serde"] }
+tokio = { version = "1.36", features = ["rt-multi-thread"] }
+
+[dependencies.rustler]
+version = "0.34"
+optional = true
+
+[features]
+default = []
+# Enable when wiring Elixir/BEAM: `cargo build -p company_os_native --features nif`
+nif = ["rustler"]

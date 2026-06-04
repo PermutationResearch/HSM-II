@@ -363,8 +363,10 @@ impl ToolRegistry {
                 .unwrap_or(400)
                 .min(30_000);
 
-            let exec_params =
-                super::company_os_tools::prepare_company_tool_params(&call.name, call.parameters.clone());
+            let exec_params = super::company_os_tools::prepare_company_tool_params(
+                &call.name,
+                call.parameters.clone(),
+            );
             let mut result = tool.execute(exec_params.clone()).await;
             let mut retries = 0u32;
             while !result.success && retries < max_retry && transient_tool_failure(&result) {
@@ -429,19 +431,13 @@ impl ToolRegistry {
 
         crate::runtime_control::mark_tool_activity(&call.name, &call.call_id, "finish");
         let output_len = output.result.len();
+        let (telemetry_success, telemetry_message) = output.completion_telemetry();
         crate::runtime_control::publish_completion(
             crate::runtime_control::CompletionEvent::tool_completion_with_output(
                 &call.name,
                 &call.call_id,
-                output.success,
-                if output.success {
-                    "tool completed".to_string()
-                } else {
-                    output
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "tool failed".to_string())
-                },
+                telemetry_success,
+                telemetry_message,
                 output_len,
             ),
         );
@@ -467,7 +463,10 @@ impl ToolRegistry {
             ));
         }
 
-        let envelope = call.harness_run.clone().or_else(|| self.harness_context.clone());
+        let envelope = call
+            .harness_run
+            .clone()
+            .or_else(|| self.harness_context.clone());
         if let Err(reason) = self.gate.check_tool(&call.name, envelope.as_ref()) {
             return Some(format!("blocked by policy: {reason}"));
         }
@@ -659,7 +658,11 @@ impl ToolRegistry {
             let outputs = futures::future::join_all(futs).await;
             let mut out = Vec::with_capacity(outputs.len());
             for (id, call, output, duration_ms) in outputs {
-                self.update_stats(&call.name, output.success, Duration::from_millis(duration_ms));
+                self.update_stats(
+                    &call.name,
+                    output.success,
+                    Duration::from_millis(duration_ms),
+                );
                 let ok = output.success;
                 out.push(json!({
                     "id": id,
@@ -925,6 +928,26 @@ mod tests {
         assert!(registry.has("browser_wait"), "browser_wait missing");
         assert!(registry.has("browser_use_run"), "browser_use_run missing");
         assert!(registry.has("git_status"), "git_status missing");
+        assert!(
+            registry.has("company_retrieval_program_run"),
+            "company_retrieval_program_run missing"
+        );
+        assert!(
+            registry.has("company_snapshot_session_run"),
+            "company_snapshot_session_run missing"
+        );
+        assert!(
+            registry.has("company_workspace_session_run"),
+            "company_workspace_session_run missing"
+        );
+        assert!(
+            registry.has("company_dynamic_workflow_run"),
+            "company_dynamic_workflow_run missing"
+        );
+        assert!(
+            registry.has("company_browser_snapshot_capture"),
+            "company_browser_snapshot_capture missing"
+        );
         assert!(registry.has("calculator"), "calculator missing");
         assert!(registry.has("system_info"), "system_info missing");
         assert!(
@@ -968,12 +991,11 @@ mod tests {
             }))
             .await;
         assert!(!out.success);
-        assert!(
-            out.error
-                .as_deref()
-                .unwrap_or("")
-                .contains("cannot run inside execute_tools_batch")
-        );
+        assert!(out
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("cannot run inside execute_tools_batch"));
     }
 
     #[tokio::test]
@@ -987,12 +1009,11 @@ mod tests {
             }))
             .await;
         assert!(!out.success);
-        assert!(
-            out.error
-                .as_deref()
-                .unwrap_or("")
-                .contains("minimum 2 calls")
-        );
+        assert!(out
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("minimum 2 calls"));
     }
 
     #[tokio::test]
