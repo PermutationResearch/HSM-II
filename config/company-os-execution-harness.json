@@ -1,0 +1,133 @@
+{
+  "schema": "company-os.execution-harness.v1",
+  "name": "Company OS Execution Harness",
+  "success_questions": [
+    "What does success look like?",
+    "Why does this matter?"
+  ],
+  "mindsets": [
+    {
+      "id": "clear_thinking_reliability",
+      "label": "Clear Thinking & Reliability",
+      "check": "Status, risks, decisions, and next steps are visible before stakeholders ask."
+    },
+    {
+      "id": "execution_over_ideas",
+      "label": "Execution Over Ideas",
+      "check": "The next shippable increment is smaller than the current idea."
+    },
+    {
+      "id": "high_agency_ownership",
+      "label": "High Agency & Ownership",
+      "check": "The owner is removing blockers or escalating them with concrete asks."
+    },
+    {
+      "id": "strategic_problem_spotting",
+      "label": "Strategic Problem Spotting",
+      "check": "The task targets a user need, revenue path, reliability gap, or strategic advantage."
+    }
+  ],
+  "practices": [
+    {
+      "id": "documentation_stakeholder_management",
+      "label": "Documentation & Stakeholder Management",
+      "check": "Plans, status, decisions, risks, and verification evidence are captured."
+    },
+    {
+      "id": "build_by_shipping",
+      "label": "Build by Shipping",
+      "check": "The work ships a real artifact and collects feedback."
+    },
+    {
+      "id": "clarity_of_end_goals",
+      "label": "Clarity of End Goals",
+      "check": "The desired outcome is explicit before implementation."
+    },
+    {
+      "id": "power_soft_skills",
+      "label": "Power/Soft Skills",
+      "check": "Communication, empathy, collaboration, and adaptability are part of the execution plan."
+    },
+    {
+      "id": "core_pm_disciplines",
+      "label": "Core PM Disciplines",
+      "check": "Time, priority, ownership, team development, and problem-solving are managed deliberately."
+    }
+  ],
+  "execution_loop": [
+    {
+      "id": "break_it_down",
+      "label": "Break It Down",
+      "done_criteria": "The initiative is split into tiny measurable tasks with an owner and next action.",
+      "value_link": "Each task connects to user need, revenue, risk reduction, or strategic advantage."
+    },
+    {
+      "id": "document_relentlessly",
+      "label": "Document Relentlessly",
+      "done_criteria": "Plans, async updates, decisions, risks, and verification evidence are captured.",
+      "value_link": "Context is recoverable without meetings or memory archaeology."
+    },
+    {
+      "id": "communicate_proactively",
+      "label": "Communicate Proactively",
+      "done_criteria": "Status, blockers, risks, and delays are surfaced before stakeholders need to ask.",
+      "value_link": "Trust compounds because surprises shrink."
+    },
+    {
+      "id": "ship_imperfect_versions",
+      "label": "Ship Imperfect Versions",
+      "done_criteria": "The smallest usable increment reaches a user, evaluator, or review surface.",
+      "value_link": "Feedback arrives while change is still cheap."
+    },
+    {
+      "id": "build_accountability",
+      "label": "Build Accountability",
+      "done_criteria": "Commitments, owners, and review points are visible.",
+      "value_link": "Work has social gravity and fewer silent stalls."
+    },
+    {
+      "id": "focus_on_value",
+      "label": "Focus on Value",
+      "done_criteria": "Each task states the user, revenue, reliability, or strategic impact it serves.",
+      "value_link": "Execution energy moves toward outcomes, not activity."
+    },
+    {
+      "id": "review_adapt",
+      "label": "Review & Adapt",
+      "done_criteria": "After each milestone, record what worked, what failed, what changes next, and what guardrail should be kept.",
+      "value_link": "The system improves every loop."
+    }
+  ],
+  "anti_patterns": [
+    {
+      "id": "endless_learning_without_shipping",
+      "label": "Endless learning without shipping",
+      "response": "Define the smallest artifact that can ship today."
+    },
+    {
+      "id": "vague_goals_without_execution_plan",
+      "label": "Vague goals and big creative leaps without an execution plan",
+      "response": "Rewrite the goal as done criteria plus next action."
+    },
+    {
+      "id": "radio_silence_on_risks",
+      "label": "Radio silence on risks or delays",
+      "response": "Send a status update with risk, impact, and proposed recovery."
+    },
+    {
+      "id": "perfectionism_blocks_momentum",
+      "label": "Perfectionism that blocks momentum",
+      "response": "Ship the imperfect version behind the narrowest safe surface."
+    },
+    {
+      "id": "low_agency_waiting",
+      "label": "Low-agency waiting for perfect conditions",
+      "response": "Remove one blocker or escalate one concrete ask."
+    },
+    {
+      "id": "working_in_isolation",
+      "label": "Working in isolation without stakeholder alignment",
+      "response": "Publish context, decision points, and verification evidence."
+    }
+  ]
+}

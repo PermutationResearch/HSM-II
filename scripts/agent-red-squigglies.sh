@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Warning-only checks for agent drift. Designed for PostToolUse hooks: fast,
+# local, and actionable enough to feed straight back into the agent context.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+STRICT=0
+if [[ "${1:-}" == "--strict" ]]; then
+  STRICT=1
+fi
+
+CHANGED_FILES=()
+if [[ -n "${AGENT_RED_SQUIGGLES_CHANGED_FILES:-}" ]]; then
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && CHANGED_FILES+=("$f")
+  done <<< "$AGENT_RED_SQUIGGLES_CHANGED_FILES"
+else
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && CHANGED_FILES+=("$f")
+  done < <(
+    {
+      git diff --name-only --diff-filter=ACMRT HEAD --
+      git ls-files --others --exclude-standard
+    } | sort -u
+  )
+fi
+
+if [[ "${#CHANGED_FILES[@]}" -eq 0 ]]; then
+  echo "agent red-squigglies: no changed files"
+  exit 0
+fi
+
+WARNINGS=0
+
+warn() {
+  WARNINGS=$((WARNINGS + 1))
+  printf 'agent red-squiggle: %s\n' "$*"
+}
+
+is_changed() {
+  local pattern="$1"
+  local f
+  for f in "${CHANGED_FILES[@]}"; do
+    [[ "$f" =~ $pattern ]] && return 0
+  done
+  return 1
+}
+
+nearest_package_manager() {
+  local f="$1"
+  local dir
+  dir="$(dirname "$f")"
+  while [[ "$dir" != "." && "$dir" != "/" ]]; do
+    if [[ -f "$dir/bun.lock" || -f "$dir/bun.lockb" ]]; then
+      echo "bun"
+      return 0
+    fi
+    if [[ -f "$dir/pnpm-lock.yaml" ]]; then
+      echo "pnpm"
+      return 0
+    fi
+    if [[ -f "$dir/package-lock.json" ]]; then
+      echo "npm"
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
+  if [[ -f "bun.lock" || -f "bun.lockb" ]]; then
+    echo "bun"
+  elif [[ -f "pnpm-lock.yaml" ]]; then
+    echo "pnpm"
+  elif [[ -f "package-lock.json" ]]; then
+    echo "npm"
+  else
+    echo "unknown"
+  fi
+}
+
+file_or_diff_mentions() {
+  local f="$1"
+  local pattern="$2"
+  if [[ -f "$f" ]] && rg -n "$pattern" "$f" >/dev/null 2>&1; then
+    return 0
+  fi
+  git diff --unified=0 HEAD -- "$f" 2>/dev/null | rg -n "^\+.*($pattern)" >/dev/null 2>&1
+}
+
+browser_harness_evidence_is_fresh() {
+  local evidence="${AGENT_BROWSER_HARNESS_EVIDENCE:-runs/browser-harness/company-os-first-run-smoke.json}"
+  local front_door_pattern="$1"
+  local required_test_ids=(
+    "first-run-title"
+    "create-company"
+    "choose-model"
+    "model-choice-openrouter"
+    "model-choice-ollama"
+    "model-choice-ui-only"
+    "run-proof-demo"
+    "success-checklist"
+    "trust-summary"
+    "latest-proof-output"
+  )
+  local f
+  local test_id
+
+  [[ -s "$evidence" ]] || return 1
+  rg -n '"passed"[[:space:]]*:[[:space:]]*true' "$evidence" >/dev/null 2>&1 || return 1
+  rg -n '"route"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:3050/workspace/start"' "$evidence" >/dev/null 2>&1 || return 1
+  rg -n '"generatedAt"[[:space:]]*:' "$evidence" >/dev/null 2>&1 || return 1
+
+  for test_id in "${required_test_ids[@]}"; do
+    rg -n "\"$test_id\"" "$evidence" >/dev/null 2>&1 || return 1
+  done
+
+  for f in "${CHANGED_FILES[@]}"; do
+    if [[ "$f" =~ $front_door_pattern && -e "$f" ]]; then
+      [[ "$evidence" -nt "$f" ]] || return 1
+    fi
+  done
+}
+
+# Package-manager drift: do not tell agents "bun, not npm" unless the nearest
+# lockfile proves that workspace really is bun-managed.
+for f in "${CHANGED_FILES[@]}"; do
+  case "$f" in
+    *.json|*.md|*.sh|*.mjs|*.js|*.ts|*.tsx|*package-lock.json|*pnpm-lock.yaml|*bun.lock|*bun.lockb)
+      pm="$(nearest_package_manager "$f")"
+      if [[ "$pm" == "bun" ]] && file_or_diff_mentions "$f" '(^|[^a-zA-Z0-9_-])(npm|npx|package-lock\.json)([^a-zA-Z0-9_-]|$)'; then
+        warn "This workspace uses bun, not npm. Use bun commands or update the package-manager convention first. File: $f"
+      fi
+      if [[ "$pm" == "pnpm" ]] && file_or_diff_mentions "$f" '(^|[^a-zA-Z0-9_-])(npm install|npm ci|package-lock\.json)([^a-zA-Z0-9_-]|$)'; then
+        warn "This workspace uses pnpm, not npm lockfile installs. Use pnpm commands or update the convention first. File: $f"
+      fi
+      ;;
+  esac
+done
+
+# Tests should move with source changes. This is intentionally a nudge, not a
+# hard gate, because docs-only and wiring-only changes can be legitimate.
+SOURCE_CHANGED=0
+TEST_CHANGED=0
+for f in "${CHANGED_FILES[@]}"; do
+  if [[ "$f" =~ ^src/.*\.rs$ || "$f" =~ ^web/company-console/app/.*\.(ts|tsx|mjs|js)$ ]]; then
+    SOURCE_CHANGED=1
+  fi
+  if [[ "$f" =~ (^|/)(test|tests)/ || "$f" =~ (\.test\.|_test\.rs$) || "$f" =~ ^web/company-console/scripts/.*\.test\.mjs$ ]]; then
+    TEST_CHANGED=1
+  fi
+done
+if [[ "$SOURCE_CHANGED" == "1" && "$TEST_CHANGED" == "0" ]]; then
+  warn "Source changed without a nearby test change. Check the repo's test mirror convention before declaring done."
+fi
+
+# Generated files should be regenerated from source inputs.
+for f in "${CHANGED_FILES[@]}"; do
+  if [[ "$f" =~ (^|/|[._-])generated([._-]|$) || "$f" == "ARCHITECTURE.generated.md" ]]; then
+    warn "You edited a generated file. Run the generator instead, then commit the generated output. File: $f"
+  fi
+done
+
+# Product path should not leak lab/runtime internals.
+BEGINNER_PATTERN='^(README\.md|docs/QUICKSTART\.md|docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH\.md|docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE\.md|web/company-console/app/workspace/start/|web/company-console/app/components/workspace/FirstRunOnboarding\.tsx)'
+LAB_TERMS='native_hermes|claude-harness|agent-chat-harness|3848|3850|Power Mode'
+for f in "${CHANGED_FILES[@]}"; do
+  if [[ "$f" =~ $BEGINNER_PATTERN ]] && file_or_diff_mentions "$f" "$LAB_TERMS"; then
+    warn "This path is beginner/product-facing; do not expose lab-only runtime names here. File: $f"
+  fi
+done
+
+# Onboarding changes need the browser harness contract.
+FRONT_DOOR_BROWSER_PATTERN='^(README\.md|docs/QUICKSTART\.md|docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH\.md|web/company-console/app/workspace/start/|web/company-console/app/components/workspace/FirstRunOnboarding\.tsx)'
+if is_changed "$FRONT_DOOR_BROWSER_PATTERN"; then
+  if ! browser_harness_evidence_is_fresh "$FRONT_DOOR_BROWSER_PATTERN"; then
+    warn "You changed onboarding or the public front door. Run the browser harness smoke in docs/company-os/BROWSER_HARNESS.md."
+  fi
+fi
+
+# MCP is valuable when portability/auth/lifecycle/schema ownership matters. In
+# this shell-capable repo, prefer a skill/script first when a CLI exists.
+if git diff --unified=0 HEAD -- "${CHANGED_FILES[@]}" 2>/dev/null | rg -n '^\+.*\b(MCP server|FastMCP|new MCP|mcp server)\b' >/dev/null 2>&1; then
+  if ! is_changed '^(skills/|scripts/)'; then
+    warn "Prefer a skill or script before adding an MCP server unless portability, auth, lifecycle, schema, or missing-CLI constraints require MCP."
+  fi
+fi
+
+if [[ "$WARNINGS" -eq 0 ]]; then
+  echo "agent red-squigglies: PASS"
+  exit 0
+fi
+
+echo "agent red-squigglies: $WARNINGS warning(s)"
+if [[ "$STRICT" == "1" ]]; then
+  exit 1
+fi

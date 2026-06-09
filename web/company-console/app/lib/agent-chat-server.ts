@@ -25,6 +25,10 @@ import {
   mergePowerModeHarness,
   powerModeExecuteBackend,
 } from "@/app/lib/power-mode-server";
+import {
+  executionProfileReceiptMeta,
+  resolveProfileDispatchFromRequest,
+} from "@/app/lib/execution-profiles-server";
 import type { PowerModeState } from "@/app/lib/power-mode";
 import {
   buildExecuteWorkerPayload,
@@ -2233,6 +2237,7 @@ export async function dispatchSkillToWorker(params: {
   extraMeta?: Record<string, unknown>;
   dispatchNoteText?: string;
   powerMode?: PowerModeState | null;
+  cookieHeader?: string | null;
 }): Promise<WorkerDispatchResult> {
   const {
     companyId,
@@ -2249,6 +2254,7 @@ export async function dispatchSkillToWorker(params: {
     extraMeta,
     dispatchNoteText,
     powerMode,
+    cookieHeader,
   } = params;
 
   const { agentRegistryId } = await resolveAgentForPersona(companyId, persona);
@@ -2513,7 +2519,19 @@ export async function dispatchSkillToWorker(params: {
 
   // resolveConsoleWorkerBackend already applies the explicit environment/provider policy.
   // Do not overwrite its native decision with the older prompt-only RLM heuristic.
-  const executeBackend: "rlm_repl" | "native_hermes" = workerBackend;
+  const profileDispatch = await resolveProfileDispatchFromRequest({
+    cookieHeader: cookieHeader ?? null,
+    fallbackBackend: workerBackend,
+    powerMode: powerMode ?? null,
+  });
+  const executeBackend: "rlm_repl" | "native_hermes" = profileDispatch.useAutoRouting
+    ? workerBackend
+    : profileDispatch.workerBackend;
+  const profileReceipt = executionProfileReceiptMeta(
+    profileDispatch,
+    profileDispatch.tier,
+    powerMode ?? null,
+  );
 
   const intelSources: string[] = [];
   if (intelPrefix) intelSources.push("codegraph", "graphjin", "graphify");
@@ -2551,6 +2569,7 @@ export async function dispatchSkillToWorker(params: {
     skill: skillSlug,
     intel_prefix: Boolean(intelPrefix),
     console_dispatch: turnPlan.harness_mode === "canonical_run" ? "canonical_run" : "direct_execute_fallback",
+    ...profileReceipt,
   });
 
   if (canonical.errorCode === "executor_unavailable") {
@@ -2650,6 +2669,7 @@ export async function dispatchSkillToWorker(params: {
     intel_prefix: Boolean(intelPrefix),
     console_dispatch: "direct_execute_fallback",
     fallback_reason: turnPlan.fallback_reason ?? "canonical_run_incomplete",
+    ...profileReceipt,
   });
   const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/execute-worker`, {
     method: "POST",
@@ -2662,6 +2682,8 @@ export async function dispatchSkillToWorker(params: {
         activeConfig: activeHarness,
         backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
         workerLane: turnPlanWorkerLane(turnPlan),
+        ralphIterations:
+          profileDispatch.ralphIterations > 0 ? profileDispatch.ralphIterations : undefined,
       }),
     ),
   });

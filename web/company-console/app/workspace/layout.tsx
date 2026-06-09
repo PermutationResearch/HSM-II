@@ -1,4 +1,5 @@
 import { WorkspaceProvider } from "@/app/context/WorkspaceContext";
+import { ExecutionProfileProvider } from "@/app/context/ExecutionProfileContext";
 import { PowerModeProvider } from "@/app/context/PowerModeContext";
 import { ConsoleAppShell } from "@/app/components/console/ConsoleAppShell";
 
@@ -6,7 +7,9 @@ export default function WorkspaceLayout({ children }: { children: React.ReactNod
   return (
     <WorkspaceProvider>
       <PowerModeProvider>
-        <ConsoleAppShell>{children}</ConsoleAppShell>
+        <ExecutionProfileProvider>
+          <ConsoleAppShell>{children}</ConsoleAppShell>
+        </ExecutionProfileProvider>
       </PowerModeProvider>
     </WorkspaceProvider>
   );

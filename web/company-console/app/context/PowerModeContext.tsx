@@ -21,6 +21,7 @@ import {
   type PowerFeatureKey,
   type PowerModeState,
 } from "@/app/lib/power-mode";
+import { isLabFeatureConfigurable } from "@/app/lib/lab-capabilities";
 
 type PowerModeContextValue = {
   state: PowerModeState;
@@ -65,6 +66,7 @@ export function PowerModeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setFeature = useCallback((key: PowerFeatureKey, enabled: boolean) => {
+    if (enabled && !isLabFeatureConfigurable(key)) return;
     setState((prev) => ({
       ...prev,
       enabledFeatures: { ...prev.enabledFeatures, [key]: enabled },

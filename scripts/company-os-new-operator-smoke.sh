@@ -12,6 +12,7 @@
 #   HSM_NEW_OPERATOR_AUTO_UP=1       Auto-start `bash scripts/company-os-up.sh` when API/Web are down.
 #   HSM_COMPANY_ID=<uuid>            Use a specific company.
 #   HSM_TASK_ID=<uuid>               Use a specific task.
+#   HSM_NEW_OPERATOR_REUSE_EXISTING=1 Reuse the first existing company/task instead of isolated smoke fixtures.
 #   HSM_NEW_OPERATOR_REPORT=<path>   Default: /tmp/hsm-company-os-new-operator-smoke.json
 #   HSM_NEW_OPERATOR_REQUIRE_GRADE=1 Fail unless the persisted cheap artifact grade passes (default 1).
 set -euo pipefail
@@ -73,6 +74,7 @@ base = os.environ["BASE"]
 company_id = (os.environ.get("HSM_COMPANY_ID") or "").strip()
 task_id = (os.environ.get("HSM_TASK_ID") or "").strip()
 persona = (os.environ.get("HSM_PERSONA") or "operator").strip() or "operator"
+reuse_existing = os.environ.get("HSM_NEW_OPERATOR_REUSE_EXISTING", "0") == "1"
 def get_json(url):
     with urllib.request.urlopen(url, timeout=15) as r:
         return json.load(r)
@@ -86,12 +88,12 @@ def post_json(url, body):
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 if not company_id:
-    companies = get_json(base + "/api/company/companies").get("companies", [])
+    companies = get_json(base + "/api/company/companies").get("companies", []) if reuse_existing else []
     if not companies:
-        slug = "new-operator-smoke"
+        slug = f"new-operator-smoke-{int(time.time())}-{os.getpid()}"
         created = post_json(base + "/api/company/companies", {
             "slug": slug,
-            "display_name": "New Operator Smoke",
+            "display_name": f"New Operator Smoke {int(time.time())}",
             "hsmii_home": os.getcwd(),
         })
         company_id = created.get("company", {}).get("id", "")
@@ -99,7 +101,8 @@ if not company_id:
         company_id = companies[0]["id"]
 if not task_id:
     payload = get_json(f"{base}/api/company/companies/{company_id}/tasks")
-    tasks = payload if isinstance(payload, list) else payload.get("tasks", payload.get("items", []))
+    all_tasks = payload if isinstance(payload, list) else payload.get("tasks", payload.get("items", []))
+    tasks = all_tasks if reuse_existing else []
     if tasks:
         task = tasks[0]
         task_id = task["id"]

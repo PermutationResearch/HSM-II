@@ -39,12 +39,12 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 
 | If you are… | Do this one thing | How you know it worked |
 |-------------|-------------------|-------------------------|
-| A **human** trying the stack | From repo root: **`bash scripts/company-os-up.sh`**, then open **http://127.0.0.1:3050** | Console loads; **`curl -sfS http://127.0.0.1:3847/api/company/health`** |
+| A **human** trying the stack | Run **`curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start** | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary |
 | An **LLM** asked to bring up or debug the stack | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) **before** inventing ports | Your answer names **`company-os-up.sh`**, **3050** / **3847** (or env overrides), Postgres, and **`.env`** keys from that file |
 | An **LLM** changing **how agent-chat runs** | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`** |
 | An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`** | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs |
 
-**Regression stack (locked env):** Use **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** so meta-harness and LongMemEval scores stay comparable (`NEXT_URL`, `HSM_URL`, **`HSM_META_HARNESS_FORCE_WORKER`**, **`HSM_AGENT_CHAT_*`**, optional temporal flags). **`services/agent-chat-harness`** (port **3849**) is an optional HTTP driver + session log — primary gates still hit **`/api/agent-chat-reply/stream`** directly (`scripts/company-os-agent-chat-meta-harness-smoke.sh`). **Eval binaries** vs live chat: **`docs/EVAL_AND_META_HARNESS.md`**.
+**Product vs lab:** Product path is **Company OS**: installer, `/workspace/start`, model choice, proof demo, trust summary, and durable workspace memory. Lab path is eval harnesses, execution profiles, GEPA/Ax, and regression profiles; use **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** and **`docs/EVAL_AND_META_HARNESS.md`** when you are measuring or changing those systems.
 
 ---
 
@@ -55,10 +55,12 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | The main pitch (agents + companies + direction) | [What this is, in one breath](#what-this-is-one-breath) |
 | Why open the repo | [Why you’d actually open the repo](#why-try-it) |
 | Orient in 60s (human or LLM) | [In 60 seconds](#in-60-seconds) |
-| Start workspace + API + chat locally | `bash scripts/company-os-up.sh` — see [Launch](#bring-up-company-os-one-command) |
+| Start workspace + API + chat locally | `curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash` — see [Launch](#bring-up-company-os-one-command) |
 | Understand what HSM-II *is* as a system | [HSM-II capabilities](#what-hsm-ii-is-capabilities) |
 | Understand Company OS vs “just chat” | [Company OS](#company-os-the-control-plane) |
+| See the whole Company OS / Task OS map | `docs/company-os/TASK_OS_SYSTEM_MAP.md` |
 | Understand how operator chat executes work | [Agent-chat](#agent-chat-how-the-operator-drives-work) |
+| Pick execution lane (Auto / harness / RLM) in console header | `docs/company-os/execution-profiles.md` — header **Execution lane** |
 | Locked harness env + two gates (meta-harness vs LongMemEval) | **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** |
 | Smoke-test chat + API quality | `docs/EVAL_AND_META_HARNESS.md` (Python meta-harness section), `scripts/company-os-agent-chat-meta-harness-smoke.sh` |
 | Understand the friendly enterprise eval/observability product | `docs/company-os/agent-quality-observability-product.md` |
@@ -124,7 +126,9 @@ bash scripts/company-os-up.sh
 - Postgres (Docker compose from the script, or **`HSM_COMPANY_OS_DATABASE_URL`**)
 - Ollama with a local chat model (`bash scripts/ollama-pull-chat-model.sh`), or explicit cloud provider keys if you opt into a cloud lane
 
-**Execution backends (important):** the same script configures **`HSM_EXECUTION_BACKEND`**. Default is **`native`**: local Ollama + HSM-II's in-process worker loop, with no Hermes/Claude/OpenCode/OpenRouter dependency. Set **`HSM_AGENT_CHAT_PROVIDER=openrouter`** for cloud routing, or **`HSM_EXECUTION_BACKEND=claude`** when you explicitly want the optional TypeScript `claude-harness` + executor path (local Claude CLI, harness on **3848** by default). The script’s banner prints which lane is active.
+**Model choice:** the first-run flow lets you connect OpenRouter, select an installed Ollama model,
+or inspect the UI without execution. Advanced execution profiles live behind Lab Mode so the
+beginner path can stay focused on the proof task and the trust summary.
 
 **Health check:**
 
@@ -193,7 +197,7 @@ What HSM-II now adopts or already has:
 | SecretBindingPicker in plugin config forms | Connector account responses now redact token-shaped `auth_state`; a reusable frontend secret-binding picker remains a gap. |
 | Cheap recovery model fenced off from deliverable mutations | HSM-II has runtime policy, trace/reflex queues, and governance gates. A dedicated cheap-recovery mutation guard is a gap. |
 | Worktree reseed and safer worktree init | HSM-II uses workspace roots and task attachments; Paperclip-style managed worktree reseed is not yet a first-class command. |
-| MCP server exposing the Paperclip API | HSM-II has native tools, MCP bridge pieces, SDK/OpenAPI, and tool catalog. A dedicated Company OS MCP server package remains a follow-up. |
+| MCP server exposing the Paperclip API | HSM-II now has a dedicated first-slice Company OS MCP server package at `services/company-os-mcp-server/`, with approval-sensitive tool calls requiring explicit confirmation. Install/client polish can continue, but the package is no longer a gap. |
 
 This delta is intentionally product-level. When a feature becomes code, move it into the narrower contract doc for that subsystem.
 

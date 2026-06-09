@@ -6155,6 +6155,7 @@ async fn post_agent_chat(
         None,
         run_id,
         bearer_sha,
+        None,
     )
     .await
     {

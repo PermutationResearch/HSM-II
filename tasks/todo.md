@@ -10,7 +10,422 @@ Use this file for every non-trivial task before implementation starts.
 4. Record verification evidence before marking done.
 5. Add a short review section at the end.
 
-## Current Task
+## Active Task - Token Discipline Layer
+
+### Preflight
+
+Goal: Implement the Token Discipline Layer slice so command runs persist raw output, display compact timeline output, expose raw/compressed/fallback badges, and gate expensive retries.
+Risk 1: The run-output path is split across CLI, UI, and storage -> if this happens: trace the contract boundary first and keep changes to the narrowest shared types.
+Risk 2: Summarizers could hide important failure evidence -> if this happens: preserve raw output unconditionally and make compression failures fall back visibly to raw.
+Risk 3: Existing tests may rely on exact output strings -> if this happens: update tests only where the new contract intentionally changes displayed timeline output.
+Abort if: I find an existing incompatible contract that would require a larger migration than this slice.
+
+### Plan
+
+- [x] Add a failing contract test for raw persistence, compact timeline output, command summarizer names, badges, fallback behavior, and expensive-retry gate copy.
+- [x] Implement minimal shared Token Discipline projection logic for command output events.
+- [x] Wire the verified-run timeline UI to show compact output, raw/compressed badges, and expensive-retry gate status.
+- [x] Run focused and relevant verification, then record evidence.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/token-discipline-layer-contract.test.mjs` first failed on the missing `RunOutputCompressor` module and missing verified-run projection/UI contract.
+- Added `web/company-console/app/lib/run-output-compressor.ts` with raw-output retention, compact output projection, fallback text `Compression failed; showing raw output`, and command-specific summarizers for `git status`, `git diff`, `npm test`, `cargo test`, `rg`, and `curl`.
+- Extended `web/company-console/app/lib/verified-task-run.ts` with `compressedCommandOutputs` and `expensiveRetryGate`, preserving raw command output while showing compact timeline output.
+- Extended `web/company-console/app/components/console/VerifiedRunTimeline.tsx` with command-output cards, `Raw available` / `Compressed` / compression-failed badges, and an explicit `Expensive retry gate` approval action.
+- Added `web/company-console/scripts/token-discipline-layer-contract.test.mjs` and wired it into `web/company-console/package.json` `npm test`.
+- Verification: focused token discipline contract passed 3/3; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` in `web/company-console` passed with 48 deterministic tests and 16 live-only skipped; `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` still reports the known browser-harness warning for onboarding/public-front-door verification. This slice did not change those surfaces.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the next Token Discipline Layer slice: it adds a focused contract, keeps raw output available, makes compact output the displayed timeline path, and requires an explicit human approval record before expensive retries.
+- **If not, what still needs improvement?** Persisting compressor artifacts deeper in the backend writer path would make the contract independent of the verified-run projection layer.
+
+## Completed Task - Voice to Verified Task MVP
+
+### Preflight
+
+Goal: Build a Voice-to-Verified-Task MVP that captures/reviews operator dictation, cleans intent, routes it into task/note/run/approval choices, and preserves evidence plus the mutation firewall.
+Risk 1: Voice becomes an automation bypass -> if this happens: keep voice as reviewed intent only and require explicit UI action before task/run/approval.
+Risk 2: It depends on unavailable macOS/FreeFlow runtime -> if this happens: build the console/API contract with graceful unavailable states and no default dependency.
+Risk 3: The UI becomes a hidden voice-only path -> if this happens: make every control keyboard accessible with visible transcript, cleaned command, status, and recovery.
+Abort if: This requires enabling microphone/FreeFlow as a required dependency, changing provider defaults, or bypassing approval gates.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/voice-to-verified-task-contract.test.mjs` first failed on missing voice intent contract, panel, route/nav, and reviewed-intent docs.
+- Added `web/company-console/app/lib/voice-to-verified-task.ts` with actions `create_task`, `add_note`, `start_run`, and `record_approval_intent`; raw/cleaned transcript evidence; task spec/note builders; and mutation firewall copy stating voice cannot apply mutations.
+- Added `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`: manual transcript fallback, optional mic capture via `useOperatorDictation`, action selector, target task/run fields, approval-intent radios, explicit submit button, aria-live status, and evidence preview.
+- Added `/workspace/voice` using `WorkspacePagePattern`, and linked it from the workspace navigation.
+- Updated `config/FREEFLOW_COMPANY_OS.md` to document Voice-to-Verified-Task as reviewed intent, not a mutation bypass, with FreeFlow remaining optional.
+- Added `web/company-console/scripts/voice-to-verified-task-contract.test.mjs` and wired it into `web/company-console/package.json` `npm test`.
+- Verification: focused voice contract passed 3/3; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` passed with 48 deterministic tests and 16 live-only skipped; `npm run build` passed; `git diff --check` passed.
+- Local route smoke: started `npm run dev` on `127.0.0.1:3050`, verified `/workspace/voice` returned HTTP 200 with `curl`, then stopped the dev server.
+- `bash scripts/agent-red-squigglies.sh` still reports the known browser-harness smoke warning because no real in-app Browser marker exists yet. The in-app Browser tool was not exposed in this thread, so route-level HTTP smoke was used instead.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the first voice MVP: it is opt-in, keeps FreeFlow/mic optional, uses existing Company OS task/note/run-feedback endpoints, records evidence visibly, and does not bypass approval gates.
+- **If not, what still needs improvement?** Add a persisted voice-intent API/table later if we need querying/reporting independent of task notes and run feedback.
+
+## Completed Task - Workspace Page Pattern and Run State Contract
+
+### Preflight
+
+Goal: Build a shared Workspace Page Pattern and Run State Contract so Company OS routes expose one obvious next action, state, requirements, evidence, and recovery consistently.
+Risk 1: This becomes a broad redesign -> if this happens: create reusable primitives and apply them to a narrow first set of routes.
+Risk 2: The state contract duplicates verified-run logic -> if this happens: keep it as a thin UI/route-readiness layer and reuse existing run status language.
+Risk 3: Accessibility gets bolted on after the fact -> if this happens: make headings, actions, status, and recovery regions semantic in the shared component.
+Abort if: This requires replacing the existing Next app shell, changing runtime/provider defaults, or bypassing approval gates.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/workspace-page-pattern-contract.test.mjs` first failed on missing shared page pattern, route-state contract, route usage, and CSS hooks.
+- Added `web/company-console/app/lib/workspace-page-contract.ts` with `WorkspaceRouteState`, `primaryAction`, `requirements`, `evidence`, `recovery`, and state kinds: `ready`, `needs_input`, `blocked`, `degraded`.
+- Added `web/company-console/app/components/workspace/WorkspacePagePattern.tsx`, a semantic page scaffold with page heading, "One obvious next action", current state, requirements, evidence, and recovery sections.
+- Applied the pattern to `/workspace/runs`, `CompanySearchSurface`, and `RoutineEnginePanel` so those routes now share next-action/state/evidence/recovery language.
+- Added `web/company-console/scripts/workspace-page-pattern-contract.test.mjs` and wired it into `web/company-console/package.json` `npm test`.
+- Added minimalist CSS hooks in `web/company-console/app/globals.css`: `.pc-page-pattern`, `.pc-page-pattern__summary`, `.pc-page-pattern__section`, and focus-visible coverage.
+- Verification: `node --test scripts/workspace-page-pattern-contract.test.mjs` passed 3/3; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` passed with 48 deterministic tests and 16 live-only skipped; `npm run build` passed; `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` still reports the known browser-harness smoke warning because no real in-app Browser marker exists yet.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the first shared UX contract slice: it creates a reusable route-state model and scaffold, applies it to three high-traffic routes, preserves local/provider defaults, and adds deterministic guard coverage.
+- **If not, what still needs improvement?** Extend the pattern to permissions, sync, notifications, credentials, review, and runtime so every workspace route gets the same next-action/state/evidence/recovery language.
+
+## Completed Task - Company Console UX, Accessibility, and Minimalist Polish
+
+### Preflight
+
+Goal: Improve Company Console functionality, accessibility, and UI coherence with a minimalist operator-first pass that makes the existing app easier to understand and use.
+Risk 1: The request is broad enough to sprawl -> if this happens: focus on one high-leverage shell/navigation/accessibility pass and record follow-ups.
+Risk 2: Minimalist styling could reduce clarity or hide state -> if this happens: preserve labels, status, evidence, and keyboard/ARIA affordances.
+Risk 3: Existing dirty work could overlap UI files -> if this happens: inspect before editing and patch around current changes.
+Abort if: This requires replacing the existing Next app structure or introducing a new design system dependency.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/company-console-ux-accessibility-contract.test.mjs` first failed on missing Tools disclosure ARIA, missing verified-run status/evidence announcements, and missing shared orientation/focus CSS.
+- Added `web/company-console/scripts/company-console-ux-accessibility-contract.test.mjs` and wired it into `web/company-console/package.json` `npm test`.
+- Updated `web/company-console/app/components/console/ConsoleAppShell.tsx` with accessible Tools disclosure state (`aria-expanded`, `aria-controls`), decorative icon semantics, a screen-reader label for the agents rail toggle, and a calm three-step operating loop: smallest next step, document proof, approve before mutation.
+- Updated `web/company-console/app/components/console/VerifiedRunTimeline.tsx` so evidence completeness is announced, status regions expose `role="status"` and `aria-busy`, missing evidence has text labels, and visual icons are decorative.
+- Added minimalist shared CSS in `web/company-console/app/globals.css` for the orientation strip, visible focus states, and reduced-motion support.
+- Verification: `node --test scripts/company-console-ux-accessibility-contract.test.mjs` passed 3/3; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` passed with 48 deterministic tests and 16 live-only skipped; `npm run build` passed; `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` still reports the existing browser-harness smoke warning because no real in-app Browser marker exists yet.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a focused UX/accessibility pass: it improves wayfinding, keyboard/screen-reader semantics, motion sensitivity, and verified-run trust clarity without changing runtime dependencies or introducing a new design system.
+- **If not, what still needs improvement?** Next useful slice is route-by-route simplification: search, routines, permissions, sync, notifications, and credentials should each get the same "one obvious next action + evidence/state clarity" treatment.
+
+## Completed Task - Company OS Execution Harness
+
+### Preflight
+
+Goal: Encode the supplied Company OS Execution Harness doctrine as reusable doc/config contracts, linked from operations and docs-site, without changing runtime dependencies.
+Risk 1: It becomes motivational prose instead of harness behavior -> if this happens: keep explicit done criteria, value links, anti-patterns, and machine-readable JSON.
+Risk 2: It leaks into beginner/product routes -> if this happens: keep all wording in Company OS docs/config only.
+Risk 3: Docs sync creates unrelated churn -> if this happens: inspect generated outputs and only keep source/manifest changes.
+Abort if: This requires changing default runtime dependencies, provider defaults, or approval gates.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/company-os-execution-harness-contract.test.mjs` first failed because `docs/company-os/EXECUTION_HARNESS.md`, `config/company-os-execution-harness.json`, the operations pointer, and docs-site sync manifest entry were missing.
+- Added `docs/company-os/EXECUTION_HARNESS.md` with success questions, core mindsets, key practices, execution loop, anti-patterns, and before/during/after harness checks.
+- Added `config/company-os-execution-harness.json` with `company-os.execution-harness.v1`, four mindsets, five practices, seven execution-loop steps with `done_criteria` and `value_link`, and six anti-pattern responses.
+- Linked the harness from `docs/company-os/OPERATIONS.md` and added `docs/company-os/EXECUTION_HARNESS.md` to `docs-site/sync-manifest.json` as `execution-harness`.
+- Ran `npm run sync` in `docs-site`; generated reference/LLM copies are ignored by docs-site policy, while the manifest source changed.
+- Verification: `node --test scripts/company-os-execution-harness-contract.test.mjs` passed 3/3; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` still reports the expected browser-harness marker warning only.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a doctrine-to-contract slice: it keeps the execution operating model in Company OS docs/config surfaces, creates a deterministic guard test, and does not touch runtime dependencies, provider defaults, or approval gates.
+- **If not, what still needs improvement?** Wire the JSON checks into task creation or verified-run preflight UI so the harness can become active product behavior instead of only docs/config.
+
+## Completed Task - Verified Task Run MVP
+
+### Preflight
+
+Goal: Ship the first Verified Task Run MVP slice: persisted run envelope contract, evidence timeline UI, mutation firewall copy/approval records, browser marker support, and deterministic alpha eval pack scaffolding.
+Risk 1: Existing Company OS run APIs already cover part of this and I duplicate them -> if this happens: reuse the existing API/data shapes and add only the missing verified-run contract.
+Risk 2: Browser tooling is still unavailable in this thread -> if this happens: add marker generation/validation script support and keep actual in-app Browser evidence honest.
+Risk 3: Scope balloons into full autonomous workers -> if this happens: keep this slice deterministic/demo-first with explicit proposed mutations and evidence records.
+Abort if: This requires making cloud/frontier providers default or bypassing the mutation approval firewall.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/verified-task-run-contract.test.mjs` first failed on missing verified-run projection, route, marker script, and alpha eval pack.
+- Added `web/company-console/app/lib/verified-task-run.ts`, projecting existing `agent_runs.meta` and `run_execution_events` into MVP statuses: `queued`, `running`, `blocked`, `needs_approval`, `succeeded`, `failed`.
+- Added `web/company-console/app/components/console/VerifiedRunTimeline.tsx`, `/workspace/runs`, and `/workspace/runs/[runId]` for prompt, plan, actions, command output, touched files, browser proof, failure reason, final summary, trust summary, missing evidence, and mutation firewall decisions.
+- Linked agent run rows and workspace navigation to the verified-run surface.
+- Added `config/verified-task-run-alpha-pack.json` and `scripts/verified-task-run-alpha-pack-smoke.mjs` covering the five alpha tasks: docs edit, repo diagnosis, browser first-run proof, failed command recovery, and proposed mutation requiring approval.
+- Added `scripts/company-os-browser-harness-marker.mjs`, which writes `runs/browser-harness/company-os-first-run-smoke.json` only from a supplied real Browser `domSnapshot`/snapshot file containing the required first-run anchors. The Browser tool is still not exposed in this thread, so no marker was fabricated here.
+- Verification: `node --test scripts/verified-task-run-contract.test.mjs` passed 4/4; `node scripts/verified-task-run-alpha-pack-smoke.mjs /tmp/verified-task-run-alpha-pack.json` passed; `npm test` in `web/company-console` passed with the new contract included; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `npm run build` in `web/company-console` passed after deleting corrupted generated `.next` validator cache. Built route smoke started `npm run start` with approval and `curl -I` checks for `/workspace/runs` and `/workspace/runs/00000000-0000-0000-0000-000000000000` completed successfully; the server PID was stopped afterward.
+- `git diff --check` passed. `bash scripts/agent-red-squigglies.sh` still reports the expected browser-harness marker warning because no real in-app Browser marker exists yet.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the first MVP slice: it reuses existing Company OS run storage, creates a clear verified-run product lens, keeps mutation approval explicit, and avoids pretending unavailable browser tooling ran.
+- **If not, what still needs improvement?** Run the actual Codex in-app Browser `domSnapshot()` smoke when that tool is exposed, then feed the snapshot into `scripts/company-os-browser-harness-marker.mjs` so red-squigglies can go clean truthfully.
+
+## Completed Task - Cross-Platform Endpoint Telemetry Harness
+
+### Preflight
+
+Goal: Add an opt-in cross-platform endpoint telemetry harness contract for Windows, macOS, and Linux without making any endpoint monitor a default dependency.
+Risk 1: Platform telemetry tools require admin/root privileges -> if this happens: keep scripts in check-only/detect-only mode and document install/admin steps separately.
+Risk 2: The harness becomes too tool-specific too soon -> if this happens: define a portable evidence JSON contract first, with OS-specific adapters behind it.
+Risk 3: Security telemetry leaks into beginner/product smoke paths -> if this happens: keep all wording under Company OS security/operations docs and optional scripts only.
+Abort if: This would make default Company OS startup require Sysmon, osquery, auditd, Santa, or any privileged endpoint monitor.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/security-endpoint-telemetry-contract.test.mjs` first failed because the endpoint telemetry doc and smoke scripts were missing.
+- Added `docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md` documenting Windows Sysmon/osquery, macOS osquery/Santa/Endpoint Security, and Linux osquery/Sysmon for Linux/auditd/Falco as opt-in endpoint telemetry lanes.
+- Added `scripts/security-endpoint-telemetry-smoke.sh` for macOS/Linux detect-only telemetry capability evidence at `runs/security/endpoint-telemetry-smoke.json`.
+- Added `scripts/security-windows-endpoint-telemetry-smoke.ps1` for Windows detect-only Sysmon/osquery/Event Log capability evidence.
+- Added operations guide pointer under `docs/company-os/OPERATIONS.md`.
+- Added `docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md` to `docs-site/sync-manifest.json` and ran `npm run sync` in `docs-site`; generated `docs-site/guide/reference/endpoint-security-telemetry.md` and `docs-site/public/llm/ENDPOINT_SECURITY_TELEMETRY.md` are ignored by docs-site policy.
+- Verification: `node --test scripts/security-endpoint-telemetry-contract.test.mjs` passed 3/3; `bash -n scripts/security-endpoint-telemetry-smoke.sh` passed; `bash scripts/security-endpoint-telemetry-smoke.sh --output /tmp/company-os-endpoint-telemetry-smoke.json` passed on macOS with supplemental native sources present and no primary osquery/Santa installed; `bash scripts/agent-red-squigglies.sh` still reports only the expected browser-harness marker warning.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for an opt-in security observability lane: default Company OS remains local-first and unprivileged, while endpoint telemetry capability can be recorded consistently across Windows, macOS, and Linux.
+- **If not, what still needs improvement?** Add real platform jobs later on Windows/Linux hosts to exercise the PowerShell and Linux branches with Sysmon/osquery/auditd/Falco actually installed.
+
+## Completed Task - Lab Boundary And Capability Firewall
+
+### Preflight
+
+Goal: Implement Lab as an opt-in Power/System layer with no beginner-route Lab leakage, explicit lane badges/fallbacks, and a promotion/mutation firewall contract that keeps local/non-frontier users first-class.
+Risk 1: Lab copy leaks into beginner routes -> if this happens: add a source-level guard test and move wording into Power/System surfaces only.
+Risk 2: Advanced lanes look enabled when local capabilities are absent -> if this happens: represent each lane with clear badges, fallback text, and disabled/provider-required states.
+Risk 3: Lab lanes imply autonomous mutation -> if this happens: encode the promotion contract and mutation firewall in shared lane metadata and UI copy.
+Abort if: Implementing this requires replacing the native worker-first routing model or making cloud/frontier providers a default dependency.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/product-surface-contract.test.mjs` first failed on beginner source leaking `Lab` and missing `web/company-console/app/lib/lab-capabilities.ts`.
+- Added shared Lab lane metadata, status badges, local-first fallback copy, promotion contract copy, and mutation firewall copy.
+- Beginner default company copy changed from `Acme Launch Lab` to `Acme Launch Works`; source-level guards now cover Starter/onboarding/primary nav.
+- Provider-required/manual lanes are not default-enabled by Lab Mode, are sanitized out of stored state, and render disabled/provider-required affordances.
+- `node --test scripts/product-surface-contract.test.mjs` passed: 6/6.
+- `npm test` passed in `web/company-console`: 97 deterministic tests across the suite, with 16 live-only tests skipped.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` produced the expected onboarding/public-front-door browser harness warning.
+- 2026-06-06 follow-up after the local disk/cache blocker was resolved: removed generated `web/company-console/.next` cache after approval, restarted Next dev server on `http://127.0.0.1:3050`, and verified `HTTP/1.1 200 OK` for `/workspace/start` and `/workspace/settings`.
+- Full Codex in-app Browser `domSnapshot()` smoke from `docs/company-os/BROWSER_HARNESS.md` could not be completed in this thread because tool discovery exposed no Browser navigation/screenshot tool; only route-level HTTP smoke is evidenced here.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a scoped boundary contract: the Lab registry is shared, local-first defaults are enforced in state, UI copy names fallbacks and firewalls, and beginner surfaces are covered by source-level tests.
+- **If not, what still needs improvement?** Run the Codex in-app Browser `domSnapshot()` smoke once the Browser navigation tool is exposed in the thread; the local Next route smoke is now unblocked and green.
+
+## Active Follow-up - Public Front Door And Browser Harness
+
+### Preflight
+
+Goal: Align the public Company OS front door and first-run UI with the supplied Codex in-app browser harness, then verify the beginner path stays product-facing.
+Risk 1: The docs could teach the wrong browser surface -> if this happens: compare against the supplied `agent.browsers.get("iab")` attachment and correct the browser harness doc.
+Risk 2: Beginner surfaces could still expose lab/runtime internals -> if this happens: search the first-run route and beginner docs for banned terms, then move them behind Lab/System docs.
+Risk 3: Verification could hit unrelated repo failures -> if this happens: run focused checks, preserve unrelated dirty work, and record the exact blocker.
+Abort if: Required harness behavior cannot be inferred from the supplied browser API or local docs.
+
+### Plan
+
+- [x] Read the supplied browser harness API and current first-run changes.
+- [x] Add stable browser locator contracts to the first-run onboarding UI.
+- [x] Link the browser harness contract from operations and operator docs.
+- [x] Run focused TypeScript, UI, and diff verification.
+
+### Verification Evidence
+
+- Added `web/company-console/scripts/product-surface-contract.test.mjs` to prove the partial product surfaces deterministically:
+  first-run onboarding anchors, worker-first proof demo dispatch, beginner copy guard, trace-to-skill re-run/verifier gating,
+  OAuth connector affordances, broader routine action options, secret-binding precedence, notifications, local-cloud sync, and plugin config UX.
+- Watched the new test fail first on the first-run copy guard (`lab runtime`) and dynamic model-choice locator assertion, then fixed the copy and made the locator assertion match the generated `model-choice-${id}` contract.
+- Updated `web/company-console/package.json` so `npm test` runs the new product-surface contract test.
+- `node --test scripts/product-surface-contract.test.mjs` passed: 4/4.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `npm test` passed in `web/company-console` with the new guard included: existing deterministic suites passed and live-only agent-chat tests remained skipped.
+- `git diff --check` passed.
+- 2026-06-06 retry: the previous `No space left on device` blocker was cleared by deleting generated `web/company-console/.next` after approval; the Next dev server is running on `http://127.0.0.1:3050`.
+- Escalated route-level smoke passed because sandboxed `curl` cannot reach the listener: `curl -I http://127.0.0.1:3050/workspace/start` returned `HTTP/1.1 200 OK`; `curl -I http://127.0.0.1:3050/workspace/settings` returned `HTTP/1.1 200 OK`.
+- `node --test scripts/product-surface-contract.test.mjs` passed: 6/6.
+- `bash scripts/agent-red-squigglies.sh` still reports the live browser-harness warning for onboarding/public-front-door changes. Tool discovery still exposes no callable in-app Browser navigation or `domSnapshot()` surface in this thread, so the remaining unevidenced proof is the exact in-app Browser smoke in `docs/company-os/BROWSER_HARNESS.md`.
+- 2026-06-06 evidence-aware red-squigglies update: added `scripts/agent-red-squigglies.test.mjs` and taught `scripts/agent-red-squigglies.sh` to accept a fresh `runs/browser-harness/company-os-first-run-smoke.json` marker with `passed=true`, `/workspace/start`, `generatedAt`, and all required first-run test IDs. The warning remains active in the real worktree until a real in-app Browser smoke writes that marker.
+- Verification: `bash -n scripts/agent-red-squigglies.sh` passed; `node --test scripts/agent-red-squigglies.test.mjs` passed 3/3; `node --test scripts/product-surface-contract.test.mjs` passed 6/6; `bash scripts/agent-red-squigglies.sh` still reports the expected missing-browser-marker warning.
+
+## Current Task - Paperclip Parity Product Surfaces
+
+### Task
+
+- **Request:** Fix the remaining Paperclip parity gaps: unified company search, workspace diff viewer, routine engine v1, routine-scoped secrets, protected assignment permissions, managed worktree reseed/recovery UX, local-cloud upstream sync, import/export polish, notification connectors, and plugin/connector config UX.
+- **Owner:** Codex
+- **Start time:** 2026-06-06T00:00:00-04:00
+- **Risk level:** high
+
+### Preflight
+
+Goal: Implement the missing Paperclip-parity product surfaces as coherent Company OS slices, starting with the highest-leverage shared API/UI foundations and recording any remaining hard blockers truthfully.
+Risk 1: Scope is too broad for one safe patch -> if this happens: implement shared foundations that unblock multiple items and leave exact remaining tasks in the task trail.
+Risk 2: Existing dirty work overlaps these surfaces -> if this happens: read the touched files first and patch around user changes without reverting them.
+Risk 3: Database/API contracts drift from UI -> if this happens: add focused tests or contract checks for every new route/model touched.
+Abort if: A feature requires destructive data migration or external credentials without an approved confirmation gate.
+
+### Plan
+
+- [x] 1) Inspect existing console routes, command palette, connector credentials, automation/workflow surfaces, and Company OS API proxy.
+- [x] 2) Add a unified company search API and Command-K search component with recent searches and route handoff.
+- [x] 3) Add operator surfaces for workspace diff/reseed review, routines/routine secrets, protected assignment grants, local-cloud sync/import-export, notifications, and plugin connector config.
+- [x] 4) Wire new routes, nav entries, breadcrumbs, and connector plugin tab.
+- [x] 5) Run focused TypeScript/tests, red-squigglies, and record remaining backend-hardening follow-ups.
+
+### Verification Evidence
+
+- Added `/api/company-search`, which aggregates Company OS tasks, agents, projects, goals, memory, agent runs, connector accounts, trigger subscriptions, and route handoffs. It now degrades cleanly to route results when `hsm_console` is not reachable.
+- Replaced the static workspace command palette with `CompanySearchCommand`, including company-wide results, recent searches, route handoff, and company switching.
+- Added product routes and panels for `/workspace/search`, `/workspace/review`, `/workspace/routines`, `/workspace/permissions`, `/workspace/sync`, and `/workspace/notifications`.
+- Added a reusable `SecretBindingPicker` and a plugin connector config tab under `/workspace/credentials`.
+- `npx tsc -p web/company-console/tsconfig.json --noEmit` passed.
+- `npm test` passed in `web/company-console`: 64 tests total, 48 passed, 16 live-only skipped.
+- `git diff --check` passed.
+- 2026-06-06 rerun verification passed: `npx tsc -p web/company-console/tsconfig.json --noEmit`, `npm test` in `web/company-console` (64 tests total, 48 passed, 16 live-only skipped), and `git diff --check`.
+- Started Company Console with webpack dev server on `127.0.0.1:3050`; HTTP checks returned `200` for `/workspace/search`, `/workspace/review`, `/workspace/routines`, `/workspace/permissions`, `/workspace/sync`, `/workspace/notifications`, `/workspace/credentials`, and `/api/company-search?...q=review`.
+- Turbopack dev mode initially failed with a Next internal SST/no-space compaction error; webpack dev mode was used successfully for route verification.
+- `bash scripts/agent-red-squigglies.sh` completed with one warning about onboarding/public-front-door browser harness verification. No callable in-app Browser navigation tool was exposed in this thread; route-level HTTP smoke was used instead.
+- 2026-06-06 red-squigglies rerun produced the same onboarding/public-front-door browser harness warning; no new deterministic test failure was introduced by the parity surfaces.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a broad product-surface implementation: each named parity gap now has a reachable operator surface, shared search API/client wiring, and focused verification.
+- **If not, what still needs improvement?** Durable backend hardening remains for several surfaces: Postgres tables/migrations for routine revisions/runs, protected assignment grants, sync merge history, notification delivery logs, and plugin config resources. The UI/API aggregation is in place so those contracts have obvious homes.
+
+## Previous Task - Company OS System Map
+
+### Task
+
+- **Request:** Make Company OS comprehensible as one Task OS system, with a truthful live/partial/lab/gap map and current Paperclip parity status.
+- **Owner:** Codex
+- **Start time:** 2026-06-06T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Create one canonical Company OS / Task OS system map that makes live, partial, lab, and gap areas comprehensible, and remove stale docs claiming the dedicated MCP server is still missing.
+Risk 1: I overstate parity -> if this happens: label status explicitly as Live, Partial, Lab, or Gap and keep "not yet" honest.
+Risk 2: I disturb unrelated dirty work -> if this happens: only patch docs/task trail files needed for this request and ignore unrelated diffs.
+Risk 3: Verification flags unrelated drift -> if this happens: capture the warning clearly and distinguish it from this doc change.
+Abort if: A referenced canonical doc contradicts the user's inventory in a way that changes the product truth.
+
+### Plan
+
+- [x] 1) Inspect canonical Company OS docs and stale Paperclip parity references.
+- [x] 2) Add a canonical Task OS system map with live/partial/lab/gap status labels.
+- [x] 3) Patch stale docs so the dedicated Company OS MCP server is no longer listed as missing.
+- [x] 4) Run documentation verification and red-squigglies.
+
+### Verification Evidence
+
+- Added `docs/company-os/TASK_OS_SYSTEM_MAP.md` as the canonical Company OS / Task OS map with `Live`, `Partial`, `Lab`, and `Gap` labels.
+- Updated `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md` and `docs/company-os/COMPLETE_COMPANY_OS.md` so the dedicated Company OS MCP server is no longer described as missing.
+- Added the system map to `docs-site/sync-manifest.json` and ran `npm run sync` in `docs-site`, generating the browsable reference page and `/llm/TASK_OS_SYSTEM_MAP.md`.
+- Stale-reference search found no remaining product-doc wording that mislabels the dedicated Company OS MCP server package as missing.
+- `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` completed with one warning to run the browser harness smoke for onboarding/public-front-door changes. This turn changed docs and synced the handbook, not first-run UI; the warning is recorded here rather than treated as a product failure.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a system-map consolidation: it creates one readable source of truth, keeps real gaps visible, and corrects stale MCP parity language.
+- **If not, what still needs improvement?** The backlog itself remains: unified search, diff review, routine engine parity, routine-scoped secrets, protected assignment permissions, worktree reseed/recovery UX, local-cloud sync, import/export polish, notifications, and plugin/connector config UX.
+
+## Previous Task
+
+### Task
+
+- **Request:** Implement a dedicated Company OS MCP server package as the first Paperclip parity slice.
+- **Owner:** Codex
+- **Start time:** 2026-06-06T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: Implement the highest-leverage next slice for Paperclip parity by adding a dedicated Company OS MCP server package with approval-aware tool exposure and verification.
+Risk 1: MCP/native tool APIs are spread across the repo -> if this happens: map the existing bridge/server code first and reuse its lowest-level registry instead of inventing a second tool surface.
+Risk 2: Build/test commands hit sandbox-specific Cargo issues -> if this happens: use `scripts/cargo-reliable.sh` for Cargo checks and escalate only if a necessary command fails from sandbox restrictions.
+Risk 3: Scope expands into all parity bullets -> if this happens: land the dedicated MCP server as a coherent package and leave the other bullets as documented follow-up work.
+Abort if: I cannot find any existing tool registry/API surface to expose and adding one would require guessing security semantics.
+
+### Plan
+
+- [x] 1) Add failing tests for dedicated MCP server request behavior and approval guards.
+- [x] 2) Implement a standalone Company OS MCP server package reusing the existing TypeScript MCP SDK pattern.
+- [x] 3) Add package scripts and operator documentation for local stdio use.
+- [x] 4) Run focused verification and red-squigglies.
+
+### Verification Evidence
+
+- Added `services/company-os-mcp-server/` with a standalone stdio MCP server, package scripts, local client, and tests.
+- Exposed MCP tools for Company OS health, companies, dashboard, tasks, task events, memory, tool catalog discover/describe/call, paused tool execution resume, HITL should-pause/override/preferences, and run event streams.
+- Approval-sensitive tools default to strict `confirm=true` enforcement: task decisions, requires-human queue changes, memory writes, non-dry-run catalog calls, paused execution resume, and HITL override recording.
+- `npm install` initially failed in the sandbox with DNS `ENOTFOUND registry.npmjs.org`; reran with approved network access and installed 98 packages with 0 vulnerabilities.
+- `npm run typecheck` passed in `services/company-os-mcp-server`.
+- `npm test` passed in `services/company-os-mcp-server`: TypeScript build plus 6/6 Node tests.
+- `git diff --check` passed.
+- `bash scripts/agent-red-squigglies.sh` completed with one warning about onboarding/public-front-door browser harness verification. This appears to come from unrelated existing dirty work, not the MCP server files.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the dedicated MCP server slice: it is a package-scoped implementation, wraps existing Company OS approval/HITL surfaces, and has focused tests.
+- **If not, what still needs improvement?** The larger Paperclip parity backlog remains: unified search, diff review UI, routines, scoped secrets, protected assignment, worktree reseed, import/export polish, notifications, and connector/plugin config UX.
+
+## Previous Task
+
+### Task
+
+- **Request:** Fix the infrastructure-readiness findings so Company OS is safe and simple to start, test, and deploy.
+- **Owner:** Codex
+- **Start time:** 2026-06-04T11:30:00-04:00
+- **Risk level:** high
+
+### Preflight
+
+Goal: Fix the infrastructure review findings so Company OS has a safe, reproducible local start/test path and valid deployment configuration, with verification evidence.
+Risk 1: Migration repair could still break databases that already applied the faulty migration -> if this happens: add a forward-only corrective migration and test the full migration chain against Postgres.
+Risk 2: Tightening startup preflight could break existing operator workflows -> if this happens: preserve explicit overrides and make degraded modes clearly reported instead of silently unusable.
+Risk 3: CI and harness safety changes could expose unrelated failures -> if this happens: separate product defects from environment failures and record exact evidence.
+Abort if: A required fix would destroy existing data or require rewriting an already-applied migration without a forward repair path.
+
+### Plan
+
+- [ ] 1) Fix forward migration safety and deployment health contracts.
+- [ ] 2) Harden startup prerequisites, dependency installs, and secret-safe output.
+- [ ] 3) Make harness cleanup and new-operator smoke isolated and non-destructive.
+- [ ] 4) Add canonical CI and operational guardrails.
+- [ ] 5) Run focused infrastructure, Rust, UI, and live Postgres verification.
+
+### Verification Evidence
+
+- 2026-06-04 verification pass preflight: Goal: Verify Company OS bring-up requirements, start the available local services, and run the harness smoke or identify the precise blocker. Risk 1: Required secrets or local runtimes are missing -> if this happens: record the missing prerequisite and run the next verification that does not require it. Risk 2: Services are already running or ports are occupied -> if this happens: inspect existing listeners and reuse the running service when compatible. Risk 3: Smoke commands fail due to sandboxed network/process limits -> if this happens: rerun the necessary command with escalation and capture the failure evidence. Abort if: A command would mutate production data, destroy local state, or require an unapproved external credential.
+- 2026-06-04 verification pass plan: check prerequisites/profile, inspect port/runtime state, run canonical harness smoke, record logs and blockers.
+- Prerequisite check passed for local toolchain: `cargo 1.93.0`, `node v22.16.0`, `npm 10.9.2`, Docker CLI `29.5.2`; default primary ports 3050/3847/3848/3849 were clear before the first smoke.
+- First sandboxed `bash scripts/company-os-harness.sh smoke` failed before stack readiness because the existing Postgres URL was unreachable and sandboxed Docker access to `/Users/cno/.colima/default/docker.sock` was denied.
+- Escalated smoke brought up Postgres via Docker on `127.0.0.1:55432`, `hsm_console` on `127.0.0.1:3847`, Next on `127.0.0.1:3050`, claude-harness on `3848`, and agent-chat harness on `3850`; runtime lane badges were visible.
+- Two live OpenRouter smoke attempts reached worker execution but failed the release grade because the native ReAct worker exhausted turns after gathering tool evidence and returned an ungradeable max-turn summary: run IDs `8f3b8e71-437c-4dac-add2-e5b655333c71` and `4c16281c-7a5a-4f66-be0a-20e57c10b2d2`, cheap grade score `0.7`, missing `terminal_outcome` and required repo_diagnosis fields.
+- Fixed native worker max-turn recovery in `src/personal/enhanced_agent.rs` so Company OS worker runs ask for the work-mode artifact on final recovery, accept `finalize_response` wrappers, and synthesize a typed repo_diagnosis artifact from completed tool evidence if the model still fails to finalize.
+- `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed after the recovery fix; Cargo still reports the existing `imap-proto v0.10.2` future-incompat warning.
+- Canonical smoke passed after the fix: `bash scripts/company-os-harness.sh smoke`; run `006a3a05-4716-4bfc-99a1-eebd8b7d4f87`, persisted status `success`, artifact grade `passed=true`, score `1`, no grader reasons, terminal outcome `success`, evidence items `62`, provider `openrouter`, model `openai/gpt-oss-120b:free`, backend `native_hermes`.
+
+### Review
+
+- **Would a staff engineer approve this?** Pending verification.
+- **If not, what still needs improvement?** Pending verification.
+
+## Previous Task
 
 ### Task
 

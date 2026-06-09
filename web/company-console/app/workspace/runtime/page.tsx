@@ -8,10 +8,9 @@ export default function WorkspaceRuntimePage() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-white">Runtime</h1>
+        <h1 className="text-[22px] font-semibold tracking-tight text-white">System health</h1>
         <p className="mt-1 text-[13px] text-[#636366]">
-          Services, queues, and recent errors — plus daemons for mesh execution (laptop
-          orchestrates, GPU box executes).
+          Local services, queues, and recent errors for operators who need to diagnose the stack.
         </p>
       </div>
       <RuntimeConsolePanel />

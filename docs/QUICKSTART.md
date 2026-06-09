@@ -8,38 +8,32 @@ Get Company OS running locally, create a workspace, and dispatch one agent task 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or local Postgres)
 - Rust toolchain (`rustup`) and Node 20+ for the console UI
 
-## 1. Bootstrap (one command)
+## 1. Install And Start
+
+Fresh machine or no checkout:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
+```
 
 From the repo root:
 
 ```bash
-bash scripts/bootstrap.sh
+bash install.sh
 ```
 
-This script:
+The installer:
 
-1. Starts Postgres via `scripts/company_os_postgres.sh` (port **55432**)
-2. Writes `HSM_COMPANY_OS_DATABASE_URL`, `HSM_COMPANY_API_BEARER_TOKEN`, and `HSM_DAEMON_AUTH_TOKEN` into `.env`
-3. Builds and starts `hsm_console` on **http://127.0.0.1:3847**
-4. Creates a company (`slug=demo`) and prints `company_id` + console URL
+1. Clones or updates HSM-II when needed
+2. Checks Docker, Rust, Node, npm, and curl
+3. Normalizes the local Company OS `.env` for Docker Postgres on **55432**
+4. Starts the canonical stack with `scripts/company-os-up.sh`
 
-Keep the printed **API token** — the console and `curl` examples need it.
+If no model key is present, it starts UI/API-only degraded mode. Add `OPENROUTER_API_KEY` to `.env`, or run `bash install.sh --ollama <installed-model>`, for worker chat.
 
 ## 2. Open the console
 
-In a second terminal:
-
-```bash
-bash scripts/company-os-up.sh
-```
-
-Or only the UI:
-
-```bash
-cd web/company-console && npm install && npm run dev
-```
-
-Open the URL from bootstrap (usually `http://127.0.0.1:3050/workspace?company=<uuid>`).
+Open `http://127.0.0.1:3050`.
 
 ## 3. Add a model (no `.env` surgery)
 

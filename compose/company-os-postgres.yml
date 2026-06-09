@@ -10,7 +10,7 @@ services:
     image: ${HSM_COMPANY_OS_POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     container_name: hsm-company-os-postgres
     ports:
-      - "55432:5432"
+      - "127.0.0.1:55432:5432"
     environment:
       POSTGRES_USER: hsm
       POSTGRES_PASSWORD: hsm

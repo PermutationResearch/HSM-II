@@ -714,6 +714,13 @@ export function AgentRunsPanel({
                       <span className="block text-[9px] text-muted-foreground/80">
                         {executionModeLabel(run)}
                       </span>
+                      <Link
+                        href={`/workspace/runs/${run.id}`}
+                        className="mt-1 block text-[9px] text-primary underline-offset-4 hover:underline"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        Verified run
+                      </Link>
                     </span>
                   </button>
 

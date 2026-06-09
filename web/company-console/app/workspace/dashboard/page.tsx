@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { Dashboard, type DashboardDrillDown } from "@/ui/src/pages/Dashboard";
 import { WorkspaceDashboardStatsRibbon } from "@/app/components/workspace/WorkspaceDashboardStatsRibbon";
 import { WorkspaceQuickStart } from "@/app/components/workspace/WorkspaceQuickStart";
+import { FirstRunOnboarding } from "@/app/components/workspace/FirstRunOnboarding";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyOpsOverview, useSelfImprovementSummary } from "@/app/lib/hsm-queries";
 
@@ -65,6 +66,7 @@ export default function WorkspaceDashboardPage() {
   return (
     <>
       <h1 className="sr-only">Dashboard</h1>
+      <FirstRunOnboarding />
       <WorkspaceQuickStart />
       <WorkspaceDashboardStatsRibbon opsOverview={opsOverview} selfImprove={selfImprove} />
       <Dashboard

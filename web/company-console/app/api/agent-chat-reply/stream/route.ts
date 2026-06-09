@@ -13,6 +13,7 @@ import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-continual-stack"
 import { asObject } from "@/app/lib/runtime-contract";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
@@ -74,7 +75,14 @@ export async function POST(req: NextRequest) {
 
   void (async () => {
     try {
-      await runAgentChatNdjsonStream(body, writeLine);
+      await runAgentChatNdjsonStream(
+        {
+          ...body,
+          cookieHeader: req.headers.get("cookie"),
+          powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+        },
+        writeLine,
+      );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       try {

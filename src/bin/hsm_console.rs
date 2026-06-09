@@ -36,6 +36,9 @@ struct Args {
     /// spelled `--hsm-profile` here so `-p` can stay the HTTP port.
     #[arg(short = 'R', long = "hsm-profile")]
     hsm_profile: Option<String>,
+    /// Apply Company OS migrations and exit without starting HTTP or background workers.
+    #[arg(long = "migrate-only")]
+    migrate_only: bool,
 }
 
 #[tokio::main]
@@ -64,9 +67,21 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let home = resolve_hsmii_home(args.config, args.hsm_profile.as_deref());
 
-    let company_db = hyper_stigmergy::company_os::connect_optional().await?;
+    let company_db = if args.migrate_only {
+        hyper_stigmergy::company_os::connect_optional_for_migration().await?
+    } else {
+        hyper_stigmergy::company_os::connect_optional().await?
+    };
+    if args.migrate_only {
+        anyhow::ensure!(
+            company_db.is_some(),
+            "--migrate-only requires HSM_COMPANY_OS_DATABASE_URL"
+        );
+        tracing::info!("Company OS migrations applied successfully");
+        return Ok(());
+    }
     if company_db.is_some() {
-        tracing::info!("Company OS: PostgreSQL connected and migrations applied");
+        tracing::info!("Company OS: PostgreSQL connected");
     } else {
         tracing::info!(
             repo_env_path = %repo_env.display(),
@@ -76,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let paperclip = Arc::new(Mutex::new(IntelligenceLayer::new()));
+    let observability_db = company_db.clone();
     let state = ConsoleState::with_paperclip_layer(home.clone(), company_db, paperclip);
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
@@ -85,7 +101,21 @@ async fn main() -> anyhow::Result<()> {
         hyper_stigmergy::company_os::start_oauth_refresh_worker(pool);
         tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
     }
-    let app = console_router(state);
+    let metrics = Arc::new(hyper_stigmergy::observability::MetricsRegistry::new()?);
+    let mut health = hyper_stigmergy::observability::HealthChecker::new();
+    health.add_check(Box::new(
+        hyper_stigmergy::observability::DatabaseHealthCheck::new(observability_db),
+    ));
+    health.add_check(Box::new(
+        hyper_stigmergy::observability::DiskHealthCheck::new(10.0),
+    ));
+    let health = Arc::new(health);
+    tokio::spawn(hyper_stigmergy::observability::start_metrics_reporter(
+        metrics.clone(),
+    ));
+    let app = console_router(state).merge(hyper_stigmergy::observability::observability_router(
+        metrics, health,
+    ));
 
     let addr: SocketAddr = format!("{}:{}", args.bind_host, args.listen_port).parse()?;
     tracing::info!(%addr, home = %home.display(), "HSM company console API");

@@ -8,8 +8,9 @@
     "start": "bash scripts/run-next-with-path.sh start -p 3050",
     "test:provider": "node --test scripts/agent-chat-provider.test.mjs",
     "test:stream-shaping": "node --test scripts/agent-chat-stream-shaping.test.mjs",
+    "test:execution-profiles": "node --experimental-strip-types --test scripts/execution-profiles.test.mjs",
     "test:agent-chat": "node --test scripts/agent-chat-e2e.test.mjs",
-    "test": "node --test scripts/agent-chat-provider.test.mjs && node --test scripts/agent-chat-stream-shaping.test.mjs && node --test scripts/work-mode-policy.test.mjs && node --test scripts/agent-chat-e2e.test.mjs",
+    "test": "node --test scripts/agent-chat-provider.test.mjs && node --test scripts/agent-chat-stream-shaping.test.mjs && node --test scripts/work-mode-policy.test.mjs && node --experimental-strip-types --test scripts/execution-profiles.test.mjs && node --test scripts/product-surface-contract.test.mjs && node --test scripts/verified-task-run-contract.test.mjs && node --test scripts/token-discipline-layer-contract.test.mjs && node --test scripts/company-console-ux-accessibility-contract.test.mjs && node --test scripts/workspace-page-pattern-contract.test.mjs && node --test scripts/voice-to-verified-task-contract.test.mjs && node --test scripts/agent-chat-e2e.test.mjs",
     "seed:tools": "node scripts/seed-tool-catalog.mjs",
     "seed:tools:all": "HSM_ALL_COMPANIES=1 node scripts/seed-tool-catalog.mjs"
   },

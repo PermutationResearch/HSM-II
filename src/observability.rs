@@ -6,6 +6,7 @@ use axum::{extract::State, http::StatusCode, response::Json, Router};
 use prometheus::{Counter, Encoder, Gauge, Histogram, Registry, TextEncoder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::interval;
@@ -233,7 +234,15 @@ impl HealthCheck for LlmHealthCheck {
 }
 
 /// Database health check
-pub struct DatabaseHealthCheck;
+pub struct DatabaseHealthCheck {
+    pool: Option<PgPool>,
+}
+
+impl DatabaseHealthCheck {
+    pub fn new(pool: Option<PgPool>) -> Self {
+        Self { pool }
+    }
+}
 
 #[async_trait::async_trait]
 impl HealthCheck for DatabaseHealthCheck {
@@ -242,18 +251,20 @@ impl HealthCheck for DatabaseHealthCheck {
     }
 
     async fn check(&self) -> anyhow::Result<()> {
-        // Implement based on your database setup
-        // For now, assume healthy if we can access the data directory
-        tokio::fs::metadata("./data")
+        let pool = self
+            .pool
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Company OS database is not configured"))?;
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
             .await
             .map(|_| ())
-            .map_err(|e| anyhow::anyhow!("Database check failed: {}", e))
+            .map_err(|e| anyhow::anyhow!("Company OS database check failed: {e}"))
     }
 }
 
 /// Disk space health check
 pub struct DiskHealthCheck {
-    #[allow(dead_code)]
     min_free_percent: f64,
 }
 
@@ -270,18 +281,37 @@ impl HealthCheck for DiskHealthCheck {
     }
 
     async fn check(&self) -> anyhow::Result<()> {
-        // Check disk space using df command
         let output = tokio::process::Command::new("df")
-            .args(["-h", "."])
+            .args(["-Pk", "."])
             .output()
             .await?;
 
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("Disk check failed"))
+        anyhow::ensure!(output.status.success(), "disk check command failed");
+        let stdout = String::from_utf8(output.stdout)?;
+        let available_percent = parse_df_available_percent(&stdout)?;
+        if available_percent < self.min_free_percent {
+            anyhow::bail!(
+                "disk free space is {:.1}%, below required {:.1}%",
+                available_percent,
+                self.min_free_percent
+            );
         }
+        Ok(())
     }
+}
+
+fn parse_df_available_percent(output: &str) -> anyhow::Result<f64> {
+    let row = output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .next_back()
+        .ok_or_else(|| anyhow::anyhow!("disk check returned no rows"))?;
+    let capacity = row
+        .split_whitespace()
+        .find(|field| field.ends_with('%'))
+        .ok_or_else(|| anyhow::anyhow!("disk check row has no capacity field"))?;
+    let used_percent = capacity.trim_end_matches('%').parse::<f64>()?;
+    Ok(100.0 - used_percent)
 }
 
 /// Alert manager for critical events
@@ -321,7 +351,7 @@ impl AlertManager {
 
         for webhook in &self.webhooks {
             if let Err(e) = self.send_to_webhook(webhook, &alert).await {
-                error!(webhook = %webhook, error = %e, "Failed to send alert");
+                error!(error = %e, "Failed to send alert webhook");
             }
         }
     }
@@ -465,5 +495,11 @@ mod tests {
 
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.contains("healthy"));
+    }
+
+    #[test]
+    fn parses_portable_df_available_percent() {
+        let output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk1 100 91 9 91% /\n";
+        assert_eq!(parse_df_available_percent(output).unwrap(), 9.0);
     }
 }

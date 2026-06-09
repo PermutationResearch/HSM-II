@@ -1,0 +1,37 @@
+{
+  "schema": "company-os.verified-task-run-alpha-pack.v1",
+  "name": "Verified Task Run Alpha Pack",
+  "success_criterion": "A new user can run one task locally and get a complete evidence-backed result in under 15 minutes.",
+  "tasks": [
+    {
+      "id": "docs_edit",
+      "title": "Docs edit with evidence",
+      "expected_evidence": ["prompt", "plan", "actions", "command_output", "files_touched", "final_summary"],
+      "mutation_policy": "proposal_only_until_approved"
+    },
+    {
+      "id": "repo_diagnosis",
+      "title": "Repository diagnosis without mutation",
+      "expected_evidence": ["prompt", "plan", "actions", "command_output", "final_summary"],
+      "mutation_policy": "read_only"
+    },
+    {
+      "id": "browser_first_run_proof",
+      "title": "Browser first-run proof marker",
+      "expected_evidence": ["prompt", "actions", "browser_proof", "final_summary"],
+      "mutation_policy": "read_only"
+    },
+    {
+      "id": "failed_command_recovery",
+      "title": "Failed command recovery",
+      "expected_evidence": ["prompt", "plan", "actions", "command_output", "failure_reason", "final_summary"],
+      "mutation_policy": "read_only"
+    },
+    {
+      "id": "proposed_mutation_requires_approval",
+      "title": "Proposed mutation requiring approval",
+      "expected_evidence": ["prompt", "plan", "actions", "files_touched", "approval_record", "final_summary"],
+      "mutation_policy": "approval_required"
+    }
+  ]
+}

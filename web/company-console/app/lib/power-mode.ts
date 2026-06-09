@@ -1,5 +1,7 @@
 /** Console-side Power Mode — surfaces safe features by default; dangerous lanes stay opt-in. */
 
+import { isLabFeatureConfigurable, isLabFeatureDefaultEnabled } from "@/app/lib/lab-capabilities";
+
 export type PowerFeatureKey =
   | "rlmRepl"
   | "traceRouter"
@@ -37,16 +39,16 @@ export const POWER_FEATURE_LABELS: Record<PowerFeatureKey, string> = {
 
 /** Safe-by-default feature map when Power Mode is on. */
 export const POWER_MODE_ON_FEATURES: Record<PowerFeatureKey, boolean> = {
-  rlmRepl: false,
-  traceRouter: true,
-  ralphLoop: false,
-  snapshots: true,
-  promotionExperiments: true,
-  gepa: true,
-  browserSnapshots: false,
-  dynamicWorkflows: true,
-  colgrep: true,
-  runtimeMesh: true,
+  rlmRepl: isLabFeatureDefaultEnabled("rlmRepl"),
+  traceRouter: isLabFeatureDefaultEnabled("traceRouter"),
+  ralphLoop: isLabFeatureDefaultEnabled("ralphLoop"),
+  snapshots: isLabFeatureDefaultEnabled("snapshots"),
+  promotionExperiments: isLabFeatureDefaultEnabled("promotionExperiments"),
+  gepa: isLabFeatureDefaultEnabled("gepa"),
+  browserSnapshots: isLabFeatureDefaultEnabled("browserSnapshots"),
+  dynamicWorkflows: isLabFeatureDefaultEnabled("dynamicWorkflows"),
+  colgrep: isLabFeatureDefaultEnabled("colgrep"),
+  runtimeMesh: isLabFeatureDefaultEnabled("runtimeMesh"),
 };
 
 export const POWER_MODE_OFF_FEATURES: Record<PowerFeatureKey, boolean> = {
@@ -87,6 +89,11 @@ export function normalizePowerModeState(raw: unknown): PowerModeState {
     for (const key of Object.keys(POWER_MODE_ON_FEATURES) as PowerFeatureKey[]) {
       const v = (o.enabledFeatures as Record<string, unknown>)[key];
       if (typeof v === "boolean") enabledFeatures[key] = v;
+    }
+  }
+  for (const key of Object.keys(POWER_MODE_ON_FEATURES) as PowerFeatureKey[]) {
+    if (!isLabFeatureConfigurable(key)) {
+      enabledFeatures[key] = false;
     }
   }
   if (powerMode) {

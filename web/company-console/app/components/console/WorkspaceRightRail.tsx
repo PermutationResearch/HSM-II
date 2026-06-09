@@ -44,6 +44,7 @@ import {
 } from "@/app/lib/company-runtime-client";
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
 import { useCompanyAgents, useCompanyTasks, useMemoryArtifacts } from "@/app/lib/hsm-queries";
+import { ExecutionLaneChip } from "@/app/components/console/ExecutionProfileControl";
 import { DocumentSourcesNotebook } from "@/app/components/console/DocumentSourcesNotebook";
 import { MarkdownWithSourceFootnotes } from "@/app/components/console/MarkdownWithSourceFootnotes";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
@@ -226,6 +227,9 @@ type LiveRun = {
     call_count?: number;
     last_error?: string | null;
   } | null;
+  executionLane?: string;
+  executionProfileLabel?: string;
+  executionProfileBlocked?: string | null;
 };
 type PendingInteraction = NonNullable<LiveRun["pendingInteractions"]>[number];
 type RuntimeToolEvent = {
@@ -269,12 +273,31 @@ function formatTurnOrdinal(n: number): string {
   return `#${Math.max(1, Math.trunc(n))}`;
 }
 
-function extractRunOperationalMeta(meta: Record<string, unknown> | null): Pick<LiveRun, "todoQueue" | "subagentTasks" | "bridgeProxy"> {
+function extractRunOperationalMeta(
+  meta: Record<string, unknown> | null,
+): Pick<
+  LiveRun,
+  | "todoQueue"
+  | "subagentTasks"
+  | "bridgeProxy"
+  | "executionLane"
+  | "executionProfileLabel"
+  | "executionProfileBlocked"
+> {
   const m = meta ?? {};
   return {
     todoQueue: Array.isArray(m.todo_queue) ? (m.todo_queue as LiveRun["todoQueue"]) : [],
     subagentTasks: Array.isArray(m.subagent_tasks) ? (m.subagent_tasks as LiveRun["subagentTasks"]) : [],
     bridgeProxy: m.bridge_proxy && typeof m.bridge_proxy === "object" ? (m.bridge_proxy as LiveRun["bridgeProxy"]) : null,
+    executionLane: typeof m.execution_lane === "string" ? m.execution_lane : undefined,
+    executionProfileLabel:
+      typeof m.execution_profile_label === "string" ? m.execution_profile_label : undefined,
+    executionProfileBlocked:
+      typeof m.execution_profile_blocked === "string"
+        ? m.execution_profile_blocked
+        : m.execution_profile_blocked === null
+          ? null
+          : undefined,
   };
 }
 
@@ -2461,6 +2484,26 @@ export function WorkspaceRightRail() {
               demoLine: prev?.demoLine,
               smallModelDemo: true,
             }));
+          } else if (t === "phase" && ev.phase === "execution_lane") {
+            const lane = typeof ev.lane === "string" ? ev.lane : undefined;
+            const profileLabel =
+              typeof ev.profile_label === "string" ? ev.profile_label : undefined;
+            const blocked =
+              typeof ev.blocked === "string"
+                ? ev.blocked
+                : ev.blocked === null
+                  ? null
+                  : undefined;
+            setLiveRun((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    ...(lane ? { executionLane: lane } : {}),
+                    ...(profileLabel ? { executionProfileLabel: profileLabel } : {}),
+                    ...(blocked !== undefined ? { executionProfileBlocked: blocked } : {}),
+                  }
+                : prev,
+            );
           } else if (t === "stream_event") {
             const inner = ev.event;
             const completed = toolWireAssemblerRef.current.consume(inner);
@@ -3129,6 +3172,13 @@ export function WorkspaceRightRail() {
                   </>
                 ) : null}
               </p>
+              {liveRun.executionLane || liveRun.executionProfileLabel ? (
+                <ExecutionLaneChip
+                  lane={liveRun.executionLane}
+                  profileLabel={liveRun.executionProfileLabel}
+                  blocked={liveRun.executionProfileBlocked}
+                />
+              ) : null}
               {liveRun.summary ? (
                 <ScrollablePreviewText
                   text={liveRun.summary}

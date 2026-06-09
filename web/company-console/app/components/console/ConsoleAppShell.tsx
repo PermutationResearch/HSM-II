@@ -1,10 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   Suspense,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -27,6 +26,7 @@ import {
   GitBranch,
   LayoutDashboard,
   Layers,
+  Mic,
   Network,
   Settings,
   Sparkles,
@@ -38,6 +38,7 @@ import {
   PanelRight,
   PanelRightClose,
   PlugZap,
+  Rocket,
   ShieldCheck,
   Store,
   Users,
@@ -53,22 +54,15 @@ import {
   BreadcrumbSeparator,
 } from "@/app/components/ui/breadcrumb";
 import { Button } from "@/app/components/ui/button";
-import {
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/app/components/ui/command";
 import { Separator } from "@/app/components/ui/separator";
 import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
 import { cn } from "@/app/lib/utils";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { CompanySearchCommand } from "@/app/components/console/CompanySearchCommand";
 import { WorkspaceRightRail } from "@/app/components/console/WorkspaceRightRail";
 import { WorkspaceProjectsNav } from "@/app/components/console/WorkspaceProjectsNav";
 import { WorkspaceHubLinks } from "@/app/components/workspace/WorkspaceHubLinks";
+import { ExecutionProfileControl } from "@/app/components/console/ExecutionProfileControl";
 import { PowerModeBanner, PowerModeControl } from "@/app/components/console/PowerModeControl";
 import { usePowerMode } from "@/app/context/PowerModeContext";
 import { POWER_MODE_NAV } from "@/app/lib/power-mode";
@@ -77,11 +71,12 @@ type NavItem = { href: string; label: string; icon: LucideIcon; title: string };
 
 /** Short primary list — everyday surfaces only (Apple-style shallow nav). */
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
-  { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview — agents, tasks, spend" },
+  { href: "/workspace/start", label: "Start", icon: Rocket, title: "First-run setup and proof demo" },
+  { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview: agents, tasks, spend" },
   { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
   { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
   { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
-  { href: "/workspace/quality", label: "Quality", icon: ClipboardCheck, title: "Agent KPIs, eval packs, and promotion readiness" },
+  { href: "/workspace/quality", label: "Results", icon: ClipboardCheck, title: "Quality, evidence, and promotion readiness" },
   { href: "/workspace/hire", label: "Hire", icon: Users, title: "Build your AI team — $5/agent" },
   { href: "/workspace/models", label: "Models", icon: BrainCircuit, title: "Provider keys and connection tests" },
   { href: "/workspace/costs", label: "Costs", icon: CircleDollarSign, title: "Cost by agent and task" },
@@ -90,8 +85,15 @@ const WORKSPACE_NAV_PRIMARY: NavItem[] = [
 /** Everything else — progressive disclosure so the rail stays calm. */
 const WORKSPACE_NAV_MORE: NavItem[] = [
   { href: "/workspace/my-work", label: "My work", icon: ClipboardList, title: "Tasks assigned to you" },
-  { href: "/workspace/runtime", label: "Runtime", icon: Cpu, title: "Local agent daemons and detected CLIs" },
-  { href: "/workspace/trace", label: "Trace", icon: Activity, title: "Durable execution event log and fork" },
+  { href: "/workspace/search", label: "Search", icon: CommandIcon, title: "Company-wide search" },
+  { href: "/workspace/voice", label: "Voice", icon: Mic, title: "Reviewed dictation to verified task evidence" },
+  { href: "/workspace/review", label: "Review", icon: ClipboardCheck, title: "Diff review and worktree recovery" },
+  { href: "/workspace/runs", label: "Verified runs", icon: Activity, title: "Evidence-backed task run envelopes" },
+  { href: "/workspace/routines", label: "Routines", icon: GitBranch, title: "Routine runs, env, and coalescing" },
+  { href: "/workspace/permissions", label: "Grants", icon: ShieldCheck, title: "Protected assignment permissions" },
+  { href: "/workspace/sync", label: "Sync", icon: TrendingUp, title: "Import, export, and local-cloud activation" },
+  { href: "/workspace/notifications", label: "Notify", icon: Zap, title: "Slack and Discord notifications" },
+  { href: "/workspace/trace", label: "Trust trail", icon: Activity, title: "Evidence, verification, and run history" },
   { href: "/workspace/dead-star", label: "Dead Star", icon: Star, title: "Preserved contributors and royalty ledger" },
   { href: "/workspace/automations", label: "Automations", icon: Zap, title: "One-click agent tasks — reports, triage, quality scans" },
   { href: "/workspace/mission-control", label: "Guardrails", icon: CommandIcon, title: "When agents run — limits and concurrency" },
@@ -102,8 +104,9 @@ const WORKSPACE_NAV_MORE: NavItem[] = [
   { href: "/workspace/credentials", label: "Connectors", icon: PlugZap, title: "API keys and integrations" },
   { href: "/workspace/intelligence", label: "Activity", icon: BrainCircuit, title: "Goals and workflow feed" },
   { href: "/workspace/graph", label: "Map", icon: Network, title: "How knowledge connects" },
-  { href: "/workspace/architecture", label: "System", icon: Layers, title: "Architecture and configuration" },
-  { href: "/workspace/settings", label: "Settings", icon: Settings, title: "Power Mode and console preferences" },
+  { href: "/workspace/runtime", label: "System health", icon: Cpu, title: "Local services and detected tools" },
+  { href: "/workspace/architecture", label: "Lab system", icon: Layers, title: "Advanced architecture and configuration" },
+  { href: "/workspace/settings", label: "Settings", icon: Settings, title: "Console preferences" },
 ];
 
 const POWER_NAV_ICONS: Record<string, LucideIcon> = {
@@ -151,6 +154,7 @@ function humanizePackName(name: string): string {
 
 function breadcrumbsForPath(pathname: string): Crumb[] {
   const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
+  if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
   if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
   if (/^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/.test(pathname)) {
     return [
@@ -165,19 +169,27 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
   if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Approvals", href: null }];
-  if (pathname.startsWith("/workspace/quality")) return [root, { label: "Agent Quality", href: null }];
+  if (pathname.startsWith("/workspace/quality")) return [root, { label: "Results", href: null }];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
-  if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Architecture", href: null }];
+  if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Lab System", href: null }];
   if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
   if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
   if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "Playbooks", href: null }];
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "My Work", href: null }];
+  if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
+  if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
+  if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];
+  if (pathname.startsWith("/workspace/runs")) return [root, { label: "Verified Runs", href: null }];
+  if (pathname.startsWith("/workspace/routines")) return [root, { label: "Routines", href: null }];
+  if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
+  if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
+  if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "Automations", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
-  if (pathname.startsWith("/workspace/runtime")) return [root, { label: "Runtime", href: null }];
-  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Trace", href: null }];
+  if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
+  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Trust Trail", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
 }
@@ -263,7 +275,6 @@ function AgentDetailBreadcrumbs() {
 
 export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
   const {
     apiBase,
     companyId,
@@ -276,6 +287,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     propertiesSelection,
   } = useWorkspace();
   const { isFeatureVisible } = usePowerMode();
+  const [mounted, setMounted] = useState(false);
 
   const visiblePowerNav = useMemo(
     () =>
@@ -287,6 +299,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       })),
     [isFeatureVisible],
   );
+  const hydratedPowerNav = useMemo(() => (mounted ? visiblePowerNav : []), [mounted, visiblePowerNav]);
 
   /** Keep Select controlled for component lifetime using a stable sentinel. */
   const companySelectValue = useMemo(
@@ -298,7 +311,6 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [propsOpen, setPropsOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [rightRailWidth, setRightRailWidth] = useState(352);
-  const [mounted, setMounted] = useState(false);
   const [rightRailResizing, setRightRailResizing] = useState(false);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const rightRailResizingRef = useRef(false);
@@ -385,16 +397,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const moreSectionHasActiveRoute = useMemo(
     () =>
       WORKSPACE_NAV_MORE.some((item) => workspaceNavActive(pathname, item.href)) ||
-      visiblePowerNav.some((item) => workspaceNavActive(pathname, item.href)),
-    [pathname, visiblePowerNav],
-  );
-
-  const runCommand = useCallback(
-    (fn: () => void) => {
-      setCmdOpen(false);
-      fn();
-    },
-    [],
+      hydratedPowerNav.some((item) => workspaceNavActive(pathname, item.href)),
+    [pathname, hydratedPowerNav],
   );
 
   return (
@@ -446,6 +450,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               onToggle={(e) => setMoreNavOpen((e.target as HTMLDetailsElement).open)}
             >
               <summary
+                aria-controls="workspace-tools-nav"
+                aria-expanded={moreNavOpen}
                 className={cn(
                   "flex cursor-pointer list-none items-center gap-2.5 rounded-lg px-2.5 py-2 font-sans text-[13.5px] font-medium [&::-webkit-details-marker]:hidden",
                   "transition-colors duration-[130ms]",
@@ -468,7 +474,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                   aria-hidden
                 />
               </summary>
-              <div className="space-y-0.5 pb-1 pl-1 pt-0.5">
+              <div id="workspace-tools-nav" className="space-y-0.5 pb-1 pl-1 pt-0.5">
                 {WORKSPACE_NAV_MORE.map(({ href, label, icon: Icon, title }) => {
                   const active = workspaceNavActive(pathname, href);
                   return (
@@ -486,12 +492,12 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                     </Link>
                   );
                 })}
-                {visiblePowerNav.length > 0 ? (
+                {hydratedPowerNav.length > 0 ? (
                   <>
                     <p className="px-2.5 pb-0.5 pt-2 font-mono text-[9px] uppercase tracking-wide text-amber-500/80">
-                      Power Mode
+                      Lab
                     </p>
-                    {visiblePowerNav.map(({ href, label, icon: Icon, title }) => {
+                    {hydratedPowerNav.map(({ href, label, icon: Icon, title }) => {
                       const active = workspaceNavActive(pathname, href);
                       return (
                         <Link
@@ -527,7 +533,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             className="shrink-0 border-t border-[color:var(--apple-sidebar-border)] px-3 py-2.5"
             title={OPERATOR_ETHOS.stackSectionHint}
           >
-            <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">Runtime</p>
+            <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">System health</p>
             <p className="mt-0.5 break-all font-mono text-[9.5px] text-[color:var(--apple-secondary-label)]">{apiBase || "same origin /api/*"}</p>
             {apiHealthError ? (
               <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]" title={apiHealthError}>
@@ -590,11 +596,11 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           </Link>
           <Link
             href="/workspace/quality"
-            title="Agent Quality"
+            title="Results"
             className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
           >
             <ClipboardCheck className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Agent Quality</span>
+            <span className="sr-only">Results</span>
           </Link>
           <Link
             href="/workspace/costs"
@@ -631,6 +637,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           )}
 
           <PowerModeControl />
+          <ExecutionProfileControl />
 
           <div className="flex w-[min(100%,200px)] shrink-0 items-center gap-2">
             <label htmlFor="workspace-company-select" className="sr-only">
@@ -665,7 +672,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             className="hidden h-8 rounded-lg border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[12px] font-medium text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] sm:inline-flex"
             onClick={() => setCmdOpen(true)}
           >
-            <CommandIcon className="size-3.5 opacity-70" strokeWidth={1.5} />
+            <CommandIcon className="size-3.5 opacity-70" strokeWidth={1.5} aria-hidden />
             <span className="ml-1">⌘K</span>
           </Button>
 
@@ -677,7 +684,12 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             title={propsOpen ? "Hide agents rail" : "Show agents rail"}
             onClick={() => setPropsOpen((o) => !o)}
           >
-            {propsOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
+            {propsOpen ? (
+              <PanelRightClose className="size-4" aria-hidden />
+            ) : (
+              <PanelRight className="size-4" aria-hidden />
+            )}
+            <span className="sr-only">{propsOpen ? "Hide agents rail" : "Show agents rail"}</span>
           </Button>
           {propsOpen && mounted ? (
             <>
@@ -711,6 +723,20 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <main className="pc-workspace-canvas nd-ws-main min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 md:pl-8 md:pr-8">
+            <section className="pc-orientation-strip" aria-label="Workspace operating loop">
+              <p className="pc-orientation-step">
+                <span aria-hidden>1</span>
+                Start with the smallest clear next step
+              </p>
+              <p className="pc-orientation-step">
+                <span aria-hidden>2</span>
+                Document the proof
+              </p>
+              <p className="pc-orientation-step">
+                <span aria-hidden>3</span>
+                Ask for approval before mutation
+              </p>
+            </section>
             <WorkspaceHubLinks />
             {children}
           </main>
@@ -747,53 +773,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
         </div>
       </div>
 
-      <CommandDialog open={cmdOpen} onOpenChange={setCmdOpen} title="Command palette" description="Jump to workspace">
-        <CommandInput placeholder="Search pages…" className="font-mono text-sm" />
-        <CommandList>
-          <CommandEmpty>No results.</CommandEmpty>
-          <CommandGroup heading="Work">
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/dashboard"))}>Dashboard</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/mission-control"))}>Mission Control</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/issues"))}>Issues</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/approvals"))}>Approvals</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/my-work"))}>My work</CommandItem>
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading="Team & procedures">
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/agents"))}>Agents</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/credentials"))}>Credentials</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/playbooks"))}>Playbooks</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/marketplace"))}>Marketplace</CommandItem>
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading="Insights">
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/intelligence"))}>Intelligence</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/costs"))}>Costs</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/graph"))}>Graph</CommandItem>
-            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/architecture"))}>Architecture</CommandItem>
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading="Other">
-            <CommandItem onSelect={() => runCommand(() => router.push("/"))}>Legacy console</CommandItem>
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading="Companies">
-            {companies.map((c) => (
-              <CommandItem
-                key={c.id}
-                onSelect={() =>
-                  runCommand(() => {
-                    setCompanyId(c.id);
-                    router.push("/workspace/dashboard");
-                  })
-                }
-              >
-                {c.display_name}
-              </CommandItem>
-            ))}
-          </CommandGroup>
-        </CommandList>
-      </CommandDialog>
+      <CompanySearchCommand open={cmdOpen} onOpenChange={setCmdOpen} />
     </div>
   );
 }

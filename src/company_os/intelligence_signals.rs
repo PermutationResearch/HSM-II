@@ -192,22 +192,24 @@ pub async fn build_snapshot(
         .collect();
 
     // 2. Budget overruns: agents whose spend > budget this month
+    // spend_events.amount is USD; roster budgets are cents.
     let overrun_rows: Vec<(String, i64, i64)> = sqlx::query_as(
         r#"SELECT
                a.name AS agent_ref,
                COALESCE(a.budget_monthly_cents, 0) AS budget_cents,
-               COALESCE(SUM(se.amount_cents), 0)::BIGINT AS spend_cents
+               COALESCE(ROUND(SUM(se.amount) * 100)::BIGINT, 0) AS spend_cents
            FROM company_agents a
            LEFT JOIN spend_events se
                ON se.company_id = a.company_id
               AND se.agent_ref = a.name
+              AND se.unit = 'usd'
               AND se.created_at >= date_trunc('month', now())
            WHERE a.company_id = $1
              AND a.status NOT IN ('terminated', 'paused')
              AND a.budget_monthly_cents IS NOT NULL
              AND a.budget_monthly_cents > 0
            GROUP BY a.name, a.budget_monthly_cents
-           HAVING COALESCE(SUM(se.amount_cents), 0) > a.budget_monthly_cents"#,
+           HAVING COALESCE(ROUND(SUM(se.amount) * 100)::BIGINT, 0) > a.budget_monthly_cents"#,
     )
     .bind(company_id)
     .fetch_all(pool)

@@ -11,6 +11,7 @@ pub mod agent_definitions;
 mod agent_runs;
 mod agent_runtime;
 mod agents;
+pub mod asupersync_region;
 mod blob_artifacts;
 pub mod board;
 mod bundle;
@@ -30,6 +31,7 @@ pub mod daemon_auth;
 mod db_intelligence;
 pub mod dead_star;
 pub mod document_parse;
+pub mod dynamic_workflow;
 mod env_flags;
 mod eval_harness;
 mod eval_packs;
@@ -56,8 +58,6 @@ mod memory_summaries;
 pub mod model_gateway;
 pub mod models_api;
 pub mod native_api;
-pub mod dynamic_workflow;
-pub mod asupersync_region;
 pub mod onboarding_contracts;
 mod openapi_connector;
 mod paperclip_import;
@@ -144,6 +144,33 @@ const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
 
 /// Connect pool and run migrations when `HSM_COMPANY_OS_DATABASE_URL` is set and non-empty.
 pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
+    let run_migrations = !matches!(
+        std::env::var("HSM_COMPANY_OS_AUTO_MIGRATE")
+            .unwrap_or_else(|_| "1".to_string())
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "false" | "no" | "off"
+    );
+    connect_optional_with_migrations(run_migrations).await
+}
+
+/// Connect to Company OS Postgres and explicitly choose whether this process applies migrations.
+pub async fn connect_optional_with_migrations(
+    run_migrations: bool,
+) -> anyhow::Result<Option<PgPool>> {
+    connect_optional_with_options(run_migrations, None).await
+}
+
+/// Connect with the two connections SQLx migration locking/execution requires.
+pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> {
+    connect_optional_with_options(true, Some(2)).await
+}
+
+async fn connect_optional_with_options(
+    run_migrations: bool,
+    max_connections_override: Option<u32>,
+) -> anyhow::Result<Option<PgPool>> {
     let Ok(url) = std::env::var("HSM_COMPANY_OS_DATABASE_URL") else {
         return Ok(None);
     };
@@ -165,16 +192,20 @@ pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
              HSM_COMPANY_OS_DATABASE_URL contains sslmode=disable"
         );
     }
-    let max_conns = std::env::var("HSM_COMPANY_OS_DB_MAX_CONNECTIONS")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(20);
+    let max_conns = max_connections_override.unwrap_or_else(|| {
+        std::env::var("HSM_COMPANY_OS_DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(20)
+    });
     let pool = PgPoolOptions::new()
         .max_connections(max_conns)
         .connect(url)
         .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    if run_migrations {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+    }
     Ok(Some(pool))
 }
 

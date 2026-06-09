@@ -138,6 +138,7 @@ export function buildExecuteWorkerPayload(params: {
   /** `rlm_repl` = executor REPL + host tools; `native_hermes` = ReAct agent loop (thin chat). */
   backend?: "rlm_repl" | "native_hermes";
   workerLane?: "worker_lite" | "worker_full";
+  ralphIterations?: number;
 }): Record<string, unknown> {
   const body: Record<string, unknown> = {
     actor: params.actor,
@@ -154,8 +155,12 @@ export function buildExecuteWorkerPayload(params: {
     resolveExecuteWorkerBackendForPrompt(params.prompt);
   body.backend = backend;
   const cfg = params.activeConfig;
-  if (cfg?.ralph_iterations != null && cfg.ralph_iterations > 0) {
-    body.ralph_iterations = Math.min(5, cfg.ralph_iterations);
+  const ralph =
+    params.ralphIterations != null && params.ralphIterations > 0
+      ? params.ralphIterations
+      : cfg?.ralph_iterations;
+  if (ralph != null && ralph > 0) {
+    body.ralph_iterations = Math.min(5, ralph);
   }
   if (cfg?.risk_level?.trim()) {
     body.risk_level = cfg.risk_level.trim();

@@ -212,6 +212,7 @@ export async function POST(req: NextRequest) {
       persona,
       skillSlug: detectedSkill,
       powerMode,
+      cookieHeader: req.headers.get("cookie"),
       externalSystem: "worker-dispatch",
       persistAgentNote: true,
       // Validation/build skills may run cargo check or npm build — at least 4 min; env can raise further (capped above).
@@ -439,6 +440,7 @@ export async function POST(req: NextRequest) {
         persona,
         skillSlug: "operator-chat",
         powerMode,
+        cookieHeader: req.headers.get("cookie"),
         externalSystem: "worker-dispatch-chat",
         persistAgentNote: true,
         waitForTelemetryMs:

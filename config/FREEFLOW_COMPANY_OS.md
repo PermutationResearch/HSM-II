@@ -7,6 +7,13 @@ Company OS integrates FreeFlow in two ways:
 1. **In-console dictation** — mic button in the operator agent-chat composer (`WorkspaceRightRail`).
 2. **macOS FreeFlow setup** — point FreeFlow’s LLM cleanup at your local Ollama stack and import Company OS vocabulary.
 
+It also includes a **Voice-to-Verified-Task** workspace surface at `/workspace/voice`.
+That path treats speech as reviewed intent: the operator sees the raw transcript, cleaned command,
+selected action, and evidence note before anything is persisted. It is not a mutation bypass.
+Voice can create a task, add a task note, start a reviewed run, or record approval intent, but it
+cannot apply patches, promote changes, or approve mutations on its own. FreeFlow remains optional;
+manual paste and the in-browser mic path are first-class fallbacks.
+
 ---
 
 ## In-console dictation (browser)

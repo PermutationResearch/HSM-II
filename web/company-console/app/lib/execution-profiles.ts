@@ -1,0 +1,357 @@
+/**
+ * Execution profiles — product packaging for worker backends (main console).
+ *
+ * Default **Auto** picks the lane from registry + harness health (like dynamic workflow:
+ * when the harness is up, substantive work uses canonical `/run` without a manual toggle).
+ */
+
+export type ExecutionProfileId =
+  | "auto"
+  | "standard"
+  | "deep_code"
+  | "review_loop"
+  | "claude_lane"
+  | "frontier";
+
+export type ExecutionProfileTier = "operator" | "team_lead" | "platform";
+
+export type ExecutionProfileDef = {
+  id: ExecutionProfileId;
+  label: string;
+  description: string;
+  tier: ExecutionProfileTier;
+  requiresBackend?: string;
+  workerBackend: "native_hermes" | "rlm_repl" | null;
+  ralphIterations: number;
+  workerLane: "worker_lite" | "worker_full";
+  useAutoRouting?: boolean;
+  /** Auto profile: resolved at dispatch from infra health. */
+  isAuto?: boolean;
+};
+
+export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
+  {
+    id: "auto",
+    label: "Auto",
+    description:
+      "Uses harness /run when healthy, else RLM for deep code, else native ReAct — no manual backend pick.",
+    tier: "operator",
+    workerBackend: null,
+    ralphIterations: 0,
+    workerLane: "worker_full",
+    isAuto: true,
+  },
+  {
+    id: "standard",
+    label: "Standard",
+    description: "Native ReAct worker (execute-worker).",
+    tier: "operator",
+    workerBackend: "native_hermes",
+    ralphIterations: 0,
+    workerLane: "worker_full",
+  },
+  {
+    id: "deep_code",
+    label: "Deep code",
+    description: "RLM REPL executor — substantive repo work.",
+    tier: "team_lead",
+    requiresBackend: "rlm_repl",
+    workerBackend: "rlm_repl",
+    ralphIterations: 0,
+    workerLane: "worker_full",
+  },
+  {
+    id: "review_loop",
+    label: "Review loop",
+    description: "Native worker + Ralph reviewer cycles.",
+    tier: "team_lead",
+    workerBackend: "native_hermes",
+    ralphIterations: 2,
+    workerLane: "worker_full",
+  },
+  {
+    id: "claude_lane",
+    label: "Harness lane",
+    description: "Prefer company harness /run (Claude Code or Ollama driver=company).",
+    tier: "team_lead",
+    requiresBackend: "claude_harness",
+    workerBackend: "native_hermes",
+    ralphIterations: 0,
+    workerLane: "worker_full",
+  },
+  {
+    id: "frontier",
+    label: "Frontier (trace router)",
+    description: "Trace router picks thin vs RLM — enable Trace router in Power Mode.",
+    tier: "platform",
+    workerBackend: null,
+    ralphIterations: 0,
+    workerLane: "worker_full",
+    useAutoRouting: true,
+  },
+];
+
+export const EXECUTION_PROFILE_STORAGE_KEY = "hsm.company-console.execution-profile.v1";
+export const EXECUTION_PROFILE_COOKIE_KEY = "hsm_execution_profile";
+
+/** Default for all operators — infra-aware routing. */
+export const DEFAULT_EXECUTION_PROFILE: ExecutionProfileId = "auto";
+
+export function profileById(id: string | null | undefined): ExecutionProfileDef {
+  const hit = EXECUTION_PROFILES.find((p) => p.id === id);
+  return hit ?? EXECUTION_PROFILES[0]!;
+}
+
+/** Profiles shown in the header dropdown (Frontier gated on trace router). */
+export function profilesForConsole(
+  powerMode: boolean,
+  traceRouterOn: boolean,
+): ExecutionProfileDef[] {
+  return EXECUTION_PROFILES.filter((p) => {
+    if (p.id === "frontier") return powerMode && traceRouterOn;
+    return true;
+  });
+}
+
+/** @deprecated use profilesForConsole */
+export function profilesForTier(tier: ExecutionProfileTier): ExecutionProfileDef[] {
+  const trace = tier === "platform";
+  const power = tier !== "operator";
+  return profilesForConsole(power, trace);
+}
+
+export function operatorTierFromPowerMode(powerMode: boolean, traceRouterOn: boolean): ExecutionProfileTier {
+  if (powerMode && traceRouterOn) return "platform";
+  if (powerMode) return "team_lead";
+  return "operator";
+}
+
+export function normalizeExecutionProfileId(raw: unknown): ExecutionProfileId {
+  if (typeof raw !== "string") return DEFAULT_EXECUTION_PROFILE;
+  const id = raw.trim() as ExecutionProfileId;
+  return EXECUTION_PROFILES.some((p) => p.id === id) ? id : DEFAULT_EXECUTION_PROFILE;
+}
+
+export function readExecutionProfileFromStorage(companyId: string | null): ExecutionProfileId {
+  if (typeof window === "undefined" || !companyId) return DEFAULT_EXECUTION_PROFILE;
+  try {
+    const raw = localStorage.getItem(EXECUTION_PROFILE_STORAGE_KEY);
+    if (!raw) return DEFAULT_EXECUTION_PROFILE;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return normalizeExecutionProfileId(map[companyId]);
+  } catch {
+    return DEFAULT_EXECUTION_PROFILE;
+  }
+}
+
+export function writeExecutionProfileToStorage(companyId: string, profileId: ExecutionProfileId): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem(EXECUTION_PROFILE_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[companyId] = profileId;
+    localStorage.setItem(EXECUTION_PROFILE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function serializeExecutionProfileCookie(profileId: ExecutionProfileId): string {
+  return JSON.stringify({ profileId });
+}
+
+export function parseExecutionProfileCookie(cookieHeader: string | null | undefined): ExecutionProfileId {
+  if (!cookieHeader?.trim()) return DEFAULT_EXECUTION_PROFILE;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() !== EXECUTION_PROFILE_COOKIE_KEY) continue;
+    try {
+      const decoded = decodeURIComponent(part.slice(eq + 1));
+      const o = JSON.parse(decoded) as { profileId?: string };
+      return normalizeExecutionProfileId(o.profileId);
+    } catch {
+      return DEFAULT_EXECUTION_PROFILE;
+    }
+  }
+  return DEFAULT_EXECUTION_PROFILE;
+}
+
+export type RegistryBackendRow = { id: string; available: boolean };
+
+export function registryRow(registry: RegistryBackendRow[], id: string): boolean {
+  return registry.find((b) => b.id === id)?.available === true;
+}
+
+export function profileAvailability(
+  profile: ExecutionProfileDef,
+  registry: RegistryBackendRow[],
+): { ok: boolean; reason?: string } {
+  if (profile.isAuto) return { ok: true };
+  if (!profile.requiresBackend) return { ok: true };
+  if (registryRow(registry, profile.requiresBackend)) return { ok: true };
+  return {
+    ok: false,
+    reason: `${profile.requiresBackend} offline — start harness or executor.`,
+  };
+}
+
+/** Client-side preview of what Auto will pick (no harness HTTP ping). */
+export function previewAutoLaneLabel(registry: RegistryBackendRow[]): string {
+  const harness = registryRow(registry, "claude_harness");
+  const rlm = registryRow(registry, "rlm_repl");
+  if (harness) return "Harness /run";
+  if (rlm) return "RLM REPL";
+  return "Native ReAct";
+}
+
+export type ExecutionProfileDispatch = {
+  profileId: ExecutionProfileId;
+  profileLabel: string;
+  /** Human lane shown in chat rail, e.g. "Auto · Harness /run". */
+  resolvedLane: string;
+  workerBackend: "rlm_repl" | "native_hermes";
+  ralphIterations: number;
+  workerLane: "worker_lite" | "worker_full";
+  useAutoRouting: boolean;
+  preferHarnessCanonical: boolean;
+  blocked?: string;
+};
+
+export type AutoLaneInputs = {
+  registry: RegistryBackendRow[];
+  fallbackBackend: "rlm_repl" | "native_hermes";
+  harnessHealthy: boolean;
+  executorHealthy: boolean;
+  ralphIterationsFromPower: number;
+  canonicalRunPreferred: boolean;
+};
+
+/** Infra-aware routing (server + client preview). */
+export function resolveAutoExecutionLane(inputs: AutoLaneInputs): ExecutionProfileDispatch {
+  if (inputs.ralphIterationsFromPower > 0) {
+    const p = profileById("review_loop");
+    return {
+      profileId: "auto",
+      profileLabel: "Auto",
+      resolvedLane: `Ralph ×${Math.min(5, inputs.ralphIterationsFromPower)}`,
+      workerBackend: "native_hermes",
+      ralphIterations: Math.min(5, inputs.ralphIterationsFromPower),
+      workerLane: "worker_full",
+      useAutoRouting: false,
+      preferHarnessCanonical: false,
+    };
+  }
+
+  const harnessOk =
+    inputs.harnessHealthy ||
+    registryRow(inputs.registry, "claude_harness");
+  if (harnessOk && inputs.canonicalRunPreferred) {
+    return {
+      profileId: "auto",
+      profileLabel: "Auto",
+      resolvedLane: "Harness /run",
+      workerBackend: inputs.fallbackBackend === "rlm_repl" ? "rlm_repl" : "native_hermes",
+      ralphIterations: 0,
+      workerLane: "worker_full",
+      useAutoRouting: false,
+      preferHarnessCanonical: true,
+    };
+  }
+
+  const rlmOk =
+    inputs.executorHealthy || registryRow(inputs.registry, "rlm_repl");
+  if (rlmOk && inputs.fallbackBackend === "rlm_repl") {
+    return {
+      profileId: "auto",
+      profileLabel: "Auto",
+      resolvedLane: "RLM REPL",
+      workerBackend: "rlm_repl",
+      ralphIterations: 0,
+      workerLane: "worker_full",
+      useAutoRouting: false,
+      preferHarnessCanonical: false,
+    };
+  }
+
+  return {
+    profileId: "auto",
+    profileLabel: "Auto",
+    resolvedLane: "Native ReAct",
+    workerBackend: "native_hermes",
+    ralphIterations: 0,
+    workerLane: "worker_full",
+    useAutoRouting: false,
+    preferHarnessCanonical: false,
+    blocked: harnessOk ? undefined : "Harness offline — using native worker",
+  };
+}
+
+export function resolveExecutionProfileDispatch(params: {
+  profileId: ExecutionProfileId;
+  tier: ExecutionProfileTier;
+  registry: RegistryBackendRow[];
+  fallbackBackend: "rlm_repl" | "native_hermes";
+  harnessHealthy?: boolean;
+  executorHealthy?: boolean;
+  ralphIterationsFromPower?: number;
+  canonicalRunPreferred?: boolean;
+}): ExecutionProfileDispatch {
+  const id = params.profileId;
+  if (id === "auto") {
+    return resolveAutoExecutionLane({
+      registry: params.registry,
+      fallbackBackend: params.fallbackBackend,
+      harnessHealthy: params.harnessHealthy ?? registryRow(params.registry, "claude_harness"),
+      executorHealthy: params.executorHealthy ?? registryRow(params.registry, "rlm_repl"),
+      ralphIterationsFromPower: params.ralphIterationsFromPower ?? 0,
+      canonicalRunPreferred: params.canonicalRunPreferred ?? true,
+    });
+  }
+
+  const profile = profileById(id);
+  if (profile.id === "frontier" && profile.useAutoRouting) {
+    return {
+      profileId: profile.id,
+      profileLabel: profile.label,
+      resolvedLane: "Trace router",
+      workerBackend: params.fallbackBackend,
+      ralphIterations: 0,
+      workerLane: profile.workerLane,
+      useAutoRouting: true,
+      preferHarnessCanonical: false,
+    };
+  }
+
+  const avail = profileAvailability(profile, params.registry);
+  if (!avail.ok) {
+    return resolveAutoExecutionLane({
+      registry: params.registry,
+      fallbackBackend: params.fallbackBackend,
+      harnessHealthy: params.harnessHealthy ?? false,
+      executorHealthy: params.executorHealthy ?? false,
+      ralphIterationsFromPower: 0,
+      canonicalRunPreferred: params.canonicalRunPreferred ?? true,
+    });
+  }
+
+  const lane =
+    profile.id === "claude_lane"
+      ? "Harness /run"
+      : profile.id === "deep_code"
+        ? "RLM REPL"
+        : profile.id === "review_loop"
+          ? `Ralph ×${profile.ralphIterations}`
+          : "Native ReAct";
+
+  return {
+    profileId: profile.id,
+    profileLabel: profile.label,
+    resolvedLane: lane,
+    workerBackend: profile.workerBackend ?? params.fallbackBackend,
+    ralphIterations: profile.ralphIterations,
+    workerLane: profile.workerLane,
+    useAutoRouting: false,
+    preferHarnessCanonical: profile.id === "claude_lane",
+  };
+}

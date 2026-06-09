@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/ta
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { CompanyCredentialsPanel } from "@/app/components/workspace/CompanyCredentialsPanel";
 import { CompanyConnectorIntegrationsPanel } from "@/app/components/workspace/CompanyConnectorIntegrationsPanel";
+import { PluginConnectorConfigPanel } from "@/app/components/workspace/PluginConnectorConfigPanel";
 import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 
 export default function WorkspaceCredentialsPage() {
@@ -35,10 +36,11 @@ export default function WorkspaceCredentialsPage() {
       </div>
 
       <Tabs defaultValue="secrets" className="w-full">
-        <TabsList className="mb-4">
-          <TabsTrigger value="secrets">API secrets</TabsTrigger>
-          <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
-        </TabsList>
+          <TabsList className="mb-4">
+            <TabsTrigger value="secrets">API secrets</TabsTrigger>
+            <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
+            <TabsTrigger value="plugins">Plugin config</TabsTrigger>
+          </TabsList>
         <TabsContent value="secrets">
           {isLoading ? (
             <Skeleton className="h-80 rounded-3xl" />
@@ -48,6 +50,9 @@ export default function WorkspaceCredentialsPage() {
         </TabsContent>
         <TabsContent value="integrations">
           <CompanyConnectorIntegrationsPanel apiBase={apiBase} companyId={companyId} />
+        </TabsContent>
+        <TabsContent value="plugins">
+          <PluginConnectorConfigPanel />
         </TabsContent>
       </Tabs>
     </div>

@@ -12,6 +12,7 @@
     "docs/company-os/native-snapshot-gepa-harness.md",
     "docs/company-os/native-sdk-agent-runtime-contract.md",
     "docs/company-os/native-dynamic-workflows.md",
+    "docs/company-os/OPERATIONS.md",
     "config/COMPANY_OS_HARNESS.md",
     "config/COMPANY_OS_INTEGRATIONS.md"
   ],
@@ -24,7 +25,9 @@
     "claude_harness": false,
     "executor": false,
     "opencode_escalation": false,
-    "openrouter": true
+    "openrouter": true,
+    "startup_contract": "Fail early when the selected default provider credential is missing; set HSM_COMPANY_OS_ALLOW_DEGRADED=1 only for explicit UI/API-only inspection.",
+    "tool_sandbox_default": "docker; Anthropic srt is an explicit opt-in"
   },
   "console_power_mode": {
     "localhost_default": true,

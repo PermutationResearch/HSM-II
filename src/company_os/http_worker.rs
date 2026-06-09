@@ -1005,6 +1005,7 @@ pub async fn execute_worker_inner(
     .await;
 
     let actor_for_response = actor.clone();
+    let actor_bg = actor.clone();
     let skill_slug_for_response = skill_slug.clone();
     let run_id_for_response = run_id;
     let st_bg = st.clone();
@@ -1225,6 +1226,7 @@ pub async fn execute_worker_inner(
             Some(task_id),
             run_id,
             None,
+            Some(actor_bg.as_str()),
         )
         .await
         {

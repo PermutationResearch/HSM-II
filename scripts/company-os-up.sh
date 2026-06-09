@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One command: Company OS Postgres when needed, hsm_console, company-console (Next dev),
-# Ollama-backed native worker chat, and optional sidecar harness services only when requested.
+# OpenRouter-backed native worker chat, and optional sidecar harness services only when requested.
 #
 # Usage (from repo root):
 #   bash scripts/company-os-up.sh
@@ -19,10 +19,11 @@
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
 #   HSM_MODEL_ROUTING_JSON / DEFAULT_LLM_MODEL / HSM_AGENT_CHAT_MODEL — optional overrides (not overwritten when set)
-#   HSM_SRT / HSM_TOOL_SANDBOX    — default on (`HSM_SRT=1`, `HSM_TOOL_SANDBOX=srt`) for host-tool sandboxing
+#   HSM_SRT / HSM_TOOL_SANDBOX    — SRT is optional; set `HSM_SRT=1 HSM_TOOL_SANDBOX=srt` to enable it
+#   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
+#   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs)
-#                                 To turn off: set `HSM_SRT=0` and `HSM_TOOL_SANDBOX` to something other than `srt`
-#                                 (e.g. `docker`); an empty value is treated as unset and defaults to `srt`.
+#                                 Default is `HSM_SRT=0 HSM_TOOL_SANDBOX=docker`.
 #   OLLAMA_URL                    — default http://127.0.0.1:11434
 #   OLLAMA_MODEL / HSM_AGENT_CHAT_MODEL — local model tag to use for company-console agent chat
 #   HSM_EMBED_MODEL               — default qwen3-embedding:0.6b (company memory hybrid)
@@ -50,7 +51,7 @@
 #   HSM_EXECUTOR_CWD              — working directory for executor sandbox (default: repo root)
 #   HSM_ELICITATION_CALLBACK_URL  — set automatically to harness elicit-notify endpoint
 #
-# Host bash/argv tools default to Anthropic `srt` when `HSM_SRT=1` (see repo `src/harness/srt_sandbox.rs`).
+# Host bash/argv tools can opt into Anthropic `srt` with `HSM_SRT=1` (see repo `src/harness/srt_sandbox.rs`).
 # Stop: Ctrl+C (stops Next + hsm_console). Postgres container is left running (data kept).
 #       To stop DB:  bash scripts/company_os_postgres.sh down
 set -euo pipefail
@@ -58,14 +59,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if [[ -f "$ROOT/.env" ]]; then
+redact_database_url() {
+  local url="${1:-}"
+  if [[ "$url" == *"://"* && "$url" == *"@"* ]]; then
+    printf '%s://***:***@%s\n' "${url%%://*}" "${url#*@}"
+  elif [[ -n "$url" ]]; then
+    printf '<configured>\n'
+  else
+    printf '<unset>\n'
+  fi
+}
+
+if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" && -f "$ROOT/.env" ]]; then
   set -a
   # shellcheck disable=SC1091
   . "$ROOT/.env"
   set +a
 fi
 CC="${CC:-$ROOT/web/company-console}"
-if [[ -f "$CC/.env.local" ]]; then
+if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" && -f "$CC/.env.local" ]]; then
   set -a
   # shellcheck disable=SC1091
   . "$CC/.env.local"
@@ -239,8 +251,8 @@ HEALTH_URL="${CONSOLE_ORIGIN}/api/company/health"
 export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
 # Default ON: operator turns prefer execute-worker (multi-turn tools / MCP / workspace search). Pure chit-chat still uses conversational LLM.
 export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
-export HSM_SRT="${HSM_SRT:-1}"
-export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-srt}"
+export HSM_SRT="${HSM_SRT:-0}"
+export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 # Execution backend:
 #   native (default): HSM-II native execute-worker loop using the selected chat provider
 #   claude: TypeScript claude-harness + executor + local Claude CLI path
@@ -338,7 +350,7 @@ try_local_postgres_bootstrap() {
   local local_db_port
   local_db_port="${PGPORT:-5432}"
   export HSM_COMPANY_OS_DATABASE_URL="postgres://hsm:hsm@127.0.0.1:${local_db_port}/hsm_company_os"
-  echo "Using local Postgres bootstrap at ${HSM_COMPANY_OS_DATABASE_URL}"
+  echo "Using local Postgres bootstrap at $(redact_database_url "${HSM_COMPANY_OS_DATABASE_URL}")"
   return 0
 }
 
@@ -364,7 +376,7 @@ ensure_company_os_database_url() {
       echo "Using existing HSM_COMPANY_OS_DATABASE_URL (endpoint preflight unavailable)."
       return 0
     fi
-    echo "warning: existing HSM_COMPANY_OS_DATABASE_URL appears unreachable: ${_db_url}" >&2
+    echo "warning: existing HSM_COMPANY_OS_DATABASE_URL appears unreachable: $(redact_database_url "$_db_url")" >&2
   fi
 
   # Next prefer Docker unless explicitly skipped.
@@ -372,7 +384,7 @@ ensure_company_os_database_url() {
     if command -v docker &>/dev/null; then
       ensure_docker_postgres
       export HSM_COMPANY_OS_DATABASE_URL="$DOCKER_DB_URL"
-      echo "Exported HSM_COMPANY_OS_DATABASE_URL for this session: $DOCKER_DB_URL"
+      echo "Exported HSM_COMPANY_OS_DATABASE_URL for this session: $(redact_database_url "$DOCKER_DB_URL")"
       return 0
     fi
     echo "warning: Docker not found; trying local Postgres bootstrap." >&2
@@ -541,7 +553,7 @@ start_claude_harness() {
   fi
   if [[ ! -d "$harness_dir/node_modules" ]]; then
     echo "Installing claude-harness npm dependencies…"
-    (cd "$harness_dir" && npm install --silent)
+    (cd "$harness_dir" && npm ci --silent)
   fi
   local harness_port="${HSM_CLAUDE_HARNESS_PORT:-3848}"
   echo "Starting claude-harness on http://127.0.0.1:${harness_port}…"
@@ -575,7 +587,7 @@ start_agent_chat_harness() {
   local harness_dir="$ROOT/services/agent-chat-harness"
   if [[ ! -d "$harness_dir/node_modules" ]]; then
     echo "Installing agent-chat-harness npm dependencies…"
-    (cd "$harness_dir" && npm install --silent)
+    (cd "$harness_dir" && npm ci --silent)
   fi
   local harness_port="${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"
   echo "Starting agent-chat-harness on http://127.0.0.1:${harness_port}…"
@@ -608,7 +620,7 @@ start_executor() {
   local executor_dir="$ROOT/services/executor"
   if [[ ! -d "$executor_dir/node_modules" ]]; then
     echo "Installing executor npm dependencies…"
-    (cd "$executor_dir" && npm install --silent)
+    (cd "$executor_dir" && npm ci --silent)
   fi
   local executor_port="${HSM_EXECUTOR_PORT:-3849}"
   local executor_cwd="${HSM_EXECUTOR_CWD:-$ROOT}"
@@ -656,6 +668,23 @@ ensure_srt_runtime() {
   fi
 }
 
+ensure_selected_provider() {
+  if [[ "${HSM_AGENT_CHAT_PROVIDER}" != "openrouter" ]]; then
+    return 0
+  fi
+  if [[ -n "${OPENROUTER_API_KEY:-}" || -n "${HSM_OPENROUTER_API_KEY:-}" ]]; then
+    return 0
+  fi
+  if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
+    echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
+    return 0
+  fi
+  echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY." >&2
+  echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1 for UI/API-only startup." >&2
+  exit 1
+}
+
+ensure_selected_provider
 ensure_company_os_database_url
 
 # True if something is already accepting connections on the console port (avoids bind(48) + false-positive health).
@@ -681,13 +710,6 @@ if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" && "${HSM_OLLAMA_SKIP_PREWARM:-0}
   bash "$ROOT/scripts/ollama-prewarm.sh" || echo "warn: Ollama prewarm failed — first worker turn may be slow (see scripts/ollama-prewarm.sh)" >&2
 fi
 start_memory_rerank_bridge
-
-if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "openrouter" ]]; then
-  if [[ -z "${OPENROUTER_API_KEY:-}" && -z "${HSM_OPENROUTER_API_KEY:-}" ]]; then
-    echo "warning: HSM_AGENT_CHAT_PROVIDER=openrouter but OPENROUTER_API_KEY is not set." >&2
-    echo "  execute-worker may fail until you export OPENROUTER_API_KEY." >&2
-  fi
-fi
 
 # Start claude-harness when HSM_CLAUDE_HARNESS=1
 if [[ "${HSM_EXTRACTED_HARNESSES:-0}" == "1" ]]; then
@@ -732,7 +754,7 @@ fi
 
 if [[ ! -d "$CC/node_modules" ]]; then
   echo "Installing company-console npm dependencies…"
-  (cd "$CC" && npm install)
+    (cd "$CC" && npm ci)
 fi
 
 HSM_PID=""
@@ -889,7 +911,7 @@ if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]; then
   echo "   • Local model:     ${HSM_AGENT_CHAT_MODEL}"
   echo "   • Ollama:          ${OLLAMA_URL}"
 fi
-echo "   • DB URL (session): ${HSM_COMPANY_OS_DATABASE_URL}"
+echo "   • DB endpoint:      $(redact_database_url "${HSM_COMPANY_OS_DATABASE_URL}")"
 if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" == "1" ]]; then
   echo " Ctrl+C stops Next (hsm_console was not started by this script)."
 else

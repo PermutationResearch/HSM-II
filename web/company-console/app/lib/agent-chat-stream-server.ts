@@ -63,6 +63,9 @@ import {
   UPSTREAM,
   upsertThreadSessionState,
 } from "@/app/lib/agent-chat-server";
+import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
+import { resolveProfileDispatchFromRequest } from "@/app/lib/execution-profiles-server";
+import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
 import { turnUpgradedPayload } from "@/app/lib/operator-stream-events";
 import { operatorFacingPhase } from "@/app/lib/turn-plan";
@@ -87,6 +90,34 @@ import {
 } from "@/app/lib/agent-chat-provider.mjs";
 import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
+
+async function emitExecutionLanePhase(
+  write: (line: Record<string, unknown>) => Promise<void>,
+  params: {
+    cookieHeader: string | null | undefined;
+    powerMode: ReturnType<typeof parsePowerModeCookieHeader>;
+    skillSlug: string;
+    prompt: string;
+  },
+) {
+  const dispatch = await resolveProfileDispatchFromRequest({
+    cookieHeader: params.cookieHeader,
+    fallbackBackend: resolveConsoleWorkerBackend(params.skillSlug, params.prompt),
+    powerMode: params.powerMode,
+  });
+  await write({
+    type: "phase",
+    phase: "execution_lane",
+    lane: dispatch.resolvedLane,
+    profile_id: dispatch.profileId,
+    profile_label: dispatch.profileLabel,
+    blocked: dispatch.blocked ?? null,
+    prefer_harness_canonical: dispatch.preferHarnessCanonical,
+  });
+  return dispatch;
+}
+
+
 import { evaluateStrictActionPolicy } from "@/app/lib/strict-security";
 import {
   buildTemporalPassTwoUserMessage,
@@ -110,6 +141,8 @@ export type AgentChatRequestBody = {
   notes: Array<{ at: string; actor: string; text: string }>;
   /** When true, skip conversational fallback and dispatch operator-chat to the worker (tool telemetry). */
   forceWorkerDispatch?: boolean;
+  cookieHeader?: string | null;
+  powerMode?: import("@/app/lib/power-mode").PowerModeState | null;
 };
 
 export type NdjsonLineWriter = (obj: Record<string, unknown>) => Promise<void>;
@@ -929,7 +962,9 @@ async function withRuntimeMirror(
  * Full operator-chat pipeline writing NDJSON lines (same branching as POST /api/agent-chat-reply).
  */
 export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write: NdjsonLineWriter): Promise<void> {
-  const { taskId, persona, companyId, notes, forceWorkerDispatch } = body;
+  const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie } = body;
+  const powerMode = body.powerMode ?? parsePowerModeCookieHeader(bodyCookie ?? null);
+  const cookieHeader = bodyCookie ?? null;
   const rawLastOperatorText = [...notes].reverse().find((n) => n.actor === "operator")?.text ?? "";
   let lastOperatorText = rawLastOperatorText;
   const policyCheck = evaluateStrictActionPolicy(rawLastOperatorText);
@@ -1043,11 +1078,19 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       UPSTREAM,
       ser,
       async () => {
+      await emitExecutionLanePhase(write, {
+        cookieHeader,
+        powerMode,
+        skillSlug: detectedSkill,
+        prompt: lastOperatorText,
+      });
       const dispatchPromise = dispatchSkillToWorker({
         companyId,
         taskId,
         persona,
         skillSlug: detectedSkill,
+        powerMode,
+        cookieHeader,
         externalSystem: "worker-dispatch",
         persistAgentNote: true,
         waitForTelemetryMs: BUILD_HEAVY_SKILLS.has(detectedSkill)
@@ -1441,6 +1484,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         const quickToolMode = operatorChatQuickToolPromptMode({
           quickToolIntent,
           routeReason: workerRouteReason,
+        });
+        await emitExecutionLanePhase(write, {
+          cookieHeader,
+          powerMode,
+          skillSlug: "operator-chat",
+          prompt: lastOperatorText,
         });
         const dispatchPromise = dispatchSkillToWorker({
           companyId,

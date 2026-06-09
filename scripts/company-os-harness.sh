@@ -14,6 +14,16 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 MODE="${1:-up}"
+HARNESS_UP_PID=""
+
+cleanup_owned_stack() {
+  if [[ -n "${HARNESS_UP_PID:-}" ]] && kill -0 "$HARNESS_UP_PID" 2>/dev/null; then
+    kill "$HARNESS_UP_PID" 2>/dev/null || true
+    wait "$HARNESS_UP_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup_owned_stack EXIT INT TERM
+
 if [[ "$MODE" != "ollama-smoke" ]]; then
   export HSM_OPENROUTER_STACK=1
   export HSM_AGENT_CHAT_PROVIDER=openrouter
@@ -31,13 +41,17 @@ fi
 source "$REPO_ROOT/scripts/lib/company-os-unified-harness.sh"
 company_os_unified_harness_init "$REPO_ROOT"
 
-kill_listeners() {
-  local p
+assert_ports_available() {
+  local p listeners
   for p in "${HSM_COMPANY_CONSOLE_PORT:-3050}" "${HSM_CONSOLE_PORT:-3847}" \
     "${HSM_CLAUDE_HARNESS_PORT:-3848}" "${HSM_EXECUTOR_PORT:-3849}"; do
-    lsof -nP -iTCP:"$p" -sTCP:LISTEN -t 2>/dev/null | xargs kill 2>/dev/null || true
+    listeners="$(lsof -nP -iTCP:"$p" -sTCP:LISTEN -t 2>/dev/null || true)"
+    if [[ -n "$listeners" ]]; then
+      echo "error: port $p is already in use by pid(s): $listeners" >&2
+      echo "  Stop the existing service or select another Company OS port; the harness will not kill unrelated processes." >&2
+      return 1
+    fi
   done
-  sleep 2
 }
 
 wait_for_stack() {
@@ -62,9 +76,9 @@ wait_for_stack() {
 start_stack() {
   company_os_print_unified_profile
   echo "=== Starting Company OS harness stack ==="
-  kill_listeners
+  assert_ports_available
   bash "$REPO_ROOT/scripts/company-os-up.sh" > /tmp/hsm-company-os-harness-up.log 2>&1 &
-  local up_pid=$!
+  HARNESS_UP_PID=$!
   if ! wait_for_stack; then
     echo "error: stack did not become healthy (see /tmp/hsm-company-os-harness-up.log)" >&2
     tail -50 /tmp/hsm-company-os-harness-up.log >&2 || true
@@ -77,7 +91,7 @@ start_stack() {
   export HSM_URL="${HSM_URL:-http://127.0.0.1:${HSM_CONSOLE_PORT:-3847}}"
   python3 "$REPO_ROOT/scripts/meta-harness/preflight_stack.py"
   curl -sfS "${NEXT_URL}/api/agent-chat-runtime" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin), indent=2))" || true
-  echo "  company-os-up pid=$up_pid (log: /tmp/hsm-company-os-harness-up.log)"
+  echo "  company-os-up pid=$HARNESS_UP_PID (log: /tmp/hsm-company-os-harness-up.log)"
 }
 
 run_meta_harness() {
@@ -96,6 +110,7 @@ case "$MODE" in
   up)
     start_stack
     echo "Ready: bash scripts/company-os-harness.sh smoke"
+    wait "$HARNESS_UP_PID"
     ;;
   ideal)
     start_stack

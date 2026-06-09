@@ -45,6 +45,9 @@ env:
   # the meta-harness with cache hits should never reach Postgres.
   HSM_COMPANY_OS_DATABASE_URL: ""
 
+permissions:
+  contents: read
+
 jobs:
   smoke-cached:
     # The cached smoke is the gate that runs on every PR.

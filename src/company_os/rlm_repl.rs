@@ -146,6 +146,7 @@ pub async fn run_execute_worker_rlm(
         Some(task_id),
         run_id,
         None,
+        Some(actor),
     )
     .await
     {

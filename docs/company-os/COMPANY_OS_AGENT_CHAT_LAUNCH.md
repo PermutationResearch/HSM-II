@@ -15,24 +15,24 @@ For the consolidated source of truth (core vs optional vs gap), see **`COMPLETE_
 | **Rust** (`cargo`, stable) | Builds and runs `hsm_console` |
 | **Node.js + npm** | Runs `web/company-console` (Next.js) |
 | **Postgres for Company OS** | One of: **Docker Desktop** (default), **reachable `HSM_COMPANY_OS_DATABASE_URL`**, or local bootstrap — see `scripts/company-os-up.sh` header |
-| **Ollama + local chat model** | Default agent-chat path is local: run `bash scripts/ollama-pull-chat-model.sh` once, or set `OLLAMA_MODEL` / `HSM_AGENT_CHAT_MODEL` to an installed model |
-| **Repo-root `.env`** | Optional for the default local path. Add `OPENROUTER_API_KEY` / `HSM_OPENROUTER_API_KEY` only when opting into `HSM_AGENT_CHAT_PROVIDER=openrouter` |
+| **OpenRouter API key** | Default agent-chat uses a free OpenRouter model. Export `OPENROUTER_API_KEY`, or explicitly select Ollama with an installed local model. |
+| **Repo-root `.env`** | Recommended place for `OPENROUTER_API_KEY`. It is gitignored. |
 
-First launch can take several minutes (`cargo build`, `npm install`).
+First launch can take several minutes (`cargo build`, `npm ci`).
 
-Default startup is intentionally self-contained:
+Default startup is intentionally product-first:
 
-- `HSM_AGENT_CHAT_PROVIDER=ollama`
-- `HSM_EXECUTE_WORKER_BACKEND=native_hermes` (`native_hermes` is the historical backend token for the HSM-II native ReAct worker; it does **not** require an external Hermes runtime)
-- `HSM_CLAUDE_HARNESS=0`
-- `HSM_EXECUTOR=0`
-- `HSM_OPENCODE_ESCALATION=0`
+- Company Console on `http://127.0.0.1:3050`
+- Company OS API on `http://127.0.0.1:3847`
+- Postgres-backed workspace state
+- OpenRouter worker chat when `OPENROUTER_API_KEY` is present
+- Ollama worker chat when you choose an installed local model
+- UI/API-only inspection mode when no model is configured
 
-On localhost, the Company Console starts with **Power Mode visible and enabled**. Its top-right
-control exposes the safe advanced product surfaces: snapshots, promotion experiments, GEPA,
-dynamic plans, trace routing, ColGREP, and runtime mesh status. Execution-changing lanes such as
-RLM REPL, Ralph refinement, browser snapshots, and cloud/provider services remain explicitly
-opt-in and show their configured/off/missing-provider state in **Workspace → Runtime**.
+On localhost, the Company Console starts with beginner surfaces first. The top-right **Lab Mode**
+control exposes advanced surfaces for snapshots, promotion experiments, GEPA, dynamic plans, trace
+routing, ColGREP, and runtime mesh status. Execution-changing lab lanes remain explicitly opt-in
+and show their configured/off/missing-provider state in **Workspace → System health**.
 
 ---
 
@@ -54,9 +54,14 @@ Leave it running. **Ctrl+C** stops Next and `hsm_console`; the Docker Postgres c
 
 Ports: `HSM_COMPANY_CONSOLE_PORT` / `HSM_CONSOLE_PORT` override defaults **3050** / **3847**.
 
-After the console opens, use the top-right **Power** control to inspect or narrow the advanced
-surface set. Missing optional services degrade to status badges and setup hints; they do not block
-the Postgres + native worker spine.
+After the console opens, use **Start** (`/workspace/start`) for the product path: create a company,
+choose a model, and run the proof demo. Use the top-right **Lab Mode** control only when you want
+advanced runtime and evaluation surfaces. Missing optional services degrade to status badges and
+setup hints; they do not block the Postgres + worker spine.
+
+For UI/API-only inspection without a provider credential, explicitly set
+`HSM_COMPANY_OS_ALLOW_DEGRADED=1`. Startup otherwise fails early instead of presenting a
+healthy-looking console whose worker cannot execute.
 
 ---
 
@@ -68,6 +73,10 @@ the Postgres + native worker spine.
   In restricted sandboxes, harness data may land under **`<repo>/.meta-harness/`** or set **`HSM_META_HARNESS_DATA_DIR`**.
 
 More eval context: **`docs/EVAL_AND_META_HARNESS.md`** (Company OS Python meta-harness section).
+
+For UI verification in Codex, use the in-app browser harness contract in
+**`docs/company-os/BROWSER_HARNESS.md`** (`agent.browsers.get("iab")`, snapshot-first locator
+discipline, and the `/workspace/start` golden-path smoke).
 
 ---
 
@@ -83,12 +92,12 @@ Repository: hyper-stigmergic-morphogenesisII (clone path = REPO_ROOT).
 Do this in order:
 1) cd REPO_ROOT
 2) Ensure Postgres: either Docker Desktop is running (script starts compose), OR set HSM_COMPANY_OS_DATABASE_URL to a reachable Company OS Postgres URL and HSM_COMPANY_OS_SKIP_DOCKER=1 before step 3.
-3) Ensure Ollama has a local chat model: bash scripts/ollama-pull-chat-model.sh
+3) Export OPENROUTER_API_KEY, or explicitly configure Ollama with an installed local model.
 4) Run: bash scripts/company-os-up.sh
 5) Wait until the script reports hsm_console healthy and Next dev listening.
 6) Tell the user to open http://127.0.0.1:3050 (workspace + chat). API is http://127.0.0.1:3847 unless ports were overridden.
 
-Do not invent alternate entrypoints; this script is the supported one-liner. Do not require Hermes, Claude, OpenCode, or OpenRouter unless the operator explicitly opts into those sidecars/providers. If cargo fails inside a sandbox, rerun the same command in a normal terminal with full permissions.
+Do not invent alternate entrypoints; this script is the supported one-liner. Do not require Hermes, Claude, OpenCode, or optional sidecars. If cargo fails inside a sandbox, rerun the same command in a normal terminal with full permissions.
 ```
 
 Adjust **`REPO_ROOT`** to the user’s actual clone path when pasting.

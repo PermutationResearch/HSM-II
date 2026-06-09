@@ -27,6 +27,8 @@ pub struct ActiveLlmGateway {
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
     pub api_token_sha256: Option<String>,
     pub max_completion_tokens_per_run: Option<i32>,
+    /// Checkout/worker actor for `spend_events.agent_ref` (matches roster `name` / ops role_id).
+    pub spend_agent_ref: Option<String>,
 }
 
 static ACTIVE: OnceLock<Mutex<Option<ActiveLlmGateway>>> = OnceLock::new();
@@ -51,6 +53,13 @@ pub fn peek_active() -> Option<ActiveLlmGateway> {
 
 pub fn active_company_id() -> Option<Uuid> {
     Some(peek_active()?.company_id)
+}
+
+/// Task and agent attribution for `spend_events` while gateway scope is active.
+pub fn active_spend_attribution() -> (Option<Uuid>, Option<String>) {
+    peek_active()
+        .map(|g| (g.task_id, g.spend_agent_ref.clone()))
+        .unwrap_or((None, None))
 }
 
 pub fn add_tokens_this_run(n: usize) {
@@ -246,6 +255,7 @@ pub async fn enter_company_llm_scope(
     task_id: Option<Uuid>,
     run_id: Uuid,
     bearer_sha256: Option<String>,
+    spend_agent_ref: Option<&str>,
 ) -> Result<(LlmGatewayScopeGuard, ActiveLlmGateway), String> {
     let policy = load_policy(pool, company_id)
         .await
@@ -306,6 +316,11 @@ pub async fn enter_company_llm_scope(
 
     let max_completion_tokens_per_run = effective_max_tokens_per_run(&policy);
 
+    let spend_agent_ref = spend_agent_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
     let g = ActiveLlmGateway {
         pool: pool.clone(),
         company_id,
@@ -317,6 +332,7 @@ pub async fn enter_company_llm_scope(
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,
         max_completion_tokens_per_run,
+        spend_agent_ref,
     };
 
     push_active(g.clone());

@@ -13,6 +13,16 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 
 ---
 
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
+```
+
+That clones or updates HSM-II, normalizes the local Company OS `.env`, starts Postgres, builds `hsm_console`, and opens the local console stack. Use `bash install.sh --help` from a checkout for options such as `--dir`, `--no-start`, or `--ollama <model>`.
+
+---
+
 ## What You Actually Get
 
 **A company staffed by AI agents** — with a real org chart, budget controls, governance, and a quality gate that blocks shipping until sign-off is complete.

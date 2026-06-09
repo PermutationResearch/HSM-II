@@ -1,0 +1,111 @@
+name: Company OS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/company-os.yml"
+      - "compose/**"
+      - "deploy/company-os/**"
+      - "docker-compose.company-os.yml"
+      - "docs/company-os/**"
+      - "infrastructure/docker/**"
+      - "migrations/**"
+      - "scripts/company-os*"
+      - "src/company_os/**"
+      - "src/bin/hsm_console.rs"
+      - "web/company-console/**"
+  pull_request:
+    paths:
+      - ".github/workflows/company-os.yml"
+      - "compose/**"
+      - "deploy/company-os/**"
+      - "docker-compose.company-os.yml"
+      - "docs/company-os/**"
+      - "infrastructure/docker/**"
+      - "migrations/**"
+      - "scripts/company-os*"
+      - "src/company_os/**"
+      - "src/bin/hsm_console.rs"
+      - "web/company-console/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts-and-console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/company-console/package-lock.json
+      - name: Infrastructure contracts
+        run: bash scripts/company-os-infra-contracts.sh
+      - name: Truth manifest
+        run: bash scripts/company-os-truth.sh
+      - name: Compose configuration
+        run: docker compose -f docker-compose.company-os.yml config --quiet
+      - name: Company OS routes
+        run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test company_os_routes
+      - name: Company Console dependencies
+        working-directory: web/company-console
+        run: npm ci
+      - name: Company Console typecheck
+        run: npx tsc -p web/company-console/tsconfig.json --noEmit
+      - name: Company Console policy tests
+        run: node --test web/company-console/scripts/*.test.mjs
+
+  postgres-sacred-loops:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: hsm_company_os
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hsm -d hsm_company_os"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Postgres-backed sacred loops and migrations
+        run: bash scripts/company-os-sacred-loops.sh
+
+  docker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Company OS image
+        run: docker build -f infrastructure/docker/Dockerfile -t company-os:ci .
+
+  openrouter-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Require configured OpenRouter smoke credential
+        run: test -n "$OPENROUTER_API_KEY"
+      - name: Canonical OpenRouter smoke
+        run: bash scripts/company-os-harness.sh smoke

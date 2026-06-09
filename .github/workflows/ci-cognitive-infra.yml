@@ -8,6 +8,9 @@ on:
   schedule:
     - cron: "0 4 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   clippy:
     runs-on: ubuntu-latest
@@ -43,11 +46,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [openai, anthropic, xai, ollama]
+        provider: [openai, anthropic, xai, openrouter, ollama]
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       # Optional: set secret OLLAMA_URL (or a reachable proxy URL) to enable ollama matrix lane.
       OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
       OLLAMA_MODEL: ${{ secrets.OLLAMA_MODEL }}
@@ -83,6 +87,15 @@ jobs:
               fi
               export HSM_LLM_PROVIDER_ORDER="xai"
               export DEFAULT_LLM_MODEL="grok-2-latest"
+              SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
+              ;;
+            openrouter)
+              if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
+                echo "skip openrouter lane: OPENROUTER_API_KEY not configured"
+                exit 0
+              fi
+              export HSM_LLM_PROVIDER_ORDER="openrouter"
+              export DEFAULT_LLM_MODEL="openai/gpt-oss-120b:free"
               SMOKE_RUN_LLM=1 bash scripts/smoke_e2e.sh
               ;;
             ollama)

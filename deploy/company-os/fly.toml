@@ -9,6 +9,10 @@ primary_region = "iad"
 
 [env]
   PORT = "3847"
+  HSM_COMPANY_OS_AUTO_MIGRATE = "0"
+
+[deploy]
+  release_command = "hsm_console --migrate-only"
 
 [http_service]
   internal_port = 3847
@@ -22,7 +26,7 @@ primary_region = "iad"
   grace_period = "20s"
   interval = "15s"
   method = "GET"
-  path = "/api/health"
+  path = "/api/company/health"
   protocol = "http"
   timeout = "5s"
 

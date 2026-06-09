@@ -1,5 +1,6 @@
 //! Async spend ledger writes after LLM calls (optional; env-gated).
 
+use super::model_gateway;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -8,7 +9,10 @@ use uuid::Uuid;
 /// - `HSM_COMPANY_OS_DATABASE_URL` is set
 /// - `company_id_override` is set **or** `HSM_COMPANY_ID` is a valid UUID (company must exist)
 ///
-/// Optional: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_AGENT_REF` (default `llm`).
+/// When an LLM gateway scope is active (`execute-worker`, agent-chat), `task_id` and
+/// `agent_ref` come from that scope first (checkout actor / worker persona).
+///
+/// Fallback env: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_AGENT_REF` (default `llm`).
 /// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (default `0`) × (completion_tokens / 1000).
 pub fn spawn_record_llm_spend(
     model: &str,
@@ -41,10 +45,20 @@ pub fn spawn_record_llm_spend(
         };
         id
     };
-    let task_id = std::env::var("HSM_COMPANY_TASK_ID")
-        .ok()
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let agent_ref = std::env::var("HSM_SPEND_AGENT_REF").unwrap_or_else(|_| "llm".to_string());
+    let (gateway_task_id, gateway_agent_ref) = model_gateway::active_spend_attribution();
+    let task_id = gateway_task_id.or_else(|| {
+        std::env::var("HSM_COMPANY_TASK_ID")
+            .ok()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    });
+    let agent_ref = gateway_agent_ref
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HSM_SPEND_AGENT_REF")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "llm".to_string());
     let price_per_1k: f64 = std::env::var("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD")
         .ok()
         .and_then(|s| s.parse().ok())
