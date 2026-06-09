@@ -10,6 +10,39 @@ Use this file for every non-trivial task before implementation starts.
 4. Record verification evidence before marking done.
 5. Add a short review section at the end.
 
+## Active Task - Company OS External Adapter Lane
+
+### Preflight
+
+Goal: Implement our own Company OS external-adapter lane: a cost-safe external runner contract with noop/webhook/bridged wake semantics, config diagnostics, and integration docs/tests.
+Risk 1: The existing runtime path may already have adjacent abstractions -> if this happens: reuse them and keep the new code small.
+Risk 2: Bridged wake can hang runs if designed naively -> if this happens: enforce claim grace, idle timeout, and absolute cap defaults in the contract.
+Risk 3: We may accidentally imply Paperclip plugin compatibility before it exists -> if this happens: label this as Company OS-native first slice, not a Paperclip drop-in.
+Abort if: The local execution/router structure cannot be safely extended without a broader migration.
+
+### Plan
+
+- [x] Inspect local route/module patterns and Paperclip external adapter source.
+- [x] Add a failing Company OS external-adapter contract test.
+- [x] Implement a Company OS-native Rust contract for noop/webhook/bridged external wakes, capabilities, diagnostics, and bounded bridged defaults.
+- [x] Expose HTTP contract and diagnostics routes.
+- [x] Add operator docs and docs-site sync manifest entry.
+- [x] Run focused verification and red-squigglies.
+
+### Verification Evidence
+
+- Inspected live `aronprins/paperclipai-adapter-external` at commit `7398d9d6e9a3f4ed196ef712872c430f0bdb5682`.
+- Used TDD: `node --test scripts/company-os-external-adapter-contract.test.mjs` first failed on missing docs/module/routes, and the Rust module tests initially referenced missing external-adapter API.
+- Added `src/company_os/external_adapter.rs` with `ExternalAdapterCapabilities`, `ExternalAdapterMode::{Noop, Webhook, Bridged}`, `build_wake_plan`, `diagnose_config`, config schema JSON, no server-side model execution, no usage/cost emission, and bridged defaults `claimGraceMs=12000`, `bridgedTimeoutMs=600000`, `bridgedMaxMs=3600000`, `pollIntervalMs=1500`.
+- Wired `GET /api/company/external-adapter/contract` and `POST /api/company/external-adapter/diagnose` through `src/company_os/http_api.rs`.
+- Added `docs/company-os/EXTERNAL_ADAPTER_LANE.md` and synced it in `docs-site/sync-manifest.json`, explicitly labeling this as Company OS-native and not a Paperclip drop-in.
+- Verification: `node --test scripts/company-os-external-adapter-contract.test.mjs` passed 3/3; `bash scripts/cargo-reliable.sh test -p hyper-stigmergy external_adapter --lib` passed 3/3; `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the first native external-adapter lane: it lands a bounded, cost-safe contract, config diagnostics, docs, and HTTP discovery surface without claiming Paperclip package compatibility.
+- **If not, what still needs improvement?** The next slice should make worker dispatch honor `company_agents.adapter_type = "external"` and add real bridged relay endpoints for `/progress/:runId` and `/complete/:runId`.
+
 ## Active Task - Token Discipline Hardening
 
 ### Preflight

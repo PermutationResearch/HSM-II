@@ -38,6 +38,7 @@ mod eval_packs;
 pub mod execution_controller;
 pub mod execution_log;
 mod executor_bridge;
+pub mod external_adapter;
 mod gepa_service;
 mod hitl_scheduler;
 mod http_api;

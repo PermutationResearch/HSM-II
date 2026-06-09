@@ -18,6 +18,10 @@ pub fn router() -> Router<ConsoleState> {
         .merge(super::http_goals::router())
         .merge(super::http_governance::router())
         .merge(super::http_tasks::router())
+        // Company OS-native external adapter lane:
+        // GET /api/company/external-adapter/contract
+        // POST /api/company/external-adapter/diagnose
+        .merge(external_adapter::router())
         .merge(dead_star::router())
         .merge(agents::router())
         .merge(agent_runs::router())
