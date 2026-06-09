@@ -37,6 +37,25 @@ export type VerifiedMutationProposal = {
   summary: string;
 };
 
+export type VerifiedContextBudget = {
+  maxContextChars: number | null;
+  usedContextChars: number | null;
+  maxToolCalls: number | null;
+  usedToolCalls: number;
+  maxEvidenceItems: number | null;
+  usedEvidenceItems: number | null;
+  estimatedTokens: number | null;
+  exceeded: boolean;
+  summary: string;
+};
+
+export type ProviderCostBadge = {
+  kind: "provider" | "model" | "tokens" | "cost";
+  label: string;
+  value: string;
+  status: "ok" | "warning" | "unknown";
+};
+
 export type RunExecutionEventRecord = {
   event_seq?: number;
   event_type?: string;
@@ -62,6 +81,8 @@ export type VerifiedTaskRun = {
     approved: boolean;
     reason: string;
   };
+  contextBudget: VerifiedContextBudget;
+  providerCostBadges: ProviderCostBadge[];
   events: RunExecutionEventRecord[];
 };
 
@@ -77,6 +98,12 @@ const REQUIRED_EVIDENCE: VerifiedEvidenceKind[] = [
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
 }
 
 function truthy(value: unknown): boolean {
@@ -144,6 +171,124 @@ function mutationProposalsFromMeta(meta: Record<string, unknown>): VerifiedMutat
   });
 }
 
+function firstNumber(...values: unknown[]): number | null {
+  for (const value of values) {
+    const parsed = numberValue(value);
+    if (parsed != null) return parsed;
+  }
+  return null;
+}
+
+function firstText(...values: unknown[]): string | null {
+  for (const value of values) {
+    const parsed = text(value);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function tokenCountFromPayloads(payloads: Record<string, unknown>[]): number | null {
+  for (const payload of payloads) {
+    const usage = asObject(payload.usage) ?? asObject(payload.token_usage);
+    const total = firstNumber(payload.total_tokens, usage?.total_tokens, usage?.totalTokens);
+    if (total != null) return total;
+  }
+  return null;
+}
+
+function buildContextBudget(
+  turnPlan: Record<string, unknown> | null | undefined,
+  grade: Record<string, unknown> | null | undefined,
+  events: RunExecutionEventRecord[],
+  payloads: Record<string, unknown>[],
+): VerifiedContextBudget {
+  const budget = asObject(turnPlan?.context_budget) ?? {};
+  const maxContextChars = firstNumber(budget.maxContextChars, budget.max_context_chars, budget.context_chars);
+  const usedContextChars = firstNumber(budget.usedContextChars, budget.used_context_chars, budget.context_used_chars);
+  const maxToolCalls = firstNumber(budget.maxToolCalls, budget.max_tool_calls);
+  const maxEvidenceItems = firstNumber(budget.maxEvidenceItems, budget.max_evidence_items);
+  const usedEvidenceItems = firstNumber(grade?.evidence_items, budget.usedEvidenceItems, budget.used_evidence_items);
+  const estimatedTokens = firstNumber(
+    budget.estimatedTokens,
+    budget.estimated_tokens,
+    turnPlan?.estimated_tokens,
+    tokenCountFromPayloads(payloads),
+  );
+  const exceeded =
+    (maxContextChars != null && usedContextChars != null && usedContextChars > maxContextChars) ||
+    (maxToolCalls != null && events.length > maxToolCalls) ||
+    (maxEvidenceItems != null && usedEvidenceItems != null && usedEvidenceItems > maxEvidenceItems);
+  const summary = exceeded
+    ? "budget exceeded"
+    : maxContextChars != null || maxToolCalls != null || maxEvidenceItems != null
+      ? "within budget"
+      : "budget not recorded";
+
+  return {
+    maxContextChars,
+    usedContextChars,
+    maxToolCalls,
+    usedToolCalls: events.length,
+    maxEvidenceItems,
+    usedEvidenceItems,
+    estimatedTokens,
+    exceeded,
+    summary,
+  };
+}
+
+function buildProviderCostBadges(
+  run: AgentRunRecord,
+  meta: Record<string, unknown>,
+  turnPlan: Record<string, unknown> | null | undefined,
+  payloads: Record<string, unknown>[],
+): ProviderCostBadge[] {
+  const usage = asObject(meta.token_usage) ?? asObject(meta.usage) ?? {};
+  const provider = firstText(meta.provider, meta.llm_provider, turnPlan?.provider, payloads[0]?.provider);
+  const model = firstText(meta.model, meta.llm_model, turnPlan?.model, payloads[0]?.model);
+  const actualTokens = firstNumber(
+    meta.actual_tokens,
+    meta.total_tokens,
+    usage.total_tokens,
+    usage.totalTokens,
+    tokenCountFromPayloads(payloads),
+  );
+  const actualCostUsd = firstNumber(
+    meta.actual_cost_usd,
+    meta.cost_usd,
+    meta.estimated_cost_usd,
+    usage.cost_usd,
+    payloads[0]?.cost_usd,
+  );
+
+  return [
+    {
+      kind: "provider",
+      label: "provider",
+      value: provider ?? "provider n/a",
+      status: provider ? "ok" : "unknown",
+    },
+    {
+      kind: "model",
+      label: "model",
+      value: model ?? "model n/a",
+      status: model ? "ok" : "unknown",
+    },
+    {
+      kind: "tokens",
+      label: "tokens",
+      value: actualTokens != null ? `${Math.round(actualTokens)} tokens` : "tokens n/a",
+      status: actualTokens != null ? "ok" : "unknown",
+    },
+    {
+      kind: "cost",
+      label: "cost",
+      value: actualCostUsd != null ? `$${actualCostUsd.toFixed(4)}` : "cost n/a",
+      status: actualCostUsd != null ? "ok" : run.status === "running" ? "warning" : "unknown",
+    },
+  ];
+}
+
 export function buildVerifiedTaskRun(
   run: AgentRunRecord,
   events: RunExecutionEventRecord[] = [],
@@ -164,6 +309,8 @@ export function buildVerifiedTaskRun(
   const mutationProposals = mutationProposalsFromMeta(meta);
   const pendingMutation = mutationProposals.some((proposal) => proposal.status === "pending_approval");
   const compressedCommandOutputs = RunOutputCompressor.fromEvents(events);
+  const contextBudget = buildContextBudget(turnPlan, grade, events, payloads);
+  const providerCostBadges = buildProviderCostBadges(run, meta, turnPlan, payloads);
   const expensiveRetryMeta = asObject(meta.expensive_retry_gate);
   const expensiveRetryGate = {
     required: truthy(expensiveRetryMeta?.required) || truthy(meta.expensive_retry_required),
@@ -242,6 +389,7 @@ export function buildVerifiedTaskRun(
     evidence.find((item) => item.kind === "files_touched")?.present ? "Touched files are listed as run artifacts." : null,
     evidence.find((item) => item.kind === "browser_proof")?.present ? "Browser proof is linked to the run." : null,
     compressedCommandOutputs.length > 0 ? "Raw command output is retained while compact output is shown in the timeline." : null,
+    contextBudget.summary === "within budget" ? "Context budget is recorded and within limits." : null,
     expensiveRetryGate.required && !expensiveRetryGate.approved ? "Expensive retry gate is active: human approval is required." : null,
     pendingMutation ? "Mutation firewall is active: proposed changes require approval before apply/promote." : null,
     missingEvidence.length === 0 ? "No required evidence is missing for this run envelope." : null,
@@ -259,6 +407,8 @@ export function buildVerifiedTaskRun(
     mutationProposals,
     compressedCommandOutputs,
     expensiveRetryGate,
+    contextBudget,
+    providerCostBadges,
     events,
   };
 }

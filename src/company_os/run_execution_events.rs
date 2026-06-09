@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -91,7 +91,8 @@ pub async fn append(
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let seq = next_run_seq_tx(&mut tx, run_id).await?;
-    let payload = body.payload.clone().unwrap_or_else(|| json!({}));
+    let payload =
+        normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
     let row = sqlx::query_as::<_, RunExecutionEventRow>(
         r#"INSERT INTO run_execution_events (
                run_id, company_id, task_id, event_seq, event_type, phase,
@@ -118,6 +119,55 @@ pub async fn append(
     .await?;
     tx.commit().await?;
     Ok(row)
+}
+
+fn string_field(payload: &Map<String, Value>, key: &str) -> Option<String> {
+    payload
+        .get(key)
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+fn join_raw_output(stdout: Option<String>, stderr: Option<String>) -> Option<String> {
+    match (stdout, stderr) {
+        (Some(out), Some(err)) => Some(format!("{out}{err}")),
+        (Some(out), None) => Some(out),
+        (None, Some(err)) => Some(err),
+        (None, None) => None,
+    }
+}
+
+fn normalize_payload_for_raw_output_contract(tool_name: Option<&str>, payload: Option<Value>) -> Value {
+    let mut object = match payload.unwrap_or_else(|| json!({})) {
+        Value::Object(map) => map,
+        other => {
+            let mut map = Map::new();
+            map.insert("value".to_string(), other);
+            map
+        }
+    };
+
+    let raw_output = string_field(&object, "raw_output")
+        .or_else(|| string_field(&object, "rawOutput"))
+        .or_else(|| join_raw_output(string_field(&object, "stdout"), string_field(&object, "stderr")));
+
+    let raw_available = raw_output.is_some();
+    if let Some(raw) = raw_output {
+        object.insert("raw_output".to_string(), Value::String(raw));
+    }
+
+    object.insert(
+        "raw_output_contract".to_string(),
+        json!({
+            "raw_available": raw_available,
+            "display_preference": "compact_timeline",
+            "raw_field": if raw_available { "raw_output" } else { "" },
+            "tool_name": tool_name,
+        }),
+    );
+
+    Value::Object(object)
 }
 
 pub async fn append_fire_and_forget(
@@ -279,6 +329,37 @@ mod tests {
         assert_eq!(
             v.get("grammar").and_then(|s| s.as_str()),
             Some("operator_stream_v1")
+        );
+    }
+
+    #[test]
+    fn normalizes_command_output_payload_with_raw_contract() {
+        let payload = normalize_payload_for_raw_output_contract(
+            Some("bash"),
+            Some(json!({
+                "command": "git status --short",
+                "stdout": " M src/lib.rs\n",
+                "stderr": "warning: noisy\n"
+            })),
+        );
+
+        assert_eq!(
+            payload.get("raw_output").and_then(|v| v.as_str()),
+            Some(" M src/lib.rs\nwarning: noisy\n")
+        );
+        assert_eq!(
+            payload
+                .get("raw_output_contract")
+                .and_then(|v| v.get("raw_available"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            payload
+                .get("raw_output_contract")
+                .and_then(|v| v.get("display_preference"))
+                .and_then(|v| v.as_str()),
+            Some("compact_timeline")
         );
     }
 }

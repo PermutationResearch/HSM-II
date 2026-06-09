@@ -49,3 +49,27 @@ test("verified run timeline renders compact output badges and expensive retry ga
   assert.match(component, /Expensive retry gate/);
   assert.match(component, /Human approval required/);
 });
+
+test("backend run event writer enforces raw-output persistence contract", () => {
+  const source = read("src/company_os/run_execution_events.rs");
+
+  assert.match(source, /normalize_payload_for_raw_output_contract/);
+  assert.match(source, /raw_output_contract/);
+  assert.match(source, /raw_available/);
+  assert.match(source, /compact_timeline/);
+  assert.match(source, /SqlxJson\(payload\)/);
+});
+
+test("verified run timeline renders context budget and provider cost badges", () => {
+  const projection = read("web/company-console/app/lib/verified-task-run.ts");
+  const component = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
+
+  assert.match(projection, /contextBudget/);
+  assert.match(projection, /providerCostBadges/);
+  assert.match(projection, /estimatedTokens/);
+  assert.match(projection, /actualCostUsd/);
+  assert.match(component, /Context budget/);
+  assert.match(component, /Provider \/ cost/);
+  assert.match(component, /tokens/);
+  assert.match(component, /budget exceeded/);
+});

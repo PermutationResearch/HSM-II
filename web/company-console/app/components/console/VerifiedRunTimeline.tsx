@@ -12,7 +12,9 @@ import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contra
 import {
   buildVerifiedTaskRun,
   type CompressedRunOutput,
+  type ProviderCostBadge,
   type RunExecutionEventRecord,
+  type VerifiedContextBudget,
   type VerifiedEvidenceItem,
   type VerifiedMutationProposal,
   type VerifiedRunStatus,
@@ -106,6 +108,46 @@ function CommandOutputCard({ output }: { output: CompressedRunOutput }) {
       <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded border border-admin-border/70 bg-black/20 p-2 font-mono text-[10px] leading-relaxed text-foreground">
         {output.compactOutput}
       </pre>
+    </div>
+  );
+}
+
+function ContextBudgetPanel({ budget }: { budget: VerifiedContextBudget }) {
+  return (
+    <div className="rounded border border-admin-border bg-black/10 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="font-mono text-[10px] uppercase text-muted-foreground">Context budget</p>
+        <Badge variant={budget.exceeded ? "destructive" : "secondary"} className="font-mono text-[10px]">
+          {budget.summary}
+        </Badge>
+        {budget.exceeded ? <span className="sr-only">budget exceeded</span> : null}
+      </div>
+      <p className="mt-2 font-mono text-[10px] text-foreground">
+        {budget.usedContextChars ?? "n/a"} / {budget.maxContextChars ?? "n/a"} chars
+      </p>
+      <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+        {budget.usedToolCalls} / {budget.maxToolCalls ?? "n/a"} tools · {budget.usedEvidenceItems ?? "n/a"} /{" "}
+        {budget.maxEvidenceItems ?? "n/a"} evidence · {budget.estimatedTokens ?? "n/a"} tokens
+      </p>
+    </div>
+  );
+}
+
+function ProviderCostPanel({ badges }: { badges: ProviderCostBadge[] }) {
+  return (
+    <div className="rounded border border-admin-border bg-black/10 p-3">
+      <p className="font-mono text-[10px] uppercase text-muted-foreground">Provider / cost</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {badges.map((badge) => (
+          <Badge
+            key={`${badge.kind}-${badge.label}`}
+            variant={badge.status === "warning" ? "outline" : badge.status === "unknown" ? "secondary" : "default"}
+            className="font-mono text-[10px]"
+          >
+            {badge.label}: {badge.value}
+          </Badge>
+        ))}
+      </div>
     </div>
   );
 }
@@ -262,7 +304,7 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
           <CardTitle className="text-base">Verified task run</CardTitle>
           <CardDescription>{verified.prompt ?? "No captured prompt for this run envelope."}</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-3">
+        <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
           <div className="rounded border border-admin-border bg-black/10 p-3">
             <p className="font-mono text-[10px] uppercase text-muted-foreground">Final summary</p>
             <p className="mt-2 text-sm text-foreground">{verified.finalSummary ?? "Missing final summary"}</p>
@@ -277,6 +319,8 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
               {verified.missingEvidence.length === 0 ? "None" : verified.missingEvidence.join(", ")}
             </p>
           </div>
+          <ContextBudgetPanel budget={verified.contextBudget} />
+          <ProviderCostPanel badges={verified.providerCostBadges} />
         </CardContent>
       </Card>
 

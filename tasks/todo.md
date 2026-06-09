@@ -10,6 +10,37 @@ Use this file for every non-trivial task before implementation starts.
 4. Record verification evidence before marking done.
 5. Add a short review section at the end.
 
+## Active Task - Token Discipline Hardening
+
+### Preflight
+
+Goal: Implement the next Token Discipline hardening pass: backend raw-output persistence contract, per-task context budgets, and provider/cost badges on every verified run.
+Risk 1: Raw output may be written through multiple event paths -> if this happens: add a shared normalization contract at the execution-event boundary and cover it with focused tests.
+Risk 2: Cost/provider metadata may already exist under inconsistent keys -> if this happens: project a conservative badge model from current run meta/events without inventing billing numbers.
+Risk 3: Context budgets could become policy theater -> if this happens: encode concrete budget fields and visible over/within-budget state, then leave deeper runtime enforcement as explicit follow-up if needed.
+Abort if: The backend event writer cannot be safely changed without a schema migration that risks existing run event reads.
+
+### Plan
+
+- [x] Add failing tests for backend raw-output normalization and verified-run budget/provider/cost badges.
+- [x] Normalize command/tool output event payloads at the backend execution-event append boundary.
+- [x] Extend verified-run projection with context budget and provider/cost badge models.
+- [x] Render budget and provider/cost badges on every verified run timeline.
+- [x] Run focused Rust/UI verification and record evidence.
+
+### Verification Evidence
+
+- Used TDD: `node --test scripts/token-discipline-layer-contract.test.mjs` first failed on missing `contextBudget` / provider-cost projection, and `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::run_execution_events::tests::normalizes_command_output_payload_with_raw_contract` first failed on missing backend normalizer.
+- Added `normalize_payload_for_raw_output_contract` in `src/company_os/run_execution_events.rs`; every appended run execution event payload now gets `raw_output_contract`, and command/tool payloads with `raw_output`, `rawOutput`, `stdout`, or `stderr` preserve a normalized `raw_output`.
+- Extended `web/company-console/app/lib/verified-task-run.ts` with `contextBudget`, `estimatedTokens`, and `providerCostBadges` projection from run meta, turn plans, token usage, and event payloads without inventing missing billing data.
+- Extended `web/company-console/app/components/console/VerifiedRunTimeline.tsx` with visible `Context budget` and `Provider / cost` cards on the verified-run header.
+- Verification: focused token discipline contract passed 5/5; focused Rust backend test passed 1/1; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` in `web/company-console` passed with 48 deterministic tests and 16 live-only skipped; `bash scripts/cargo-reliable.sh check -p hyper-stigmergy` passed; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the hardening slice: raw-output availability is now enforced at the backend event boundary, verified runs show budget state and provider/cost visibility, and the UI avoids fabricating cost when metadata is absent.
+- **If not, what still needs improvement?** Runtime agents should actively enforce `context_budget` before issuing provider calls, not only persist and display the budget contract.
+
 ## Active Task - Token Discipline Layer
 
 ### Preflight
