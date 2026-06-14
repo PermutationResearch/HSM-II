@@ -3,6 +3,22 @@
 export type HsmCompanyHealth = {
   postgres_configured?: boolean;
   postgres_ok?: boolean;
+  http_status?: number;
+  error?: string;
+  detail?: string;
+  upstream?: string;
+  agent_runtime?: {
+    worker?: {
+      primary_provider?: string;
+      default_llm_model?: string;
+      execute_worker?: boolean;
+      llm_providers?: string[];
+    };
+  };
+  model_gateway?: {
+    openrouter_platform_key_configured?: boolean;
+    active_gateway_scope?: string | null;
+  };
 };
 
 export type HsmCompanyRow = {

@@ -14,6 +14,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(intelligence_operator::router())
         .merge(db_intelligence::router())
         .merge(schema_catalog::router())
+        .merge(customer_intake::router())
         .merge(crate::company_os::cxo_insights::router())
         .merge(super::http_goals::router())
         .merge(super::http_governance::router())
@@ -57,6 +58,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(trace_router::router())
         .merge(hitl_scheduler::router())
         .merge(workflow_contract::router())
+        .merge(production_readiness::router())
         .route("/api/company/health", get(company_health))
         .route("/api/company/import", post(import_company_bundle))
         .route(
@@ -2422,6 +2424,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/list?path=", "summary": "List files/dirs under hsmii_home (relative path); Paperclip pack browser" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/mkdir", "summary": "Create directory tree JSON body { path } under hsmii_home (mkdir -p)" },
         { "scope": "company", "methods": ["GET", "PUT", "DELETE"], "path": "/api/company/companies/{company_id}/workspace/file?path=", "summary": "Read (UTF-8 text or base64+binary), write, or delete a file under hsmii_home" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/file/raw?path=", "summary": "Path-safe inline raw file response for PDF/DOCX/image viewer URLs" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/delete", "summary": "Delete file JSON body { path } — use when DELETE returns 405 via proxy" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/trash", "summary": "Move file to .recycle/ (soft delete) JSON body { path }" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },

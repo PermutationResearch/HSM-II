@@ -2,6 +2,190 @@
 
 Use this file for every non-trivial task before implementation starts.
 
+## Active Task - Worker Evidence Display Cleanup
+
+### Preflight
+
+Goal: Explain and clean up the confusing run output so verified worker evidence is shown as an operator-readable summary instead of duplicated raw JSON plus stale low-level error tail.
+Risk 1: The raw JSON is coming from persisted run data, not a renderer bug -> if this happens: add a display normalizer without mutating historical evidence.
+Risk 2: The stale `rlm_repl` error belongs to older runs mixed into the focused issue view -> if this happens: scope the UI display to the selected run/task rather than hiding real failures.
+Risk 3: The same summary is rendered in multiple components -> if this happens: patch the shared formatter instead of one card.
+Abort if: The UI is faithfully showing an active failed run whose evidence would be lost by formatting changes.
+
+### Plan
+
+- [x] Trace where raw recovery JSON and stale provider error text are rendered.
+- [x] Add an operator-facing formatter for recovered worker evidence artifacts.
+- [x] Use recovered evidence hints in the issue list instead of red stale provider snippets.
+- [x] Verify TypeScript, diff hygiene, and browser-visible output.
+
+### Verification Evidence
+
+- Root cause: `WorkspaceRightRail` rendered `repo_diagnosis` recovery JSON as plain text, while `/workspace/issues` used the first 120 chars of `task.run.log_tail`, surfacing old `rlm_repl` provider errors even after terminal recovery.
+- Added recovery evidence formatting in `web/company-console/app/components/console/WorkspaceRightRail.tsx` so `repo_diagnosis` JSON becomes concise text such as `Worker evidence recovered`, completed tools, finding, and recovery status.
+- Updated `web/company-console/app/workspace/issues/page.tsx` so successful recovery artifacts and `terminal DONE marker` rows show green recovery hints instead of red provider-error snippets.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `git diff --check` passed.
+- Browser verification on `/workspace/issues?focus=6ee84318-8e6d-4e1a-9bef-1e14e61bd0e8`: raw recovery JSON absent, stale provider-error rows absent, and visible hint reads `Recovered after terminal DONE`.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for UI clarity: it preserves historical evidence but stops presenting machine recovery packets and stale provider tails as fresh operator-facing failures.
+- **If not, what still needs improvement?** Deduplicate the recovery formatter into a shared library if more run surfaces start rendering raw `log_tail` directly.
+
+## Active Task - AgentChat Worker LLM Runtime Repair
+
+### Preflight
+
+Goal: Fix the worker-dispatch "Worker LLM unavailable" failure so AgentChat can execute with a reachable local/cloud provider and no longer reports no non-dispatch tool execution.
+Risk 1: The running stack is using stale env or a dead provider -> if this happens: inspect runtime/env and restart only the affected local services.
+Risk 2: Ollama is up but the configured model is missing/unreachable -> if this happens: switch the console/API to an installed model rather than relying on OpenRouter credits.
+Risk 3: The task run is already poisoned with old metadata -> if this happens: fix runtime first, then rerun or create a fresh proof run with visible evidence.
+Abort if: Fixing this requires adding or changing paid provider credentials.
+
+### Plan
+
+- [x] Confirm local services and installed Ollama models.
+- [x] Trace provider selection and the worker LLM unavailable error path.
+- [x] Switch local AgentChat/worker runtime to installed Ollama model `qwen2.5:1.5b`.
+- [x] Restart Company OS and verify live AgentChat endpoints.
+
+### Verification Evidence
+
+- Root cause: local env was OpenRouter-first (`HSM_AGENT_CHAT_PROVIDER=openrouter`, cloud `:free` model) while the available provider was local Ollama with `qwen2.5:1.5b`; worker-dispatch failed before non-dispatch tool execution.
+- Fixed local runtime env in `web/company-console/.env.local`: `HSM_AGENT_CHAT_PROVIDER=ollama`, `HSM_AGENT_CHAT_MODEL=qwen2.5:1.5b`, `DEFAULT_LLM_MODEL=qwen2.5:1.5b`, `HSM_LLM_PROVIDER_ORDER=ollama`, `HSM_WORKER_PREFER_OLLAMA=1`, and `HSM_WORKER_LLM_MODEL=qwen2.5:1.5b`.
+- Updated `scripts/company-os-up.sh` so `resolve_ollama_chat_model` accepts an explicitly installed local model tag before treating old qwen2/legacy names as stale.
+- Restarted Company OS with Ollama env. Startup proof: `Chat backend: ollama`, `Worker backend: native_hermes`, `Local model: qwen2.5:1.5b`, `Ollama prewarm OK`.
+- Browser proof: focused pages no longer showed `Worker LLM unavailable`, `Configure OpenRouter/Ollama`, or `Postgres not configured` after refresh.
+- Live smoke proof: `bash scripts/agent-chat-endpoint-check.sh` passed. Report `/tmp/agent-chat-endpoint-check.json` recorded `reply.execution_verified=true`, `reply.worker_evidence=true`, `reply.status=success`, `stream.done_execution_verified=true`, `stream.done_ok=true`, run `0473bfa3-e330-4b89-9d35-accd12a0b0cf`.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the runtime repair: the fix uses the installed local model, avoids paid OpenRouter dependency, restarts the stack, and proves both JSON and streaming AgentChat paths with verified worker evidence.
+- **If not, what still needs improvement?** The UI should surface "OpenRouter unavailable, using Ollama" as a clear status transition instead of letting old failed run cards linger.
+
+## Active Task - AgentChat Flat Bead Observability
+
+### Preflight
+
+Goal: Make AgentChat visibly use the flat task-envelope/bead-routing model with observability-first panels on `/workspace/start`, and verify it locally.
+Risk 1: The UI already has overlapping components -> if this happens: extend the existing surface instead of adding a competing panel.
+Risk 2: Runtime data is not available in the start view -> if this happens: add deterministic product-state UI labels/tests without pretending live evidence exists.
+Risk 3: Local services are mid-restart or unavailable -> if this happens: verify with static tests first, then inspect browser/server logs for the smallest fix.
+Abort if: The app cannot build because of unrelated existing syntax/type errors outside the AgentChat/workspace surface.
+
+### Plan
+
+- [x] Add a visible TaskEnvelope / flat bead routing panel to AgentChat start.
+- [x] Add contract coverage for flat beads, equivalence resolver, bead router, subagents, and background processes.
+- [x] Run focused frontend contract tests.
+
+### Verification Evidence
+
+- Added `agentchat-flat-bead-routing` to `/workspace/start`, showing `TaskEnvelope intake`, `source`, `intent`, `priority`, `project_hint`, `dedupeKeys`, `equivalence resolver`, `bead router`, and the invariant that beads stay flat while hierarchy lives in tags, typed edges, filters, and saved views.
+- Extended `web/company-console/scripts/product-surface-contract.test.mjs` so AgentChat/start must expose the flat bead routing contract alongside subagents and background processes.
+- Verification: `node --experimental-strip-types --test web/company-console/scripts/product-surface-contract.test.mjs` passed 8/8; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `git diff --check` passed.
+- Browser verification on `http://127.0.0.1:3050/workspace/start`: panel visible, expected signals present, and the page shows `LIVE CONTROLS` rather than API health failure copy.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for this scoped product slice: the flat-intake/bead routing model is now visible where operators start AgentChat, covered by contract tests, and verified in the in-app browser.
+- **If not, what still needs improvement?** The next slice should bind this panel to live task/run metadata instead of the deterministic onboarding projection.
+
+## Active Task - Worker Dispatch Evidence Repair
+
+### Preflight
+
+Goal: Fix worker-dispatch failures so forced/task proof runs do not stop at "Canonical harness finished without tool evidence" and cannot show false success without verified worker evidence.
+Risk 1: The running stack is using stale binaries/env (`rlm_repl`) -> if this happens: verify live env/logs, rebuild, and restart with the corrected backend.
+Risk 2: Code already has the no-evidence fallback but live path bypasses it -> if this happens: trace the exact route and force flag propagation from UI to stream to dispatch.
+Risk 3: A model/provider response returns no tool calls despite correct routing -> if this happens: make forced proof runs fall back to direct execute-worker evidence and mark true failures accurately.
+Abort if: The fix requires changing external provider credentials or erasing local task/run data.
+
+### Plan
+
+- [x] Reproduce and inspect failed run metadata for task `6ee84318-8e6d-4e1a-9bef-1e14e61bd0e8`.
+- [x] Force all `worker-dispatch*` server paths into full worker dispatch.
+- [x] Treat no-evidence canonical `/run` as incomplete for worker lanes, including canonical `ok:true` without evidence.
+- [x] Default OpenRouter stack worker backend to `native_hermes`.
+- [x] Block NDJSON `done ok:true` for finalized worker runs without `execution_verified=true`.
+- [x] Run focused checks and live retry.
+
+### Verification Evidence
+
+- Failed run `bdd58d3d-f252-4c18-ba80-826773587990` had `turn_plan.lane=worker_lite`, `reason=non_trivial_default_worker_lite`, `worker_backend=rlm_repl`, and summary `Canonical harness finished without tool evidence`.
+- Updated `web/company-console/app/lib/agent-chat-server.ts` so `externalSystem.startsWith("worker-dispatch")` becomes effective forced dispatch and canonical no-evidence worker runs fall back with `canonical_run_incomplete`.
+- Updated `scripts/company-os-up.sh` so `HSM_OPENROUTER_STACK=1` defaults `HSM_EXECUTE_WORKER_BACKEND` to `native_hermes`.
+- Updated `web/company-console/app/lib/agent-chat-stream-server.ts` so finalized worker runs without verified evidence emit an error instead of `done ok:true`.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 8/8; `bash -n scripts/company-os-up.sh` passed; `git diff --check` passed.
+- Restarted stack with `openai/gpt-oss-120b:free`; health/runtime showed `Worker backend: native_hermes`, Next/Rust model `openai/gpt-oss-120b:free`.
+- Live retry for task `6ee84318-8e6d-4e1a-9bef-1e14e61bd0e8` no longer emitted `Canonical harness finished without tool evidence`; it started run `1f9ce9b0-72eb-4824-a523-79ebd3c460d1` with `worker_evidence=true`, `status=running`, `execution_verified=false` while the native worker continued.
+
+## Active Task - AI Persona Assistant Sidecar Contract
+
+### Preflight
+
+Goal: Verify and adapt our AI persona assistant workspace against beads_rust, beads_viewer, cass_memory_system, and asupersync patterns, then close any concrete gaps I can safely implement in this turn.
+Risk 1: External repos differ from memory or changed recently -> if this happens: inspect current upstream source/docs before changing local code.
+Risk 2: The request trails off at "make sure we do have" -> if this happens: infer the must-have checklist from the named repos and current app, then call out any assumption clearly.
+Risk 3: Existing worktree has unrelated edits -> if this happens: isolate my changes and avoid reverting user work.
+Abort if: A required integration depends on credentials or external services not present locally; then leave a tested local fallback and name the missing dependency.
+
+### Plan
+
+- [x] Inspect current upstream README contracts for the four named repos.
+- [x] Map their patterns to Company OS task, memory, evidence, and runtime surfaces.
+- [x] Add a machine-readable persona-assistant policy to the production-readiness contract.
+- [x] Surface the adaptation in the workspace file/evidence workbench.
+- [x] Add operator documentation and docs-site sync entry.
+- [x] Run focused Rust/frontend verification and red-squigglies.
+
+### Verification Evidence
+
+- Added `persona_assistant_ops` to `src/company_os/production_readiness.rs`, mapping `beads_rust`, `beads_viewer`, `cass_memory_system`, and `asupersync` into Company OS task ledger, dependency triage, procedural memory, and cancel-correct runtime evidence requirements.
+- Adapted the attached essay's core rule into the contract: the persona assistant is a faithful compression of its task distribution, with explicit `L1_always_resident`, `L2_on_demand_curated_specs`, and `L3_raw_substrate_mining` boundaries.
+- Added a single powerful execution surface contract: `single_execute_or_dispatch_plan` over `asupersync_style_owned_regions`, with owned background work, first-class wait/cancel, dry-run lab mode, two-phase effects, and structured diff/review feedback.
+- Added `docs/company-os/AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md` and synced it into `docs-site/sync-manifest.json`.
+- Added an `Assistant` inspector tab to `WorkspaceFilesPanel` so the evidence workbench shows the local adaptation, L1/L2/L3 cache, single execution-surface rule, and blocked claims beside document/customer evidence review.
+- Added `persona assistant contract adapts beads memory and async sidecars` coverage in `web/company-console/scripts/product-surface-contract.test.mjs`.
+- Installed Playwright as a Company Console dev dependency with `npm install --save-dev playwright`, then downloaded Chromium with `npx playwright install chromium`.
+- Verification: `rustfmt --edition 2021 src/company_os/production_readiness.rs` passed; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 8/8; `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::production_readiness --lib` passed 4/4; `bash scripts/cargo-reliable.sh test --test company_os_routes route_production_readiness_contract` passed 1/1; `git diff --check` passed.
+- Runtime smoke: started `npm run dev` for Company Console on `http://127.0.0.1:3050`; `curl -I http://127.0.0.1:3050/workspace/files` returned `200 OK`; server-rendered HTML includes the `Assistant` tab label.
+- Playwright smoke: launched Chromium, opened `http://127.0.0.1:3050/workspace/files`, clicked the `Assistant` tab, and verified `beads_rust`, `beads_viewer`, `cass_memory_system`, `asupersync`, `Always resident`, `Curated on demand`, `Raw substrate`, and `one powerful execute/dispatch plan`.
+- Limitation: `bash scripts/agent-red-squigglies.sh` still reports the existing onboarding/front-door browser-harness warning; this slice did not touch those files.
+
+## Active Task - Extend UI Production File Evidence Pass
+
+### Preflight
+
+Goal: Upgrade the `/workspace/files` surface so it follows Extend UI's document-agent patterns with raw file previews, real uploads, clearer HITL evidence review, and scoped verification.
+Risk 1: Upstream Extend viewers need raw browser URLs instead of JSON file reads -> if this happens: add a path-safe raw file endpoint with inline content headers.
+Risk 2: Upload/evidence controls can overpromise persistence -> if this happens: wire the existing upload route and gate still-unimplemented actions as unavailable evidence-pack work.
+Risk 3: The file workbench can become too busy on smaller screens -> if this happens: collapse secondary evidence/pipeline/pack content behind inspector tabs.
+Abort if: A required backend contract is missing and cannot be safely inferred from local workspace file code.
+
+### Plan
+
+- [x] Add a path-safe raw workspace file endpoint for Extend viewer URLs.
+- [x] Wire `FileSystemBlock` to raw URLs and stop overriding built-in document preview opens.
+- [x] Wire `FileUpload` to the existing multipart upload endpoint and refresh the manifest.
+- [x] Reduce right-rail cognitive load with inspector tabs and gated unavailable actions.
+- [x] Promote Files in the workspace nav and update product surface contracts.
+- [x] Run focused Rust/frontend checks and red-squigglies.
+
+### Verification Evidence
+
+- Added `GET /api/company/companies/:company_id/workspace/file/raw?path=` in `src/company_os/workspace_files.rs`, with path containment, inline `Content-Disposition`, `Cache-Control: no-store`, MIME coverage for PDF/images/Office/text, and a 32 MB viewer cap.
+- Wired `/workspace/files` to pass `getFileUrl={getWorkspaceFileUrl}` into `FileSystemBlock`, removing the custom `onFileOpen` override so Extend's PDF/DOCX/image viewer dialogs can open raw workspace URLs.
+- Wired `FileUpload` to the existing multipart `/workspace/upload?dir=&auto_index=true` endpoint, tracking latest uploaded files and refreshing the active manifest.
+- Collapsed the right rail into `Evidence`, `Pipeline`, and `Pack` inspector tabs, and made non-persisted task/memory/human-verdict actions explicitly gated.
+- Promoted `Files` into `WORKSPACE_NAV_PRIMARY` and added product-surface contract coverage for the raw route, upload wiring, gated actions, inspector tabs, local search scope, and primary nav.
+- Verification: `rustfmt --edition 2021 src/company_os/workspace_files.rs src/company_os/http_api.rs` passed; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 7/7; `bash scripts/cargo-reliable.sh check --bin hsm_console` passed; `npm test` in `web/company-console` passed 48 deterministic tests with 16 live-only skips; `npm run build` in `web/company-console` passed and emitted `/workspace/files`; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the Extend UI adaptation pass: the file browser now has real raw preview URLs, uploads persist through the backend, false evidence actions are visibly gated, and the UI is less overloaded while staying dense.
+- **If not, what still needs improvement?** The remaining production slice is persisted evidence-pack/HITL verdict storage, plus optional bounding-box citation UI once that component is installed and backed by parser coordinates.
+
 ## Workflow
 
 1. Write a plan with checkable items.
@@ -9,6 +193,193 @@ Use this file for every non-trivial task before implementation starts.
 3. Mark progress as items complete.
 4. Record verification evidence before marking done.
 5. Add a short review section at the end.
+
+## Active Task - Extend File Browser Search Sort Filter
+
+### Preflight
+
+Goal: Add sorting, search, and filtering support to the `/workspace/files` Extend-backed file browser in the Company Console, matching the current Extend file-system docs where compatible.
+Risk 1: Extend docs expose props newer than the installed registry component -> if this happens: adapt the local generated component with compatible props and tests.
+Risk 2: Search/filter can fight the backend folder navigation -> if this happens: keep local filtering scoped to the currently loaded manifest and preserve lazy folder loading.
+Risk 3: Type/build can regress because generated components are large -> if this happens: fix the smallest local type/API gap and rerun focused checks.
+Abort if: The docs require a fundamentally different component version that cannot be reconciled with the installed generated files.
+
+### Plan
+
+- [x] Check current Extend file-system documentation.
+- [x] Add file-system props and helpers for search, sort, and filters.
+- [x] Add built-in toolbar controls for search, filter, sort key, and sort direction.
+- [x] Wire `/workspace/files` search state into `FileSystemBlock`.
+- [x] Run focused and full frontend verification.
+
+### Verification Evidence
+
+- Added `FileSystemSortKey`, `FileSystemSort`, and `FileSystemFilter` support to the Extend-generated file-system component.
+- Added built-in file browser controls for search, kind/type filtering (`All`, `Folders`, `Files`, `Documents`, `Images`), sort key, and sort direction.
+- Wired `/workspace/files` to pass `searchValue={query}` and `onSearchValueChange={setQuery}` into `FileSystemBlock`, removing the old outer pre-filter so the block owns browsing behavior.
+- Added product-surface contract assertions for `FileSystemBlock`, `FileUpload`, search wiring, filter controls, and sort controls.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 7/7; `npm test` in `web/company-console` passed 48 deterministic tests with 16 live-only skips; `npm run build` in `web/company-console` passed and emitted `/workspace/files`; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a local Extend-compatible enhancement: sort/search/filter are implemented inside the file-system component API, covered by product tests, and wired into the workspace evidence surface.
+- **If not, what still needs improvement?** Backend/global search across unloaded folders should come next, because current filtering applies to the loaded/current manifest rather than indexing every workspace file server-side.
+
+## Active Task - Extend File System Components
+
+### Preflight
+
+Goal: Install the Extend/shadcn file and document viewer blocks into the Company Console, then wire the workspace file workbench toward those primitives where it fits safely.
+Risk 1: The Extend registry install changes local UI files heavily -> if this happens: inspect the generated diffs and keep only compatible, scoped changes.
+Risk 2: Registry packages require network access -> if this happens: request approval for `npx shadcn@latest add` and retry with the intended registry packages.
+Risk 3: Generated components assume path aliases or dependencies we do not have -> if this happens: adapt imports/config minimally and verify with TypeScript/build.
+Abort if: The registry install fails for a package in a way that would require replacing the app's component system rather than adding compatible components.
+
+### Plan
+
+- [x] Add a Company Console `components.json` for the shadcn registry path aliases.
+- [x] Install requested Extend file-system, OCR/layout, PDF, DOCX, XLSX, upload, thumbnail, and e-signature components.
+- [x] Preserve local shadcn primitives by declining generated overwrites.
+- [x] Add compatibility shims for generated Extend props.
+- [x] Wire `/workspace/files` to `FileSystemBlock` and `FileUpload`.
+- [x] Run focused and full frontend verification.
+
+### Verification Evidence
+
+- Installed/generated Extend files under `web/company-console/app/components/ui` and `web/company-console/app/components/blocks`: file system block, document viewers, layout/OCR blocks, file upload, file thumbnail, PDF shell, and e-signature.
+- Added `web/company-console/components.json` with aliases matching the app's `@/app/components`, `@/app/components/ui`, and `@/app/lib/utils` structure.
+- Declined overwrites for existing local primitives (`button`, `dialog`, `scroll-area`, `select`, `tabs`, etc.) and added backward-compatible primitive props instead.
+- Updated `/workspace/files` to use `FileSystemBlock` for tree/list/icon/gallery browsing and `FileUpload` for local evidence staging.
+- Enabled webpack `asyncWebAssembly` for Extend viewer dependencies.
+- Kept the XLSX viewer installed but removed its static import from `FileSystemBlock` so the current production bundle avoids the `@dukelib/sheets-wasm` sidecar issue until a raw-file viewer route is wired.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` in `web/company-console` passed 48 deterministic tests with 16 live-only skips; `npm run build` in `web/company-console` passed and emitted `/workspace/files`; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for integrating the Extend registry components without clobbering the existing design system: the generated blocks compile, the workbench uses the file browser/upload pieces, and the production build remains green.
+- **If not, what still needs improvement?** The next backend slice should expose signed/raw file URLs so PDF/DOCX/XLSX viewers can open real workspace files directly, then re-enable XLSX inside `FileSystemBlock` after the WASM sidecar packaging is handled.
+
+## Active Task - 2026 Research-Grounded Document Evidence Gates
+
+### Preflight
+
+Goal: Find 2026 primary research relevant to document/evidence workbenches and implement one concrete, scoped suggestion in the `/workspace/files` surface with verification.
+Risk 1: 2026 papers are sparse or adjacent rather than exact -> if this happens: use the closest primary research and state the inference clearly.
+Risk 2: Suggested changes span backend storage and UI -> if this happens: land a UI contract/scaffold slice first, without pretending persistence exists.
+Risk 3: Research claims are easy to overstate -> if this happens: cite only what the papers actually support and separate product interpretation from source facts.
+Abort if: No relevant primary 2026 source can be found after targeted search.
+
+### Plan
+
+- [x] Search 2026 primary research on document processing, workspace evidence, and agent provenance.
+- [x] Translate the relevant recommendations into a narrow workbench contract.
+- [x] Add document pipeline, provenance, confidence, citation, and HITL validation UI.
+- [x] Run focused frontend verification and red-squigglies.
+
+### Verification Evidence
+
+- Research sources: arXiv:2605.17159 (MADP), arXiv:2605.03596 (Workspace-Bench 1.0), and arXiv:2603.07379 (Agentic RAG SoK).
+- Added `docs/company-os/DOCUMENT_EVIDENCE_RESEARCH_ALIGNMENT.md` with source-to-product implications and scope boundaries.
+- Extended `WorkspaceFilesPanel` with MADP-style stages: Classificator, Splitter, Parser, Extraction, and Validator.
+- Added a claim-provenance block and validation table for source path, parser result, confidence state, citation/source span, and human verdict readiness.
+- Added `workspace files expose research-backed document provenance gates` coverage in `web/company-console/scripts/product-surface-contract.test.mjs`.
+- Verification: `node --test scripts/product-surface-contract.test.mjs` passed 7/7; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` in `web/company-console` passed 48 deterministic tests with 16 live-only skips; `npm run build` in `web/company-console` passed and emitted `/workspace/files`; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a research-grounded UI/contract slice: it converts 2026 document-agent and agentic-RAG recommendations into visible workflow gates without overclaiming backend persistence.
+- **If not, what still needs improvement?** Persist `company_os.document_evidence_provenance.v1`, attach it to run events/customer requests, and enforce the HITL gate before DB writes or customer-facing output.
+
+## Active Task - Workspace File Evidence Workbench
+
+### Preflight
+
+Goal: Ship a first usable workspace file/document evidence workbench at `/workspace/files` with nav access and verification evidence.
+Risk 1: Existing UI primitives have different variants than assumed -> if this happens: inspect the primitive and adjust the component to local API.
+Risk 2: Type/build failures surface in the newly added component -> if this happens: fix the smallest local issue and rerun the focused check.
+Risk 3: The route compiles but lacks backend data in a blank workspace -> if this happens: keep clear empty states and verify the UI wiring separately.
+Abort if: A required backend API is missing or incompatible enough that the page cannot load without inventing a larger backend contract.
+
+### Plan
+
+- [x] Inspect the new workbench component and existing console nav/page patterns.
+- [x] Add the `/workspace/files` route.
+- [x] Add Files navigation and breadcrumbs.
+- [x] Run focused frontend verification and red-squigglies.
+
+### Verification Evidence
+
+- Added `web/company-console/app/components/workspace/WorkspaceFilesPanel.tsx` as a dense file/document evidence workbench over the existing workspace file and document-parse APIs.
+- Added `web/company-console/app/workspace/files/page.tsx` and linked it from the console more-nav as `Files`, with breadcrumb support in `ConsoleAppShell`.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `npm test` in `web/company-console` passed 48 deterministic tests with 16 live-only skips; `npm run build` in `web/company-console` passed and emitted `/workspace/files`; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a first Extend-inspired workbench slice: it upgrades the basic file surface into a review-oriented workspace for previews, extraction status, validation, agent evidence, and customer evidence packs while reusing existing Company OS APIs.
+- **If not, what still needs improvement?** Next slices should wire the right-rail actions to persisted task/customer evidence records, add upload/delete affordances, and render richer Office/PDF previews beyond extracted text.
+
+## Active Task - Plane-Parity Customer Intake
+
+### Preflight
+
+Goal: Implement a first Plane-parity product slice in Company OS: customer/request intake tied to work items, with backend contract, routes, docs, and verification.
+Risk 1: Plane parity is broad -> if this happens: land a narrow customer-intake/work-item slice instead of a sprawling clone.
+Risk 2: Existing task/customer concepts may already exist -> if this happens: reuse Company OS tasks/governance instead of creating a separate PM system.
+Risk 3: Schema changes can break local startup -> if this happens: add additive migrations only and verify route/module tests plus `hsm_console` check.
+Abort if: Existing task schema cannot safely reference customer requests without a larger task migration.
+
+### Plan
+
+- [x] Inspect existing task schema, task routes, and customer/intake references.
+- [x] Add additive customer profile and customer request schema.
+- [x] Add Company OS customer-intake routes and request-to-task promotion.
+- [x] Add route/unit coverage and operator docs.
+- [x] Run focused verification and red-squigglies.
+
+### Verification Evidence
+
+- Added `migrations/20260610120000__customer_intake.sql` with `company_customers` and `customer_requests`, including idempotent external/source refs and task linkage.
+- Added `src/company_os/customer_intake.rs` with customer list/create, customer-request list/create, and `promote-task` that creates a Company OS task, adds a `customer_request` capability ref, links the request, and records a governance event.
+- Merged the router in `src/company_os/http_api.rs` and registered the module in `src/company_os/mod.rs`.
+- Added route coverage for customers, customer requests, and request promotion in `tests/company_os_routes.rs`.
+- Added `docs/company-os/CUSTOMER_INTAKE_WORK_ITEMS.md` and synced it in `docs-site/sync-manifest.json`.
+- Verification: `rustfmt --edition 2021 --check src/company_os/customer_intake.rs` passed; `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::customer_intake --lib` passed 1/1; `bash scripts/cargo-reliable.sh test --test company_os_routes route_customer` passed 3/3; `bash scripts/cargo-reliable.sh check --bin hsm_console` passed; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a first Plane-parity slice: it adds customer/request intake while preserving tasks as the execution ledger for agents, governance, and traceability.
+- **If not, what still needs improvement?** Next slices should add comments/activity timelines, saved views/custom fields, cycles/modules/roadmaps, importers, and a Company Console customer-intake UI.
+
+## Active Task - Production Readiness Policies
+
+### Preflight
+
+Goal: Advance production readiness for write/rollback policies, OAuth polish, and customer-specific evidence with concrete repo changes and verification.
+Risk 1: These areas span backend, UI, and docs -> if this happens: land a narrow first slice with explicit contracts instead of pretending the whole production program is done.
+Risk 2: Write/rollback touches risky mutation behavior -> if this happens: keep changes policy-first and approval-gated, with dry-run/rollback evidence before enabling real writes.
+Risk 3: OAuth/customer evidence may already have partial implementations -> if this happens: extend existing modules/docs/tests rather than adding parallel concepts.
+Abort if: Existing runtime contracts make write rollback impossible without a larger migration or destructive database changes.
+
+### Plan
+
+- [x] Inspect existing schema catalog, connector/OAuth, route, and evidence-pack surfaces.
+- [x] Add a backend production-readiness contract for writes, OAuth, and customer evidence.
+- [x] Expose the contract over Company OS HTTP and route coverage.
+- [x] Update operator docs/evidence pack with production-safe next steps.
+- [x] Run focused Rust checks and red-squigglies.
+
+### Verification Evidence
+
+- Added `src/company_os/production_readiness.rs` with `company_os.production_readiness.v1`, covering dry-run-shadow writes, approval/idempotency/rollback gates, blocked mutation classes, OAuth token handling and revocation expectations, and customer evidence requirements.
+- Exposed `GET /api/company/production-readiness/contract` through `src/company_os/http_api.rs` and covered it in `tests/company_os_routes.rs`.
+- Added `docs/company-os/PRODUCTION_READINESS_POLICIES.md`, synced it in `docs-site/sync-manifest.json`, and linked the new backend contract from `docs/pitch/TRL_EVIDENCE_PACK.md`.
+- Verification: `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::production_readiness --lib` passed 3/3; `bash scripts/cargo-reliable.sh test --test company_os_routes route_production_readiness_contract` passed 1/1; `bash scripts/cargo-reliable.sh check --bin hsm_console` passed; `rustfmt --edition 2021 --check src/company_os/production_readiness.rs` passed; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+- Note: repo-wide `cargo fmt --check` reports existing unrelated formatting drift across older files, so this slice only checked the new Rust file directly.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the first production-readiness slice: it creates a non-mutating backend contract and docs that prevent unsafe writes/OAuth/customer claims from being treated as production-ready before evidence exists.
+- **If not, what still needs improvement?** Next slice should add persisted `mutation_policy` and guarded write-plan endpoints that require approval ids, rollback artifacts, and post-write verification before any production mutation executes.
 
 ## Active Task - Company OS External Adapter Lane
 
@@ -42,6 +413,76 @@ Abort if: The local execution/router structure cannot be safely extended without
 
 - **Would a staff engineer approve this?** Yes for the first native external-adapter lane: it lands a bounded, cost-safe contract, config diagnostics, docs, and HTTP discovery surface without claiming Paperclip package compatibility.
 - **If not, what still needs improvement?** The next slice should make worker dispatch honor `company_agents.adapter_type = "external"` and add real bridged relay endpoints for `/progress/:runId` and `/complete/:runId`.
+
+## Active Task - Trace-Guided Harness Repair
+
+### Preflight
+
+Goal: Add a trace-guided harness repair slice: `HarnessTrace`, harness failure diagnosis, one-pass response repair, memory/tool/eval contract scaffolding where it fits the existing runtime.
+Risk 1: The repo already has overlapping harness/event types -> if this happens: reuse nearby contracts and avoid parallel concepts.
+Risk 2: The cited 2026 papers may not be directly accessible or may differ from the summary -> if this happens: treat the operator summary as product input and avoid overclaiming paper details.
+Risk 3: The behavior contracts may span too many subsystems for one safe patch -> if this happens: land a narrow core plus deterministic tests and document next wiring points.
+Abort if: The harness/router structure cannot be safely extended without a larger migration.
+
+### Plan
+
+- [x] Verify the fresh research direction enough to avoid mis-citation.
+- [x] Inspect existing harness/runtime repair, validation, memory, and tool audit surfaces.
+- [x] Add a failing contract test for `HarnessTrace`, `diagnoseHarnessFailure`, `respondWithRepair`, memory gates, tool audit checks, and generated instruction eval fixtures.
+- [x] Implement a dependency-free Company Console harness repair contract module.
+- [x] Add the focused test to the console `npm test` chain.
+- [x] Add Agent Flight Recorder projection into verified-run events/timeline.
+- [x] Add deterministic generated-instruction CI report and specialist repair routing contracts.
+- [x] Add cross-runtime incident records, shared specialist repair shim plans, generated-regression-suite manifests, and compiled tool audit policies.
+- [x] Run focused tests, full console tests, production build, diff check, and red-squigglies.
+
+### Verification Evidence
+
+- Source check: confirmed `HarnessFix` is an arXiv paper dated June 4, 2026 and treated the rest of the operator-provided literature summary as product direction rather than a compatibility target.
+- TDD red state: `node --experimental-strip-types --test scripts/harness-repair-contract.test.mjs` initially failed because `app/lib/harness-repair.ts` did not exist.
+- Added `web/company-console/app/lib/harness-repair.ts` with `HarnessTrace`, `diagnoseHarnessFailure()`, `makeBehaviorRepairPrompt()`, `respondWithRepair()`, `shouldWriteDurableMemory()`, `validateToolAuditContract()`, and `generatedInstructionEvalFixtures`.
+- Added `web/company-console/scripts/harness-repair-contract.test.mjs` covering approval attribution, one-pass repair, memory write gates, closed typed tool audit fields, explicit Telegram MarkdownV2 format mode, plain Telegram punctuation, flight-recorder run event payloads, cross-runtime incident records, specialist repair routing, shared repair-shim plans, deterministic generated-instruction CI reports, generated-regression-suite manifests, compiled tool audit policies, and instruction-following fixtures for WhatsApp window, emoji confirmation, approval before external action, lowercase persona style, hidden-tool leakage, and Telegram MarkdownV2 escaping.
+- Added verified-run projection/timeline support for `harness_trace` run events, including Agent Flight Recorder diagnosis badges and operator-readable scoped repair evidence.
+- Verification: `node --experimental-strip-types --test scripts/harness-repair-contract.test.mjs` passed 14/14; `node --test scripts/verified-task-run-contract.test.mjs` passed 4/4; `npm test` in `web/company-console` passed; `npm run build` in `web/company-console` passed; `git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a first repair contract: it is deterministic, small, tested, and ready to be imported by agent-chat/harness paths without entangling the model runtime.
+- **If not, what still needs improvement?** Next slice should attach `HarnessTrace` creation to real run streams and persist diagnosis artifacts on failed runs.
+
+## Active Task - Scheduled Business Agent Loops
+
+### Preflight
+
+Goal: Add reusable scheduled routine templates for the four business agent loops: Idea -> PRD, PRD -> Execution, Execution -> AI Self Verification, and Repeat.
+Risk 1: Routines already have a canonical config/API shape -> if this happens: extend existing Routine Engine templates instead of creating a separate scheduler.
+Risk 2: Scheduling could imply live external side effects -> if this happens: add reusable product routine definitions and draft schedules, not trigger live jobs.
+Risk 3: Existing harness work overlaps tests/package state -> if this happens: keep the routine slice additive and preserve the harness contract changes.
+Abort if: The routine scheduler path requires secrets or mutating production state from this session.
+
+### Plan
+
+- [x] Inspect routine/schedule/product-surface contracts.
+- [x] Add reusable agent-loop routine templates with schedule, action, coalescing key, prompt, and output contract.
+- [x] Surface templates in the Routine Engine and allow applying them to the routine draft.
+- [x] Compile routine templates into deterministic workflow plans with phases, specialist subagent steps, budgets, and run-event persistence shape.
+- [x] Project workflow plan events into verified-run evidence and render them in the timeline.
+- [x] Add product-surface contract coverage for all four loop routines and their schedules.
+- [x] Run targeted product/routine tests, full console tests, production build, diff check, and red-squigglies.
+
+### Verification Evidence
+
+- Added `web/company-console/app/lib/agent-loop-routines.ts` with four scheduled templates: `Idea -> PRD`, `PRD -> Execution`, `Execution -> AI Self Verification`, and `Repeat`.
+- Updated `web/company-console/app/components/workspace/RoutineEnginePanel.tsx` to show the templates and apply trigger/action/schedule/coalesce fields into the routine draft.
+- Added `CompanyWorkflowPlan` compilation inspired by dynamic workflow fan-out: deterministic phases, specialist steps, output schemas, budgets, and `company_workflow_plan` run-event payloads without executing untrusted scripts.
+- Added verified-run projection/timeline support for workflow plans so phase/subagent evidence appears beside harness flight-recorder evidence.
+- Updated `web/company-console/scripts/product-surface-contract.test.mjs` to assert the loop templates and schedules remain part of the product surface.
+- Verification: `node --experimental-strip-types --test scripts/agent-loop-workflow-contract.test.mjs` passed 3/3; `node --test scripts/product-surface-contract.test.mjs` passed; `node --test scripts/workspace-page-pattern-contract.test.mjs` passed; `node --test scripts/verified-task-run-contract.test.mjs` passed 4/4; `npm test` in `web/company-console` passed; `npm run build` in `web/company-console` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes as a product-surface and contract slice: it creates reusable scheduled loop definitions and workflow-plan evidence without claiming live job dispatch happened.
+- **If not, what still needs improvement?** Next slice should persist these templates into the backend routine scheduler and append `company_workflow_plan` events from real routine runs.
 
 ## Active Task - Token Discipline Hardening
 
@@ -2055,3 +2496,171 @@ Abort if: Docker cannot be made available from this machine in-session.
 
 - **Would a staff engineer approve this?** Yes for turning the eval into a self-contained Harbor task and proving the OpenRouter free-model path works locally.
 - **If not, what still needs improvement?** Use a Claude Code-compatible model/provider for the exact `--agent claude-code` route; the OpenRouter free non-Anthropic model works through `terminus-2`, but Claude Code reports it as unavailable.
+
+## Current Task
+
+### Task
+
+- **Request:** Implement the attached Three-Layer Orchestrator methodology into the AI persona assistant contract and evidence UI.
+- **Owner:** Codex
+- **Start time:** 2026-06-12T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: implement L1 Mechanism Manager, L2 Planners, and L3 Tool Builder/User/Verifier as first-class persona assistant contract concepts with UI and regression coverage.
+Risk 1: unrelated dirty worktree changes could be overwritten -> if this happens: patch only the targeted contract/doc/UI/test regions and leave unrelated diffs untouched.
+Risk 2: new architecture could duplicate the existing sidecar contract -> if this happens: extend the existing persona_assistant_ops policy and Assistant tab instead of creating a parallel subsystem.
+Risk 3: verification may fail from pre-existing stack drift -> if this happens: capture the exact failure and separate it from the new methodology changes.
+Abort if: a required file is missing or generated in a way that would require overwriting user work.
+
+### Plan
+
+- [x] 1) Read the attached request and existing persona assistant contract surfaces.
+- [x] 2) Add first-class L1/L2/L3 orchestration layers to the Rust production readiness contract.
+- [x] 3) Document the Three-Layer Orchestrator methodology for operators.
+- [x] 4) Add the methodology to the workspace Assistant evidence UI.
+- [x] 5) Extend regression coverage for the new contract terms and artifacts.
+- [x] 6) Run focused formatting and verification.
+
+### Verification Evidence
+
+- Added `orchestration_layers` to `src/company_os/production_readiness.rs` under `persona_assistant_ops`, with L1 Mechanism Manager, L2 Planners, and L3 Tool Builder / Tool User / Verifier contracts.
+- Each layer now declares responsibilities, local sources, input artifacts, output artifacts, and evidence requirements, including `bead_registry_snapshot.json`, `dag_plan.json`, `worker_outcome_report.json`, and `verifier_verdict.json`.
+- Added the flow invariant `l1_define_direct_l2_plan_adapt_l3_execute_report` and blocked no-evidence worker completion via explicit L3 evidence requirements.
+- Documented the Three-Layer Orchestrator methodology in `docs/company-os/AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md`, including the PRD -> RFC -> Epics -> Tasks -> AC & Edge Cases DAG and a checkout reliability example.
+- Added a compact Three-layer orchestrator block to the `/workspace/files` Assistant inspector tab.
+- Extended `web/company-console/scripts/product-surface-contract.test.mjs` so the product contract guards the new L1/L2/L3 terms and evidence artifacts.
+- Verification: `rustfmt --edition 2021 src/company_os/production_readiness.rs` passed; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 8/8; `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::production_readiness --lib` passed 4/4; `git diff --check` passed.
+- Browser smoke: started Company Console at `http://127.0.0.1:3050`, opened `/workspace/files`, clicked `Assistant`, and verified the rendered panel includes `THREE-LAYER ORCHESTRATOR`, `Mechanism Manager`, `PRD -> RFC -> Epics -> Tasks -> AC & Edge Cases`, `Tool Builder / Tool User / Verifier`, and `worker_outcome_report.json`.
+- Red-squigglies: `bash scripts/agent-red-squigglies.sh` still reports the existing onboarding/front-door browser harness warning; this slice did not modify that surface.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for making the methodology machine-readable, operator-readable, visible in the evidence UI, and protected by focused tests.
+- **If not, what still needs improvement?** Persist real `bead_registry_snapshot.json`, `dag_plan.json`, and `worker_outcome_report.json` artifacts from live runs, then wire the verifier gate to reject worker completion without those artifacts.
+
+## Current Task
+
+### Task
+
+- **Request:** Collapse intake into a single normalized Task Envelope, keep beads flat, and push hierarchy into tags/routing/equivalence instead of nested swarms.
+- **Owner:** Codex
+- **Start time:** 2026-06-12T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: implement the flat Task Envelope intake model so intake channels normalize first, then route/dedupe into flat beads/projects without nested intake swarms.
+Risk 1: existing task/bead routing types may already exist under a different name -> if this happens: extend the current Company OS contract instead of creating a competing model.
+Risk 2: this could accidentally imply live email/DM/ticket ingestion -> if this happens: land a deterministic contract/scaffold with tests, not fake integrations.
+Risk 3: the dirty worktree has unrelated changes -> if this happens: keep edits scoped and avoid reverting anything.
+Abort if: implementing the contract requires destructive data migration or changing live customer task data.
+
+### Plan
+
+- [x] 1) Inspect existing bead/orchestrator/intake contract surfaces.
+- [x] 2) Add flat Task Envelope intake policy to the production-readiness contract.
+- [x] 3) Document graph equivalence, flat beads, and tag/edge hierarchy projections.
+- [x] 4) Surface the flat intake model in the workspace Assistant tab.
+- [x] 5) Add product-surface regression coverage for the new model.
+- [x] 6) Run focused formatting and verification.
+
+### Verification Evidence
+
+- Added `flat_intake` to `src/company_os/production_readiness.rs` under `persona_assistant_ops`, exposing `company_os.task_envelope.v1`.
+- The policy now requires every intake adapter (`email`, `dm`, `ticket`, `browser`, `file`, `manual`) to normalize into one envelope with `source`, `source_ref`, `intent`, `priority`, `project_hint`, `customer_hint`, `evidence_refs`, `dedupe_keys`, and `tags`.
+- Added equivalence rules for same customer/external ref, URL/file hash, intent/project/embedding, failure mode/surface clusters, and human merge/split override.
+- Added graph model rules: beads are flat nodes; hierarchy is projected from tags and typed edges; projects/epics/subtasks/workstreams are views, not nested swarms.
+- Blocked anti-patterns including `swarm_per_intake_channel`, duplicated email/DM/ticket routing logic, nested intake swarms, and planner dispatch before equivalence resolution.
+- Updated `docs/company-os/AI_PERSONA_ASSISTANT_OPERATING_CONTRACT.md` with the flat Task Envelope sequence and graph-unification rationale.
+- Added a `Flat task envelope intake` block to `/workspace/files` Assistant inspector with envelope fields, routing flow, and the flat-beads rule.
+- Extended `web/company-console/scripts/product-surface-contract.test.mjs` to guard the new intake schema, equivalence/routing artifacts, flat graph model, and UI/doc copy.
+- Verification: `rustfmt --edition 2021 src/company_os/production_readiness.rs` passed; `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 8/8; `bash scripts/cargo-reliable.sh test -p hyper-stigmergy company_os::production_readiness --lib` passed 4/4; `git diff --check` passed.
+- Browser smoke: `http://127.0.0.1:3050/workspace/files` returned 200; the Assistant tab rendered `FLAT TASK ENVELOPE INTAKE`, `company_os.task_envelope.v1`, `sourceRef`, `dedupeKeys`, `equivalence resolver`, `bead router`, `Beads stay flat`, and `Graph equivalence handles duplicates`.
+- Red-squigglies: `bash scripts/agent-red-squigglies.sh` still reports the existing onboarding/front-door browser harness warning; this slice did not modify that surface.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for the contract/UI/docs slice: it prevents intake-channel swarm proliferation and makes flat beads plus graph equivalence a tested product invariant.
+- **If not, what still needs improvement?** Wire live intake adapters to emit `task_envelope.json`, persist `equivalence_report.json`, and apply `graph_unification_patch.json` before creating or linking Company OS tasks.
+
+## Current Task
+
+### Task
+
+- **Request:** Adapt the Company Console UI toward a sleek dark observability-first AI workspace with sessions, prompt command bar, task tree, subagents, background processes, and developer evidence details.
+- **Owner:** Codex
+- **Start time:** 2026-06-12T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: translate the requested observability-first dark IDE/chat UI direction into the Company Console workspace without breaking the existing task/evidence flows.
+Risk 1: the app already has a design system and many dirty changes -> if this happens: make a focused shell/start-page upgrade using existing primitives and leave unrelated surfaces alone.
+Risk 2: hierarchical tasks/subagents/background may not all have live backend streams wired here -> if this happens: build the UI projection against existing run/task data and use clearly labeled live/pending states without fake actions.
+Risk 3: visual polish can regress layout on small screens -> if this happens: keep fixed panels responsive, use constrained grids, and verify with TypeScript plus browser smoke.
+Abort if: the requested UI requires replacing the app shell or destructive navigation/state changes.
+
+### Plan
+
+- [x] 1) Inspect the existing console shell, first-run workspace, styling tokens, and product tests.
+- [x] 2) Keep the existing first-run product path and stable test IDs intact.
+- [x] 3) Add an observability-first cockpit to `/workspace/start` with sessions, task tree, subagents, background jobs, prompt dispatch, developer details, and run inspector.
+- [x] 4) Run TypeScript, product-surface tests, diff hygiene, browser smoke, and red-squigglies.
+
+### Verification Evidence
+
+- Updated `web/company-console/app/components/workspace/FirstRunOnboarding.tsx` with a dark operator cockpit above the existing setup flow.
+- Added session rail, navigation chips, live-controls status, expandable task tree, subagent list, background process list, command prompt bar, developer detail rows, run inspector, live timeline, and current task link.
+- Preserved stable browser harness anchors: `first-run-title`, `create-company`, `choose-model`, `model-choice-openrouter`, `model-choice-ollama`, `model-choice-ui-only`, `run-proof-demo`, `success-checklist`, `trust-summary`, and `latest-proof-output`.
+- Verification: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; `node --test scripts/product-surface-contract.test.mjs` passed 8/8; `git diff --check` passed.
+- Browser smoke: opened `http://127.0.0.1:3050/workspace/start` and verified visible signals for `Observability-first workspace`, `Sessions`, `Task tree`, `Subagents`, `Background processes`, `What should we tackle?`, `Run inspector`, `Developer details`, `Success checklist`, and `Why this answer is trustworthy`.
+- Browser harness smoke: verified each required first-run `data-testid` appears exactly once and expected user-facing copy is visible.
+- Wrote `runs/browser-harness/company-os-first-run-smoke.json`; `bash scripts/agent-red-squigglies.sh` passed.
+
+### Review
+
+- **Would a staff engineer approve this?** Yes for a focused product-surface pass: it upgrades the first workspace impression into the requested observability-first command center while preserving the runnable setup/proof path and browser-harness contracts.
+- **If not, what still needs improvement?** Wire the cockpit panels to live agent-run/task-stream collections instead of the current deterministic projection, then add viewport-specific screenshots for tablet/mobile refinements.
+
+## Current Task
+
+### Task
+
+- **Request:** Run an OpenRouter-free-model AgentChat and Company OS UX sweep as a real operator would experience it.
+- **Owner:** Codex
+- **Start time:** 2026-06-12T00:00:00-04:00
+- **Risk level:** medium
+
+### Preflight
+
+Goal: run an OpenRouter-backed AgentChat and Company OS user-experience sweep, ending with fresh run evidence, health status, and a clear pass/fail report.
+Risk 1: OpenRouter free model is slow or returns provider errors -> if this happens: capture the exact failing endpoint/report and run one Ollama control only to separate app bugs from provider issues.
+Risk 2: stale failed worker runs confuse the result -> if this happens: rely only on fresh timestamps, report files, and run IDs created during this sweep.
+Risk 3: localhost/API probes behave differently inside the sandbox -> if this happens: rerun the same check with approved escalation and keep both outcomes in the notes.
+Abort if: OpenRouter auth/credits fail on both a direct provider probe and the AgentChat endpoint gate.
+
+### Plan
+
+- [x] 1) Start Company OS with the OpenRouter free-model profile.
+- [x] 2) Verify health/runtime endpoints report the expected OpenRouter lane.
+- [x] 3) Run AgentChat endpoint and execution-profile smoke checks.
+- [x] 4) Dogfood the main workspace UI paths from the in-app browser / local route probes.
+- [x] 5) Summarize fresh run IDs, report files, failures, and next fixes.
+
+### Verification Evidence
+
+- Stack launch: `HSM_OPENROUTER_STACK=1` with `openai/gpt-oss-120b:free`; Company OS up on `3847`, Next up on `3050`, chat backend `openrouter`, worker backend `native_hermes`.
+- Health/runtime: Rust and Next health endpoints returned `postgres_configured=true`, `postgres_ok=true`, `primary_provider=openrouter`, and UI label `Worker · OpenRouter · openai/gpt-oss-120b:free · ~120B`.
+- AgentChat endpoint gate: `HSM_E2E_REPORT_PATH=/tmp/agent-chat-openrouter-endpoint-check.json bash scripts/agent-chat-endpoint-check.sh` passed; report `ok=true`, stream `done_ok=true`, `done_execution_verified=true`, `done_status=success`; fresh dispatch run `6c995f46-1dc8-44f9-953c-3fafc8b52805`.
+- Execution profile smoke: `bash scripts/company-os-execution-profile-smoke.sh` passed; execution profile tests 10/10; registry backends included `ax_harness`, `claude_harness`, `native_hermes`, `remote_daemon`, `rlm_repl`; Auto lane emitted `Harness /run`.
+- Broader e2e smoke: health, runtime activity, hypergraph, checkout, telemetry append, release, stream runtime/router/lane, and SSE tool events worked. The script's plain chat curl timed out at its hardcoded 30s limit on the OpenRouter free lane, while the longer endpoint gate passed.
+- Fresh durable sweep evidence is saved under `runs/openrouter-agentchat-sweep/`.
+- Restarted the OpenRouter stack and recaptured `health.json`, `runtime.json`, and `agent-chat-endpoint-check.json`.
+- Fresh AgentChat gate report: `ok=true`; run `4b83113e-7d8c-446c-8422-bc086f7679bd`; reply `status=success`, `execution_verified=true`, `worker_evidence=true`; stream `done_status=success`, `done_execution_verified=true`, `event_count=19`.
+- Re-ran execution-profile smoke: execution profile tests 10/10; registry backends included `ax_harness`, `claude_harness`, `native_hermes`, `remote_daemon`, `rlm_repl`; Auto emitted `Harness /run`.
+- Found and fixed a real UX bug: workspace sidebar SSR showed `Postgres not configured` before client health loaded even though health API was OK. `ConsoleAppShell` now waits for mount and a concrete bad health value before showing the warning.
+- Verification after fix: sampled `/workspace/start`, `/workspace/issues`, focused issue URL, `/workspace/files`, agent workspace URL, `/workspace/models`, `/workspace/runs`, `/workspace/trace`, and `/workspace/quality`; all returned 200 and zero matches for known failure strings.
+- Verification commands: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; product + verified-run contract tests passed 12/12.
+- Report: `runs/openrouter-agentchat-sweep/REPORT.md`.

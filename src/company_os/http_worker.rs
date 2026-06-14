@@ -486,6 +486,13 @@ async fn build_worker_skill_instruction_block(
     out
 }
 
+fn worker_reply_is_llm_unavailable(reply: &str) -> bool {
+    let s = reply.to_ascii_lowercase();
+    s.contains("llm unavailable for agentic execution")
+        || s.contains("no llm providers configured")
+        || s.contains("ollama returned status 404")
+}
+
 async fn fetch_open_tasks_for_planning(
     pool: &PgPool,
     company_id: Uuid,
@@ -1023,6 +1030,11 @@ pub async fn execute_worker_inner(
             Ok(p) => p,
             Err(_) => {
                 tracing::warn!(target: "hsm_llm_gateway", "execute-worker: LLM concurrency semaphore unavailable");
+                let _ =
+                    sqlx::query("UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1")
+                        .bind(run_id)
+                        .execute(&pool_bg)
+                        .await;
                 return;
             }
         };
@@ -1244,6 +1256,19 @@ pub async fn execute_worker_inner(
                     }),
                 )
                 .await;
+                let _ =
+                    sqlx::query("UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1")
+                        .bind(run_id)
+                        .execute(&pool_bg)
+                        .await;
+                let _ = super::http_tasks::release_task(
+                    State(st_bg),
+                    Path(task_id),
+                    Json(super::http_tasks::ReleaseBody {
+                        actor: actor.clone(),
+                    }),
+                )
+                .await;
                 return;
             }
         };
@@ -1398,6 +1423,12 @@ pub async fn execute_worker_inner(
                                 )
                             };
                             let mut status = "success".to_string();
+                            if worker_reply_is_llm_unavailable(&reply) {
+                                status = "error".to_string();
+                                log.push_str(
+                                    "[gate] worker LLM unavailable; run marked error before task completion.\n",
+                                );
+                            }
                             if skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
                                 && !shipping_verdict_present(&reply)
                             {
@@ -1913,4 +1944,22 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/run-telemetry",
             post(post_task_run_telemetry),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_unavailable_reply_is_terminal_error_signal() {
+        assert!(worker_reply_is_llm_unavailable(
+            "LLM unavailable for agentic execution after 1 attempt(s) on turn 0"
+        ));
+        assert!(worker_reply_is_llm_unavailable(
+            "Ollama returned status 404 while loading model"
+        ));
+        assert!(!worker_reply_is_llm_unavailable(
+            "Worker completed with PASS and cited bash evidence"
+        ));
+    }
 }

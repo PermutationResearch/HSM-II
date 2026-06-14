@@ -11,12 +11,21 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getApiBase, useCompanies, useCompanyHealth } from "@/app/lib/hsm-queries";
-import type { HsmCompanyRow } from "@/app/lib/hsm-api-types";
+import type { HsmCompanyHealth, HsmCompanyRow } from "@/app/lib/hsm-api-types";
 
 export type PropertiesSelection =
   | { kind: "task"; id: string; title?: string }
   | { kind: "agent"; id: string; name?: string }
   | null;
+
+export type WorkspaceHealthStatus =
+  | "loading"
+  | "ok"
+  | "api_unreachable"
+  | "postgres_missing"
+  | "postgres_down"
+  | "model_key_missing"
+  | "unknown";
 
 type WorkspaceContextValue = {
   apiBase: string;
@@ -31,12 +40,61 @@ type WorkspaceContextValue = {
   postgresOk: boolean;
   /** Browser could not load `/api/company/health` (wrong URL, API down, or network). */
   apiHealthError: string | null;
+  healthStatus: WorkspaceHealthStatus;
+  healthLabel: string | null;
+  healthDetail: string | null;
   refreshWorkspace: () => Promise<void>;
   propertiesSelection: PropertiesSelection;
   setPropertiesSelection: (s: PropertiesSelection) => void;
 };
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+function healthFromError(error: unknown): HsmCompanyHealth | null {
+  if (!error || typeof error !== "object") return null;
+  const maybe = (error as { health?: unknown }).health;
+  if (!maybe || typeof maybe !== "object") return null;
+  return maybe as HsmCompanyHealth;
+}
+
+function classifyWorkspaceHealth(params: {
+  health?: HsmCompanyHealth;
+  error: unknown;
+  isError: boolean;
+}): { status: WorkspaceHealthStatus; label: string | null; detail: string | null } {
+  const fallbackHealth = healthFromError(params.error);
+  const health = params.health ?? fallbackHealth ?? undefined;
+  const errorMessage = params.error instanceof Error ? params.error.message : params.error ? String(params.error) : "";
+  const detailParts = [
+    errorMessage,
+    health?.upstream ? `upstream=${health.upstream}` : "",
+    health?.detail,
+  ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+  const detail = detailParts.length > 0 ? detailParts.join(" · ") : null;
+
+  if (params.isError) {
+    return { status: "api_unreachable", label: "Rust API unreachable", detail };
+  }
+  if (!health) {
+    return { status: "loading", label: null, detail: null };
+  }
+  if (health.postgres_configured === false) {
+    return { status: "postgres_missing", label: "Postgres URL missing", detail };
+  }
+  if (health.postgres_configured === true && health.postgres_ok === false) {
+    return { status: "postgres_down", label: "Postgres not responding", detail };
+  }
+  if (
+    health.agent_runtime?.worker?.primary_provider === "openrouter" &&
+    health.model_gateway?.openrouter_platform_key_configured === false
+  ) {
+    return { status: "model_key_missing", label: "OpenRouter key missing", detail };
+  }
+  if (health.postgres_configured === true && health.postgres_ok === true) {
+    return { status: "ok", label: null, detail };
+  }
+  return { status: "unknown", label: "Health check unavailable", detail };
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const apiBase = useMemo(() => getApiBase(), []);
@@ -67,7 +125,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await qc.invalidateQueries({ queryKey: ["hsm"] });
   }, [qc]);
 
-  const postgresConfigured = !!health?.postgres_configured;
+  const healthState = classifyWorkspaceHealth({
+    health,
+    error: healthQueryErr,
+    isError: healthQueryError,
+  });
+  const postgresConfigured = health?.postgres_configured === true;
   const postgresOk = !!(health?.postgres_configured && health?.postgres_ok);
   const apiHealthError = healthQueryError
     ? healthQueryErr instanceof Error
@@ -86,6 +149,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       postgresConfigured,
       postgresOk,
       apiHealthError,
+      healthStatus: healthState.status,
+      healthLabel: healthState.label,
+      healthDetail: healthState.detail,
       refreshWorkspace,
       propertiesSelection,
       setPropertiesSelection,
@@ -99,6 +165,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       postgresConfigured,
       postgresOk,
       apiHealthError,
+      healthState.status,
+      healthState.label,
+      healthState.detail,
       refreshWorkspace,
       propertiesSelection,
     ],

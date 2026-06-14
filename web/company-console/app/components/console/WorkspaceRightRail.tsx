@@ -74,23 +74,16 @@ import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeouts";
 import { AgentChatTurnHarness, type HarnessToolEvent, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
+import {
+  isTerminalAgentChatStatus,
+  isWorkerDispatchRoutingStubText,
+  shouldSkipAgentChatNotePoll,
+  shouldSuppressAgentChatToolEvent,
+} from "@/app/lib/agent-chat-stream-policy.mjs";
 import { buildIssueSpecFromPlan, buildIssueTitleFromPlan, isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
 import { AGENT_TEMPLATES } from "@/app/lib/agent-templates";
 import { detectMissingCredential, detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 import { useOperatorDictation } from "@/app/lib/use-operator-dictation";
-
-/** Routing / dispatch lines in context_notes — not the roster persona's substantive chat reply. */
-function isWorkerDispatchRoutingStubText(text: string): boolean {
-  const t = text.trim();
-  if (!t) return false;
-  return (
-    t.startsWith("Routed this turn through the worker agent loop") ||
-    t.startsWith("Routed to worker — no conversational") ||
-    t.startsWith("Routed to worker (quick read/edit") ||
-    /^Dispatched skill `/m.test(t) ||
-    (t.startsWith("Running `") && t.includes("worker agent loop runtime"))
-  );
-}
 
 /** Markdown body for file preview and agent transcript (stream + notes) — same styling end-to-end. */
 const WORKSPACE_MARKDOWN_PROSE_CN = cn(
@@ -142,6 +135,79 @@ function ScrollablePreviewText({
       {text}
     </p>
   );
+}
+
+type RecoveryEvidenceSummary = {
+  kind: "recovery_evidence";
+  text: string;
+};
+
+function firstJsonObjectSlice(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function summarizeRecoveryEvidence(raw: string): RecoveryEvidenceSummary | null {
+  const jsonSlice = firstJsonObjectSlice(raw.trim());
+  if (!jsonSlice) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    return null;
+  }
+  const obj = asObject(parsed);
+  if (!obj || obj.kind !== "repo_diagnosis") return null;
+  const evidence = asArray(obj.evidence);
+  const tools = evidence
+    .map((item) => asObject(item)?.tool)
+    .filter((tool): tool is string => typeof tool === "string" && tool.trim().length > 0);
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  const toolText = [...counts.entries()]
+    .map(([tool, count]) => (count > 1 ? `${tool} x${count}` : tool))
+    .join(", ");
+  const finding = typeof obj.finding === "string" ? obj.finding.trim() : "";
+  const fixStatus = typeof obj.fix_status === "string" ? obj.fix_status.trim() : "";
+  const outcome = typeof obj.terminal_outcome === "string" ? obj.terminal_outcome.trim() : "";
+  const lines = [
+    `Worker evidence recovered${outcome ? ` (${outcome})` : ""}.`,
+    toolText ? `Tools completed: ${toolText}.` : "",
+    finding ? `Finding: ${finding}` : "",
+    fixStatus ? `Recovery: ${fixStatus}.` : "",
+  ].filter(Boolean);
+  return { kind: "recovery_evidence", text: lines.join("\n") };
+}
+
+function operatorRunText(raw: string | null | undefined): string {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return "";
+  return summarizeRecoveryEvidence(text)?.text ?? text;
 }
 
 /** Defers markdown reconciliation so high-frequency token updates do not block the main thread each chunk. */
@@ -481,7 +547,7 @@ function OperatorHarnessTurnCard({
       ) : null}
       {items.map((it, idx) => {
         if (it.kind === "tool") {
-          if (shouldSuppressToolEvent(it.event as RuntimeToolEvent)) return null;
+          if (shouldSuppressAgentChatToolEvent(it.event as RuntimeToolEvent)) return null;
           return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event as RuntimeToolEvent} />;
         }
         const isLast = idx === items.length - 1;
@@ -672,22 +738,6 @@ function isInternalHarnessToolName(name: string | null | undefined): boolean {
   const t = (name ?? "").trim().toLowerCase();
   if (!t) return false;
   return t === "worker_dispatch";
-}
-
-function shouldSuppressToolEvent(event: RuntimeToolEvent | HarnessToolEvent): boolean {
-  if (event.success === false) return false;
-  if (isInternalHarnessToolName(event.tool_name)) return true;
-  if ((event.event_type ?? "").trim().toLowerCase() === "tool_start_delta") return true;
-  if (
-    (event.event_type ?? "").trim().toLowerCase() === "tool_start" &&
-    (event.tool_name ?? "").trim().toLowerCase() === "bash"
-  ) {
-    return true;
-  }
-  const msg = (event.message ?? "").trim();
-  if (/^tool \(stream_event tool_use\)$/i.test(msg)) return true;
-  if (isBoilerplateToolMessage(msg)) return true;
-  return false;
 }
 
 function isLikelyCompanionNarration(text: string): boolean {
@@ -1710,7 +1760,7 @@ export function WorkspaceRightRail() {
       pushRunTimeline({
         runId: rid,
         phase: "run_status",
-        message: `Run status -> ${liveRun.status}${liveRun.summary ? ` (${liveRun.summary.slice(0, 120)})` : ""}`,
+        message: `Run status -> ${liveRun.status}${liveRun.summary ? ` (${operatorRunText(liveRun.summary).slice(0, 120)})` : ""}`,
       });
     }
   }, [liveRun?.runId, liveRun?.status, liveRun?.summary, liveRun?.skill, pushRunTimeline]);
@@ -1886,7 +1936,7 @@ export function WorkspaceRightRail() {
           }
         : null;
       if (!parsed) return;
-      if (shouldSuppressToolEvent(parsed)) return;
+      if (shouldSuppressAgentChatToolEvent(parsed)) return;
       const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
       if (runtimeSeenRef.current.has(key)) return;
       runtimeSeenRef.current.add(key);
@@ -2351,7 +2401,7 @@ export function WorkspaceRightRail() {
             }
           : null;
         if (!parsed) return;
-        if (shouldSuppressToolEvent(parsed)) return;
+        if (shouldSuppressAgentChatToolEvent(parsed)) return;
         const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
         if (runtimeSeenRef.current.has(key)) return;
         runtimeSeenRef.current.add(key);
@@ -2419,6 +2469,7 @@ export function WorkspaceRightRail() {
         at?: string;
         context_notes?: unknown;
         error?: string;
+        outcome?: string;
         run_id?: string;
         skill?: string;
         status?: string;
@@ -2526,7 +2577,7 @@ export function WorkspaceRightRail() {
                   input,
                   ts_ms: Date.now(),
                 };
-                if (shouldSuppressToolEvent(toolEv)) {
+                if (shouldSuppressAgentChatToolEvent(toolEv)) {
                   continue;
                 }
                 turnHarnessRef.current.appendTool(toolEv);
@@ -2567,6 +2618,7 @@ export function WorkspaceRightRail() {
           } else if (t === "done") {
             replyJ = {
               ok: ev.ok === true,
+              outcome: typeof ev.outcome === "string" ? ev.outcome : undefined,
               reply: typeof ev.reply === "string" ? ev.reply : undefined,
               at: typeof ev.at === "string" ? ev.at : undefined,
               context_notes: ev.context_notes,
@@ -2618,7 +2670,7 @@ export function WorkspaceRightRail() {
         handoffBaselineNotes = [...notesAfterSend, agentStreamNote];
         mergedCompanionIntoNotes = true;
         companionFingerprintForPoll = streamedFinal;
-        const toolSnap = [...liveToolEventsRef.current].filter((event) => !shouldSuppressToolEvent(event));
+        const toolSnap = [...liveToolEventsRef.current].filter((event) => !shouldSuppressAgentChatToolEvent(event));
         persistNotes(persona, taskId, handoffBaselineNotes, toolSnap.length > 0 ? toolSnap : null);
         void postTaskStigmergicNote(apiBase, taskId, {
           text: streamedFinal,
@@ -2634,10 +2686,9 @@ export function WorkspaceRightRail() {
           typeof replyJ.status === "string" && replyJ.status.length > 0
             ? parseRunStatus(replyJ.status)
             : parseRunStatus("running");
-        const streamTerminal =
-          streamStatus === "success" || streamStatus === "error" || streamStatus === "cancelled";
         /** Server finished the worker turn in-band — do not poll for a “second” persona note (often never arrives → stuck UI). */
-        const skipWaitForNotePoll = replyJ.finalized === true || streamTerminal;
+        const streamTerminal = isTerminalAgentChatStatus(replyJ.status);
+        const skipWaitForNotePoll = shouldSkipAgentChatNotePoll(replyJ);
 
         setLiveRun({
           runId: rid,
@@ -2712,7 +2763,7 @@ export function WorkspaceRightRail() {
         const fullNotes = parseNotesFromResponse(replyJ.context_notes);
         const notesToPersist = fullNotes.length > 0 ? fullNotes : [...notesAfterSend, agentNote];
         const toolSnapRaw = liveToolEventsRef.current.length > 0 ? [...liveToolEventsRef.current] : undefined;
-        const toolSnap = toolSnapRaw?.filter((event) => !shouldSuppressToolEvent(event));
+        const toolSnap = toolSnapRaw?.filter((event) => !shouldSuppressAgentChatToolEvent(event));
         persistNotes(persona, taskId, notesToPersist, toolSnap);
         if (hadStreamedText) {
           setTypeoutNote(null);
@@ -2981,7 +3032,7 @@ export function WorkspaceRightRail() {
       sortTs: isoToMs(note.at),
     }));
     const mergedTools = mergeRuntimeToolEventsByCallId(mergeToolEventLists(persistedTools, liveToolEvents)).filter(
-      (event) => !shouldSuppressToolEvent(event),
+      (event) => !shouldSuppressAgentChatToolEvent(event),
     );
     const tools = [...mergedTools]
       .reverse()
@@ -3181,7 +3232,7 @@ export function WorkspaceRightRail() {
               ) : null}
               {liveRun.summary ? (
                 <ScrollablePreviewText
-                  text={liveRun.summary}
+                  text={operatorRunText(liveRun.summary)}
                   maxHeightClass="max-h-40"
                   className="font-mono text-[9px] text-[#888888]"
                 />
@@ -3388,7 +3439,7 @@ export function WorkspaceRightRail() {
                       <div className="mt-2 border-t border-[#2c2c2e] pt-2">
                         <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#636366]">Outcome</p>
                         <ScrollablePreviewText
-                          text={selectedTask.run.log_tail.trim()}
+                          text={operatorRunText(selectedTask.run.log_tail)}
                           maxHeightClass="max-h-48"
                           className="font-sans text-[12px] leading-relaxed text-[#8e8e93]"
                         />

@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 
 import {
   buildExecutionEvidenceReply,
+  isTerminalAgentChatStatus,
+  isWorkerDispatchRoutingStubText,
   isCompanionPlanningNarration,
+  shouldSkipAgentChatNotePoll,
+  shouldSuppressAgentChatToolEvent,
   shouldExposeRuntimePayload,
 } from "../app/lib/agent-chat-stream-policy.mjs";
 
@@ -85,6 +89,62 @@ test("runtime stream accepts canonical and legacy tool completion aliases", () =
       true,
     );
   }
+});
+
+test("client stream policy suppresses only noisy dispatch/tool scaffolding", () => {
+  assert.equal(
+    isWorkerDispatchRoutingStubText("Routed this turn through the worker agent loop; run id abc"),
+    true,
+  );
+  assert.equal(isWorkerDispatchRoutingStubText("Here is the actual answer from tools."), false);
+
+  assert.equal(shouldSuppressAgentChatToolEvent({ tool_name: "worker_dispatch", message: "worker dispatch started" }), true);
+  assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_start_delta", tool_name: "read", message: "partial" }), true);
+  assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_start", tool_name: "bash", message: "tool started" }), true);
+  assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_error", tool_name: "bash", success: false, message: "failed" }), false);
+  assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_complete", tool_name: "read", message: "read Cargo.toml" }), false);
+});
+
+test("client stream policy does not wait for a second note after terminal done", () => {
+  assert.equal(isTerminalAgentChatStatus("success"), true);
+  assert.equal(isTerminalAgentChatStatus("error"), true);
+  assert.equal(isTerminalAgentChatStatus("running"), false);
+  assert.equal(shouldSkipAgentChatNotePoll({ finalized: true, status: "running" }), true);
+  assert.equal(shouldSkipAgentChatNotePoll({ finalized: false, status: "success" }), true);
+  assert.equal(shouldSkipAgentChatNotePoll({ finalized: false, status: "running" }), false);
+});
+
+test("completion outcomes keep pending handoff distinct from verified completion", () => {
+  const pending = {
+    ok: true,
+    outcome: "worker_handoff_pending",
+    status: "running",
+    finalized: false,
+    execution_verified: false,
+    run_id: "run-1",
+  };
+  const verified = {
+    ok: true,
+    outcome: "verified_worker_completion",
+    status: "success",
+    finalized: true,
+    execution_verified: true,
+    run_id: "run-2",
+  };
+  const rejected = {
+    ok: false,
+    outcome: "worker_rejected_unverified",
+    status: "error",
+    finalized: true,
+    execution_verified: false,
+    run_id: "run-3",
+  };
+
+  assert.equal(shouldSkipAgentChatNotePoll(pending), false);
+  assert.equal(shouldSkipAgentChatNotePoll(verified), true);
+  assert.equal(verified.execution_verified, true);
+  assert.equal(pending.execution_verified, false);
+  assert.equal(rejected.ok, false);
 });
 
 test("execution completion reply is concise with proof and not companion planning chatter", () => {

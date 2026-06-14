@@ -38,7 +38,7 @@ import {
 import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker-dispatch";
 import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
-import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, type TurnPlanV1 } from "@/app/lib/turn-plan";
+import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, withFallback, type TurnPlanV1 } from "@/app/lib/turn-plan";
 import {
   gradeArtifactOutput,
   renderWorkModeWorkerContract,
@@ -52,6 +52,7 @@ import {
 import { resolveAgentChatBackendFromEnv } from "@/app/lib/agent-chat-provider.mjs";
 import { buildIntelContextPrefix } from "@/app/lib/hsm-intel-context";
 import { openCodeEscalationEnabled, tryOpenCodeEscalation } from "@/app/lib/opencode-escalation";
+export { classifyAgentChatOutcome, type AgentChatOutcome } from "@/app/lib/agent-chat-outcome";
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 export const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
@@ -2090,11 +2091,26 @@ function detectWorkerExecutionFailureReason(summary: string): string | null {
   if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
   if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
   if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("typeerror: tools.") || s.includes("referenceerror: tools."))
+    return "Worker tool program failed before producing a valid final artifact.";
   if (s.includes("company_id required") || s.includes("hsm_company_id"))
     return "Company OS tool failed: missing company_id (worker should inject from task context — restart hsm_console after upgrade).";
   if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
   if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
   return null;
+}
+
+async function patchTaskRunTelemetryError(taskId: string, summary: string): Promise<void> {
+  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/run-telemetry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      run_status: "error",
+      tool_calls: 0,
+      log_append: `[worker gate] ${summary}\n`,
+      clear_log: false,
+    }),
+  }).catch((error) => logBestEffortFailure("worker task telemetry error patch", error));
 }
 
 /** Planning/analysis cues that reasoning models leak before the real answer. */
@@ -2233,6 +2249,7 @@ export async function dispatchSkillToWorker(params: {
   waitForTelemetryMs?: number;
   requireWorkerEvidence?: boolean;
   terminalOnTelemetryTimeout?: boolean;
+  forceWorkerDispatch?: boolean;
   runSummary?: string;
   extraMeta?: Record<string, unknown>;
   dispatchNoteText?: string;
@@ -2250,12 +2267,15 @@ export async function dispatchSkillToWorker(params: {
     waitForTelemetryMs = 15_000,
     requireWorkerEvidence = false,
     terminalOnTelemetryTimeout = false,
+    forceWorkerDispatch = false,
     runSummary,
     extraMeta,
     dispatchNoteText,
     powerMode,
     cookieHeader,
   } = params;
+  const effectiveForceWorkerDispatch =
+    forceWorkerDispatch || externalSystem.startsWith("worker-dispatch");
 
   const { agentRegistryId } = await resolveAgentForPersona(companyId, persona);
   await ensureTaskWorkspaceFromCompanyDefaults({ companyId, taskId }).catch((error) =>
@@ -2540,6 +2560,7 @@ export async function dispatchSkillToWorker(params: {
     buildOperatorTurnPlan({
       lastOperatorText: opMsg,
       hasChatBackend: true,
+      forceWorkerDispatch: effectiveForceWorkerDispatch,
       skillSlug,
       runId,
       intelSources,
@@ -2587,7 +2608,13 @@ export async function dispatchSkillToWorker(params: {
     const sawEvidence = harnessTurn.toolEventCount > 0;
     const sawHighValue = harnessTurn.highValueToolSeen || harnessTurn.toolEventCount > 0;
     const summary = harnessTurn.summary?.trim() || "Harness run completed.";
-    if (requireWorkerEvidence && (!sawEvidence || !sawHighValue) && !harnessTurn.ok) {
+    const shouldFallbackAfterNoEvidence =
+      requireWorkerEvidence &&
+      (!sawEvidence || !sawHighValue) &&
+      turnPlan.lane !== "chat";
+    if (shouldFallbackAfterNoEvidence) {
+      turnPlan = withFallback(turnPlan, "canonical_run_incomplete");
+    } else if (requireWorkerEvidence && (!sawEvidence || !sawHighValue)) {
       await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2746,6 +2773,7 @@ export async function dispatchSkillToWorker(params: {
       const summary =
         `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; ` +
         "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
+      await patchTaskRunTelemetryError(activeTaskId, summary);
       await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2755,6 +2783,8 @@ export async function dispatchSkillToWorker(params: {
           finished_at: true,
           meta: {
             execution_mode: "pending",
+            execution_backend: "native",
+            execution_phase: "done",
             execution_verified: false,
             needs_human: true,
             no_evidence_short_circuit: true,
@@ -2884,6 +2914,7 @@ export async function dispatchSkillToWorker(params: {
       }
       if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
         const summary = "Worker run finished without tool evidence; refusing optimistic completion.";
+        await patchTaskRunTelemetryError(activeTaskId, summary);
         await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -2893,7 +2924,9 @@ export async function dispatchSkillToWorker(params: {
             finished_at: true,
             meta: {
               ...(runJson.run?.meta ?? {}),
-              execution_mode: "pending",
+              execution_mode: "worker",
+              execution_backend: "native",
+              execution_phase: "done",
               execution_verified: false,
               needs_human: true,
             },
@@ -2925,6 +2958,7 @@ export async function dispatchSkillToWorker(params: {
           : !sawWorkerEvidence
             ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
             : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
+        await patchTaskRunTelemetryError(activeTaskId, summary);
         await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -2934,7 +2968,9 @@ export async function dispatchSkillToWorker(params: {
             finished_at: true,
             meta: {
               ...(runJson.run?.meta ?? {}),
-              execution_mode: "pending",
+              execution_mode: "worker",
+              execution_backend: "native",
+              execution_phase: "done",
               execution_verified: false,
               needs_human: true,
             },

@@ -205,6 +205,11 @@ async fn route_executor_sync() {
     .await;
 }
 
+#[tokio::test]
+async fn route_production_readiness_contract() {
+    assert_route_exists("GET", "/api/company/production-readiness/contract").await;
+}
+
 // ── Other sub-module routers (regression guard) ─────────────────────────────
 
 #[tokio::test]
@@ -334,6 +339,33 @@ async fn route_schema_catalog_sources() {
     assert_route_exists(
         "GET",
         "/api/company/companies/00000000-0000-0000-0000-000000000001/schema-catalog/sources",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_customers() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/customers",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_customer_requests() {
+    assert_route_exists(
+        "GET",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/customer-requests",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_customer_request_promote_task() {
+    assert_route_exists(
+        "POST",
+        "/api/company/companies/00000000-0000-0000-0000-000000000001/customer-requests/00000000-0000-0000-0000-000000000002/promote-task",
     )
     .await;
 }

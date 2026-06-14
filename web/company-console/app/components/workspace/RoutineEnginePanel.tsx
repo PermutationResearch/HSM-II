@@ -11,30 +11,38 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 import { SecretBindingPicker, type SecretBindingValue } from "@/app/components/workspace/SecretBindingPicker";
 import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
+import { agentLoopRoutineTemplates, findAgentLoopRoutineTemplate, type AgentLoopRoutineTemplate } from "@/app/lib/agent-loop-routines";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
 
-type RoutineRun = { id: string; routine: string; status: string; coalesced: boolean; createdAt: string };
+type RoutineRun = { id: string; routine: string; status: string; coalesced: boolean; schedule: string; createdAt: string };
 
 export function RoutineEnginePanel() {
   const { apiBase, companyId } = useWorkspace();
   const { data: credentials = [] } = useCompanyCredentials(apiBase, companyId);
-  const [name, setName] = useState("Weekly quality digest");
-  const [trigger, setTrigger] = useState("schedule");
-  const [action, setAction] = useState("create_task");
-  const [coalesceKey, setCoalesceKey] = useState("quality-weekly");
+  const firstAgentLoop = agentLoopRoutineTemplates[0];
+  const [selectedAgentLoopId, setSelectedAgentLoopId] = useState(firstAgentLoop.id);
+  const [name, setName] = useState(firstAgentLoop.title);
+  const [trigger, setTrigger] = useState<string>(firstAgentLoop.trigger);
+  const [action, setAction] = useState<string>(firstAgentLoop.action);
+  const [schedule, setSchedule] = useState(firstAgentLoop.schedule);
+  const [coalesceKey, setCoalesceKey] = useState(firstAgentLoop.coalesceKey);
   const [binding, setBinding] = useState<SecretBindingValue>({ scope: "routine", providerKey: "", envVar: "" });
   const [runs, setRuns] = useState<RoutineRun[]>([]);
+  const selectedAgentLoop = findAgentLoopRoutineTemplate(selectedAgentLoopId);
 
   const revision = useMemo(
     () => ({
       name,
       trigger,
       action,
+      schedule,
       coalesceKey,
+      agentLoop: selectedAgentLoop?.id ?? "custom",
+      outputContract: selectedAgentLoop?.outputContract ?? "custom",
       bindingScope: binding.scope,
       bindingEnv: binding.envVar || "unbound",
     }),
-    [action, binding.envVar, binding.scope, coalesceKey, name, trigger],
+    [action, binding.envVar, binding.scope, coalesceKey, name, schedule, selectedAgentLoop?.id, selectedAgentLoop?.outputContract, trigger],
   );
   const routeState = createWorkspaceRouteState({
     kind: !companyId ? "needs_input" : binding.envVar ? "ready" : "degraded",
@@ -48,6 +56,7 @@ export function RoutineEnginePanel() {
     requirements: [
       { label: "Company selected", met: !!companyId },
       { label: "Trigger and action selected", met: !!trigger && !!action },
+      { label: "Schedule set", met: !!schedule, detail: schedule || "No schedule selected." },
       { label: "Coalesce key set", met: !!coalesceKey, detail: "Prevents duplicate queued runs." },
     ],
     evidence: [
@@ -68,10 +77,20 @@ export function RoutineEnginePanel() {
         routine: name,
         status: coalesced ? "coalesced" : "queued",
         coalesced,
+        schedule,
         createdAt: new Date().toISOString(),
       },
       ...prev,
     ]);
+  }
+
+  function applyAgentLoopTemplate(template: AgentLoopRoutineTemplate) {
+    setSelectedAgentLoopId(template.id);
+    setName(template.title);
+    setTrigger(template.trigger);
+    setAction(template.action);
+    setSchedule(template.schedule);
+    setCoalesceKey(template.coalesceKey);
   }
 
   return (
@@ -83,6 +102,23 @@ export function RoutineEnginePanel() {
     >
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <section id="routine-runner" className="space-y-4 rounded-xl border border-admin-border bg-card p-4">
+          <div className="grid gap-3 xl:grid-cols-4">
+            {agentLoopRoutineTemplates.map((template) => (
+              <button
+                key={template.id}
+                type="button"
+                className={`rounded-lg border p-3 text-left transition ${
+                  selectedAgentLoopId === template.id ? "border-primary bg-primary/10" : "border-admin-border bg-black/10 hover:border-primary/60"
+                }`}
+                onClick={() => applyAgentLoopTemplate(template)}
+              >
+                <span className="block text-sm font-medium text-foreground">{template.title}</span>
+                <span className="mt-1 block font-mono text-[10px] text-muted-foreground">{template.schedule}</span>
+                <span className="mt-2 block text-[11px] text-muted-foreground">{template.outputContract}</span>
+              </button>
+            ))}
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <Label>Routine name</Label>
@@ -91,6 +127,10 @@ export function RoutineEnginePanel() {
             <div className="space-y-2">
               <Label>Coalesce key</Label>
               <Input value={coalesceKey} onChange={(e) => setCoalesceKey(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Schedule</Label>
+              <Input value={schedule} onChange={(e) => setSchedule(e.target.value)} />
             </div>
             <div className="space-y-2">
               <Label>Trigger</Label>
@@ -154,6 +194,7 @@ export function RoutineEnginePanel() {
                     <Badge variant="outline">{run.status}</Badge>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">{run.createdAt}</p>
+                  <p className="mt-1 font-mono text-[10px] text-muted-foreground">{run.schedule}</p>
                 </div>
               ))}
             </div>

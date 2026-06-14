@@ -360,7 +360,7 @@ fn rlm_actor_system_prompt() -> &'static str {
        those turns are discarded.\n\
      - Reason silently. The REPL only sees the code you emit and its stdout.\n\
      TOOLS:\n\
-     - Use global `tools.search`, `tools.describe`, `tools.call` — results return to the REPL; \
+     - Use global `tools.search`, `tools.describe.tool`, `tools.call` — results return to the REPL; \
        assign them to variables (e.g. const tasks = await tools.call('company_list_tasks', {})).\n\
      - You MUST execute at least one successful `tools.call(...)` before finishing.\n\
      - Do NOT simulate tool output in comments; always call tools for real evidence.\n\
@@ -580,6 +580,7 @@ fn count_tool_calls_in_code(code: &str) -> i32 {
         .count()
         .saturating_add(code.matches("tools.search(").count())
         .saturating_add(code.matches("tools.describe(").count())
+        .saturating_add(code.matches("tools.describe.tool(").count())
         .min(50) as i32
 }
 

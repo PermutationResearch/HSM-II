@@ -10,6 +10,17 @@ type RuntimeSnapshot = {
   demoLine: string;
   smallModelDemo: boolean;
   worker?: { ollama_model: string; smallModel: boolean } | null;
+  sidecars?: {
+    dependencies?: Array<{
+      source?: string;
+      installed?: boolean;
+      linked?: boolean;
+      unavailable_reason?: string | null;
+      compatibility_warning?: string | null;
+      legacy_bd_alias?: { installed?: boolean; unavailable_reason?: string | null };
+      [key: string]: unknown;
+    }>;
+  } | null;
 };
 
 type LiveRuntime = {
@@ -50,6 +61,32 @@ export function AgentChatRuntimeBadge({ live, className }: Props) {
   const label = live?.label ?? snapshot?.label;
   const demoLine = live?.demoLine ?? snapshot?.demoLine;
   const small = live?.smallModelDemo ?? snapshot?.smallModelDemo ?? snapshot?.worker?.smallModel ?? false;
+  const sidecarSummary = snapshot?.sidecars?.dependencies
+    ?.map((dependency) => {
+      const source = dependency.source ?? "sidecar";
+      if (source === "beads_rust") {
+        const brReady = dependency.installed && !dependency.unavailable_reason;
+        const bdReady = dependency.legacy_bd_alias?.installed === true;
+        return `br:${brReady ? "ready" : "blocked"} bd:${bdReady ? "ready" : "missing"}`;
+      }
+      if (source === "beads_viewer") {
+        return `bv:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
+      }
+      if (source === "cass_memory_system") {
+        const status = dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked";
+        return `cm:${status}`;
+      }
+      if (source === "cass") {
+        const status = dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked";
+        return `cass:${status}`;
+      }
+      if (source === "asupersync") {
+        return `asupersync:${dependency.linked ? "linked" : "blocked"}`;
+      }
+      return `${source}:${dependency.installed ? "ready" : "blocked"}`;
+    })
+    .filter(Boolean)
+    .join(" · ");
 
   if (err && !label) return null;
   if (!label) {
@@ -84,6 +121,9 @@ export function AgentChatRuntimeBadge({ live, className }: Props) {
         <p className={cn("mt-1 font-sans text-[11px] leading-snug", small ? "text-[#6a9a6a]" : "text-[#666666]")}>
           {demoLine}
         </p>
+      ) : null}
+      {sidecarSummary ? (
+        <p className="mt-1 font-mono text-[10px] leading-snug text-[#7c8590]">{sidecarSummary}</p>
       ) : null}
     </div>
   );

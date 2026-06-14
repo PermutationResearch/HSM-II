@@ -6,7 +6,12 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 
-const Select = SelectPrimitive.Root;
+function Select({
+  modal: _modal,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Root> & { modal?: boolean }) {
+  return <SelectPrimitive.Root {...props} />;
+}
 
 const SelectGroup = SelectPrimitive.Group;
 
@@ -70,8 +75,10 @@ SelectScrollDownButton.displayName = SelectPrimitive.ScrollDownButton.displayNam
 
 const SelectContent = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = "popper", ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content> & {
+    alignItemWithTrigger?: boolean;
+  }
+>(({ className, children, position = "popper", alignItemWithTrigger: _alignItemWithTrigger, ...props }, ref) => (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}

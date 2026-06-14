@@ -15,6 +15,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
+use crate::tools::security::validate_outbound_url;
 
 use super::agents;
 use super::http_api::{emit_task_event, enforce_runtime_budget_stop, register_idempotency};
@@ -1388,6 +1389,15 @@ async fn post_task_requires_human(
         .await
         {
             if !wh_url.is_empty() {
+                let Ok(wh_url) = validate_outbound_url(&wh_url) else {
+                    tracing::warn!(
+                        target: "hsm_company_tasks",
+                        company_id = %task.company_id,
+                        task_id = %task_id,
+                        "blocked task_requires_human webhook URL by outbound policy"
+                    );
+                    return Ok(Json(json!({ "task": task })));
+                };
                 let wh_payload = json!({
                     "event": "task_requires_human",
                     "task_id": task_id,
@@ -1398,10 +1408,11 @@ async fn post_task_requires_human(
                 });
                 tokio::spawn(async move {
                     let client = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
                         .timeout(std::time::Duration::from_secs(10))
                         .build()
                         .unwrap_or_default();
-                    let _ = client.post(&wh_url).json(&wh_payload).send().await;
+                    let _ = client.post(wh_url).json(&wh_payload).send().await;
                 });
             }
         }
@@ -1453,6 +1464,7 @@ async fn checkout_task(
         ));
     };
     enforce_runtime_budget_stop(pool, company_id, &agent).await?;
+    let ttl_sec = body.ttl_sec.clamp(60, 86_400);
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             checked_out_by = $1,
@@ -1469,7 +1481,7 @@ async fn checkout_task(
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(&agent)
-    .bind(body.ttl_sec)
+    .bind(ttl_sec)
     .bind(task_id)
     .fetch_optional(pool)
     .await
@@ -1914,9 +1926,15 @@ async fn spawn_subagent_tasks(
     let mut kbytes = [0u8; 8];
     kbytes.copy_from_slice(&task_id.as_bytes()[..8]);
     let lock_key = i64::from_be_bytes(kbytes);
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     let got_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
         .bind(lock_key)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -1964,7 +1982,7 @@ async fn spawn_subagent_tasks(
            FROM task_spawn_rules WHERE company_id = $1 AND active = true ORDER BY created_at"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
@@ -1992,12 +2010,6 @@ async fn spawn_subagent_tasks(
                 continue;
             }
         }
-        let mut tx = pool.begin().await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-        })?;
         for i in 0..r.max_subtasks {
             let display_n = next_task_display_number_tx(&mut tx, company_id)
                 .await
@@ -2033,13 +2045,13 @@ async fn spawn_subagent_tasks(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
             created.push(row);
         }
-        tx.commit().await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-        })?;
     }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     let actor = if body.actor.trim().is_empty() {
         "spawn_engine"
     } else {

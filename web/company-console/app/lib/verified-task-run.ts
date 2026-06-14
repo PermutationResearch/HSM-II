@@ -1,5 +1,7 @@
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
 import { RunOutputCompressor, type CompressedRunOutput } from "@/app/lib/run-output-compressor";
+import type { CompanyWorkflowPlan } from "@/app/lib/agent-loop-routines";
+import { buildHarnessFlightRecord, type HarnessFlightRecord, type HarnessTrace } from "@/app/lib/harness-repair";
 
 export type { CompressedRunOutput };
 
@@ -18,6 +20,8 @@ export type VerifiedEvidenceKind =
   | "command_output"
   | "files_touched"
   | "browser_proof"
+  | "harness_trace"
+  | "workflow_plan"
   | "failure_reason"
   | "final_summary"
   | "approval_record";
@@ -83,6 +87,8 @@ export type VerifiedTaskRun = {
   };
   contextBudget: VerifiedContextBudget;
   providerCostBadges: ProviderCostBadge[];
+  harnessFlightRecords: HarnessFlightRecord[];
+  workflowPlans: CompanyWorkflowPlan[];
   events: RunExecutionEventRecord[];
 };
 
@@ -289,6 +295,51 @@ function buildProviderCostBadges(
   ];
 }
 
+function isHarnessTrace(value: unknown): value is HarnessTrace {
+  const object = asObject(value);
+  return (
+    !!object &&
+    typeof object.promptMode === "string" &&
+    typeof object.channel === "string" &&
+    Array.isArray(object.toolEvents) &&
+    typeof object.approvalState === "string" &&
+    Array.isArray(object.validatorFailures) &&
+    typeof object.repairAttempts === "number" &&
+    typeof object.finalOutcome === "string"
+  );
+}
+
+function harnessFlightRecordsFromEvents(events: RunExecutionEventRecord[]): HarnessFlightRecord[] {
+  return events.flatMap((event) => {
+    if (event.event_type !== "harness_trace") return [];
+    const payload = asObject(event.payload);
+    const trace = payload?.harness_trace;
+    if (!isHarnessTrace(trace)) return [];
+    return [buildHarnessFlightRecord(trace)];
+  });
+}
+
+function isCompanyWorkflowPlan(value: unknown): value is CompanyWorkflowPlan {
+  const object = asObject(value);
+  return (
+    !!object &&
+    object.schema === "company_os.company_workflow_plan.v1" &&
+    typeof object.routineId === "string" &&
+    typeof object.title === "string" &&
+    Array.isArray(object.phases)
+  );
+}
+
+function workflowPlansFromEvents(events: RunExecutionEventRecord[]): CompanyWorkflowPlan[] {
+  return events.flatMap((event) => {
+    if (event.event_type !== "company_workflow_plan") return [];
+    const payload = asObject(event.payload);
+    const plan = payload?.workflow_plan;
+    if (!isCompanyWorkflowPlan(plan)) return [];
+    return [plan];
+  });
+}
+
 export function buildVerifiedTaskRun(
   run: AgentRunRecord,
   events: RunExecutionEventRecord[] = [],
@@ -311,6 +362,8 @@ export function buildVerifiedTaskRun(
   const compressedCommandOutputs = RunOutputCompressor.fromEvents(events);
   const contextBudget = buildContextBudget(turnPlan, grade, events, payloads);
   const providerCostBadges = buildProviderCostBadges(run, meta, turnPlan, payloads);
+  const harnessFlightRecords = harnessFlightRecordsFromEvents(events);
+  const workflowPlans = workflowPlansFromEvents(events);
   const expensiveRetryMeta = asObject(meta.expensive_retry_gate);
   const expensiveRetryGate = {
     required: truthy(expensiveRetryMeta?.required) || truthy(meta.expensive_retry_required),
@@ -359,6 +412,24 @@ export function buildVerifiedTaskRun(
       detail: text(browserProof?.route) ?? "No browser marker linked to this run.",
     },
     {
+      kind: "harness_trace",
+      label: "Harness trace",
+      present: harnessFlightRecords.length > 0,
+      detail:
+        harnessFlightRecords.length > 0
+          ? `${harnessFlightRecords.length} flight record${harnessFlightRecords.length === 1 ? "" : "s"} with layer attribution.`
+          : "No harness flight recorder event captured.",
+    },
+    {
+      kind: "workflow_plan",
+      label: "Workflow plan",
+      present: workflowPlans.length > 0,
+      detail:
+        workflowPlans.length > 0
+          ? `${workflowPlans.length} deterministic workflow plan${workflowPlans.length === 1 ? "" : "s"} attached.`
+          : "No deterministic workflow plan captured.",
+    },
+    {
       kind: "failure_reason",
       label: "Failure reason",
       present: !!failureReason || run.status !== "error",
@@ -389,6 +460,8 @@ export function buildVerifiedTaskRun(
     evidence.find((item) => item.kind === "files_touched")?.present ? "Touched files are listed as run artifacts." : null,
     evidence.find((item) => item.kind === "browser_proof")?.present ? "Browser proof is linked to the run." : null,
     compressedCommandOutputs.length > 0 ? "Raw command output is retained while compact output is shown in the timeline." : null,
+    harnessFlightRecords.length > 0 ? "Harness flight recorder diagnosis is attached to the run timeline." : null,
+    workflowPlans.length > 0 ? "Deterministic workflow phases and specialist steps are attached." : null,
     contextBudget.summary === "within budget" ? "Context budget is recorded and within limits." : null,
     expensiveRetryGate.required && !expensiveRetryGate.approved ? "Expensive retry gate is active: human approval is required." : null,
     pendingMutation ? "Mutation firewall is active: proposed changes require approval before apply/promote." : null,
@@ -409,6 +482,8 @@ export function buildVerifiedTaskRun(
     expensiveRetryGate,
     contextBudget,
     providerCostBadges,
+    harnessFlightRecords,
+    workflowPlans,
     events,
   };
 }

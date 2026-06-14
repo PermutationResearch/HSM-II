@@ -46,22 +46,22 @@ function looksLikeSubstantiveWorkerWork(skillSlug: string, prompt: string): bool
 
 /**
  * Resolve how operator worker-dispatch runs substantive work.
- * Default: HSM-II native ReAct worker via POST execute-worker.
+ * Thin chat defaults to native ReAct; substantive repo/workspace/tool work defaults to RLM REPL
+ * unless the operator explicitly pins HSM_CONSOLE_CODE_AGENT / HSM_EXECUTE_WORKER_BACKEND.
  */
 export function resolveConsoleWorkerBackend(skillSlug: string, prompt: string): ConsoleWorkerBackend {
-  const forced = normalizeForcedBackend(
-    process.env.HSM_CONSOLE_CODE_AGENT ?? process.env.HSM_EXECUTE_WORKER_BACKEND ?? "native_hermes",
-  );
+  const explicitBackend = process.env.HSM_CONSOLE_CODE_AGENT ?? process.env.HSM_EXECUTE_WORKER_BACKEND;
+  const forced = explicitBackend ? normalizeForcedBackend(explicitBackend) : null;
   if (forced) return forced;
-
-  if (!isOllamaLocalChat()) {
-    const legacy = resolveExecuteWorkerBackendForPrompt(prompt);
-    return legacy === "rlm_repl" ? "rlm_repl" : "native_hermes";
-  }
 
   const autoOff = process.env.HSM_CONSOLE_CODE_AGENT_AUTO === "0";
   if (!autoOff && looksLikeSubstantiveWorkerWork(skillSlug, prompt)) {
     return "rlm_repl";
+  }
+
+  if (!isOllamaLocalChat()) {
+    const legacy = resolveExecuteWorkerBackendForPrompt(prompt);
+    return legacy === "rlm_repl" ? "rlm_repl" : "native_hermes";
   }
 
   return "native_hermes";

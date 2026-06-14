@@ -18,6 +18,7 @@ use serde_json::Value;
 use tracing::{error, info, warn};
 
 use super::{object_schema, Tool, ToolOutput};
+use crate::tools::security::validate_outbound_url;
 
 // ── Last session (reuse when models omit session_id) ───────────────────────
 
@@ -317,6 +318,11 @@ impl Tool for BrowserNavigateTool {
         if url.is_empty() {
             return ToolOutput::error("URL parameter is required");
         }
+        let url = match validate_outbound_url(url) {
+            Ok(u) => u,
+            Err(e) => return ToolOutput::error(format!("Blocked by SSRF guard: {e}")),
+        };
+        let url = url.to_string();
 
         let Some(client) = &self.client else {
             return ToolOutput::error("BROWSERBASE_API_KEY not configured");

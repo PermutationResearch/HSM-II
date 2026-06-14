@@ -8,6 +8,26 @@ use super::{object_schema, Tool, ToolOutput};
 use crate::tools::connector_runtime::{auth_header, enforce_policy};
 use crate::tools::security::validate_outbound_url;
 
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_response_capped(response: reqwest::Response) -> Result<String, String> {
+    if response.content_length().unwrap_or(0) as usize > MAX_HTTP_RESPONSE_BYTES {
+        return Err(format!(
+            "response too large (max {} bytes)",
+            MAX_HTTP_RESPONSE_BYTES
+        ));
+    }
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_HTTP_RESPONSE_BYTES {
+        return Err(format!(
+            "response too large: {} bytes (max {})",
+            bytes.len(),
+            MAX_HTTP_RESPONSE_BYTES
+        ));
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".to_string())
+}
+
 // ============================================================================
 // HTTP Request Tool
 // ============================================================================
@@ -21,6 +41,7 @@ impl HttpRequestTool {
         Self {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_else(|e| {
                     eprintln!("[HSM-II] HttpRequestTool fallback client init: {}", e);
@@ -133,7 +154,7 @@ impl Tool for HttpRequestTool {
                     })
                     .collect();
 
-                match response.text().await {
+                match read_response_capped(response).await {
                     Ok(body) => {
                         // Try to parse as JSON
                         let parsed_body: Value = serde_json::from_str(&body)
@@ -187,6 +208,7 @@ impl WebhookSendTool {
         Self {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("Failed to create HTTP client"),
         }

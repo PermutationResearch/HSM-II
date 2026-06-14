@@ -203,6 +203,8 @@ function detectWorkerExecutionFailureReason(summary) {
   if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
   if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
   if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("typeerror: tools.") || s.includes("referenceerror: tools."))
+    return "Worker tool program failed before producing a valid final artifact.";
   if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
   if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
   return null;
@@ -447,6 +449,11 @@ test("detectWorkerExecutionFailureReason: no tool calls", () => {
 test("detectWorkerExecutionFailureReason: max turns", () => {
   const r = detectWorkerExecutionFailureReason("ended without a final answer (max turns reached)");
   assert.match(r ?? "", /exhausted/);
+});
+
+test("detectWorkerExecutionFailureReason: tool runtime TypeError", () => {
+  const r = detectWorkerExecutionFailureReason("Error: TypeError: tools.describe is not a function");
+  assert.match(r ?? "", /tool program failed/);
 });
 
 test("detectWorkerExecutionFailureReason: returns null on clean summary", () => {

@@ -174,6 +174,21 @@ def non_empty_str(value):
 def classify_reply_payload(payload):
     if payload.get("ok") is not True:
         raise AssertionError("reply.ok must be true")
+    outcome = payload.get("outcome")
+    if outcome == "final_answer":
+        assert non_empty_str(payload.get("reply")), "final_answer reply should include reply text"
+        return outcome
+    if outcome == "verified_worker_completion":
+        assert non_empty_str(payload.get("run_id")), "verified worker completion requires run_id"
+        assert payload.get("execution_verified") is True, "verified worker completion requires execution_verified=true"
+        return outcome
+    if outcome == "worker_handoff_pending":
+        assert non_empty_str(payload.get("run_id")), "worker handoff requires run_id"
+        assert payload.get("finalized") is False, "worker handoff must not be finalized"
+        assert payload.get("execution_verified") is not True, "worker handoff must not be execution verified"
+        return outcome
+    if outcome == "worker_rejected_unverified":
+        raise AssertionError("reply endpoint returned unverified worker rejection with ok=true")
     if non_empty_str(payload.get("reply")):
         return "direct_conversational"
     mode = payload.get("execution_mode")
@@ -184,6 +199,7 @@ def classify_reply_payload(payload):
 
 def classify_done_event(done_event, all_events):
     assert done_event.get("ok") is True, "done.ok must be true"
+    outcome = done_event.get("outcome")
     route = next((e for e in all_events if e.get("type") == "phase" and e.get("phase") == "turn_router"), None)
     route_worker = route.get("route_worker") if isinstance(route, dict) else None
     status = done_event.get("status")
@@ -192,6 +208,21 @@ def classify_done_event(done_event, all_events):
     execution_verified = done_event.get("execution_verified")
     has_reply = non_empty_str(done_event.get("reply"))
     has_run_id = non_empty_str(done_event.get("run_id"))
+
+    if outcome == "final_answer":
+        assert has_reply, "final_answer done event should include reply text"
+        return outcome
+    if outcome == "verified_worker_completion":
+        assert has_run_id, "verified worker completion requires run_id"
+        assert execution_verified is True, "verified worker completion requires execution_verified=true"
+        return outcome
+    if outcome == "worker_handoff_pending":
+        assert has_run_id, "worker handoff requires run_id"
+        assert finalized is False or status == "running", "worker handoff should be running or not finalized"
+        assert execution_verified is not True, "worker handoff must not be execution verified"
+        return outcome
+    if outcome == "worker_rejected_unverified":
+        raise AssertionError("done event returned unverified worker rejection with ok=true")
 
     if route_worker is False:
         assert has_reply, "direct conversational done event should include reply text"
@@ -218,6 +249,8 @@ reply_outcome = classify_reply_payload(reply)
 done_outcome = classify_done_event(done, events)
 if done_outcome == "verified_completion":
     assert (has_runtime or has_harness_meta), "verified completion missing runtime/harness metadata events"
+if done_outcome == "verified_worker_completion":
+    assert (has_runtime or has_harness_meta), "verified completion missing runtime/harness metadata events"
 report = {
     "ok": True,
     "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -234,6 +267,7 @@ report = {
         "status": reply.get("status"),
         "finalized": reply.get("finalized"),
         "worker_evidence": reply.get("worker_evidence"),
+        "payload_outcome": reply.get("outcome"),
     },
     "stream": {
         "event_count": len(events),
@@ -246,6 +280,7 @@ report = {
         "done_execution_mode": done.get("execution_mode"),
         "done_execution_verified": done.get("execution_verified"),
         "done_ok": done.get("ok"),
+        "done_payload_outcome": done.get("outcome"),
     },
 }
 with open(report_path, "w", encoding="utf-8") as f:

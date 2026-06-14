@@ -14,6 +14,7 @@ import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import {
   buildStrictToolFlowTrace,
+  classifyAgentChatOutcome,
   buildCompactedContextBundle,
   buildSystemPrompt,
   compactNotesForLlm,
@@ -173,6 +174,7 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({
       ok: true,
+      outcome: "final_answer",
       reply: `Sentinel reputation for "${sentinelCommand.query}" retrieved.`,
       at: new Date().toISOString(),
       sentinel,
@@ -239,6 +241,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error: result.error,
+          outcome: classifyAgentChatOutcome(result),
           run_id: result.runId ?? undefined,
           execution_mode: result.executionMode,
           worker_evidence: result.workerEvidence,
@@ -263,11 +266,13 @@ export async function POST(req: NextRequest) {
         compact_bytes: compact.bytes,
       },
     });
+    const outcome = classifyAgentChatOutcome(result);
     return NextResponse.json({
       ok: true,
+      outcome,
       reply: result.finalized
         ? `Completed \`${detectedSkill}\` in worker agent runtime.`
-        : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`,
+        : `Dispatched \`${detectedSkill}\` to worker runtime. This is a dispatch receipt; the stream or run timeline is the authoritative completion source.`,
       at: new Date().toISOString(),
       run_id: result.runId ?? undefined,
       skill: detectedSkill,
@@ -405,6 +410,7 @@ export async function POST(req: NextRequest) {
       const noteData = { context_notes: noteObj?.context_notes };
       return NextResponse.json({
         ok: true,
+        outcome: "final_answer",
         reply: optimizeReply,
         at: new Date().toISOString(),
         run_id: optimizeRunId,
@@ -449,6 +455,7 @@ export async function POST(req: NextRequest) {
             : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
         requireWorkerEvidence: true,
         terminalOnTelemetryTimeout: body.forceWorkerDispatch === true,
+        forceWorkerDispatch: body.forceWorkerDispatch === true,
         runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
         extraMeta: {
           trigger: "operator_chat",
@@ -469,6 +476,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             error: result.error,
+            outcome: classifyAgentChatOutcome(result),
             run_id: result.runId ?? undefined,
             execution_mode: result.executionMode,
             worker_evidence: result.workerEvidence,
@@ -493,6 +501,7 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json({
         ok: true,
+        outcome: classifyAgentChatOutcome(result),
         at: new Date().toISOString(),
         run_id: result.runId ?? undefined,
         skill: "worker-agent-loop",
@@ -615,6 +624,7 @@ export async function POST(req: NextRequest) {
     const noteObj = asObject(noteRaw);
     return NextResponse.json({
       ok: true,
+      outcome: "final_answer",
       reply,
       at: new Date().toISOString(),
       run_id: runId ?? undefined,
@@ -687,6 +697,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
+    outcome: "final_answer",
     reply,
     at: new Date().toISOString(),
     run_id: runId ?? undefined,

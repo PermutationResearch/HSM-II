@@ -27,8 +27,20 @@ if (!inputPath) {
 }
 
 const raw = readFileSync(resolve(process.cwd(), inputPath), "utf8");
-const missing = requiredTestIds.filter((id) => !raw.includes(id));
-const passed = missing.length === 0 && raw.includes("/workspace/start");
+let result = null;
+try {
+  result = JSON.parse(raw);
+} catch {
+  result = null;
+}
+const counts = result && typeof result === "object" && result.results && typeof result.results === "object"
+  ? result.results
+  : null;
+const missing = counts
+  ? requiredTestIds.filter((id) => Number(counts[id] ?? 0) !== 1)
+  : requiredTestIds.filter((id) => !raw.includes(id));
+const routeSeen = counts ? result.url === route : raw.includes("/workspace/start");
+const passed = missing.length === 0 && routeSeen;
 const marker = {
   passed,
   route,

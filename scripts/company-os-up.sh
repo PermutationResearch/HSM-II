@@ -101,7 +101,7 @@ if [[ "${HSM_OPENROUTER_STACK:-0}" == "1" ]]; then
   export DEFAULT_LLM_MODEL="$_or_free"
   export HSM_AGENT_CHAT_MODEL="$_or_free"
   export HSM_LLM_PROVIDER_ORDER=openrouter
-  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-rlm_repl}"
+  export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-native_hermes}"
   export HSM_EXECUTOR="${HSM_EXECUTOR:-1}"
   export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
   export HSM_OLLAMA_SKIP_PREWARM=1
@@ -140,12 +140,14 @@ is_stale_ollama_chat_tag() {
 
 resolve_ollama_chat_model() {
   local candidate="${1:-}"
-  if [[ -z "$candidate" ]] || looks_like_openrouter_slug "$candidate" || is_stale_ollama_chat_tag "$candidate"; then
+  if [[ -z "$candidate" ]] || looks_like_openrouter_slug "$candidate"; then
     echo ""
     return 0
   fi
   if ollama_model_exists "$candidate" 2>/dev/null; then
     echo "$candidate"
+  elif is_stale_ollama_chat_tag "$candidate"; then
+    echo ""
   else
     echo ""
   fi

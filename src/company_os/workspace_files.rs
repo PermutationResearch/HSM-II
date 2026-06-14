@@ -1,8 +1,10 @@
 //! Read/write files under a company's Paperclip `hsmii_home` from the console (path-safe).
 
 use axum::{
+    body::Body,
     extract::{Multipart, Path as PathParam, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
@@ -22,6 +24,8 @@ const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 /// Binary uploads (PDF, Office exports, images for path storage).
 const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
+/// Inline viewer responses for Extend UI document previews.
+const MAX_RAW_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 800;
 
 pub fn router() -> Router<ConsoleState> {
@@ -42,6 +46,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/workspace/file/trash",
             post(post_trash_workspace_file),
+        )
+        .route(
+            "/api/company/companies/:company_id/workspace/file/raw",
+            get(get_workspace_file_raw),
         )
         .route(
             "/api/company/companies/:company_id/workspace/file",
@@ -430,11 +438,108 @@ fn mime_from_workspace_path(file_abs: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("ico") => "image/x-icon",
         Some("pdf") => "application/pdf",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("md") | Some("markdown") => "text/markdown; charset=utf-8",
+        Some("txt") | Some("log") | Some("jsonl") => "text/plain; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Some("zip") => "application/zip",
         Some("gz") => "application/gzip",
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }
+}
+
+fn inline_content_disposition(file_abs: &Path) -> String {
+    let raw_name = file_abs
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace-file");
+    let mut safe = String::new();
+    for ch in raw_name.chars().take(180) {
+        match ch {
+            '"' | '\\' | ';' => safe.push('_'),
+            c if c.is_control() => safe.push('_'),
+            c => safe.push(c),
+        }
+    }
+    if safe.trim().is_empty() {
+        safe = "workspace-file".to_string();
+    }
+    format!("inline; filename=\"{safe}\"")
+}
+
+async fn get_workspace_file_raw(
+    State(st): State<ConsoleState>,
+    PathParam(company_id): PathParam<Uuid>,
+    Query(q): Query<FileQuery>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    if q.path.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "query parameter path is required" })),
+        ));
+    }
+    let home = resolve_company_home(pool, company_id).await?;
+    let home_canon = canonical_home(&home).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let rel = parse_rel_path(&q.path)
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    let file_abs = resolve_under_home(&home_canon, &rel)
+        .map_err(|m| (StatusCode::BAD_REQUEST, Json(json!({ "error": m }))))?;
+    if !file_abs.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "not a file", "path": q.path })),
+        ));
+    }
+    let meta = std::fs::metadata(&file_abs).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if meta.len() > MAX_RAW_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("file larger than {MAX_RAW_BYTES} bytes") })),
+        ));
+    }
+    let bytes = std::fs::read(&file_abs).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime_from_workspace_path(&file_abs))
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(
+            header::CONTENT_DISPOSITION,
+            inline_content_disposition(&file_abs),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })
 }
 
 async fn get_workspace_file(

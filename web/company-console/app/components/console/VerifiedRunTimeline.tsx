@@ -8,6 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import type { CompanyWorkflowPlan } from "@/app/lib/agent-loop-routines";
+import type { HarnessFlightRecord } from "@/app/lib/harness-repair";
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
 import {
   buildVerifiedTaskRun,
@@ -149,6 +151,81 @@ function ProviderCostPanel({ badges }: { badges: ProviderCostBadge[] }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function HarnessFlightRecorderPanel({ records }: { records: HarnessFlightRecord[] }) {
+  return (
+    <Card className="pc-panel border-admin-border">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">Agent flight recorder</CardTitle>
+        <CardDescription>Trace-guided harness diagnosis, layer attribution, and scoped repair evidence.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {records.length === 0 ? (
+          <p className="text-[12px] text-muted-foreground">No harness trace has been captured for this run yet.</p>
+        ) : (
+          records.map((record, index) => (
+            <div key={`${record.diagnosis.layer}-${index}`} className="rounded border border-admin-border bg-black/10 p-3">
+              <div className="flex flex-wrap gap-2">
+                {record.badges.map((badge) => (
+                  <Badge
+                    key={badge}
+                    variant={record.diagnosis.severity === "high" ? "destructive" : record.diagnosis.severity === "medium" ? "outline" : "secondary"}
+                    className="font-mono text-[10px]"
+                  >
+                    {badge}
+                  </Badge>
+                ))}
+              </div>
+              <p className="mt-2 text-[12px] text-foreground">{record.evidenceSummary}</p>
+              <p className="mt-1 text-[12px] text-muted-foreground">{record.diagnosis.suggestedRepair}</p>
+            </div>
+          ))
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function WorkflowPlanPanel({ plans }: { plans: CompanyWorkflowPlan[] }) {
+  return (
+    <Card className="pc-panel border-admin-border">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">Workflow plan</CardTitle>
+        <CardDescription>Deterministic phases and specialist subagent steps compiled from routine templates.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {plans.length === 0 ? (
+          <p className="text-[12px] text-muted-foreground">No workflow plan has been attached to this run yet.</p>
+        ) : (
+          plans.map((plan) => (
+            <div key={plan.routineId} className="rounded border border-admin-border bg-black/10 p-3">
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="outline" className="font-mono text-[10px]">{plan.schedule}</Badge>
+                <Badge variant="secondary" className="font-mono text-[10px]">{plan.coalesceKey}</Badge>
+                <Badge variant="secondary" className="font-mono text-[10px]">{plan.budget.maxSubagents} subagents</Badge>
+              </div>
+              <p className="mt-2 text-sm text-foreground">{plan.title}</p>
+              <div className="mt-2 space-y-2">
+                {plan.phases.map((phase) => (
+                  <div key={phase.id} className="rounded border border-admin-border/70 p-2">
+                    <p className="font-mono text-[10px] text-muted-foreground">{phase.mode} · {phase.title}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {phase.steps.map((step) => (
+                        <Badge key={step.id} variant="outline" className="font-mono text-[10px]">
+                          {step.agent}:{step.outputSchema}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -391,6 +468,9 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
               )}
             </CardContent>
           </Card>
+
+          <HarnessFlightRecorderPanel records={verified.harnessFlightRecords} />
+          <WorkflowPlanPanel plans={verified.workflowPlans} />
 
           <Card className="pc-panel border-admin-border">
             <CardHeader className="pb-3">

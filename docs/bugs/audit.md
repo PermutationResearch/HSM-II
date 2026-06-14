@@ -1,0 +1,2209 @@
+# HSM-II Defensive Security and Quality Audit
+
+Last updated: 2026-06-10
+
+## Scan Log / Coverage Checklist
+
+### Project Understanding
+
+- Root: `/Users/cno/hyper-stigmergic-morphogenesisII`.
+- Project type: mixed Rust/TypeScript/JavaScript/Python/Go monorepo for HSM-II / Company OS agent runtime, console, SDKs, harnesses, tool execution, schedulers, migrations, and Statica-derived UI/service code.
+- Main Rust manifests: `Cargo.toml`, `crates/hsm-api-contract/Cargo.toml`, `native/company_os_native/Cargo.toml`.
+- Main JS/TS manifests: `web/package.json`, `web/company-console/package.json`, `web/company-console-desktop/package.json`, `services/*/package.json`, `services/statica/package.json`, `company-os-sdk/typescript/package.json`, `docs-site/package.json`.
+- Python/Go manifests: `company-os-sdk/python/pyproject.toml`, `agent_tools/scripts/requirements.txt`, `scripts/meta-harness/requirements.txt`, `services/statica/server/go.mod`.
+- Primary untrusted input surfaces: HTTP/API routes, agent-chat prompts and tool calls, filesystem path parameters, shell/subprocess tools, connector/webhook/API clients, uploaded/attached files, markdown/rendered content, SQL-backed Company OS endpoints, daemon registration/heartbeat APIs, MCP/tool bridges, SDK/server examples, and config-driven schedulers.
+
+### Exclusions
+
+- `node_modules/`, `.next/`, `target/`, `dist/`, `build/`, `coverage/`: dependency/build artifacts, not authored source.
+- `runs/`, `jobs/`, `experiments*/`, `test_experiments/`, `training/checkpoints/`, `Library/`: generated run outputs, local caches, model/training artifacts, or environmental state.
+- `.git/`, `.claude/worktrees/`: VCS internals or duplicate worktrees, not the active source tree.
+- `external/`, `external_integrations/`: imported third-party/reference code; excluded from owned-code audit unless later promoted into production paths.
+- lockfiles: dependency resolution artifacts; dependency vulnerability review should be run separately with ecosystem scanners.
+
+### Audit Order
+
+1. Auth/authz, credentials, daemon registration, runtime policy, and Company OS HTTP routes.
+2. Tool execution, filesystem access, subprocess/shell, browser/API/web ingestion, MCP bridges.
+3. SQL migrations/data access and concurrency-sensitive task/run state.
+4. Next.js/API routes and frontend trust boundaries.
+5. Node/TS services, SDKs, desktop app, Statica service/app.
+6. Scripts/config/templates/skills/operator docs that affect execution.
+7. Tests/examples for security assumptions and missing coverage.
+
+### Inventory Summary
+
+- Total audit inventory files: 1941
+- Status key: pending, in progress, done, skipped-with-reason.
+
+#### Rust core (475)
+
+- [ ] pending - `src/action.rs`
+- [ ] pending - `src/agent.rs`
+- [ ] pending - `src/agent_core/agent.rs`
+- [ ] pending - `src/agent_core/attachments.rs`
+- [ ] pending - `src/agent_core/checkpoint.rs`
+- [ ] pending - `src/agent_core/context_cache.rs`
+- [ ] pending - `src/agent_core/events.rs`
+- [ ] pending - `src/agent_core/loop_core.rs`
+- [ ] pending - `src/agent_core/mod.rs`
+- [ ] pending - `src/agent_core/queue.rs`
+- [ ] pending - `src/agent_core/transport.rs`
+- [ ] pending - `src/analysis.rs`
+- [ ] pending - `src/api/appliance.rs`
+- [ ] pending - `src/api/llm_stream.rs`
+- [ ] pending - `src/api/mod.rs`
+- [ ] pending - `src/api/openai_v1.rs`
+- [ ] pending - `src/architecture_blueprint.rs`
+- [x] done - `src/auth.rs`
+- [ ] pending - `src/autocontext/agent_loop.rs`
+- [ ] pending - `src/autocontext/distillation.rs`
+- [ ] pending - `src/autocontext/harness.rs`
+- [ ] pending - `src/autocontext/mod.rs`
+- [ ] pending - `src/autocontext/storage.rs`
+- [ ] pending - `src/autocontext/validation.rs`
+- [ ] pending - `src/autonomous_team.rs`
+- [ ] pending - `src/batch_runner.rs`
+- [ ] pending - `src/bench/mod.rs`
+- [ ] pending - `src/bg_event.rs`
+- [ ] pending - `src/bin/agentd.rs`
+- [ ] pending - `src/bin/batch_experiment.rs`
+- [ ] pending - `src/bin/conductord.rs`
+- [ ] pending - `src/bin/deep_test.rs`
+- [ ] pending - `src/bin/hsm_a2a_adapter.rs`
+- [ ] pending - `src/bin/hsm_api.rs`
+- [ ] pending - `src/bin/hsm_archviz.rs`
+- [ ] pending - `src/bin/hsm_autoreason.rs`
+- [ ] pending - `src/bin/hsm_bench.rs`
+- [ ] pending - `src/bin/hsm_business_pack.rs`
+- [ ] pending - `src/bin/hsm_cc_orchestrate.rs`
+- [ ] pending - `src/bin/hsm_console.rs`
+- [ ] pending - `src/bin/hsm_council_demo.rs`
+- [ ] pending - `src/bin/hsm_creds.rs`
+- [ ] pending - `src/bin/hsm_daemon.rs`
+- [ ] pending - `src/bin/hsm_diagnostic.rs`
+- [ ] pending - `src/bin/hsm_eval.rs`
+- [ ] pending - `src/bin/hsm_gepa.rs`
+- [ ] pending - `src/bin/hsm_golden.rs`
+- [ ] pending - `src/bin/hsm_hil_eval.rs`
+- [ ] pending - `src/bin/hsm_inbox_draft.rs`
+- [ ] pending - `src/bin/hsm_longmemeval.rs`
+- [ ] pending - `src/bin/hsm_longmemeval_agent_chat.rs`
+- [ ] pending - `src/bin/hsm_meta_harness.rs`
+- [ ] pending - `src/bin/hsm_native_eval.rs`
+- [ ] pending - `src/bin/hsm_outer_loop.rs`
+- [ ] pending - `src/bin/hsm_skills.rs`
+- [ ] pending - `src/bin/hsm_trace2skill.rs`
+- [ ] pending - `src/bin/hsm_transcript_indexer.rs`
+- [ ] pending - `src/bin/hypergraphd.rs`
+- [ ] pending - `src/bin/integrated_agent.rs`
+- [ ] pending - `src/bin/integration_test.rs`
+- [ ] pending - `src/bin/investigate.rs`
+- [ ] pending - `src/bin/kb_builder.rs`
+- [ ] pending - `src/bin/ouroboros_gate.rs`
+- [ ] pending - `src/bin/personal_agent.rs`
+- [ ] pending - `src/bin/teamd.rs`
+- [ ] pending - `src/bin/tui_codex_demo.rs`
+- [ ] pending - `src/cass/context.rs`
+- [ ] pending - `src/cass/embedding.rs`
+- [ ] pending - `src/cass/mod.rs`
+- [ ] pending - `src/cass/semantic_graph.rs`
+- [ ] pending - `src/clean.rs`
+- [ ] pending - `src/coder_assistant/agent_loop.rs`
+- [ ] pending - `src/coder_assistant/mod.rs`
+- [ ] pending - `src/coder_assistant/plugin_lifecycle.rs`
+- [ ] pending - `src/coder_assistant/renderer.rs`
+- [ ] pending - `src/coder_assistant/schemas.rs`
+- [ ] pending - `src/coder_assistant/session.rs`
+- [ ] pending - `src/coder_assistant/streaming.rs`
+- [ ] pending - `src/coder_assistant/tools.rs`
+- [ ] pending - `src/columnar_engine.rs`
+- [ ] pending - `src/communication/gossip.rs`
+- [ ] pending - `src/communication/message.rs`
+- [ ] pending - `src/communication/mod.rs`
+- [ ] pending - `src/communication/protocol.rs`
+- [ ] pending - `src/communication/swarm.rs`
+- [ ] pending - `src/company_os/agent_definitions.rs`
+- [ ] pending - `src/company_os/agent_runs.rs`
+- [ ] pending - `src/company_os/agent_runtime.rs`
+- [ ] pending - `src/company_os/agents.rs`
+- [ ] pending - `src/company_os/asupersync_region.rs`
+- [ ] pending - `src/company_os/blob_artifacts.rs`
+- [ ] pending - `src/company_os/board.rs`
+- [ ] pending - `src/company_os/bundle.rs`
+- [ ] pending - `src/company_os/canonical_promotion.rs`
+- [ ] pending - `src/company_os/colgrep_bridge.rs`
+- [ ] pending - `src/company_os/company_memory.rs`
+- [ ] pending - `src/company_os/company_memory_hybrid.rs`
+- [ ] pending - `src/company_os/company_ralph.rs`
+- [x] done - `src/company_os/connectors.rs`
+- [ ] pending - `src/company_os/context_map_peek.rs`
+- [ ] pending - `src/company_os/context_map_promotion.rs`
+- [ ] pending - `src/company_os/context_policy.rs`
+- [ ] pending - `src/company_os/context_repo.rs`
+- [x] done - `src/company_os/credential_service.rs`
+- [ ] pending - `src/company_os/cxo_insights.rs`
+- [x] done - `src/company_os/daemon_auth.rs`
+- [ ] pending - `src/company_os/db_intelligence.rs`
+- [ ] pending - `src/company_os/dead_star.rs`
+- [ ] pending - `src/company_os/document_parse.rs`
+- [ ] pending - `src/company_os/dynamic_workflow.rs`
+- [ ] pending - `src/company_os/env_flags.rs`
+- [ ] pending - `src/company_os/eval_harness.rs`
+- [ ] pending - `src/company_os/eval_packs.rs`
+- [ ] pending - `src/company_os/execution_controller.rs`
+- [ ] pending - `src/company_os/execution_log.rs`
+- [ ] pending - `src/company_os/executor_bridge.rs`
+- [ ] pending - `src/company_os/external_adapter.rs`
+- [ ] pending - `src/company_os/gepa_service.rs`
+- [ ] pending - `src/company_os/hitl_scheduler.rs`
+- [x] done - `src/company_os/http_api.rs`
+- [ ] pending - `src/company_os/http_goals.rs`
+- [ ] pending - `src/company_os/http_governance.rs`
+- [x] done - `src/company_os/http_helpers.rs`
+- [x] done - `src/company_os/http_tasks.rs`
+- [x] done - `src/company_os/http_worker.rs`
+- [ ] pending - `src/company_os/identity.rs`
+- [ ] pending - `src/company_os/intelligence_operator.rs`
+- [ ] pending - `src/company_os/intelligence_signals.rs`
+- [ ] pending - `src/company_os/markdown_toc.rs`
+- [ ] pending - `src/company_os/memory_arbitrator.rs`
+- [ ] pending - `src/company_os/memory_engine.rs`
+- [ ] pending - `src/company_os/memory_jsonld.rs`
+- [ ] pending - `src/company_os/memory_retrieval.rs`
+- [ ] pending - `src/company_os/memory_summaries.rs`
+- [ ] pending - `src/company_os/mod.rs`
+- [ ] pending - `src/company_os/model_gateway.rs`
+- [ ] pending - `src/company_os/models_api.rs`
+- [ ] pending - `src/company_os/native_api.rs`
+- [ ] pending - `src/company_os/onboarding_contracts.rs`
+- [x] done - `src/company_os/openapi_connector.rs`
+- [ ] pending - `src/company_os/paperclip_import.rs`
+- [ ] pending - `src/company_os/paperclip_sync.rs`
+- [ ] pending - `src/company_os/patch_registry.rs`
+- [ ] pending - `src/company_os/pdf_text.rs`
+- [ ] pending - `src/company_os/promotion_gates.rs`
+- [ ] pending - `src/company_os/promotion_registry.rs`
+- [ ] pending - `src/company_os/python_ffi.rs`
+- [ ] pending - `src/company_os/rlm_repl.rs`
+- [ ] pending - `src/company_os/rlm_tools_bridge.rs`
+- [ ] pending - `src/company_os/run_execution_events.rs`
+- [ ] pending - `src/company_os/runtime_console.rs`
+- [x] done - `src/company_os/runtime_daemons.rs`
+- [ ] pending - `src/company_os/runtime_mesh.rs`
+- [ ] pending - `src/company_os/runtime_policy.rs`
+- [ ] pending - `src/company_os/runtime_policy_activation.rs`
+- [ ] pending - `src/company_os/runtime_policy_apply.rs`
+- [ ] pending - `src/company_os/runtime_policy_deltas.rs`
+- [ ] pending - `src/company_os/schema_catalog.rs`
+- [ ] pending - `src/company_os/self_improvement.rs`
+- [ ] pending - `src/company_os/sentinel.rs`
+- [ ] pending - `src/company_os/separate_verifier.rs`
+- [ ] pending - `src/company_os/snapshot_service.rs`
+- [ ] pending - `src/company_os/spend.rs`
+- [ ] pending - `src/company_os/store_promotion.rs`
+- [ ] pending - `src/company_os/structured_runtime.rs`
+- [ ] pending - `src/company_os/tenant.rs`
+- [ ] pending - `src/company_os/tool_catalog.rs`
+- [ ] pending - `src/company_os/trace2skill_bridge.rs`
+- [ ] pending - `src/company_os/trace_router.rs`
+- [ ] pending - `src/company_os/trace_skill_promotion.rs`
+- [ ] pending - `src/company_os/trace_store.rs`
+- [ ] pending - `src/company_os/traces.rs`
+- [ ] pending - `src/company_os/trigger_delivery.rs`
+- [ ] pending - `src/company_os/typed_combinator_controller.rs`
+- [ ] pending - `src/company_os/worker_lane.rs`
+- [ ] pending - `src/company_os/workflow_contract.rs`
+- [ ] pending - `src/company_os/workflow_state.rs`
+- [ ] pending - `src/company_os/workspace_catalog.rs`
+- [ ] pending - `src/company_os/workspace_files.rs`
+- [ ] pending - `src/conductor.rs`
+- [ ] pending - `src/consensus.rs`
+- [ ] pending - `src/console/mod.rs`
+- [ ] pending - `src/context_manifest.rs`
+- [ ] pending - `src/council/debate.rs`
+- [ ] pending - `src/council/llm_deliberation.rs`
+- [ ] pending - `src/council/mod.rs`
+- [ ] pending - `src/council/mode_switcher.rs`
+- [ ] pending - `src/council/orchestrate.rs`
+- [ ] pending - `src/council/ralph.rs`
+- [ ] pending - `src/council/simple.rs`
+- [ ] pending - `src/council/trace_summarizer.rs`
+- [ ] pending - `src/credential_broker.rs`
+- [ ] pending - `src/credential_vault.rs`
+- [ ] pending - `src/credential_verifier.rs`
+- [ ] pending - `src/creds/broker.rs`
+- [ ] pending - `src/creds/mod.rs`
+- [ ] pending - `src/creds/scanner.rs`
+- [ ] pending - `src/creds/skill_gen.rs`
+- [ ] pending - `src/creds/vault.rs`
+- [ ] pending - `src/creds/verifier.rs`
+- [ ] pending - `src/cypher_parser.rs`
+- [ ] pending - `src/database.rs`
+- [ ] pending - `src/delegation.rs`
+- [ ] pending - `src/disk_backed_vector_index.rs`
+- [ ] pending - `src/dks/flux.rs`
+- [ ] pending - `src/dks/mod.rs`
+- [ ] pending - `src/dks/multifractal.rs`
+- [ ] pending - `src/dks/population.rs`
+- [ ] pending - `src/dks/replicator.rs`
+- [ ] pending - `src/dks/selection.rs`
+- [ ] pending - `src/dks/stigmergic_entity.rs`
+- [ ] pending - `src/dream/crystallize.rs`
+- [ ] pending - `src/dream/deposit.rs`
+- [ ] pending - `src/dream/engine.rs`
+- [ ] pending - `src/dream/mod.rs`
+- [ ] pending - `src/dream/motif.rs`
+- [ ] pending - `src/dream/survival.rs`
+- [ ] pending - `src/dream/trajectory.rs`
+- [ ] pending - `src/dream_advisor.rs`
+- [ ] pending - `src/dspy.rs`
+- [ ] pending - `src/dspy_session.rs`
+- [ ] pending - `src/email/classifier.rs`
+- [ ] pending - `src/email/client.rs`
+- [ ] pending - `src/email/ladybug_storage.rs`
+- [ ] pending - `src/email/memory.rs`
+- [ ] pending - `src/email/mod.rs`
+- [ ] pending - `src/email/responder.rs`
+- [ ] pending - `src/embed_cache.rs`
+- [ ] pending - `src/embedded_graph_store.rs`
+- [ ] pending - `src/embedding_index.rs`
+- [ ] pending - `src/eval/artifacts.rs`
+- [ ] pending - `src/eval/autoreason.rs`
+- [ ] pending - `src/eval/calibration.rs`
+- [ ] pending - `src/eval/compounding.rs`
+- [ ] pending - `src/eval/external.rs`
+- [ ] pending - `src/eval/hsm_native_metrics.rs`
+- [ ] pending - `src/eval/hsm_native_tasks.rs`
+- [ ] pending - `src/eval/judges.rs`
+- [ ] pending - `src/eval/longmemeval_quick_match.rs`
+- [ ] pending - `src/eval/memory_graph.rs`
+- [ ] pending - `src/eval/memory_graph_sqlite.rs`
+- [ ] pending - `src/eval/metrics.rs`
+- [ ] pending - `src/eval/mod.rs`
+- [ ] pending - `src/eval/proposer.rs`
+- [ ] pending - `src/eval/run_store.rs`
+- [ ] pending - `src/eval/runner.rs`
+- [ ] pending - `src/eval/suites.rs`
+- [ ] pending - `src/eval/tasks.rs`
+- [ ] pending - `src/eval/trace.rs`
+- [ ] pending - `src/experiment.rs`
+- [ ] pending - `src/external_connectors.rs`
+- [ ] pending - `src/federation/client.rs`
+- [ ] pending - `src/federation/conflict.rs`
+- [ ] pending - `src/federation/mod.rs`
+- [ ] pending - `src/federation/partition.rs`
+- [ ] pending - `src/federation/propagation.rs`
+- [ ] pending - `src/federation/server.rs`
+- [ ] pending - `src/federation/state_sync.rs`
+- [ ] pending - `src/federation/trust.rs`
+- [ ] pending - `src/federation/types.rs`
+- [ ] pending - `src/flags/demo.rs`
+- [ ] pending - `src/flags/mod.rs`
+- [ ] pending - `src/fs_atomic.rs`
+- [ ] pending - `src/gateways/discord.rs`
+- [ ] pending - `src/gateways/matrix.rs`
+- [ ] pending - `src/gateways/mod.rs`
+- [ ] pending - `src/gateways/signal.rs`
+- [ ] pending - `src/gateways/telegram.rs`
+- [ ] pending - `src/gepa/mod.rs`
+- [ ] pending - `src/governance.rs`
+- [ ] pending - `src/graph_runtime.rs`
+- [ ] pending - `src/harness/agent_capabilities.rs`
+- [ ] pending - `src/harness/anti_sycophancy.rs`
+- [ ] pending - `src/harness/approval.rs`
+- [ ] pending - `src/harness/cc_orchestrator.rs`
+- [ ] pending - `src/harness/context_repo.rs`
+- [ ] pending - `src/harness/context_tier.rs`
+- [ ] pending - `src/harness/control_plane.rs`
+- [ ] pending - `src/harness/coordinator.rs`
+- [ ] pending - `src/harness/council_socratic.rs`
+- [ ] pending - `src/harness/deeplink.rs`
+- [ ] pending - `src/harness/docker_bash.rs`
+- [ ] pending - `src/harness/events.rs`
+- [ ] pending - `src/harness/lh_contract.rs`
+- [ ] pending - `src/harness/lh_trace.rs`
+- [ ] pending - `src/harness/migrations.rs`
+- [ ] pending - `src/harness/mod.rs`
+- [ ] pending - `src/harness/posix_sandbox.rs`
+- [ ] pending - `src/harness/redact.rs`
+- [ ] pending - `src/harness/resume.rs`
+- [ ] pending - `src/harness/runtime.rs`
+- [ ] pending - `src/harness/scheduler.rs`
+- [ ] pending - `src/harness/session_persist.rs`
+- [ ] pending - `src/harness/srt_sandbox.rs`
+- [ ] pending - `src/harness/store.rs`
+- [x] done - `src/harness/thread_workspace.rs`
+- [ ] pending - `src/harness/tool_checkpoint.rs`
+- [ ] pending - `src/harness/types.rs`
+- [ ] pending - `src/hnsw_index.rs`
+- [ ] pending - `src/honcho/context_packer.rs`
+- [ ] pending - `src/honcho/inference_worker.rs`
+- [ ] pending - `src/honcho/mod.rs`
+- [ ] pending - `src/honcho/peer.rs`
+- [ ] pending - `src/honcho/session_visibility.rs`
+- [ ] pending - `src/honcho/user_representation.rs`
+- [ ] pending - `src/hyper_stigmergy.rs`
+- [ ] pending - `src/hypergraph.rs`
+- [ ] pending - `src/investigation/mod.rs`
+- [ ] pending - `src/investigation_engine.rs`
+- [ ] pending - `src/investigation_tools.rs`
+- [ ] pending - `src/kuramoto.rs`
+- [ ] pending - `src/lcm/mod.rs`
+- [ ] pending - `src/lcm/operators.rs`
+- [ ] pending - `src/lcm/recall_tools.rs`
+- [ ] pending - `src/lcm/storage.rs`
+- [ ] pending - `src/lib.rs`
+- [ ] pending - `src/llm/cache.rs`
+- [ ] pending - `src/llm/client.rs`
+- [ ] pending - `src/llm/engine.rs`
+- [ ] pending - `src/llm/eval_cache.rs`
+- [ ] pending - `src/llm/mod.rs`
+- [ ] pending - `src/llm/model.rs`
+- [ ] pending - `src/llm/policy.rs`
+- [ ] pending - `src/llm/streaming.rs`
+- [ ] pending - `src/llm/tokenizer.rs`
+- [ ] pending - `src/loop_main.rs`
+- [ ] pending - `src/main.rs`
+- [ ] pending - `src/main_snapshots.rs`
+- [ ] pending - `src/memory.rs`
+- [ ] pending - `src/meta_graph.rs`
+- [ ] pending - `src/metrics.rs`
+- [ ] pending - `src/metrics_dks_ext.rs`
+- [ ] pending - `src/mirofish.rs`
+- [ ] pending - `src/navigation/indexer.rs`
+- [ ] pending - `src/navigation/mod.rs`
+- [ ] pending - `src/navigation/parser.rs`
+- [ ] pending - `src/navigation/search.rs`
+- [ ] pending - `src/object_storage.rs`
+- [ ] pending - `src/observability.rs`
+- [ ] pending - `src/ollama_client.rs`
+- [ ] pending - `src/onboard.rs`
+- [ ] pending - `src/optimize_anything/evaluator.rs`
+- [ ] pending - `src/optimize_anything/mod.rs`
+- [ ] pending - `src/optimize_anything/proposer.rs`
+- [ ] pending - `src/optimize_anything/types.rs`
+- [ ] pending - `src/optimizer.rs`
+- [ ] pending - `src/ouroboros_compat/mod.rs`
+- [ ] pending - `src/ouroboros_compat/phase1_policy.rs`
+- [ ] pending - `src/ouroboros_compat/phase2_risk_gate.rs`
+- [ ] pending - `src/ouroboros_compat/phase3_council_bridge.rs`
+- [ ] pending - `src/ouroboros_compat/phase4_evidence_contract.rs`
+- [ ] pending - `src/ouroboros_compat/phase5_ops_memory.rs`
+- [ ] pending - `src/outcome_inference.rs`
+- [ ] pending - `src/paperclip/capability.rs`
+- [ ] pending - `src/paperclip/dri.rs`
+- [ ] pending - `src/paperclip/goal.rs`
+- [ ] pending - `src/paperclip/intelligence.rs`
+- [ ] pending - `src/paperclip/mod.rs`
+- [ ] pending - `src/paperclip/org.rs`
+- [ ] pending - `src/paperclip/template.rs`
+- [ ] pending - `src/persistence/ladybug_native.rs`
+- [ ] pending - `src/persistence/lbug_hsm_schema.rs`
+- [ ] pending - `src/persistence/lbug_world_store.rs`
+- [ ] pending - `src/persistence/mod.rs`
+- [ ] pending - `src/personal/agent_memory_pipeline.rs`
+- [ ] pending - `src/personal/autodream.rs`
+- [ ] pending - `src/personal/business_pack.rs`
+- [ ] pending - `src/personal/enhanced_agent.rs`
+- [ ] pending - `src/personal/gateway.rs`
+- [ ] pending - `src/personal/harness_verification_gate.rs`
+- [ ] pending - `src/personal/heartbeat.rs`
+- [ ] pending - `src/personal/hsm_cron.rs`
+- [ ] pending - `src/personal/hypergraph_client.rs`
+- [ ] pending - `src/personal/integrated_agent.rs`
+- [ ] pending - `src/personal/kairos.rs`
+- [ ] pending - `src/personal/kb_manifest.rs`
+- [ ] pending - `src/personal/md_hygiene.rs`
+- [ ] pending - `src/personal/memory.rs`
+- [ ] pending - `src/personal/mod.rs`
+- [ ] pending - `src/personal/ops_config.rs`
+- [ ] pending - `src/personal/outbound.rs`
+- [ ] pending - `src/personal/pairing_store.rs`
+- [ ] pending - `src/personal/path_attachments.rs`
+- [ ] pending - `src/personal/persona.rs`
+- [ ] pending - `src/personal/prompt_assembly.rs`
+- [ ] pending - `src/personal/prompt_defaults.rs`
+- [ ] pending - `src/personal/task_trail.rs`
+- [ ] pending - `src/pi_ai_compat/mod.rs`
+- [ ] pending - `src/pi_tools.rs`
+- [ ] pending - `src/policy_config.rs`
+- [ ] pending - `src/prolog_embedding_bridge.rs`
+- [ ] pending - `src/prolog_engine.rs`
+- [ ] pending - `src/property_graph.rs`
+- [ ] pending - `src/query_engine.rs`
+- [ ] pending - `src/real/api.rs`
+- [ ] pending - `src/real/mod.rs`
+- [ ] pending - `src/reasoning_braid.rs`
+- [ ] pending - `src/reward.rs`
+- [ ] pending - `src/rlm.rs`
+- [ ] pending - `src/rlm_v2/context.rs`
+- [ ] pending - `src/rlm_v2/executor.rs`
+- [ ] pending - `src/rlm_v2/llm_bridge.rs`
+- [ ] pending - `src/rlm_v2/mod.rs`
+- [ ] pending - `src/rlm_v2/runtime.rs`
+- [ ] pending - `src/rlm_v2/trajectory.rs`
+- [ ] pending - `src/runtime_control.rs`
+- [ ] pending - `src/scenario_simulator.rs`
+- [ ] pending - `src/scheduler/gardening.rs`
+- [ ] pending - `src/scheduler/mod.rs`
+- [ ] pending - `src/scheduler/worker.rs`
+- [ ] pending - `src/server/bind.rs`
+- [ ] pending - `src/server/cors.rs`
+- [ ] pending - `src/server/mod.rs`
+- [ ] pending - `src/sft/mod.rs`
+- [ ] pending - `src/skill.rs`
+- [ ] pending - `src/skill_markdown.rs`
+- [ ] pending - `src/snapshots.rs`
+- [ ] pending - `src/social_memory.rs`
+- [ ] pending - `src/social_memory_demo.rs`
+- [ ] pending - `src/stigmergic_policy.rs`
+- [ ] pending - `src/team_api.rs`
+- [ ] pending - `src/telemetry.rs`
+- [ ] pending - `src/tenant.rs`
+- [x] done - `src/tools/api_tools.rs`
+- [x] done - `src/tools/bash_policy.rs`
+- [ ] pending - `src/tools/batch_tools.rs`
+- [x] done - `src/tools/browser_tools.rs`
+- [ ] pending - `src/tools/browser_use_tool.rs`
+- [ ] pending - `src/tools/bundle.rs`
+- [ ] pending - `src/tools/calculation_tools.rs`
+- [ ] pending - `src/tools/company_os_tools.rs`
+- [ ] pending - `src/tools/connector_runtime.rs`
+- [ ] pending - `src/tools/email_tools.rs`
+- [x] done - `src/tools/file_tools.rs`
+- [ ] pending - `src/tools/firecrawl_tool.rs`
+- [ ] pending - `src/tools/flags_tools.rs`
+- [ ] pending - `src/tools/git_tools.rs`
+- [ ] pending - `src/tools/harness_gate.rs`
+- [ ] pending - `src/tools/integrated_executor.rs`
+- [x] done - `src/tools/mcp_bridge.rs`
+- [ ] pending - `src/tools/mod.rs`
+- [ ] pending - `src/tools/ops_tools.rs`
+- [ ] pending - `src/tools/prediction_tool.rs`
+- [ ] pending - `src/tools/registry.rs`
+- [ ] pending - `src/tools/rlm_tool.rs`
+- [ ] pending - `src/tools/schema_catalog_tools.rs`
+- [ ] pending - `src/tools/scored_tool_router.rs`
+- [ ] pending - `src/tools/secret_scanner.rs`
+- [x] done - `src/tools/security.rs`
+- [x] done - `src/tools/shell_tools.rs`
+- [ ] pending - `src/tools/skill_md_tools.rs`
+- [ ] pending - `src/tools/subprocess_env.rs`
+- [ ] pending - `src/tools/system_tools.rs`
+- [ ] pending - `src/tools/text_tools.rs`
+- [x] done - `src/tools/tool_permissions.rs`
+- [x] done - `src/tools/web_ingest.rs`
+- [ ] pending - `src/tools/web_search.rs`
+- [ ] pending - `src/trace2skill/analyst.rs`
+- [ ] pending - `src/trace2skill/from_eval.rs`
+- [ ] pending - `src/trace2skill/mod.rs`
+- [ ] pending - `src/transaction_layer.rs`
+- [ ] pending - `src/tui_agent_hub.rs`
+- [ ] pending - `src/tui_codex_style.rs`
+- [ ] pending - `src/typedb/agent_graph.rs`
+- [ ] pending - `src/typedb/client.rs`
+- [ ] pending - `src/typedb/memory_graph.rs`
+- [ ] pending - `src/typedb/mod.rs`
+- [ ] pending - `src/typedb/promise_graph.rs`
+- [ ] pending - `src/typedb/schema.rs`
+- [ ] pending - `src/usage_tracker.rs`
+- [ ] pending - `src/vault.rs`
+- [ ] pending - `src/worker_intent.rs`
+- [ ] pending - `src/workflow.rs`
+- [ ] pending - `src/world_controller.rs`
+- [ ] pending - `src/world_guardrails.rs`
+
+#### Rust crates/native (4)
+
+- [ ] pending - `crates/hsm-api-contract/src/lib.rs`
+- [ ] pending - `crates/hsm-api-contract/src/tasks.rs`
+- [ ] pending - `native/company_os_native/src/lib.rs`
+- [ ] pending - `native/company_os_native/src/nif.rs`
+
+#### SQL migrations (75)
+
+- [ ] pending - `migrations/20250401120000__company_os.sql`
+- [ ] pending - `migrations/20260401061000__policy_queue_connectors.sql`
+- [ ] pending - `migrations/20260401113000__subagent_collab_improvement.sql`
+- [ ] pending - `migrations/20260401123000__automation_reliability_and_scale.sql`
+- [ ] pending - `migrations/20260401140000__company_agents.sql`
+- [ ] pending - `migrations/20260402120000__task_display_keys.sql`
+- [ ] pending - `migrations/20260402140000__task_run_snapshots.sql`
+- [ ] pending - `migrations/20260403150000__company_context_markdown.sql`
+- [ ] pending - `migrations/20260403160000__company_skills.sql`
+- [ ] pending - `migrations/20260404180000__task_requires_human.sql`
+- [ ] pending - `migrations/20260405200000__company_projects.sql`
+- [ ] pending - `migrations/20260406120000__company_shared_memory.sql`
+- [ ] pending - `migrations/20260407100000__memory_fts_kind_context_notes.sql`
+- [ ] pending - `migrations/20260408120000__task_capability_refs.sql`
+- [ ] pending - `migrations/20260408140000__goals_paperclip_dri.sql`
+- [ ] pending - `migrations/20260409120000__agent_runs.sql`
+- [ ] pending - `migrations/20260409140000__company_issue_labels.sql`
+- [ ] pending - `migrations/20260410120000__company_memory_embedding.sql`
+- [ ] pending - `migrations/20260410200000__signals_and_task_provenance.sql`
+- [ ] pending - `migrations/20260411100000__memory_graph_versioning_provenance.sql`
+- [ ] pending - `migrations/20260411143000__self_improvement_loop.sql`
+- [ ] pending - `migrations/20260412100000__store_promotion_pipeline.sql`
+- [ ] pending - `migrations/20260412153000__memory_engine_substrate.sql`
+- [ ] pending - `migrations/20260412191000__company_credentials.sql`
+- [ ] pending - `migrations/20260413110000__shared_thread_sessions.sql`
+- [ ] pending - `migrations/20260413170000__enterprise_p1_sso_rbac_retention.sql`
+- [ ] pending - `migrations/20260413193000__handoff_action_nonces.sql`
+- [ ] pending - `migrations/20260413213000__connector_control_plane.sql`
+- [ ] pending - `migrations/20260413223000__company_email_operator_queue.sql`
+- [ ] pending - `migrations/20260413233000__company_profile_and_universality.sql`
+- [ ] pending - `migrations/20260414120000__context_repo_publishes.sql`
+- [ ] pending - `migrations/20260415101500__company_tool_catalog.sql`
+- [ ] pending - `migrations/20260416120000__company_default_workspace_root.sql`
+- [ ] pending - `migrations/20260417100000__company_autonomy_scheduler_approval_kpi.sql`
+- [ ] pending - `migrations/20260418120000__company_os_manager_ux.sql`
+- [ ] pending - `migrations/20260428143000__connector_sessions_and_triggers.sql`
+- [ ] pending - `migrations/20260503120000__canonical_promotion.sql`
+- [ ] pending - `migrations/20260506120000__self_improvement_feedback.sql`
+- [ ] pending - `migrations/20260507000000__agent_run_traces.sql`
+- [ ] pending - `migrations/20260507010000__si_benchmark_packs.sql`
+- [ ] pending - `migrations/20260507020000__si_eval_runs.sql`
+- [ ] pending - `migrations/20260507030000__si_patch_versions.sql`
+- [ ] pending - `migrations/20260507100000__oauth_token_refresh_and_user_identity.sql`
+- [ ] pending - `migrations/20260507110000__chat_thread_canonical_user.sql`
+- [ ] pending - `migrations/20260508000000__context_engineering.sql`
+- [ ] pending - `migrations/20260512000000__workflow_contracts.sql`
+- [ ] pending - `migrations/20260512100000__company_llm_gateway.sql`
+- [ ] pending - `migrations/20260513100000__sentinel_memory.sql`
+- [ ] pending - `migrations/20260514120000__session_templates_trigger_log.sql`
+- [ ] pending - `migrations/20260517000000__company_eval_packs.sql`
+- [ ] pending - `migrations/20260518000000__company_eval_runs.sql`
+- [ ] pending - `migrations/20260518010000__company_eval_kill_criteria.sql`
+- [ ] pending - `migrations/20260518020000__company_eval_reviews.sql`
+- [ ] pending - `migrations/20260518030000__company_memory_provenance.sql`
+- [ ] pending - `migrations/20260518040000__skill_first_class_eval.sql`
+- [ ] pending - `migrations/20260518050000__company_eval_promotions.sql`
+- [ ] pending - `migrations/20260519120000__memory_retrieval_surface.sql`
+- [ ] pending - `migrations/20260520120000__statica_runtime_and_dead_star.sql`
+- [ ] pending - `migrations/20260520140000__eval_pack_fixtures.sql`
+- [ ] pending - `migrations/20260520150000__rls_scaffolding.sql`
+- [ ] pending - `migrations/20260521120000__execution_event_log_ax.sql`
+- [ ] pending - `migrations/20260524120000__runtime_policy_deltas.sql`
+- [ ] pending - `migrations/20260524133000__runtime_policy_activation_and_trace_skill.sql`
+- [ ] pending - `migrations/20260524143000__memory_context_map_artifact.sql`
+- [ ] pending - `migrations/20260524150000__reflex_trace_skill_snapshots.sql`
+- [ ] pending - `migrations/20260524151000__operator_dreams_artifact_types.sql`
+- [ ] pending - `migrations/20260525120000__cxo_insights_and_policy_verify.sql`
+- [ ] pending - `migrations/20260525150000__company_blob_artifacts.sql`
+- [ ] pending - `migrations/20260525160000__trace_router.sql`
+- [ ] pending - `migrations/20260525170000__trace_router_deltas.sql`
+- [ ] pending - `migrations/20260525200000__schema_catalog.sql`
+- [ ] pending - `migrations/20260525220000__context_map_proposals.sql`
+- [ ] pending - `migrations/20260526120000__run_execution_events.sql`
+- [ ] pending - `migrations/20260603120000__snapshot_service_and_promotion_registry.sql`
+- [ ] pending - `migrations/20260604123000__restore_context_map_artifact_type.sql`
+
+#### Next web app (28)
+
+- [ ] pending - `web/app/api/gen-ui/stream/route.ts`
+- [ ] pending - `web/app/architecture/page.tsx`
+- [ ] pending - `web/app/council/page.tsx`
+- [ ] pending - `web/app/gen-ui/GenUiStreamClient.tsx`
+- [ ] pending - `web/app/gen-ui/page.tsx`
+- [ ] pending - `web/app/globals.css`
+- [ ] pending - `web/app/layout.tsx`
+- [ ] pending - `web/app/llm-chat/page.tsx`
+- [ ] pending - `web/app/memory/page.tsx`
+- [ ] pending - `web/app/page.tsx`
+- [ ] pending - `web/app/peers/[id]/page.tsx`
+- [ ] pending - `web/app/peers/page.tsx`
+- [ ] pending - `web/components/PrettyJson.tsx`
+- [ ] pending - `web/components/gen-ui/HsmGenUiView.tsx`
+- [ ] pending - `web/lib/api.ts`
+- [ ] pending - `web/lib/gen-ui/demo-spec.ts`
+- [ ] pending - `web/lib/gen-ui/hsm-catalog.ts`
+- [ ] pending - `web/lib/gen-ui/llm-prompt.ts`
+- [ ] pending - `web/lib/gen-ui/spec-to-stream-patches.ts`
+- [ ] pending - `web/lib/llm-chat-stream.ts`
+- [ ] pending - `web/next-env.d.ts`
+- [ ] pending - `web/next.config.ts`
+- [ ] pending - `web/package-lock.json`
+- [ ] pending - `web/package.json`
+- [ ] pending - `web/postcss.config.mjs`
+- [ ] pending - `web/scripts/verify-gen-ui.ts`
+- [ ] pending - `web/tailwind.config.ts`
+- [ ] pending - `web/tsconfig.json`
+
+#### Company console (294)
+
+- [ ] pending - `web/company-console/app/api-adapter/agents.ts`
+- [ ] pending - `web/company-console/app/api-adapter/client.ts`
+- [ ] pending - `web/company-console/app/api-adapter/companies.ts`
+- [ ] pending - `web/company-console/app/api-adapter/health.ts`
+- [ ] pending - `web/company-console/app/api-adapter/types.ts`
+- [ ] pending - `web/company-console/app/api/agent-chat-reply/route.ts`
+- [ ] pending - `web/company-console/app/api/agent-chat-reply/stream/route.ts`
+- [ ] pending - `web/company-console/app/api/agent-chat-runtime/route.ts`
+- [ ] pending - `web/company-console/app/api/agent-runs/interaction/route.ts`
+- [ ] pending - `web/company-console/app/api/agent-runs/resume/route.ts`
+- [ ] pending - `web/company-console/app/api/architecture/route.ts`
+- [ ] pending - `web/company-console/app/api/companies-sh/install/route.ts`
+- [ ] pending - `web/company-console/app/api/companies-sh/route.ts`
+- [ ] pending - `web/company-console/app/api/companies-sh/submit-idea/route.ts`
+- [ ] pending - `web/company-console/app/api/companies-sh/yc-bench/route.ts`
+- [ ] pending - `web/company-console/app/api/companies-sh/yc-bench/run/route.ts`
+- [ ] pending - `web/company-console/app/api/company-search/route.ts`
+- [ ] pending - `web/company-console/app/api/company/[[...path]]/route.ts`
+- [ ] pending - `web/company-console/app/api/company/companies/[companyId]/memory/[memoryId]/delete/route.ts`
+- [ ] pending - `web/company-console/app/api/company/companies/[companyId]/workspace/file/delete/route.ts`
+- [ ] pending - `web/company-console/app/api/company/delete-workspace-file/route.ts`
+- [ ] pending - `web/company-console/app/api/console/[[...path]]/route.ts`
+- [ ] pending - `web/company-console/app/api/council/deliberate/route.ts`
+- [ ] pending - `web/company-console/app/api/eval-run/route.ts`
+- [ ] pending - `web/company-console/app/api/operator-dictation/route.ts`
+- [ ] pending - `web/company-console/app/api/operator-dictation/vocabulary/route.ts`
+- [ ] pending - `web/company-console/app/api/paperclip/[[...path]]/route.ts`
+- [ ] pending - `web/company-console/app/api/sentinel/reputation/[[...path]]/route.ts`
+- [ ] pending - `web/company-console/app/api/skill-run/route.ts`
+- [ ] pending - `web/company-console/app/components/ActionBar.tsx`
+- [ ] pending - `web/company-console/app/components/AntiSycophancyPanel.tsx`
+- [ ] pending - `web/company-console/app/components/AutomationSuggestionsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanyAgentSkillsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanyAgentsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanyContextPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanySharedMemoryPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanySkillsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/CompanyYcBenchPanel.tsx`
+- [ ] pending - `web/company-console/app/components/ConfidenceBar.tsx`
+- [ ] pending - `web/company-console/app/components/CouncilSocraticPanel.tsx`
+- [ ] pending - `web/company-console/app/components/EmptyState.tsx`
+- [ ] pending - `web/company-console/app/components/GoalGovernancePanel.tsx`
+- [ ] pending - `web/company-console/app/components/OnboardingWizard.tsx`
+- [ ] pending - `web/company-console/app/components/OrchestrationPanels.tsx`
+- [ ] pending - `web/company-console/app/components/PackMarketplacePanel.tsx`
+- [ ] pending - `web/company-console/app/components/Panel.tsx`
+- [ ] pending - `web/company-console/app/components/PolicyQueuePanel.tsx`
+- [ ] pending - `web/company-console/app/components/SopComposerPanel.tsx`
+- [ ] pending - `web/company-console/app/components/SopReferenceExamples.tsx`
+- [ ] pending - `web/company-console/app/components/SopVisionAlignment.tsx`
+- [ ] pending - `web/company-console/app/components/StatusChip.tsx`
+- [ ] pending - `web/company-console/app/components/TaskListPanel.tsx`
+- [ ] pending - `web/company-console/app/components/TrailGraphView.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentChatRuntimeBadge.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentInstructionsSkillsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentOperatorChatPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentRunsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentScopedMemoryPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentWorkspacePanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/AgentWorkspaceTaskHistory.tsx`
+- [ ] pending - `web/company-console/app/components/console/AttentionsDreamsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/CompanySearchCommand.tsx`
+- [ ] pending - `web/company-console/app/components/console/ConsoleAppShell.tsx`
+- [ ] pending - `web/company-console/app/components/console/CouncilChamberPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/DeadStarPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/DocumentSourcesNotebook.tsx`
+- [ ] pending - `web/company-console/app/components/console/DynamicWorkflowPlansPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/ExecutionProfileControl.tsx`
+- [ ] pending - `web/company-console/app/components/console/ExecutionTracePanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/GepaOptimizerPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/KanbanBoardPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/LabCapabilityStatusGrid.tsx`
+- [ ] pending - `web/company-console/app/components/console/MarkdownWithSourceFootnotes.tsx`
+- [ ] pending - `web/company-console/app/components/console/MemorySourceCitations.tsx`
+- [ ] pending - `web/company-console/app/components/console/MeshPairingPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/PowerModeControl.tsx`
+- [ ] pending - `web/company-console/app/components/console/PromotionExperimentsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/RuntimeConsolePanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/RuntimeDashboardPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/SnapshotsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/console/VerifiedRunTimeline.tsx`
+- [ ] pending - `web/company-console/app/components/console/WorkspaceDocumentUpload.tsx`
+- [ ] pending - `web/company-console/app/components/console/WorkspaceNewIssueDialog.tsx`
+- [ ] pending - `web/company-console/app/components/console/WorkspaceNewIssueForm.tsx`
+- [ ] pending - `web/company-console/app/components/console/WorkspaceProjectsNav.tsx`
+- [ ] pending - `web/company-console/app/components/console/WorkspaceRightRail.tsx`
+- [ ] pending - `web/company-console/app/components/ui/avatar.tsx`
+- [ ] pending - `web/company-console/app/components/ui/badge.tsx`
+- [ ] pending - `web/company-console/app/components/ui/breadcrumb.tsx`
+- [ ] pending - `web/company-console/app/components/ui/button.tsx`
+- [ ] pending - `web/company-console/app/components/ui/card.tsx`
+- [ ] pending - `web/company-console/app/components/ui/checkbox.tsx`
+- [ ] pending - `web/company-console/app/components/ui/collapsible.tsx`
+- [ ] pending - `web/company-console/app/components/ui/command.tsx`
+- [ ] pending - `web/company-console/app/components/ui/dialog.tsx`
+- [ ] pending - `web/company-console/app/components/ui/dropdown-menu.tsx`
+- [ ] pending - `web/company-console/app/components/ui/input.tsx`
+- [ ] pending - `web/company-console/app/components/ui/label.tsx`
+- [ ] pending - `web/company-console/app/components/ui/popover.tsx`
+- [ ] pending - `web/company-console/app/components/ui/scroll-area.tsx`
+- [ ] pending - `web/company-console/app/components/ui/select.tsx`
+- [ ] pending - `web/company-console/app/components/ui/separator.tsx`
+- [ ] pending - `web/company-console/app/components/ui/sheet.tsx`
+- [ ] pending - `web/company-console/app/components/ui/skeleton.tsx`
+- [ ] pending - `web/company-console/app/components/ui/tabs.tsx`
+- [ ] pending - `web/company-console/app/components/ui/textarea.tsx`
+- [ ] pending - `web/company-console/app/components/ui/tooltip.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/CompanyConnectorIntegrationsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/CompanyCredentialsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/CompanySearchSurface.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/DbCxoPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/FirstRunOnboarding.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/NotificationConnectorsPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/PluginConnectorConfigPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/ProtectedAssignmentPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/ReflexQueuePanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/RoutineEnginePanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/SecretBindingPicker.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/SyncActivationPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/WorkspaceDashboardStatsRibbon.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/WorkspaceDiffReviewPanel.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/WorkspaceHubLinks.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/WorkspacePagePattern.tsx`
+- [ ] pending - `web/company-console/app/components/workspace/WorkspaceQuickStart.tsx`
+- [ ] pending - `web/company-console/app/context/ExecutionProfileContext.tsx`
+- [ ] pending - `web/company-console/app/context/PowerModeContext.tsx`
+- [ ] pending - `web/company-console/app/context/WorkspaceContext.tsx`
+- [ ] pending - `web/company-console/app/eval-setup/layout.tsx`
+- [ ] pending - `web/company-console/app/eval-setup/page.tsx`
+- [ ] pending - `web/company-console/app/globals.css`
+- [ ] pending - `web/company-console/app/layout.tsx`
+- [ ] pending - `web/company-console/app/lib/agent-chat-ax-gate.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-company-harness.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-continual-stack.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-detectors.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-harness.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-integrations.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-prompt-policy.mjs`
+- [ ] pending - `web/company-console/app/lib/agent-chat-provider.mjs`
+- [ ] pending - `web/company-console/app/lib/agent-chat-runtime.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-server.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-smol-code.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-stream-policy.mjs`
+- [ ] pending - `web/company-console/app/lib/agent-chat-stream-server.ts`
+- [ ] pending - `web/company-console/app/lib/agent-chat-temporal.ts`
+- [ ] pending - `web/company-console/app/lib/agent-loop-routines.ts`
+- [ ] pending - `web/company-console/app/lib/agent-templates.ts`
+- [ ] pending - `web/company-console/app/lib/apply-reference-sop.ts`
+- [ ] pending - `web/company-console/app/lib/auth.ts`
+- [ ] pending - `web/company-console/app/lib/build-turn-plan.ts`
+- [ ] pending - `web/company-console/app/lib/canonical-worker-dispatch.ts`
+- [ ] pending - `web/company-console/app/lib/chat-worker-promotion.ts`
+- [ ] pending - `web/company-console/app/lib/claude-stream-shape.ts`
+- [ ] pending - `web/company-console/app/lib/company-api-url.ts`
+- [ ] pending - `web/company-console/app/lib/company-runtime-client.ts`
+- [ ] pending - `web/company-console/app/lib/company-search.ts`
+- [ ] pending - `web/company-console/app/lib/console-api-base.ts`
+- [ ] pending - `web/company-console/app/lib/create-from-catalog.ts`
+- [ ] pending - `web/company-console/app/lib/example-company-agents.ts`
+- [ ] pending - `web/company-console/app/lib/execution-controller-client.ts`
+- [ ] pending - `web/company-console/app/lib/execution-profiles-server.ts`
+- [ ] pending - `web/company-console/app/lib/execution-profiles.ts`
+- [ ] pending - `web/company-console/app/lib/fallback-reason.ts`
+- [ ] pending - `web/company-console/app/lib/fetch-company-workspace-file.ts`
+- [ ] pending - `web/company-console/app/lib/fetch-company-yc-bench-profile.ts`
+- [ ] pending - `web/company-console/app/lib/harness-repair.ts`
+- [ ] pending - `web/company-console/app/lib/hsm-api-adapter.ts`
+- [ ] pending - `web/company-console/app/lib/hsm-api-types.ts`
+- [ ] pending - `web/company-console/app/lib/hsm-intel-context.ts`
+- [ ] pending - `web/company-console/app/lib/hsm-queries.ts`
+- [ ] pending - `web/company-console/app/lib/inboxPlainLanguage.ts`
+- [ ] pending - `web/company-console/app/lib/issue-label-defaults.ts`
+- [ ] pending - `web/company-console/app/lib/lab-capabilities.ts`
+- [ ] pending - `web/company-console/app/lib/llm-text-content.ts`
+- [ ] pending - `web/company-console/app/lib/memory-source-citations.ts`
+- [ ] pending - `web/company-console/app/lib/meta-harness-python.ts`
+- [ ] pending - `web/company-console/app/lib/notebook-sources.ts`
+- [ ] pending - `web/company-console/app/lib/opencode-escalation.ts`
+- [ ] pending - `web/company-console/app/lib/operator-chat-timeouts.ts`
+- [ ] pending - `web/company-console/app/lib/operator-dictation-server.ts`
+- [ ] pending - `web/company-console/app/lib/operator-ethos-copy.ts`
+- [ ] pending - `web/company-console/app/lib/operator-stream-events.ts`
+- [ ] pending - `web/company-console/app/lib/paperclip-hsm-bridge.ts`
+- [ ] pending - `web/company-console/app/lib/power-features-client.ts`
+- [ ] pending - `web/company-console/app/lib/power-mode-server.ts`
+- [ ] pending - `web/company-console/app/lib/power-mode.ts`
+- [ ] pending - `web/company-console/app/lib/run-events-client.ts`
+- [ ] pending - `web/company-console/app/lib/run-output-compressor.ts`
+- [ ] pending - `web/company-console/app/lib/runtime-contract.ts`
+- [ ] pending - `web/company-console/app/lib/sop-document-utils.ts`
+- [ ] pending - `web/company-console/app/lib/sop-examples-departmental.ts`
+- [ ] pending - `web/company-console/app/lib/sop-examples-types.ts`
+- [ ] pending - `web/company-console/app/lib/sop-examples.ts`
+- [ ] pending - `web/company-console/app/lib/sop-storage.ts`
+- [ ] pending - `web/company-console/app/lib/sop-vision-alignment.ts`
+- [ ] pending - `web/company-console/app/lib/strict-security.ts`
+- [ ] pending - `web/company-console/app/lib/turn-plan.ts`
+- [ ] pending - `web/company-console/app/lib/use-operator-dictation.ts`
+- [ ] pending - `web/company-console/app/lib/utils.ts`
+- [ ] pending - `web/company-console/app/lib/verified-task-run.ts`
+- [ ] pending - `web/company-console/app/lib/voice-to-verified-task.ts`
+- [ ] pending - `web/company-console/app/lib/work-mode-policy.mjs`
+- [ ] pending - `web/company-console/app/lib/workspace-documents.ts`
+- [ ] pending - `web/company-console/app/lib/workspace-issue.ts`
+- [ ] pending - `web/company-console/app/lib/workspace-page-contract.ts`
+- [ ] pending - `web/company-console/app/page.tsx`
+- [ ] pending - `web/company-console/app/providers.tsx`
+- [ ] pending - `web/company-console/app/workspace/agents/[agentId]/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/agents/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/approvals/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/architecture/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/automations/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/costs/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/council/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/credentials/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/dashboard/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/dead-star/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/dynamic-plans/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/gepa/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/graph/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/hire/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/intelligence/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/issues/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/layout.tsx`
+- [ ] pending - `web/company-console/app/workspace/marketplace/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/mission-control/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/models/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/my-work/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/notifications/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/permissions/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/playbooks/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/promotion/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/quality/eval-pack/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/quality/eval-runs/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/quality/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/quality/reflex/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/quality/review/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/review/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/routines/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/runs/[runId]/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/runs/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/runtime/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/search/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/settings/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/snapshots/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/start/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/sync/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/trace/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/voice/page.tsx`
+- [ ] pending - `web/company-console/app/workspace/workflows/page.tsx`
+- [ ] pending - `web/company-console/next-env.d.ts`
+- [ ] pending - `web/company-console/next.config.mjs`
+- [ ] pending - `web/company-console/package-lock.json`
+- [ ] pending - `web/company-console/package.json`
+- [ ] pending - `web/company-console/postcss.config.mjs`
+- [ ] pending - `web/company-console/scripts/agent-chat-e2e.test.mjs`
+- [ ] pending - `web/company-console/scripts/agent-chat-provider.test.mjs`
+- [ ] pending - `web/company-console/scripts/agent-chat-stream-shaping.test.mjs`
+- [ ] pending - `web/company-console/scripts/agent-loop-workflow-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/company-console-ux-accessibility-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/copy-standalone-assets.mjs`
+- [ ] pending - `web/company-console/scripts/execution-profiles.test.mjs`
+- [ ] pending - `web/company-console/scripts/harness-repair-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/product-surface-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/run-next-preview.sh`
+- [ ] pending - `web/company-console/scripts/run-next-with-path.sh`
+- [ ] pending - `web/company-console/scripts/seed-tool-catalog.mjs`
+- [ ] pending - `web/company-console/scripts/token-discipline-layer-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/verified-task-run-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/voice-to-verified-task-contract.test.mjs`
+- [ ] pending - `web/company-console/scripts/work-mode-policy.test.mjs`
+- [ ] pending - `web/company-console/scripts/workspace-page-pattern-contract.test.mjs`
+- [ ] pending - `web/company-console/start-dev.sh`
+- [ ] pending - `web/company-console/tailwind.config.ts`
+- [ ] pending - `web/company-console/tsconfig.json`
+- [ ] pending - `web/company-console/ui/package-lock.json`
+- [ ] pending - `web/company-console/ui/package.json`
+- [ ] pending - `web/company-console/ui/src/components/ActiveAgentsPanel.tsx`
+- [ ] pending - `web/company-console/ui/src/components/ActivityCharts.tsx`
+- [ ] pending - `web/company-console/ui/src/components/ActivityRow.tsx`
+- [ ] pending - `web/company-console/ui/src/components/EmptyState.tsx`
+- [ ] pending - `web/company-console/ui/src/components/Identity.tsx`
+- [ ] pending - `web/company-console/ui/src/components/MetricCard.tsx`
+- [ ] pending - `web/company-console/ui/src/components/PageSkeleton.tsx`
+- [ ] pending - `web/company-console/ui/src/components/StatusIcon.tsx`
+- [ ] pending - `web/company-console/ui/src/components/WorkspaceSidebar.tsx`
+- [ ] pending - `web/company-console/ui/src/hooks/useCompaniesShCatalog.ts`
+- [ ] pending - `web/company-console/ui/src/hooks/useHsmCompanyDashboard.ts`
+- [ ] pending - `web/company-console/ui/src/lib/timeAgo.ts`
+- [ ] pending - `web/company-console/ui/src/lib/utils.ts`
+- [ ] pending - `web/company-console/ui/src/pages/Dashboard.tsx`
+- [ ] pending - `web/company-console/ui/tsconfig.json`
+
+#### Desktop console (9)
+
+- [ ] pending - `web/company-console-desktop/README.md`
+- [ ] pending - `web/company-console-desktop/electron-builder.yml`
+- [ ] pending - `web/company-console-desktop/package-lock.json`
+- [ ] pending - `web/company-console-desktop/package.json`
+- [ ] pending - `web/company-console-desktop/scripts/run-dev.sh`
+- [ ] pending - `web/company-console-desktop/scripts/stage-from-repo.mjs`
+- [ ] pending - `web/company-console-desktop/src/main.ts`
+- [ ] pending - `web/company-console-desktop/src/preload.ts`
+- [ ] pending - `web/company-console-desktop/tsconfig.json`
+
+#### Node/TS services (38)
+
+- [ ] pending - `services/agent-chat-harness/README.md`
+- [ ] pending - `services/agent-chat-harness/package-lock.json`
+- [ ] pending - `services/agent-chat-harness/package.json`
+- [ ] pending - `services/agent-chat-harness/src/index.ts`
+- [ ] pending - `services/agent-chat-harness/src/runner.ts`
+- [ ] pending - `services/agent-chat-harness/src/server.ts`
+- [ ] pending - `services/agent-chat-harness/src/types.ts`
+- [ ] pending - `services/agent-chat-harness/tsconfig.json`
+- [ ] pending - `services/claude-harness/README.md`
+- [ ] pending - `services/claude-harness/package-lock.json`
+- [ ] pending - `services/claude-harness/package.json`
+- [ ] pending - `services/claude-harness/src/ax_runner.ts`
+- [ ] pending - `services/claude-harness/src/company_runner.ts`
+- [ ] pending - `services/claude-harness/src/execution_events.ts`
+- [ ] pending - `services/claude-harness/src/index.ts`
+- [ ] pending - `services/claude-harness/src/runner.ts`
+- [ ] pending - `services/claude-harness/src/server.ts`
+- [ ] pending - `services/claude-harness/src/types.ts`
+- [ ] pending - `services/claude-harness/tsconfig.json`
+- [ ] pending - `services/company-os-mcp-server/README.md`
+- [ ] pending - `services/company-os-mcp-server/package-lock.json`
+- [ ] pending - `services/company-os-mcp-server/package.json`
+- [ ] pending - `services/company-os-mcp-server/src/client.test.ts`
+- [ ] pending - `services/company-os-mcp-server/src/client.ts`
+- [ ] pending - `services/company-os-mcp-server/src/mcp-server.ts`
+- [ ] pending - `services/company-os-mcp-server/tsconfig.json`
+- [ ] pending - `services/executor/package-lock.json`
+- [ ] pending - `services/executor/package.json`
+- [ ] pending - `services/executor/src/elicitation.ts`
+- [ ] pending - `services/executor/src/index.ts`
+- [ ] pending - `services/executor/src/mcp-server.ts`
+- [ ] pending - `services/executor/src/registry.ts`
+- [ ] pending - `services/executor/src/runtime.ts`
+- [ ] pending - `services/executor/src/sandbox.ts`
+- [ ] pending - `services/executor/src/server.ts`
+- [ ] pending - `services/executor/src/sources.ts`
+- [ ] pending - `services/executor/src/types.ts`
+- [ ] pending - `services/executor/tsconfig.json`
+
+#### Statica service/app (490)
+
+- [ ] pending - `services/statica/AGENTS.md`
+- [ ] pending - `services/statica/CHANGELOG.md`
+- [ ] pending - `services/statica/CLAUDE.md`
+- [ ] pending - `services/statica/CLI_AND_DAEMON.md`
+- [ ] pending - `services/statica/CLI_INSTALL.md`
+- [ ] pending - `services/statica/CONTRIBUTING.md`
+- [ ] pending - `services/statica/HANDOFF_ARCHITECTURE_AUDIT.md`
+- [ ] pending - `services/statica/README.md`
+- [ ] pending - `services/statica/SELF_HOSTING.md`
+- [ ] pending - `services/statica/SELF_HOSTING_ADVANCED.md`
+- [ ] pending - `services/statica/SELF_HOSTING_AI.md`
+- [ ] pending - `services/statica/apps/desktop/electron-builder.yml`
+- [ ] pending - `services/statica/apps/desktop/electron.vite.config.ts`
+- [ ] pending - `services/statica/apps/desktop/eslint.config.mjs`
+- [ ] pending - `services/statica/apps/desktop/package.json`
+- [ ] pending - `services/statica/apps/desktop/scripts/brand-dev-electron.mjs`
+- [ ] pending - `services/statica/apps/desktop/scripts/bundle-cli.mjs`
+- [ ] pending - `services/statica/apps/desktop/scripts/package.mjs`
+- [ ] pending - `services/statica/apps/desktop/scripts/package.test.mjs`
+- [ ] pending - `services/statica/apps/desktop/src/main/cli-bootstrap.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/daemon-manager.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/external-url.test.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/external-url.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/index.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/updater.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/version-decision.test.ts`
+- [ ] pending - `services/statica/apps/desktop/src/main/version-decision.ts`
+- [ ] pending - `services/statica/apps/desktop/src/preload/index.d.ts`
+- [ ] pending - `services/statica/apps/desktop/src/preload/index.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/index.html`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/App.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/daemon-panel.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/daemon-runtime-card.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/daemon-settings-tab.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/desktop-layout.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/tab-bar.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/tab-content.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/update-notification.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/window-overlay.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/components/workspace-route-layout.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/env.d.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/globals.css`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/hooks/use-document-title.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/hooks/use-tab-history.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/hooks/use-tab-router-sync.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/hooks/use-tab-sync.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/main.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/pages/autopilot-detail-page.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/pages/issue-detail-page.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/pages/login.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/pages/project-detail-page.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/platform/navigation.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/routes.tsx`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/stores/tab-store.test.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/stores/tab-store.ts`
+- [ ] pending - `services/statica/apps/desktop/src/renderer/src/stores/window-overlay-store.ts`
+- [ ] pending - `services/statica/apps/desktop/src/shared/daemon-types.ts`
+- [ ] pending - `services/statica/apps/desktop/test/setup.ts`
+- [ ] pending - `services/statica/apps/desktop/tsconfig.json`
+- [ ] pending - `services/statica/apps/desktop/tsconfig.node.json`
+- [ ] pending - `services/statica/apps/desktop/tsconfig.web.json`
+- [ ] pending - `services/statica/apps/desktop/vitest.config.ts`
+- [ ] pending - `services/statica/core/api/client.test.ts`
+- [ ] pending - `services/statica/core/api/client.ts`
+- [ ] pending - `services/statica/core/api/index.ts`
+- [ ] pending - `services/statica/core/api/ws-client.ts`
+- [ ] pending - `services/statica/core/auth/index.ts`
+- [ ] pending - `services/statica/core/auth/store.test.ts`
+- [ ] pending - `services/statica/core/auth/store.ts`
+- [ ] pending - `services/statica/core/autopilots/index.ts`
+- [ ] pending - `services/statica/core/autopilots/mutations.ts`
+- [ ] pending - `services/statica/core/autopilots/queries.ts`
+- [ ] pending - `services/statica/core/chat/index.ts`
+- [ ] pending - `services/statica/core/chat/mutations.ts`
+- [ ] pending - `services/statica/core/chat/queries.ts`
+- [ ] pending - `services/statica/core/chat/store.ts`
+- [ ] pending - `services/statica/core/config/index.ts`
+- [ ] pending - `services/statica/core/constants/upload.ts`
+- [ ] pending - `services/statica/core/dead-star/attribution.ts`
+- [ ] pending - `services/statica/core/dead-star/chain.ts`
+- [ ] pending - `services/statica/core/dead-star/index.ts`
+- [ ] pending - `services/statica/core/dead-star/mutations.ts`
+- [ ] pending - `services/statica/core/dead-star/queries.ts`
+- [ ] pending - `services/statica/core/dead-star/soul-distillation.ts`
+- [ ] pending - `services/statica/core/dead-star/types.ts`
+- [ ] pending - `services/statica/core/dead-star/ws-updaters.ts`
+- [ ] pending - `services/statica/core/eslint.config.mjs`
+- [ ] pending - `services/statica/core/hooks.tsx`
+- [ ] pending - `services/statica/core/hooks/use-file-upload.ts`
+- [ ] pending - `services/statica/core/inbox/index.ts`
+- [ ] pending - `services/statica/core/inbox/mutations.ts`
+- [ ] pending - `services/statica/core/inbox/queries.ts`
+- [ ] pending - `services/statica/core/inbox/ws-updaters.ts`
+- [ ] pending - `services/statica/core/index.ts`
+- [ ] pending - `services/statica/core/issues/config/index.ts`
+- [ ] pending - `services/statica/core/issues/config/priority.ts`
+- [ ] pending - `services/statica/core/issues/config/status.ts`
+- [ ] pending - `services/statica/core/issues/index.ts`
+- [ ] pending - `services/statica/core/issues/mutations.ts`
+- [ ] pending - `services/statica/core/issues/queries.ts`
+- [ ] pending - `services/statica/core/issues/store.ts`
+- [ ] pending - `services/statica/core/issues/stores/comment-collapse-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/draft-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/index.ts`
+- [ ] pending - `services/statica/core/issues/stores/issues-scope-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/my-issues-view-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/recent-issues-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/selection-store.ts`
+- [ ] pending - `services/statica/core/issues/stores/view-store-context.tsx`
+- [ ] pending - `services/statica/core/issues/stores/view-store.ts`
+- [ ] pending - `services/statica/core/issues/ws-updaters.ts`
+- [ ] pending - `services/statica/core/logger.ts`
+- [ ] pending - `services/statica/core/modals/index.ts`
+- [ ] pending - `services/statica/core/modals/store.ts`
+- [ ] pending - `services/statica/core/navigation/index.ts`
+- [ ] pending - `services/statica/core/navigation/store.test.ts`
+- [ ] pending - `services/statica/core/navigation/store.ts`
+- [ ] pending - `services/statica/core/package.json`
+- [ ] pending - `services/statica/core/paths/consistency.test.ts`
+- [ ] pending - `services/statica/core/paths/hooks.tsx`
+- [ ] pending - `services/statica/core/paths/index.ts`
+- [ ] pending - `services/statica/core/paths/paths.test.ts`
+- [ ] pending - `services/statica/core/paths/paths.ts`
+- [ ] pending - `services/statica/core/paths/reserved-slugs.ts`
+- [ ] pending - `services/statica/core/pins/index.ts`
+- [ ] pending - `services/statica/core/pins/mutations.ts`
+- [ ] pending - `services/statica/core/pins/queries.ts`
+- [ ] pending - `services/statica/core/platform/auth-initializer.tsx`
+- [ ] pending - `services/statica/core/platform/core-provider.tsx`
+- [ ] pending - `services/statica/core/platform/index.ts`
+- [ ] pending - `services/statica/core/platform/persist-storage.test.ts`
+- [ ] pending - `services/statica/core/platform/persist-storage.ts`
+- [ ] pending - `services/statica/core/platform/storage-cleanup.test.ts`
+- [ ] pending - `services/statica/core/platform/storage-cleanup.ts`
+- [ ] pending - `services/statica/core/platform/storage.ts`
+- [ ] pending - `services/statica/core/platform/types.ts`
+- [ ] pending - `services/statica/core/platform/workspace-storage.test.ts`
+- [ ] pending - `services/statica/core/platform/workspace-storage.ts`
+- [ ] pending - `services/statica/core/projects/config.ts`
+- [ ] pending - `services/statica/core/projects/index.ts`
+- [ ] pending - `services/statica/core/projects/mutations.ts`
+- [ ] pending - `services/statica/core/projects/queries.ts`
+- [ ] pending - `services/statica/core/provider.tsx`
+- [ ] pending - `services/statica/core/query-client.ts`
+- [ ] pending - `services/statica/core/realtime/hooks.ts`
+- [ ] pending - `services/statica/core/realtime/index.ts`
+- [ ] pending - `services/statica/core/realtime/provider.tsx`
+- [ ] pending - `services/statica/core/realtime/use-realtime-sync.ts`
+- [ ] pending - `services/statica/core/runtimes/hooks.ts`
+- [ ] pending - `services/statica/core/runtimes/index.ts`
+- [ ] pending - `services/statica/core/runtimes/mutations.ts`
+- [ ] pending - `services/statica/core/runtimes/queries.ts`
+- [ ] pending - `services/statica/core/tsconfig.json`
+- [ ] pending - `services/statica/core/types/activity.ts`
+- [ ] pending - `services/statica/core/types/agent.ts`
+- [ ] pending - `services/statica/core/types/api.ts`
+- [ ] pending - `services/statica/core/types/attachment.ts`
+- [ ] pending - `services/statica/core/types/autopilot.ts`
+- [ ] pending - `services/statica/core/types/chat.ts`
+- [ ] pending - `services/statica/core/types/comment.ts`
+- [ ] pending - `services/statica/core/types/events.ts`
+- [ ] pending - `services/statica/core/types/inbox.ts`
+- [ ] pending - `services/statica/core/types/index.ts`
+- [ ] pending - `services/statica/core/types/issue.ts`
+- [ ] pending - `services/statica/core/types/pin.ts`
+- [ ] pending - `services/statica/core/types/project.ts`
+- [ ] pending - `services/statica/core/types/storage.ts`
+- [ ] pending - `services/statica/core/types/subscriber.ts`
+- [ ] pending - `services/statica/core/types/workspace.ts`
+- [ ] pending - `services/statica/core/utils.test.ts`
+- [ ] pending - `services/statica/core/utils.ts`
+- [ ] pending - `services/statica/core/vitest.config.ts`
+- [ ] pending - `services/statica/core/workspace/hooks.ts`
+- [ ] pending - `services/statica/core/workspace/index.ts`
+- [ ] pending - `services/statica/core/workspace/mutations.ts`
+- [ ] pending - `services/statica/core/workspace/queries.ts`
+- [ ] pending - `services/statica/docker-compose.selfhost.yml`
+- [ ] pending - `services/statica/docker-compose.yml`
+- [ ] pending - `services/statica/docker/entrypoint.sh`
+- [ ] pending - `services/statica/docs/docs/codex-sandbox-troubleshooting.md`
+- [ ] pending - `services/statica/docs/docs/design.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-07-tanstack-query-migration.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-08-board-dnd-rewrite.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-08-drag-upload-enhancement.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-08-image-view-enhancement.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-08-monorepo-extraction.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-09-desktop-app.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-09-monorepo-extraction.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-09-upload-attachment-fixes.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-15-workspace-slug-url-refactor.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-16-remove-onboarding-and-fix-daemon-bootstrap.md`
+- [ ] pending - `services/statica/docs/docs/plans/2026-04-16-unify-workspace-identity-resolver.md`
+- [ ] pending - `services/statica/docs/docs/workspace-url-refactor-proposal.md`
+- [ ] pending - `services/statica/e2e/e2e/auth.spec.ts`
+- [ ] pending - `services/statica/e2e/e2e/comments.spec.ts`
+- [ ] pending - `services/statica/e2e/e2e/env.ts`
+- [ ] pending - `services/statica/e2e/e2e/fixtures.ts`
+- [ ] pending - `services/statica/e2e/e2e/helpers.ts`
+- [ ] pending - `services/statica/e2e/e2e/issues.spec.ts`
+- [ ] pending - `services/statica/e2e/e2e/navigation.spec.ts`
+- [ ] pending - `services/statica/e2e/e2e/settings.spec.ts`
+- [ ] pending - `services/statica/e2e/none.md`
+- [ ] pending - `services/statica/eslint-config/base.js`
+- [ ] pending - `services/statica/eslint-config/next.js`
+- [ ] pending - `services/statica/eslint-config/package.json`
+- [ ] pending - `services/statica/eslint-config/react.js`
+- [ ] pending - `services/statica/package.json`
+- [ ] pending - `services/statica/packages/sdk/index.js`
+- [ ] pending - `services/statica/packages/sdk/package.json`
+- [ ] pending - `services/statica/playwright.config.ts`
+- [ ] pending - `services/statica/pnpm-lock.yaml`
+- [ ] pending - `services/statica/pnpm-workspace.yaml`
+- [ ] pending - `services/statica/scripts/scripts/check.sh`
+- [ ] pending - `services/statica/scripts/scripts/dev.sh`
+- [ ] pending - `services/statica/scripts/scripts/ensure-postgres.sh`
+- [ ] pending - `services/statica/scripts/scripts/init-worktree-env.sh`
+- [ ] pending - `services/statica/scripts/scripts/install.sh`
+- [ ] pending - `services/statica/server/dead_star/attribution.go`
+- [ ] pending - `services/statica/server/dead_star/handler.go`
+- [ ] pending - `services/statica/server/dead_star/model.go`
+- [ ] pending - `services/statica/skills-lock.json`
+- [ ] pending - `services/statica/tsconfig/base.json`
+- [ ] pending - `services/statica/tsconfig/package.json`
+- [ ] pending - `services/statica/tsconfig/react-library.json`
+- [ ] pending - `services/statica/turbo.json`
+- [ ] pending - `services/statica/ui/components.json`
+- [ ] pending - `services/statica/ui/components/common/actor-avatar.tsx`
+- [ ] pending - `services/statica/ui/components/common/emoji-picker.tsx`
+- [ ] pending - `services/statica/ui/components/common/file-upload-button.tsx`
+- [ ] pending - `services/statica/ui/components/common/mention-hover-card.tsx`
+- [ ] pending - `services/statica/ui/components/common/multica-icon.tsx`
+- [ ] pending - `services/statica/ui/components/common/quick-emoji-picker.tsx`
+- [ ] pending - `services/statica/ui/components/common/reaction-bar.tsx`
+- [ ] pending - `services/statica/ui/components/common/submit-button.tsx`
+- [ ] pending - `services/statica/ui/components/common/theme-provider.tsx`
+- [ ] pending - `services/statica/ui/components/ui/accordion.tsx`
+- [ ] pending - `services/statica/ui/components/ui/alert-dialog.tsx`
+- [ ] pending - `services/statica/ui/components/ui/alert.tsx`
+- [ ] pending - `services/statica/ui/components/ui/aspect-ratio.tsx`
+- [ ] pending - `services/statica/ui/components/ui/avatar.tsx`
+- [ ] pending - `services/statica/ui/components/ui/badge.tsx`
+- [ ] pending - `services/statica/ui/components/ui/breadcrumb.tsx`
+- [ ] pending - `services/statica/ui/components/ui/button-group.tsx`
+- [ ] pending - `services/statica/ui/components/ui/button.tsx`
+- [ ] pending - `services/statica/ui/components/ui/calendar.tsx`
+- [ ] pending - `services/statica/ui/components/ui/card.tsx`
+- [ ] pending - `services/statica/ui/components/ui/carousel.tsx`
+- [ ] pending - `services/statica/ui/components/ui/chart.tsx`
+- [ ] pending - `services/statica/ui/components/ui/checkbox.tsx`
+- [ ] pending - `services/statica/ui/components/ui/collapsible.tsx`
+- [ ] pending - `services/statica/ui/components/ui/combobox.tsx`
+- [ ] pending - `services/statica/ui/components/ui/command.tsx`
+- [ ] pending - `services/statica/ui/components/ui/context-menu.tsx`
+- [ ] pending - `services/statica/ui/components/ui/dialog.tsx`
+- [ ] pending - `services/statica/ui/components/ui/direction.tsx`
+- [ ] pending - `services/statica/ui/components/ui/drawer.tsx`
+- [ ] pending - `services/statica/ui/components/ui/dropdown-menu.tsx`
+- [ ] pending - `services/statica/ui/components/ui/empty.tsx`
+- [ ] pending - `services/statica/ui/components/ui/field.tsx`
+- [ ] pending - `services/statica/ui/components/ui/hover-card.tsx`
+- [ ] pending - `services/statica/ui/components/ui/input-group.tsx`
+- [ ] pending - `services/statica/ui/components/ui/input-otp.tsx`
+- [ ] pending - `services/statica/ui/components/ui/input.tsx`
+- [ ] pending - `services/statica/ui/components/ui/item.tsx`
+- [ ] pending - `services/statica/ui/components/ui/kbd.tsx`
+- [ ] pending - `services/statica/ui/components/ui/label.tsx`
+- [ ] pending - `services/statica/ui/components/ui/menubar.tsx`
+- [ ] pending - `services/statica/ui/components/ui/native-select.tsx`
+- [ ] pending - `services/statica/ui/components/ui/navigation-menu.tsx`
+- [ ] pending - `services/statica/ui/components/ui/pagination.tsx`
+- [ ] pending - `services/statica/ui/components/ui/popover.tsx`
+- [ ] pending - `services/statica/ui/components/ui/progress.tsx`
+- [ ] pending - `services/statica/ui/components/ui/radio-group.tsx`
+- [ ] pending - `services/statica/ui/components/ui/resizable.tsx`
+- [ ] pending - `services/statica/ui/components/ui/scroll-area.tsx`
+- [ ] pending - `services/statica/ui/components/ui/select.tsx`
+- [ ] pending - `services/statica/ui/components/ui/separator.tsx`
+- [ ] pending - `services/statica/ui/components/ui/sheet.tsx`
+- [ ] pending - `services/statica/ui/components/ui/sidebar.tsx`
+- [ ] pending - `services/statica/ui/components/ui/skeleton.tsx`
+- [ ] pending - `services/statica/ui/components/ui/slider.tsx`
+- [ ] pending - `services/statica/ui/components/ui/sonner.tsx`
+- [ ] pending - `services/statica/ui/components/ui/spinner.tsx`
+- [ ] pending - `services/statica/ui/components/ui/switch.tsx`
+- [ ] pending - `services/statica/ui/components/ui/table.tsx`
+- [ ] pending - `services/statica/ui/components/ui/tabs.tsx`
+- [ ] pending - `services/statica/ui/components/ui/textarea.tsx`
+- [ ] pending - `services/statica/ui/components/ui/toggle-group.tsx`
+- [ ] pending - `services/statica/ui/components/ui/toggle.tsx`
+- [ ] pending - `services/statica/ui/components/ui/tooltip.tsx`
+- [ ] pending - `services/statica/ui/eslint.config.mjs`
+- [ ] pending - `services/statica/ui/hooks/use-auto-scroll.ts`
+- [ ] pending - `services/statica/ui/hooks/use-mobile.ts`
+- [ ] pending - `services/statica/ui/hooks/use-scroll-fade.ts`
+- [ ] pending - `services/statica/ui/lib/utils.ts`
+- [ ] pending - `services/statica/ui/markdown/CodeBlock.tsx`
+- [ ] pending - `services/statica/ui/markdown/Markdown.tsx`
+- [ ] pending - `services/statica/ui/markdown/StreamingMarkdown.tsx`
+- [ ] pending - `services/statica/ui/markdown/file-cards.ts`
+- [ ] pending - `services/statica/ui/markdown/index.ts`
+- [ ] pending - `services/statica/ui/markdown/linkify.ts`
+- [ ] pending - `services/statica/ui/markdown/mentions.ts`
+- [ ] pending - `services/statica/ui/package.json`
+- [ ] pending - `services/statica/ui/styles/base.css`
+- [ ] pending - `services/statica/ui/styles/tokens.css`
+- [ ] pending - `services/statica/ui/tsconfig.json`
+- [ ] pending - `services/statica/views/agents/components/agent-detail.tsx`
+- [ ] pending - `services/statica/views/agents/components/agent-list-item.tsx`
+- [ ] pending - `services/statica/views/agents/components/agents-page.tsx`
+- [ ] pending - `services/statica/views/agents/components/create-agent-dialog.tsx`
+- [ ] pending - `services/statica/views/agents/components/index.ts`
+- [ ] pending - `services/statica/views/agents/components/tabs/custom-args-tab.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/env-tab.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/instructions-tab.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/settings-tab.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/skills-tab.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/tasks-tab.test.tsx`
+- [ ] pending - `services/statica/views/agents/components/tabs/tasks-tab.tsx`
+- [ ] pending - `services/statica/views/agents/config.ts`
+- [ ] pending - `services/statica/views/agents/index.ts`
+- [ ] pending - `services/statica/views/auth/index.ts`
+- [ ] pending - `services/statica/views/auth/login-page.test.tsx`
+- [ ] pending - `services/statica/views/auth/login-page.tsx`
+- [ ] pending - `services/statica/views/auth/use-logout.ts`
+- [ ] pending - `services/statica/views/autopilots/components/autopilot-detail-page.tsx`
+- [ ] pending - `services/statica/views/autopilots/components/autopilots-page.tsx`
+- [ ] pending - `services/statica/views/autopilots/components/index.ts`
+- [ ] pending - `services/statica/views/autopilots/components/trigger-config.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-fab.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-input.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-message-list.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-resize-handles.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-session-history.tsx`
+- [ ] pending - `services/statica/views/chat/components/chat-window.tsx`
+- [ ] pending - `services/statica/views/chat/components/use-chat-resize.ts`
+- [ ] pending - `services/statica/views/chat/index.ts`
+- [ ] pending - `services/statica/views/common/actor-avatar.tsx`
+- [ ] pending - `services/statica/views/common/markdown.tsx`
+- [ ] pending - `services/statica/views/editor/bubble-menu.tsx`
+- [ ] pending - `services/statica/views/editor/content-editor.css`
+- [ ] pending - `services/statica/views/editor/content-editor.test.tsx`
+- [ ] pending - `services/statica/views/editor/content-editor.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/code-block-view.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/file-card.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/file-upload.ts`
+- [ ] pending - `services/statica/views/editor/extensions/image-view.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/index.ts`
+- [ ] pending - `services/statica/views/editor/extensions/markdown-paste.ts`
+- [ ] pending - `services/statica/views/editor/extensions/mention-extension.ts`
+- [ ] pending - `services/statica/views/editor/extensions/mention-suggestion.test.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/mention-suggestion.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/mention-view.tsx`
+- [ ] pending - `services/statica/views/editor/extensions/submit-shortcut.ts`
+- [ ] pending - `services/statica/views/editor/file-drop-overlay.tsx`
+- [ ] pending - `services/statica/views/editor/index.ts`
+- [ ] pending - `services/statica/views/editor/link-hover-card.tsx`
+- [ ] pending - `services/statica/views/editor/readonly-content.tsx`
+- [ ] pending - `services/statica/views/editor/title-editor.css`
+- [ ] pending - `services/statica/views/editor/title-editor.tsx`
+- [ ] pending - `services/statica/views/editor/use-file-drop-zone.ts`
+- [ ] pending - `services/statica/views/editor/utils/clipboard.ts`
+- [ ] pending - `services/statica/views/editor/utils/link-handler.ts`
+- [ ] pending - `services/statica/views/editor/utils/preprocess.ts`
+- [ ] pending - `services/statica/views/eslint.config.mjs`
+- [ ] pending - `services/statica/views/inbox/components/inbox-detail-label.tsx`
+- [ ] pending - `services/statica/views/inbox/components/inbox-list-item.tsx`
+- [ ] pending - `services/statica/views/inbox/components/inbox-page.tsx`
+- [ ] pending - `services/statica/views/inbox/components/index.ts`
+- [ ] pending - `services/statica/views/inbox/index.ts`
+- [ ] pending - `services/statica/views/invite/index.ts`
+- [ ] pending - `services/statica/views/invite/invite-page.tsx`
+- [ ] pending - `services/statica/views/issues/components/agent-live-card.tsx`
+- [ ] pending - `services/statica/views/issues/components/agent-transcript-dialog.tsx`
+- [ ] pending - `services/statica/views/issues/components/backlog-agent-hint-dialog.tsx`
+- [ ] pending - `services/statica/views/issues/components/batch-action-toolbar.tsx`
+- [ ] pending - `services/statica/views/issues/components/board-card.tsx`
+- [ ] pending - `services/statica/views/issues/components/board-column.tsx`
+- [ ] pending - `services/statica/views/issues/components/board-view.tsx`
+- [ ] pending - `services/statica/views/issues/components/comment-card.tsx`
+- [ ] pending - `services/statica/views/issues/components/comment-input.tsx`
+- [ ] pending - `services/statica/views/issues/components/index.ts`
+- [ ] pending - `services/statica/views/issues/components/infinite-scroll-sentinel.tsx`
+- [ ] pending - `services/statica/views/issues/components/issue-detail.test.tsx`
+- [ ] pending - `services/statica/views/issues/components/issue-detail.tsx`
+- [ ] pending - `services/statica/views/issues/components/issue-mention-card.tsx`
+- [ ] pending - `services/statica/views/issues/components/issues-header.tsx`
+- [ ] pending - `services/statica/views/issues/components/issues-page.test.tsx`
+- [ ] pending - `services/statica/views/issues/components/issues-page.tsx`
+- [ ] pending - `services/statica/views/issues/components/list-row.tsx`
+- [ ] pending - `services/statica/views/issues/components/list-view.tsx`
+- [ ] pending - `services/statica/views/issues/components/pickers/assignee-picker.tsx`
+- [ ] pending - `services/statica/views/issues/components/pickers/due-date-picker.tsx`
+- [ ] pending - `services/statica/views/issues/components/pickers/index.ts`
+- [ ] pending - `services/statica/views/issues/components/pickers/priority-picker.tsx`
+- [ ] pending - `services/statica/views/issues/components/pickers/property-picker.tsx`
+- [ ] pending - `services/statica/views/issues/components/pickers/status-picker.tsx`
+- [ ] pending - `services/statica/views/issues/components/priority-icon.tsx`
+- [ ] pending - `services/statica/views/issues/components/progress-ring.tsx`
+- [ ] pending - `services/statica/views/issues/components/reply-input.tsx`
+- [ ] pending - `services/statica/views/issues/components/status-icon.tsx`
+- [ ] pending - `services/statica/views/issues/hooks/index.ts`
+- [ ] pending - `services/statica/views/issues/hooks/use-issue-reactions.ts`
+- [ ] pending - `services/statica/views/issues/hooks/use-issue-subscribers.ts`
+- [ ] pending - `services/statica/views/issues/hooks/use-issue-timeline.ts`
+- [ ] pending - `services/statica/views/issues/utils/filter.test.ts`
+- [ ] pending - `services/statica/views/issues/utils/filter.ts`
+- [ ] pending - `services/statica/views/issues/utils/redact.test.ts`
+- [ ] pending - `services/statica/views/issues/utils/redact.ts`
+- [ ] pending - `services/statica/views/issues/utils/sort.ts`
+- [ ] pending - `services/statica/views/layout/app-sidebar.tsx`
+- [ ] pending - `services/statica/views/layout/dashboard-guard.tsx`
+- [ ] pending - `services/statica/views/layout/dashboard-layout.tsx`
+- [ ] pending - `services/statica/views/layout/index.ts`
+- [ ] pending - `services/statica/views/layout/page-header.tsx`
+- [ ] pending - `services/statica/views/layout/use-dashboard-guard.ts`
+- [ ] pending - `services/statica/views/layout/workspace-loader.tsx`
+- [ ] pending - `services/statica/views/modals/create-issue.test.tsx`
+- [ ] pending - `services/statica/views/modals/create-issue.tsx`
+- [ ] pending - `services/statica/views/modals/create-project.tsx`
+- [ ] pending - `services/statica/views/modals/create-workspace.test.tsx`
+- [ ] pending - `services/statica/views/modals/create-workspace.tsx`
+- [ ] pending - `services/statica/views/modals/registry.tsx`
+- [ ] pending - `services/statica/views/my-issues/components/my-issues-header.tsx`
+- [ ] pending - `services/statica/views/my-issues/components/my-issues-page.tsx`
+- [ ] pending - `services/statica/views/my-issues/index.ts`
+- [ ] pending - `services/statica/views/navigation/app-link.tsx`
+- [ ] pending - `services/statica/views/navigation/context.tsx`
+- [ ] pending - `services/statica/views/navigation/index.ts`
+- [ ] pending - `services/statica/views/navigation/types.ts`
+- [ ] pending - `services/statica/views/package.json`
+- [ ] pending - `services/statica/views/platform/index.ts`
+- [ ] pending - `services/statica/views/platform/use-immersive-mode.ts`
+- [ ] pending - `services/statica/views/projects/components/index.ts`
+- [ ] pending - `services/statica/views/projects/components/project-detail.tsx`
+- [ ] pending - `services/statica/views/projects/components/project-issue-metrics.test.ts`
+- [ ] pending - `services/statica/views/projects/components/project-issue-metrics.ts`
+- [ ] pending - `services/statica/views/projects/components/project-picker.tsx`
+- [ ] pending - `services/statica/views/projects/components/projects-page.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/charts/activity-heatmap.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/charts/daily-cost-chart.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/charts/daily-token-chart.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/charts/hourly-activity-chart.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/charts/index.ts`
+- [ ] pending - `services/statica/views/runtimes/components/charts/model-distribution-chart.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/index.ts`
+- [ ] pending - `services/statica/views/runtimes/components/ping-section.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/provider-logo.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/runtime-detail.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/runtime-list.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/runtimes-page.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/shared.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/update-section.tsx`
+- [ ] pending - `services/statica/views/runtimes/components/usage-section.tsx`
+- [ ] pending - `services/statica/views/runtimes/index.ts`
+- [ ] pending - `services/statica/views/runtimes/utils.ts`
+- [ ] pending - `services/statica/views/search/index.ts`
+- [ ] pending - `services/statica/views/search/search-command.test.tsx`
+- [ ] pending - `services/statica/views/search/search-command.tsx`
+- [ ] pending - `services/statica/views/search/search-store.ts`
+- [ ] pending - `services/statica/views/search/search-trigger.tsx`
+- [ ] pending - `services/statica/views/settings/components/account-tab.tsx`
+- [ ] pending - `services/statica/views/settings/components/appearance-tab.tsx`
+- [ ] pending - `services/statica/views/settings/components/delete-workspace-dialog.test.tsx`
+- [ ] pending - `services/statica/views/settings/components/delete-workspace-dialog.tsx`
+- [ ] pending - `services/statica/views/settings/components/index.ts`
+- [ ] pending - `services/statica/views/settings/components/members-tab.tsx`
+- [ ] pending - `services/statica/views/settings/components/repositories-tab.tsx`
+- [ ] pending - `services/statica/views/settings/components/settings-page.tsx`
+- [ ] pending - `services/statica/views/settings/components/tokens-tab.tsx`
+- [ ] pending - `services/statica/views/settings/components/workspace-tab.tsx`
+- [ ] pending - `services/statica/views/settings/index.ts`
+- [ ] pending - `services/statica/views/skills/components/file-tree.tsx`
+- [ ] pending - `services/statica/views/skills/components/file-viewer.tsx`
+- [ ] pending - `services/statica/views/skills/components/index.ts`
+- [ ] pending - `services/statica/views/skills/components/skills-page.tsx`
+- [ ] pending - `services/statica/views/skills/index.ts`
+- [ ] pending - `services/statica/views/test/setup.ts`
+- [ ] pending - `services/statica/views/tsconfig.json`
+- [ ] pending - `services/statica/views/vitest.config.ts`
+- [ ] pending - `services/statica/views/workspace/create-workspace-form.test.tsx`
+- [ ] pending - `services/statica/views/workspace/create-workspace-form.tsx`
+- [ ] pending - `services/statica/views/workspace/new-workspace-page.tsx`
+- [ ] pending - `services/statica/views/workspace/no-access-page.test.tsx`
+- [ ] pending - `services/statica/views/workspace/no-access-page.tsx`
+- [ ] pending - `services/statica/views/workspace/paths-hooks.test.tsx`
+- [ ] pending - `services/statica/views/workspace/slug.test.ts`
+- [ ] pending - `services/statica/views/workspace/slug.ts`
+- [ ] pending - `services/statica/views/workspace/use-workspace-seen.test.ts`
+- [ ] pending - `services/statica/views/workspace/use-workspace-seen.ts`
+- [ ] pending - `services/statica/views/workspace/workspace-avatar.tsx`
+
+#### SDKs (20)
+
+- [ ] pending - `company-os-sdk/README.md`
+- [ ] pending - `company-os-sdk/docs/access-model.md`
+- [ ] pending - `company-os-sdk/docs/demo-script.md`
+- [ ] pending - `company-os-sdk/docs/hosted-scale-architecture.md`
+- [ ] pending - `company-os-sdk/docs/managed-hosting.md`
+- [ ] pending - `company-os-sdk/docs/product-deck.md`
+- [ ] pending - `company-os-sdk/examples/python_quickstart.py`
+- [ ] pending - `company-os-sdk/examples/typescript-quickstart.mjs`
+- [ ] pending - `company-os-sdk/openapi/company-os.openapi.yaml`
+- [ ] pending - `company-os-sdk/python/README.md`
+- [ ] pending - `company-os-sdk/python/company_os_sdk/__init__.py`
+- [ ] pending - `company-os-sdk/python/company_os_sdk/client.py`
+- [ ] pending - `company-os-sdk/python/pyproject.toml`
+- [ ] pending - `company-os-sdk/scripts/check_contract.py`
+- [ ] pending - `company-os-sdk/scripts/run_example_smoke.sh`
+- [ ] pending - `company-os-sdk/scripts/sdk_example_server.py`
+- [ ] pending - `company-os-sdk/typescript/README.md`
+- [ ] pending - `company-os-sdk/typescript/package.json`
+- [ ] pending - `company-os-sdk/typescript/src/index.ts`
+- [ ] pending - `company-os-sdk/typescript/tsconfig.json`
+
+#### Scripts (132)
+
+- [ ] pending - `company-os-up.sh`
+- [ ] pending - `scripts/agent-chat-capability-matrix-check.sh`
+- [ ] pending - `scripts/agent-chat-endpoint-check.sh`
+- [ ] pending - `scripts/agent-os-milestone1-smoke.sh`
+- [ ] pending - `scripts/agent-red-squigglies.sh`
+- [ ] pending - `scripts/agent-red-squigglies.test.mjs`
+- [ ] pending - `scripts/aggregate_task_trail_telemetry.py`
+- [ ] pending - `scripts/bootstrap.sh`
+- [ ] pending - `scripts/cargo-reliable.sh`
+- [ ] pending - `scripts/check-http-api-line-budget.sh`
+- [ ] pending - `scripts/check-memory-arbitrator-writes.sh`
+- [ ] pending - `scripts/check_company_drift.py`
+- [ ] pending - `scripts/claude-harness-parity-audit.sh`
+- [ ] pending - `scripts/claude_proxy.mjs`
+- [ ] pending - `scripts/colgrep-company-workspace.sh`
+- [ ] pending - `scripts/company-os-agent-chat-meta-harness-smoke.sh`
+- [ ] pending - `scripts/company-os-browser-harness-marker.mjs`
+- [ ] pending - `scripts/company-os-e2e-smoke.sh`
+- [ ] pending - `scripts/company-os-execution-harness-contract.test.mjs`
+- [ ] pending - `scripts/company-os-execution-profile-smoke.sh`
+- [ ] pending - `scripts/company-os-external-adapter-contract.test.mjs`
+- [ ] pending - `scripts/company-os-free-model-smoke.sh`
+- [ ] pending - `scripts/company-os-freeflow-vocab.sh`
+- [ ] pending - `scripts/company-os-harness-fil-one-archive.sh`
+- [ ] pending - `scripts/company-os-harness.sh`
+- [ ] pending - `scripts/company-os-import-orchestra-skills.sh`
+- [ ] pending - `scripts/company-os-infra-contracts.sh`
+- [ ] pending - `scripts/company-os-meta-harness-ax.sh`
+- [ ] pending - `scripts/company-os-meta-harness-ideal.sh`
+- [ ] pending - `scripts/company-os-new-operator-smoke.sh`
+- [ ] pending - `scripts/company-os-ollama-eval-up.sh`
+- [ ] pending - `scripts/company-os-reflex-openrouter-smoke.sh`
+- [ ] pending - `scripts/company-os-sacred-loops.sh`
+- [ ] pending - `scripts/company-os-truth.sh`
+- [ ] pending - `scripts/company-os-up.sh`
+- [ ] pending - `scripts/company-os-worker-read-smoke.sh`
+- [ ] pending - `scripts/company_os_postgres.sh`
+- [ ] pending - `scripts/company_os_postgres_local.sh`
+- [ ] pending - `scripts/compare_hsm_native_results.py`
+- [ ] pending - `scripts/context_benchmark.sh`
+- [ ] pending - `scripts/demo_multi_agent.sh`
+- [ ] pending - `scripts/document-parse-smoke.sh`
+- [ ] pending - `scripts/ensure-harbor-litellm-deps.sh`
+- [ ] pending - `scripts/eval_memory_ablation.sh`
+- [ ] pending - `scripts/eval_scheduler.sh`
+- [ ] pending - `scripts/extract_claude_code_from_npm.sh`
+- [ ] pending - `scripts/generate-architecture-md.sh`
+- [ ] pending - `scripts/generate-audit-inventory.mjs`
+- [ ] pending - `scripts/harbor-claude-code-openrouter.sh`
+- [ ] pending - `scripts/harbor-ollama.sh`
+- [ ] pending - `scripts/harbor-openrouter-free.sh`
+- [ ] pending - `scripts/harbor-workshop-rerun.sh`
+- [ ] pending - `scripts/import_qwen9b.sh`
+- [ ] pending - `scripts/import_qwen_q3km.sh`
+- [ ] pending - `scripts/install-document-parsers.sh`
+- [ ] pending - `scripts/kb-builder-via-srt.sh`
+- [ ] pending - `scripts/lib/company-os-unified-harness.sh`
+- [ ] pending - `scripts/lib/hsm_intel_context.py`
+- [ ] pending - `scripts/lint_markdown.py`
+- [ ] pending - `scripts/lm-eval-company-os.sh`
+- [ ] pending - `scripts/memory-rerank-bridge.py`
+- [ ] pending - `scripts/meta-harness/belief_state.py`
+- [ ] pending - `scripts/meta-harness/company_os_code_tools.py`
+- [ ] pending - `scripts/meta-harness/company_os_delta_apply.py`
+- [ ] pending - `scripts/meta-harness/company_os_llm_refiner.py`
+- [ ] pending - `scripts/meta-harness/company_os_overlay_from_delta.py`
+- [ ] pending - `scripts/meta-harness/company_os_prm_score.py`
+- [ ] pending - `scripts/meta-harness/company_os_promote_delta.py`
+- [ ] pending - `scripts/meta-harness/company_os_promote_runtime_policy.py`
+- [ ] pending - `scripts/meta-harness/company_os_promote_trace_router.py`
+- [ ] pending - `scripts/meta-harness/company_os_refiner_pass.py`
+- [ ] pending - `scripts/meta-harness/company_os_task_overlay.py`
+- [ ] pending - `scripts/meta-harness/company_os_training_dry_run.py`
+- [ ] pending - `scripts/meta-harness/company_os_training_export.py`
+- [ ] pending - `scripts/meta-harness/ensure_venv.sh`
+- [ ] pending - `scripts/meta-harness/evaluate_turn.py`
+- [ ] pending - `scripts/meta-harness/failure_taxonomy.py`
+- [ ] pending - `scripts/meta-harness/flash_evolve_eval.py`
+- [ ] pending - `scripts/meta-harness/gepa_task_prompt_optimizer.py`
+- [ ] pending - `scripts/meta-harness/harness_delta_filled.py`
+- [ ] pending - `scripts/meta-harness/kpi_verifier.py`
+- [ ] pending - `scripts/meta-harness/meta_harness.py`
+- [ ] pending - `scripts/meta-harness/migrations/001_eval_tables.sql`
+- [ ] pending - `scripts/meta-harness/pack_loader.py`
+- [ ] pending - `scripts/meta-harness/persist.py`
+- [ ] pending - `scripts/meta-harness/preflight_ollama.py`
+- [ ] pending - `scripts/meta-harness/preflight_stack.py`
+- [ ] pending - `scripts/meta-harness/proposer.py`
+- [ ] pending - `scripts/meta-harness/smol_code_turn.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_code_tools.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_delta_apply.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_llm_refiner.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_overlay_from_delta.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_promote_and_m5.py`
+- [ ] pending - `scripts/meta-harness/test_company_os_refiner_pass.py`
+- [ ] pending - `scripts/meta-harness/test_evaluate_turn_ax.py`
+- [ ] pending - `scripts/meta-harness/test_evaluate_turn_worker_boundary.py`
+- [ ] pending - `scripts/meta-harness/test_flash_evolve_eval.py`
+- [ ] pending - `scripts/meta-harness/test_gepa_task_prompt_optimizer.py`
+- [ ] pending - `scripts/meta-harness/test_hsm_intel_context.py`
+- [ ] pending - `scripts/nemotron-sglang-eval-matrix.sh`
+- [ ] pending - `scripts/nemotron-sglang-smoke.sh`
+- [ ] pending - `scripts/nemotron-sglang-up.sh`
+- [ ] pending - `scripts/ollama-prewarm.sh`
+- [ ] pending - `scripts/ollama-pull-chat-model.sh`
+- [ ] pending - `scripts/patch_brand_growth.py`
+- [ ] pending - `scripts/patch_canonicalize.py`
+- [ ] pending - `scripts/patch_company_packs.py`
+- [ ] pending - `scripts/patch_mechanical_rules.py`
+- [ ] pending - `scripts/pdf-ocr-smoke.sh`
+- [ ] pending - `scripts/portable_base64.sh`
+- [ ] pending - `scripts/refiner-hsm-eval-smoke.sh`
+- [ ] pending - `scripts/refiner-jsonl-pass.py`
+- [ ] pending - `scripts/run-meta-harness-ollama-8.sh`
+- [ ] pending - `scripts/run-meta-harness-then-harbor-ollama.sh`
+- [ ] pending - `scripts/run_company_eval.sh`
+- [ ] pending - `scripts/run_hsm_native.sh`
+- [ ] pending - `scripts/run_regression_stack.sh`
+- [ ] pending - `scripts/security-endpoint-telemetry-contract.test.mjs`
+- [ ] pending - `scripts/security-endpoint-telemetry-smoke.sh`
+- [ ] pending - `scripts/smoke_e2e.sh`
+- [ ] pending - `scripts/srt-smoke-destructive.sh`
+- [ ] pending - `scripts/test-pdf-extract.sh`
+- [ ] pending - `scripts/test_refiner_jsonl_pass.py`
+- [ ] pending - `scripts/trace-router/ab-smoke.sh`
+- [ ] pending - `scripts/trace-router/nightly-train-activate.sh`
+- [ ] pending - `scripts/trace-router/smoke.sh`
+- [ ] pending - `scripts/trace-router/train_router.py`
+- [ ] pending - `scripts/update_company_packs.py`
+- [ ] pending - `scripts/update_company_packs.sh`
+- [ ] pending - `scripts/verified-task-run-alpha-pack-smoke.mjs`
+- [ ] pending - `scripts/verify-extracted-harnesses.sh`
+
+#### Config/schema/templates (96)
+
+- [ ] pending - `Cargo.toml`
+- [ ] pending - `architecture/hsm-ii-blueprint.ron`
+- [ ] pending - `clippy.toml`
+- [ ] pending - `companies-lock.json`
+- [ ] pending - `compose/company-os-postgres.yml`
+- [ ] pending - `config.json`
+- [ ] pending - `config/COMPANY_OS_HARNESS.md`
+- [ ] pending - `config/COMPANY_OS_INTEGRATIONS.md`
+- [ ] pending - `config/COMPANY_OS_UNIFIED_STACK.md`
+- [ ] pending - `config/FREEFLOW_COMPANY_OS.md`
+- [ ] pending - `config/OLLAMA_AGENT_CHAT.md`
+- [ ] pending - `config/POWER_MODE_COMPANY_OS.md`
+- [ ] pending - `config/company-os-execution-harness.json`
+- [ ] pending - `config/company-os-truth.json`
+- [ ] pending - `config/company_os_harness/active-policy.example.json`
+- [ ] pending - `config/eval_gold.example.json`
+- [ ] pending - `config/examples/graphjin-context.example.json`
+- [ ] pending - `config/external_benchmark.example.json`
+- [ ] pending - `config/external_claw_code.example.json`
+- [ ] pending - `config/external_suite.example.json`
+- [ ] pending - `config/external_yc_bench.example.json`
+- [ ] pending - `config/external_yc_bench_seed10.json`
+- [ ] pending - `config/external_yc_bench_seed6.json`
+- [ ] pending - `config/external_yc_bench_seed7.json`
+- [ ] pending - `config/external_yc_bench_seed8.json`
+- [ ] pending - `config/external_yc_bench_seed9.json`
+- [ ] pending - `config/gepa-meta-harness-overrides.json`
+- [ ] pending - `config/gepa.example.yaml`
+- [ ] pending - `config/hsm_harness.example.json`
+- [ ] pending - `config/operations.yaml`
+- [ ] pending - `config/verified-task-run-alpha-pack.json`
+- [ ] pending - `deploy/company-os/fly.toml`
+- [ ] pending - `docker-compose.company-os.yml`
+- [ ] pending - `eval-packs/_template.yaml`
+- [ ] pending - `eval-packs/kdense-robustness.yaml`
+- [ ] pending - `infrastructure/config/grafana/datasources/prometheus.yml`
+- [ ] pending - `infrastructure/config/prometheus.yml`
+- [ ] pending - `infrastructure/docker/docker-compose.yml`
+- [ ] pending - `railway.toml`
+- [ ] pending - `schemas/company_eval_pack.v1.json`
+- [ ] pending - `schemas/company_os_action_event.v1.json`
+- [ ] pending - `schemas/company_os_agent_definition.v1.json`
+- [ ] pending - `schemas/company_os_dynamic_workflow.v1.json`
+- [ ] pending - `schemas/company_os_rollout_shard.v1.json`
+- [ ] pending - `skills-lock.json`
+- [ ] pending - `templates/business/knowledge/common_tenant_questions.md`
+- [ ] pending - `templates/business/knowledge/manager_reply_style.md`
+- [ ] pending - `templates/business/pack.example.yaml`
+- [ ] pending - `templates/business/personas/admin_email_samples.md`
+- [ ] pending - `templates/business/policies/late_rent.md`
+- [ ] pending - `templates/business/starters/construction_trades/knowledge/scope_and_warranty.md`
+- [ ] pending - `templates/business/starters/construction_trades/pack.yaml`
+- [ ] pending - `templates/business/starters/construction_trades/policies/site_safety_basics.md`
+- [ ] pending - `templates/business/starters/generic_smb/knowledge/services_and_pricing.md`
+- [ ] pending - `templates/business/starters/generic_smb/pack.yaml`
+- [ ] pending - `templates/business/starters/generic_smb/personas/owner_voice_sample.md`
+- [ ] pending - `templates/business/starters/generic_smb/policies/general_safety.md`
+- [ ] pending - `templates/business/starters/gestion_velora/knowledge/declaration_and_rules_playbook.md`
+- [ ] pending - `templates/business/starters/gestion_velora/knowledge/icp_and_proof_points.md`
+- [ ] pending - `templates/business/starters/gestion_velora/knowledge/integrated_governing_docs.md`
+- [ ] pending - `templates/business/starters/gestion_velora/pack.yaml`
+- [ ] pending - `templates/business/starters/gestion_velora/policies/brand_guardrails.md`
+- [ ] pending - `templates/business/starters/marketing_solo/knowledge/icp_and_proof_points.md`
+- [ ] pending - `templates/business/starters/marketing_solo/pack.yaml`
+- [ ] pending - `templates/business/starters/marketing_solo/policies/brand_guardrails.md`
+- [ ] pending - `templates/business/starters/online_commerce_squad/knowledge/commerce_workflow_playbook.md`
+- [ ] pending - `templates/business/starters/online_commerce_squad/knowledge/dspy_gepa_hsm_bridge.md`
+- [ ] pending - `templates/business/starters/online_commerce_squad/knowledge/icp_and_proof_points.md`
+- [ ] pending - `templates/business/starters/online_commerce_squad/pack.yaml`
+- [ ] pending - `templates/business/starters/online_commerce_squad/policies/brand_guardrails.md`
+- [ ] pending - `templates/business/starters/online_services/knowledge/offer_and_sla.md`
+- [ ] pending - `templates/business/starters/online_services/pack.yaml`
+- [ ] pending - `templates/business/starters/online_services/policies/client_boundaries.md`
+- [ ] pending - `templates/business/starters/property_management/knowledge/faq_tenants.md`
+- [ ] pending - `templates/business/starters/property_management/pack.yaml`
+- [ ] pending - `templates/business/starters/property_management/personas/pm_reply_samples.md`
+- [ ] pending - `templates/business/starters/property_management/policies/tenant_comms.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/billing_chargeback_guide.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/comprehensive_building_guide.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/declaration_and_rules_playbook.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/enticy_resident_rules_compendium.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/enticy_scenarios_admin_legal_synthesis.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/icp_and_proof_points.md`
+- [ ] pending - `templates/business/starters/velora_enticy/knowledge/integrated_governing_docs.md`
+- [ ] pending - `templates/business/starters/velora_enticy/pack.yaml`
+- [ ] pending - `templates/business/starters/velora_enticy/policies/brand_guardrails.md`
+- [ ] pending - `templates/company-os/AGENTS.snippet.md`
+- [ ] pending - `templates/company_os/onboarding_contracts/ecommerce_ops_v1.yaml`
+- [ ] pending - `templates/company_os/onboarding_contracts/generic_smb_core_v1.yaml`
+- [ ] pending - `templates/company_os/onboarding_contracts/property_management_ops_v1.yaml`
+- [ ] pending - `templates/hsmii/AGENTS.coowner_manager.example.md`
+- [ ] pending - `templates/hsmii/operations.example.yaml`
+- [ ] pending - `templates/hsmii/policy.example.yaml`
+- [ ] pending - `templates/hsmii/prompt_routes.example.yaml`
+- [ ] pending - `templates/hsmii/skills/README.md`
+- [ ] pending - `templates/hsmii/skills/plan/SKILL.md`
+
+#### Skills/agent tools (50)
+
+- [ ] pending - `agent_tools/manim-video/SKILL.md`
+- [ ] pending - `agent_tools/manim-video/references/camera-motion-language.md`
+- [ ] pending - `agent_tools/manim-video/references/render-and-post.md`
+- [ ] pending - `agent_tools/manim-video/references/scene-architecture.md`
+- [ ] pending - `agent_tools/manim-video/references/storyboard-and-timing.md`
+- [ ] pending - `agent_tools/manim-video/references/typography-and-annotations.md`
+- [ ] pending - `agent_tools/p5js-creative-coding/SKILL.md`
+- [ ] pending - `agent_tools/p5js-creative-coding/references/composition-patterns.md`
+- [ ] pending - `agent_tools/p5js-creative-coding/references/motion-recipes.md`
+- [ ] pending - `agent_tools/p5js-creative-coding/references/performance-checklist.md`
+- [ ] pending - `agent_tools/scripts/kuramoto_protocol_eval.py`
+- [ ] pending - `agent_tools/scripts/kuramoto_structural_tune.py`
+- [ ] pending - `agent_tools/scripts/kuramoto_sweep_select.py`
+- [ ] pending - `agent_tools/scripts/plot_results.py`
+- [ ] pending - `agent_tools/scripts/test_abliterated.sh`
+- [ ] pending - `agent_tools/scripts/test_model.sh`
+- [ ] pending - `agent_tools/visual-explainer/SKILL.md`
+- [ ] pending - `agent_tools/visual-explainer/references/css-patterns.md`
+- [ ] pending - `agent_tools/visual-explainer/references/libraries.md`
+- [ ] pending - `agent_tools/visual-explainer/references/responsive-nav.md`
+- [ ] pending - `agent_tools/visual-explainer/templates/architecture.html`
+- [ ] pending - `agent_tools/visual-explainer/templates/data-table.html`
+- [ ] pending - `agent_tools/visual-explainer/templates/mermaid-flowchart.html`
+- [ ] pending - `skills/colgrep-company-os/SKILL.md`
+- [ ] pending - `skills/company-os-closed-loops/SKILL.md`
+- [ ] pending - `skills/context-engineering/context-compression/SKILL.md`
+- [ ] pending - `skills/context-engineering/context-degradation/SKILL.md`
+- [ ] pending - `skills/context-engineering/harness-engineering/SKILL.md`
+- [ ] pending - `skills/context-engineering/tool-design/SKILL.md`
+- [ ] pending - `skills/document-parsing-company-os/SKILL.md`
+- [ ] pending - `skills/document-sandbox-company-os/SKILL.md`
+- [ ] pending - `skills/gepa-optimize-anything/ARCHITECTURE.md`
+- [ ] pending - `skills/gepa-optimize-anything/SKILL.md`
+- [ ] pending - `skills/gepa-optimize-anything/evals/rubric.md`
+- [ ] pending - `skills/gepa-optimize-anything/evals/rubrics/agent.md`
+- [ ] pending - `skills/gepa-optimize-anything/evals/rubrics/prompt.md`
+- [ ] pending - `skills/gepa-optimize-anything/evals/rubrics/skill.md`
+- [ ] pending - `skills/gepa-optimize-anything/scripts/artifact_io.py`
+- [ ] pending - `skills/gepa-optimize-anything/scripts/persist_results.py`
+- [ ] pending - `skills/gepa-optimize-anything/scripts/run_local.py`
+- [ ] pending - `skills/gepa-optimize-anything/scripts/run_remote.py`
+- [ ] pending - `skills/gepa-optimize-anything/scripts/self_optimize.sh`
+- [ ] pending - `skills/gepa-optimize-anything/tests/integration_test.py`
+- [ ] pending - `skills/gepa-optimize-anything/tests/unit_tests.rs`
+- [ ] pending - `skills/llm-tool-skill-reasoning/SKILL.md`
+- [ ] pending - `skills/predict-rlm/SKILL.md`
+- [ ] pending - `skills/predict-rlm/references/TEMPLATES.md`
+- [ ] pending - `skills/research-experiment-loop/SKILL.md`
+- [ ] pending - `skills/research-experiment-loop/references/EXPERIMENT_SPEC_CHECKLIST.md`
+- [ ] pending - `skills/skillopt-skillclaw/SKILL.md`
+
+#### Tests/evals/examples (34)
+
+- [ ] pending - `eval/harbor-tasks/README.md`
+- [ ] pending - `eval/harbor-tasks/examples/sample-trajectory.annotated.json`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/README.md`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/environment/turn_summary.json`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/instruction.md`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/solution/solve.sh`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/task.toml`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/tests/test.sh`
+- [ ] pending - `eval/harbor-tasks/hsm-tool-evidence-gate/tests/test_outputs.py`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/README.md`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/instruction.md`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/instruction.v2.md`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/solution/solve.sh`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/task.toml`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/tests/test.sh`
+- [ ] pending - `eval/harbor-tasks/hsm-verdict-gate/tests/test_outputs.py`
+- [ ] pending - `eval/hil_bench_tasks.smoke.json`
+- [ ] pending - `examples/company-os/customer-complaint-sop-example.json`
+- [ ] pending - `examples/python_quickstart.py`
+- [ ] pending - `test_suite/communication_tests.rs`
+- [ ] pending - `test_suite/council_tests.rs`
+- [ ] pending - `test_suite/dks_tests.rs`
+- [ ] pending - `test_suite/e2e_workflow_test.rs`
+- [ ] pending - `test_suite/integration_tests.rs`
+- [ ] pending - `test_suite/optimize_anything_integration_tests.rs`
+- [ ] pending - `test_suite/stigmergic_council_tests.rs`
+- [ ] pending - `tests/ab_benchmark.rs`
+- [ ] pending - `tests/cass_distill_smoke.rs`
+- [ ] pending - `tests/company_os_routes.rs`
+- [ ] pending - `tests/company_os_sacred_loops.rs`
+- [ ] pending - `tests/harness_gaps.rs`
+- [ ] pending - `tests/harness_runtime.rs`
+- [ ] pending - `tests/llm_stream_api.rs`
+- [ ] pending - `tests/model_resolution.rs`
+
+#### Docs as executable/operator inputs (159)
+
+- [ ] pending - `AGENTS.md`
+- [ ] pending - `ARCHITECTURE.generated.md`
+- [ ] pending - `ARCHITECTURE.md`
+- [ ] pending - `GOLDEN_PATH.md`
+- [ ] pending - `README.md`
+- [ ] pending - `claudedocs/HSM_II_COMPLETE_SYSTEM_REFERENCE.md`
+- [ ] pending - `claudedocs/MULTI_TENANT_SAAS_ARCHITECTURE.md`
+- [ ] pending - `claudedocs/STIGMERGIC_DREAM_CONSOLIDATION.md`
+- [ ] pending - `claudedocs/meta-harness-domain-spec.md`
+- [ ] pending - `claudedocs/meta-harness-scorer-integrity.md`
+- [ ] pending - `company-files/client_registry.md`
+- [ ] pending - `company-files/compliance_matrix.md`
+- [ ] pending - `company-files/kpi_dashboard_template.md`
+- [ ] pending - `company-files/manifest.toml`
+- [ ] pending - `company-files/onboarding_checklist.md`
+- [ ] pending - `company-files/sop/crypto_sop.md`
+- [ ] pending - `company-files/sop/engineering_sop.md`
+- [ ] pending - `company-files/sop/research_sop.md`
+- [ ] pending - `company-files/sop/task_lifecycle_sop.md`
+- [ ] pending - `docs/AGENT_SKILLS.md`
+- [ ] pending - `docs/BENCHMARK_STACK.md`
+- [ ] pending - `docs/EVAL_AND_META_HARNESS.md`
+- [ ] pending - `docs/HSMII_ACTION_LAYER.md`
+- [ ] pending - `docs/HSMII_FIELD_COORDINATION.md`
+- [ ] pending - `docs/HSM_NATIVE_BENCH.md`
+- [ ] pending - `docs/META_HARNESS_BELIEF_STATE.md`
+- [ ] pending - `docs/OPEN_SOURCE_AND_ENTERPRISE.md`
+- [ ] pending - `docs/QUICKSTART.md`
+- [ ] pending - `docs/REPO_MAP.md`
+- [ ] pending - `docs/ROADMAP.md`
+- [ ] pending - `docs/ROADMAP_TO_MARKET.md`
+- [ ] pending - `docs/STATICA.md`
+- [ ] pending - `docs/agent-os-program/FAILURE.md`
+- [ ] pending - `docs/agent-os-program/IMPLEMENTATION_CONTRACT.md`
+- [ ] pending - `docs/agent-os-program/MILESTONES.md`
+- [ ] pending - `docs/agent-os-program/OPERATING_SUMMARY.md`
+- [ ] pending - `docs/agent-os-program/RUNTIME_CAPABILITY_MATRIX.md`
+- [ ] pending - `docs/agent-os-program/handoff.md`
+- [ ] pending - `docs/agent-os-program/knowledge.md`
+- [ ] pending - `docs/agent-os-program/momentum/METRICS_LOG.md`
+- [ ] pending - `docs/agent-os-program/momentum/QUEUES.md`
+- [ ] pending - `docs/agent-os-program/plan.md`
+- [ ] pending - `docs/agent-os-program/tasks.md`
+- [ ] pending - `docs/agent-os-program/verification/MILESTONE_1_CHECKLIST.md`
+- [ ] pending - `docs/bugs/BUGS-e2e-2026-04-25.md`
+- [ ] pending - `docs/bugs/audit.md`
+- [ ] pending - `docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`
+- [ ] pending - `docs/company-os/AGENT_CONTEXT_AND_RED_SQUIGGLIES.md`
+- [ ] pending - `docs/company-os/BROWSER_HARNESS.md`
+- [ ] pending - `docs/company-os/CANONICAL_PRODUCT_PATH.md`
+- [ ] pending - `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`
+- [ ] pending - `docs/company-os/COMPANY_OS_MCP_SERVER.md`
+- [ ] pending - `docs/company-os/COMPLETE_COMPANY_OS.md`
+- [ ] pending - `docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md`
+- [ ] pending - `docs/company-os/EXECUTION_HARNESS.md`
+- [ ] pending - `docs/company-os/EXTERNAL_ADAPTER_LANE.md`
+- [ ] pending - `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`
+- [ ] pending - `docs/company-os/HTTP_API_LINE_BUDGET.md`
+- [ ] pending - `docs/company-os/LONG_MEMORY_VS_CLAUDE_HARNESS.md`
+- [ ] pending - `docs/company-os/OPERATIONS.md`
+- [ ] pending - `docs/company-os/QWEN3_LOCAL_MEMORY.md`
+- [ ] pending - `docs/company-os/TASK_OS_SYSTEM_MAP.md`
+- [ ] pending - `docs/company-os/agent-quality-observability-product.md`
+- [ ] pending - `docs/company-os/ax-harness-evolution-stack.md`
+- [ ] pending - `docs/company-os/colgrep-workspace-search.md`
+- [ ] pending - `docs/company-os/connectors-sessions-and-triggers.md`
+- [ ] pending - `docs/company-os/continual-harness-implementation-plan.md`
+- [ ] pending - `docs/company-os/db-to-cxo-intelligence.md`
+- [ ] pending - `docs/company-os/document-parsing.md`
+- [ ] pending - `docs/company-os/document-sources-notebooklm.md`
+- [ ] pending - `docs/company-os/enterprise-90-day-readiness-pack.md`
+- [ ] pending - `docs/company-os/eval-pack-and-scoring-contract.md`
+- [ ] pending - `docs/company-os/examples/company-eval-pack.example.yaml`
+- [ ] pending - `docs/company-os/execution-controller.md`
+- [ ] pending - `docs/company-os/execution-profiles.md`
+- [ ] pending - `docs/company-os/extracted-company-harness.md`
+- [ ] pending - `docs/company-os/intelligence-layer-dri-alignment.md`
+- [ ] pending - `docs/company-os/knowledge-representation.md`
+- [ ] pending - `docs/company-os/lm-evaluation-harness-lane.md`
+- [ ] pending - `docs/company-os/memory-arbitration-contract.md`
+- [ ] pending - `docs/company-os/native-dynamic-workflows.md`
+- [ ] pending - `docs/company-os/native-sdk-agent-runtime-contract.md`
+- [ ] pending - `docs/company-os/native-snapshot-gepa-harness.md`
+- [ ] pending - `docs/company-os/nemotron-labs-diffusion-sglang-lane.md`
+- [ ] pending - `docs/company-os/operating-loop.md`
+- [ ] pending - `docs/company-os/operator-surface-portability-pack.md`
+- [ ] pending - `docs/company-os/ops-overview-api.md`
+- [ ] pending - `docs/company-os/peek-context-map-agent-chat.md`
+- [ ] pending - `docs/company-os/playbooks-projects-and-visions.md`
+- [ ] pending - `docs/company-os/rlm-repl-console-default.md`
+- [ ] pending - `docs/company-os/runtime-policy-delta-contract.md`
+- [ ] pending - `docs/company-os/rustler-nif-surface-and-beam-decision.md`
+- [ ] pending - `docs/company-os/schema-catalog-agent-tools.md`
+- [ ] pending - `docs/company-os/self-operating-software-loop.md`
+- [ ] pending - `docs/company-os/trace-router-lane.md`
+- [ ] pending - `docs/company-os/trace-to-skill-promotion-contract.md`
+- [ ] pending - `docs/company-os/turn-plan-contract.md`
+- [ ] pending - `docs/company-os/world-model-and-intelligence.md`
+- [ ] pending - `docs/deck/COMPANION_OS_YC_DECK.md`
+- [ ] pending - `docs/deck/DEMO_NARRATIVE.md`
+- [ ] pending - `docs/deck/README.md`
+- [ ] pending - `docs/eval/HARBOR_TERMINAL_BENCH_WORKSHOP.md`
+- [ ] pending - `docs/issues/ISSUE-company-memory-shared-vs-agent.md`
+- [ ] pending - `docs/issues/agent-run-feedback-schema-sketch.md`
+- [ ] pending - `docs/issues/company-memory-shared-pool-and-roadmap.md`
+- [ ] pending - `docs/issues/memory-workspace-shared-context.md`
+- [ ] pending - `docs/pitch/OPEN_SOURCE_STRATEGY.md`
+- [ ] pending - `docs/pitch/PITCH_DECK.md`
+- [ ] pending - `docs/security/key-management.md`
+- [ ] pending - `docs/security/multi-tenancy-rls.md`
+- [ ] pending - `documentation/README.md`
+- [ ] pending - `documentation/architecture/ANTIFRAGILE_ARCHITECTURE.md`
+- [ ] pending - `documentation/architecture/GROUNDED_HSMII_VISION.md`
+- [ ] pending - `documentation/architecture/MODES_DIAGRAM.md`
+- [ ] pending - `documentation/architecture/OUROBOROS_HSMII_PHASES.md`
+- [ ] pending - `documentation/guides/A2A_MESSAGE_CONTRACTS.md`
+- [ ] pending - `documentation/guides/BUSINESS_PACK.md`
+- [ ] pending - `documentation/guides/COMMANDS_GUIDE.md`
+- [ ] pending - `documentation/guides/COMPANY_OS_ROADMAP.md`
+- [ ] pending - `documentation/guides/DEPLOYMENT.md`
+- [ ] pending - `documentation/guides/EASY_START.md`
+- [ ] pending - `documentation/guides/ENTERPRISE_OPS_PLANE.md`
+- [ ] pending - `documentation/guides/HARNESS_V1_PLAN.md`
+- [ ] pending - `documentation/guides/PERSONAL_AGENT_README.md`
+- [ ] pending - `documentation/guides/REPL.md`
+- [ ] pending - `documentation/integrations/HERMES_BRIDGE_STATUS.md`
+- [ ] pending - `documentation/integrations/HERMES_INTEGRATION.md`
+- [ ] pending - `documentation/integrations/HERMES_INTEGRATION_QUICKSTART.md`
+- [ ] pending - `documentation/integrations/SCHEDULER.md`
+- [ ] pending - `documentation/integrations/TELEGRAM_OLLAMA_EXAMPLE.md`
+- [ ] pending - `documentation/integrations/TELEGRAM_SETUP.md`
+- [ ] pending - `documentation/integrations/WEB_SEARCH_CLOUDFLARE.md`
+- [ ] pending - `documentation/references/CLAUDE_PROMPT_CATALOG.md`
+- [ ] pending - `documentation/references/EXPERIMENTS.md`
+- [ ] pending - `documentation/references/INVESTIGATION_SYSTEM.md`
+- [ ] pending - `documentation/references/METRICS_README.md`
+- [ ] pending - `documentation/references/RUST_TOOLS.md`
+- [ ] pending - `documentation/references/TOOLS_SUITE.md`
+- [ ] pending - `documentation/references/a2a_schemas/README.md`
+- [ ] pending - `documentation/references/a2a_schemas/close_task.params.schema.json`
+- [ ] pending - `documentation/references/a2a_schemas/delegate_task.params.schema.json`
+- [ ] pending - `documentation/references/a2a_schemas/discover_capabilities.params.schema.json`
+- [ ] pending - `documentation/references/a2a_schemas/handoff_artifact.params.schema.json`
+- [ ] pending - `documentation/references/a2a_schemas/status_update.params.schema.json`
+- [ ] pending - `documentation/reports/ABLITERATED_TEST_REPORT.md`
+- [ ] pending - `documentation/reports/ANTIFRAGILE_IMPLEMENTATION_SUMMARY.md`
+- [ ] pending - `documentation/reports/IMPLEMENTATION_STATUS.md`
+- [ ] pending - `documentation/reports/JW_SOCIAL_MEMORY_DEEP_DIVE.md`
+- [ ] pending - `documentation/reports/JW_SOCIAL_MEMORY_TEST_RESULTS.md`
+- [ ] pending - `documentation/reports/KURAMOTO_PROTOCOL_REPORT_2026-02-24.md`
+- [ ] pending - `documentation/reports/KURAMOTO_VALIDATION_PROTOCOL.md`
+- [ ] pending - `documentation/reports/MISSING_FOR_ALL_IN_ONE.md`
+- [ ] pending - `documentation/reports/PAPER_IMPLEMENTATION_COVERAGE.md`
+- [ ] pending - `documentation/reports/PRODUCTION_FIXES.md`
+- [ ] pending - `documentation/reports/TRANSFORMATION_SUMMARY.md`
+- [ ] pending - `documentation/schemas/company_os_v1.sql`
+- [ ] pending - `tasks/lessons.md`
+- [ ] pending - `tasks/todo.md`
+- [ ] pending - `tasks/worktree-management.md`
+
+#### Other tracked audit-relevant files (37)
+
+- [ ] pending - `CLAUDE.md`
+- [ ] pending - `HEARTBEAT.md`
+- [ ] pending - `crates/hsm-api-contract/Cargo.toml`
+- [ ] pending - `docs-site/README.md`
+- [ ] pending - `docs-site/guide/index.md`
+- [ ] pending - `docs-site/index.md`
+- [ ] pending - `docs-site/package-lock.json`
+- [ ] pending - `docs-site/package.json`
+- [ ] pending - `docs-site/scripts/copy-to-web-interface.mjs`
+- [ ] pending - `docs-site/sync-docs.mjs`
+- [ ] pending - `docs-site/sync-manifest.json`
+- [ ] pending - `install.sh`
+- [ ] pending - `knowledge_base/Council Grounding.md`
+- [ ] pending - `knowledge_base/Message Bus.md`
+- [ ] pending - `knowledge_base/README.md`
+- [ ] pending - `knowledge_base/Semantics.md`
+- [ ] pending - `knowledge_base/Syntax.md`
+- [ ] pending - `lilys_digest.md`
+- [ ] pending - `native/company_os_native/Cargo.toml`
+- [ ] pending - `native/company_os_native/README.md`
+- [ ] pending - `package-lock.json`
+- [ ] pending - `web/remotion-company-console-ad/README.md`
+- [ ] pending - `web/remotion-company-console-ad/package-lock.json`
+- [ ] pending - `web/remotion-company-console-ad/package.json`
+- [ ] pending - `web/remotion-company-console-ad/remotion.config.ts`
+- [ ] pending - `web/remotion-company-console-ad/src/CompanyConsoleAd.tsx`
+- [ ] pending - `web/remotion-company-console-ad/src/LogoOutro.tsx`
+- [ ] pending - `web/remotion-company-console-ad/src/Root.tsx`
+- [ ] pending - `web/remotion-company-console-ad/src/WorkspaceTourViews.tsx`
+- [ ] pending - `web/remotion-company-console-ad/src/index.ts`
+- [ ] pending - `web/remotion-company-console-ad/src/outroConstants.ts`
+- [ ] pending - `web/remotion-company-console-ad/src/tourTimeline.ts`
+- [ ] pending - `web/remotion-company-console-ad/tsconfig.json`
+- [ ] pending - `web_interface/README.md`
+- [ ] pending - `web_interface/index.html`
+- [ ] pending - `web_interface/static/chat.html`
+- [ ] pending - `web_interface/viz/index.html`
+
+## Findings
+
+### AUD-001: Workspace path isolation could be bypassed with symlinks
+
+- Severity: High
+- Confidence: High
+- File path and lines: `src/harness/thread_workspace.rs:142-210`
+- Status: Fixed in this audit pass.
+- What the problem is: tool filesystem paths were normalized lexically and checked with a lexical `is_subpath` test. If a file or directory inside an active thread workspace was a symlink to a location outside the workspace, the path still looked contained before `fs::read_to_string`, `fs::write`, grep, find, or shell working-directory use followed the symlink. In a task workspace sourced from a checkout or attachment bundle, that could allow reads or writes outside the intended sandbox root.
+- Concrete fix: canonicalize the workspace root and canonicalize the existing candidate path, or the parent for a new file, before the containment check. The current fix adds `canonicalize_existing_or_parent()` and checks the canonical candidate against the canonical root:
+
+```rust
+let base_norm = base
+    .canonicalize()
+    .map_err(|e| format!("canonicalize workspace root {}: {e}", base.display()))?;
+let candidate = canonicalize_existing_or_parent(&candidate_lexical)?;
+if !is_subpath(&base_norm, &candidate) {
+    return Err(format!(
+        "path escapes thread workspace (allowed under {})",
+        base_norm.display()
+    ));
+}
+```
+
+- How I found this: I traced untrusted `path` and `working_dir` parameters from `src/tools/file_tools.rs` and `src/tools/shell_tools.rs` into `crate::harness::resolve_tool_fs_path`. The call sites consistently used the resolver, so I inspected the resolver rather than assuming safety from the tool wrappers. The old implementation explicitly described `is_subpath` as lexical/no symlink chase and returned the lexical candidate. That confirmed the escape class. I ruled out `srt` as a universal mitigation because `check_srt_write_allowed` only applies when `HSM_SRT` is enabled, while the resolver is the default boundary.
+
+### AUD-002: OpenAPI connector SSRF checks were bypassable through redirects
+
+- Severity: High
+- Confidence: High
+- File path and lines: `src/company_os/openapi_connector.rs:584-587`, `src/company_os/openapi_connector.rs:945-961`
+- Status: Fixed in this audit pass.
+- What the problem is: OpenAPI spec ingestion and outbound tool execution checked the original URL with `is_safe_url()`, but then used `reqwest::redirect::Policy::limited(5)`. A public URL that returned a redirect to `http://127.0.0.1`, cloud metadata, or another private target would pass the pre-check and then be fetched by `reqwest`. That bypasses the stated SSRF sandbox model.
+- Concrete fix: disable automatic redirects for both spec fetching and tool execution, and reject redirect responses during spec fetch:
+
+```rust
+let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+    .redirect(reqwest::redirect::Policy::none())
+    .build()
+    .map_err(|e| e.to_string())?;
+let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+if resp.status().is_redirection() {
+    return Err(format!(
+        "redirects are blocked by SSRF policy (HTTP {})",
+        resp.status().as_u16()
+    ));
+}
+```
+
+- How I found this: I started from the OpenAPI connector’s own sandbox comment, then followed `ingest_openapi_spec()` and `execute_http_tool()`. The code performed `is_safe_url()` before constructing a `reqwest::Client`, but both clients were configured with `Policy::limited(5)`. Since `is_safe_url()` was not called on each redirect target, the redirect chain was the bypass. I ruled out audit-log redaction and response-size caps as mitigations because they run after the outbound request has already been made.
+
+### AUD-003: Generic HTTP and MCP tools could bypass outbound URL policy via redirects or unchecked manifest endpoints
+
+- Severity: High
+- Confidence: High
+- File path and lines: `src/tools/api_tools.rs:11-29`, `src/tools/api_tools.rs:42-45`, `src/tools/api_tools.rs:146-185`, `src/tools/api_tools.rs:209-212`, `src/tools/mcp_bridge.rs:181-193`, `src/tools/mcp_bridge.rs:252-265`
+- Status: Fixed in this audit pass.
+- What the problem is: `http_request` and `webhook_send` validated the initial URL with `validate_outbound_url()`, but their clients used reqwest default redirect behavior. A safe-looking public URL could redirect to an internal host after the check. MCP HTTP tools also accepted plugin manifest endpoints without the shared outbound URL guard, so a manifest could point a tool at localhost or another private endpoint unless connector policy happened to block it.
+- Concrete fix: set redirect policy to `none` for generic HTTP/webhook/MCP clients, run MCP endpoints through `validate_outbound_url()`, and cap generic HTTP response bodies at 4 MiB:
+
+```rust
+let endpoint = match validate_outbound_url(&self.endpoint) {
+    Ok(u) => u,
+    Err(e) => return ToolOutput::error(format!("MCP endpoint blocked by SSRF guard: {e}")),
+};
+let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(120))
+    .redirect(reqwest::redirect::Policy::none())
+    .build()?;
+```
+
+- How I found this: after fixing the OpenAPI connector redirect bypass, I searched for other outbound `reqwest::Client::builder()` call sites in high-risk tools. `api_tools.rs` already used `validate_outbound_url()` at the beginning of each request, which tipped me off to compare it with the client configuration; redirects were not disabled. In `mcp_bridge.rs`, the endpoint came from plugin manifests and was posted directly. I ruled out connector policy as a complete mitigation because it is optional and host-based, while the shared SSRF guard is the actual private-egress boundary.
+
+### AUD-004: Browserbase navigation bypassed the shared private-egress URL guard
+
+- Severity: Medium
+- Confidence: High
+- File path and lines: `src/tools/browser_tools.rs:20-21`, `src/tools/browser_tools.rs:315-325`
+- Status: Fixed in this audit pass.
+- What the problem is: `browser_navigate` accepted an arbitrary URL and sent it to Browserbase via `Page.navigate` without using the shared `validate_outbound_url()` guard. Even though the request is executed by Browserbase rather than the local host, it still gives an agent-controlled browser a way to target private/local URLs, which violates the repo’s apparent private-egress policy used by HTTP tools.
+- Concrete fix: validate the requested navigation URL before sending it through CDP:
+
+```rust
+let url = match validate_outbound_url(url) {
+    Ok(u) => u,
+    Err(e) => return ToolOutput::error(format!("Blocked by SSRF guard: {e}")),
+};
+let url = url.to_string();
+```
+
+- How I found this: I read `browser_tools.rs` end to end after the HTTP/MCP redirect fixes and searched for URL-bearing CDP calls. The JavaScript injection sites were mostly protected by `serde_json::to_string()`, so the remaining trust boundary was navigation. `Page.navigate` used the raw user URL and did not import the shared URL validator. I ruled out Browserbase API authentication as a mitigation because it authenticates the Browserbase control plane, not the destination URL.
+
+### AUD-005: Human-approval webhooks bypassed outbound SSRF policy
+
+- Severity: High
+- Confidence: High
+- File path and lines: `src/company_os/http_tasks.rs:1381-1415`
+- Status: Fixed in this audit pass.
+- What the problem is: when a task was marked `requires_human`, the route read `companies.webhook_url` and posted to it with a default reqwest client. That skipped the shared outbound URL guard and allowed redirects, so any API path or DB write that could set `webhook_url` could turn this route into private-network egress.
+- Concrete fix: validate the webhook destination with `validate_outbound_url()` before spawning the sender, block invalid/private URLs, and disable redirects:
+
+```rust
+let Ok(wh_url) = validate_outbound_url(&wh_url) else {
+    tracing::warn!(target: "hsm_company_tasks", "blocked task_requires_human webhook URL by outbound policy");
+    return Ok(Json(json!({ "task": task })));
+};
+let client = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
+    .timeout(std::time::Duration::from_secs(10))
+    .build()
+    .unwrap_or_default();
+let _ = client.post(wh_url).json(&wh_payload).send().await;
+```
+
+- How I found this: while reading `post_task_requires_human()` in `http_tasks.rs`, I saw a fire-and-forget `client.post(&wh_url)` path using a DB-backed URL. I then checked `http_api.rs` to confirm `CompanyRow` includes `webhook_url` and searched for the repo’s established `validate_outbound_url()` pattern. The HTTP, MCP, browser, and OpenAPI tools already treat private egress as a shared security boundary, but this webhook path did not. I ruled out bearer auth as a mitigation because SSRF can be triggered by any authorized automation or operator path that can influence the stored webhook URL.
+
+### AUD-006: Subagent spawning advisory lock was released before the critical section
+
+- Severity: Medium
+- Confidence: High
+- File path and lines: `src/company_os/http_tasks.rs:1915-2043`
+- Status: Fixed in this audit pass.
+- What the problem is: `spawn_subagent_tasks()` called `pg_try_advisory_xact_lock($1)` through the pool without an explicit transaction. PostgreSQL transaction-scoped advisory locks are released at the end of the current transaction; in autocommit mode that means the lock was released immediately after the `SELECT`, before rules were read and subtasks were inserted. Concurrent spawn requests without an idempotency key could therefore duplicate subtasks.
+- Concrete fix: open one transaction before taking the lock, run the rule query and all child inserts inside that transaction, and commit only after the spawn loop:
+
+```rust
+let mut tx = pool.begin().await?;
+let got_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+    .bind(lock_key)
+    .fetch_one(&mut *tx)
+    .await?;
+// fetch rules and insert subtasks using &mut *tx
+tx.commit().await?;
+```
+
+- How I found this: I inspected task state and queue concurrency paths after reading checkout/release. The `pg_try_advisory_xact_lock` name tipped me off to check whether a transaction lifetime enclosed the protected work. The old code fetched the lock through `pool`, then later opened separate transactions inside each rule loop. That confirmed the lock could not cover the critical section. I ruled out the idempotency key as a complete mitigation because it is optional and only deduplicates callers that supply the same header.
+
+### AUD-007: Task checkout accepted leases that expired immediately
+
+- Severity: Medium
+- Confidence: High
+- File path and lines: `src/company_os/http_tasks.rs:1455-1474`
+- Status: Fixed in this audit pass.
+- What the problem is: `checkout_task()` bound caller-provided `ttl_sec` directly into `NOW() + ($2 * interval '1 second')`. A zero or negative TTL produced an already-expired checkout, so another worker could immediately acquire the same task while the first caller believed it held the lease. Very large TTLs could also strand a task for longer than intended.
+- Concrete fix: clamp checkout TTLs to a bounded operational range before binding them:
+
+```rust
+let ttl_sec = body.ttl_sec.clamp(60, 86_400);
+// bind ttl_sec instead of body.ttl_sec
+```
+
+- How I found this: I followed the work-queue flow from `checkout_task()` through release and auto-dispatch recovery. The route validated `agent_ref` and budget state but did not validate lease duration. Because stale leases are the only concurrency guard in this queue path, unbounded caller TTLs are a correctness risk. I ruled out `default_ttl()` as a mitigation because it only applies when the field is omitted, not when a client explicitly sends `0`, negative values, or huge values.
+
+### AUD-008: Execute-worker early exits left runs and tasks stuck active
+
+- Severity: Medium
+- Confidence: High
+- File path and lines: `src/company_os/http_worker.rs:981-990`, `src/company_os/http_worker.rs:1126-1144`
+- Status: Fixed in this audit pass.
+- What the problem is: `execute_worker_inner()` creates an `agent_runs` row with status `running`, then spawns the actual worker. If the spawned task could not acquire the LLM gateway semaphore, it returned without marking the run terminal. If the model gateway blocked execution later, it wrote telemetry but returned before updating `agent_runs` or releasing checkout, leaving a task potentially stuck `in_progress`.
+- Concrete fix: mark `agent_runs` as `error` on both early exits and call the existing `release_task()` path after model-gateway rejection:
+
+```rust
+sqlx::query("UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1")
+    .bind(run_id)
+    .execute(&pool_bg)
+    .await;
+let _ = super::http_tasks::release_task(
+    State(st_bg),
+    Path(task_id),
+    Json(super::http_tasks::ReleaseBody { actor: actor.clone() }),
+).await;
+```
+
+- How I found this: after reading the normal success/failure footer in `http_worker.rs`, I traced every `return` inside the spawned async block to see whether it reached the common cleanup section. The semaphore error and model-gateway rejection returned early. The latter occurs after the task is marked `in_progress`, so it also needs checkout/task cleanup. I ruled out `recover_stale_in_progress_tasks()` as a sufficient mitigation because it is delayed recovery, while the API already knows the run failed synchronously in that branch.
+
+## Verification Log
+
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` passed after AUD-001 and AUD-002 fixes.
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` passed after AUD-003 fixes.
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` passed after AUD-004 fix.
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` initially caught the AUD-005 webhook URL type mismatch after patching.
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` passed after AUD-005, AUD-006, and AUD-007 fixes.
+- 2026-06-10: `bash scripts/cargo-reliable.sh check --lib` passed after AUD-008 fix.

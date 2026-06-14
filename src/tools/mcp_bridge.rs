@@ -18,6 +18,7 @@ use crate::coder_assistant::schemas::{
     ObjectSchema, ParameterType, ToolProviderKind, ToolProviderRuntime, ToolSchema,
 };
 use crate::tools::connector_runtime::{auth_header, enforce_policy};
+use crate::tools::security::validate_outbound_url;
 
 fn unix_now() -> u128 {
     SystemTime::now()
@@ -180,10 +181,15 @@ impl Tool for McpHttpTool {
     async fn execute(&self, params: Value) -> ToolOutput {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             Ok(c) => c,
             Err(e) => return ToolOutput::error(format!("MCP HTTP client: {e}")),
+        };
+        let endpoint = match validate_outbound_url(&self.endpoint) {
+            Ok(u) => u,
+            Err(e) => return ToolOutput::error(format!("MCP endpoint blocked by SSRF guard: {e}")),
         };
 
         let request_body = json!({
@@ -196,15 +202,12 @@ impl Tool for McpHttpTool {
             }
         });
         if let Some(ref connector_ref) = self.connector_ref {
-            let host = reqwest::Url::parse(&self.endpoint)
-                .ok()
-                .and_then(|u| u.host_str().map(|s| s.to_string()))
-                .unwrap_or_default();
+            let host = endpoint.host_str().unwrap_or_default().to_string();
             if let Err(e) = enforce_policy(connector_ref, "POST", &host) {
                 return ToolOutput::error(format!("Connector policy blocked MCP call: {e}"));
             }
         }
-        let mut req = client.post(&self.endpoint).json(&request_body);
+        let mut req = client.post(endpoint).json(&request_body);
         if let Some(ref connector_ref) = self.connector_ref {
             if let Some((name, value)) = auth_header(connector_ref) {
                 req = req.header(name, value);
@@ -247,8 +250,10 @@ fn mcp_endpoint(
 }
 
 async fn discover_tools_list(endpoint: &str) -> Option<Vec<Value>> {
+    let endpoint = validate_outbound_url(endpoint).ok()?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
     let body = json!({

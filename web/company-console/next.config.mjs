@@ -95,8 +95,16 @@ const nextConfig = {
   },
   reactStrictMode: true,
   output: "standalone",
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   turbopack: {
     root: __dirname,
+  },
+  webpack(config) {
+    config.experiments = {
+      ...config.experiments,
+      asyncWebAssembly: true,
+    };
+    return config;
   },
   // `/api/company/*` and `/api/console/*` are proxied by App Route handlers (see app/api/company, app/api/console).
   async headers() {

@@ -87,6 +87,8 @@ function isDoneState(state: string): boolean {
 function getTaskFailureHint(task: HsmTaskRow): string | null {
   const tail = (task.run?.log_tail ?? "").trim();
   if (!tail) return null;
+  const recovery = getTaskRecoveryHint(task);
+  if (recovery) return null;
   if (/llm unavailable for agentic execution/i.test(tail)) return "LLM provider unreachable";
   if (/no llm providers configured/i.test(tail)) return "No LLM provider configured";
   if (/no tool calls were executed/i.test(tail)) return "No tool calls executed";
@@ -94,6 +96,63 @@ function getTaskFailureHint(task: HsmTaskRow): string | null {
   if (/agentic tool loop ended without a final answer/i.test(tail)) return "Hit max turns without answer";
   if (/no space left on device|os error 28/i.test(tail)) return "Disk full";
   return tail.length > 120 ? `${tail.slice(0, 120)}…` : tail;
+}
+
+function firstJsonObjectSlice(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function getTaskRecoveryHint(task: HsmTaskRow): string | null {
+  const tail = (task.run?.log_tail ?? "").trim();
+  if (!tail) return null;
+  const status = (task.run?.status ?? task.state ?? "").toLowerCase();
+  if (/terminal DONE marker/i.test(tail) && /llm error|all providers failed|http 404/i.test(tail)) {
+    if (/success|done|complete|closed/.test(status) || isDoneState(task.state)) {
+      return "Recovered after terminal DONE";
+    }
+  }
+  const jsonSlice = firstJsonObjectSlice(tail);
+  if (!jsonSlice) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj.kind !== "repo_diagnosis" || obj.terminal_outcome !== "success") return null;
+  const evidence = Array.isArray(obj.evidence) ? obj.evidence : [];
+  const counts = new Map<string, number>();
+  for (const item of evidence) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const tool = (item as Record<string, unknown>).tool;
+    if (typeof tool === "string" && tool.trim()) counts.set(tool.trim(), (counts.get(tool.trim()) ?? 0) + 1);
+  }
+  const tools = [...counts.entries()]
+    .map(([tool, count]) => (count > 1 ? `${tool} x${count}` : tool))
+    .join(", ");
+  return tools ? `Recovered: ${tools}` : "Recovered from worker evidence";
 }
 
 type StatusKind = "done" | "active" | "blocked" | "needs-you" | "default";
@@ -261,6 +320,7 @@ function TaskRow({
   const [markingDone, setMarkingDone] = useState(false);
   const statusKind = getStatusKind(task);
   const isDone = statusKind === "done";
+  const recoveryHint = getTaskRecoveryHint(task);
   const failureHint = getTaskFailureHint(task);
   const caps = capabilityRefsFromTask(task);
   const wsPaths = workspaceAttachmentPathsFromTask(task);
@@ -354,6 +414,12 @@ function TaskRow({
 
             {task.requires_human && !isDone ? (
               <span className="text-[11px] font-medium text-amber-400">needs your input</span>
+            ) : null}
+
+            {recoveryHint && !isDone ? (
+              <span className="text-[11px] text-emerald-500/80" title={task.run?.log_tail ?? undefined}>
+                ↳ {recoveryHint}
+              </span>
             ) : null}
 
             {failureHint && !isDone ? (

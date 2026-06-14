@@ -2,6 +2,10 @@
  * Agent-chat runtime snapshot for operator UI demos (local / small-model visibility).
  */
 
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { isThinHarnessModel, readAgentChatBackend } from "@/app/lib/agent-chat-server";
 
@@ -56,6 +60,24 @@ export type AgentChatRuntimeSnapshot = {
   /** Secondary demo copy */
   demoLine: string;
   smallModelDemo: boolean;
+  sidecars?: AgentChatSidecarRuntimeSnapshot | null;
+};
+
+export type AgentChatSidecarRuntimeSnapshot = {
+  schema: string;
+  cwd?: string;
+  generated_at?: string;
+  all_required_ready?: boolean;
+  dependencies?: Array<{
+    source?: string;
+    mode?: string;
+    installed?: boolean;
+    linked?: boolean;
+    unavailable_reason?: string | null;
+    compatibility_warning?: string | null;
+    [key: string]: unknown;
+  }>;
+  unavailable_reason?: string;
 };
 
 function formatProviderLabel(provider: string): string {
@@ -74,6 +96,34 @@ function buildLabel(parts: { worker?: string; chat?: string; model: string; para
         : null;
   const route = parts.worker ? `Worker · ${parts.worker}` : parts.chat ? `Chat · ${parts.chat}` : "Agent";
   return [route, parts.model, size].filter(Boolean).join(" · ");
+}
+
+function readSidecarRuntimeSnapshot(): AgentChatSidecarRuntimeSnapshot | null {
+  const cwd = process.cwd();
+  const repoRoot = existsSync(resolve(cwd, "scripts", "company-os-persona-sidecar-dependencies.mjs"))
+    ? cwd
+    : resolve(cwd, "..", "..");
+  const script = resolve(repoRoot, "scripts", "company-os-persona-sidecar-dependencies.mjs");
+  const result = spawnSync(process.execPath, [script], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: { ...process.env, HSM_REPO_ROOT: repoRoot },
+    maxBuffer: 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    return {
+      schema: "company_os.persona_sidecar_dependency_status.v1",
+      unavailable_reason: (result.stderr || result.stdout || `sidecar status failed with exit ${result.status}`).trim(),
+    };
+  }
+  try {
+    return JSON.parse(result.stdout) as AgentChatSidecarRuntimeSnapshot;
+  } catch {
+    return {
+      schema: "company_os.persona_sidecar_dependency_status.v1",
+      unavailable_reason: "sidecar status returned non-JSON output",
+    };
+  }
 }
 
 export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promise<AgentChatRuntimeSnapshot> {
@@ -175,5 +225,5 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     ? `Unified Company OS on ${chatModel} · tools + intel prefixes · meta-harness smoke`
     : `Worker tools + Company OS memory · ${unifiedStack}`;
 
-  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack };
+  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars: readSidecarRuntimeSnapshot() };
 }

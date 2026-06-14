@@ -139,6 +139,24 @@ fn lexical_normalize(path: PathBuf) -> PathBuf {
     out
 }
 
+fn canonicalize_existing_or_parent(path: &Path) -> Result<PathBuf, String> {
+    if path.exists() {
+        return path
+            .canonicalize()
+            .map_err(|e| format!("canonicalize path {}: {e}", path.display()));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
+    let parent_canon = parent
+        .canonicalize()
+        .map_err(|e| format!("canonicalize parent {}: {e}", parent.display()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("path has no file name: {}", path.display()))?;
+    Ok(parent_canon.join(name))
+}
+
 /// Returns true if `candidate` is `base` or a path inside it (lexical, no symlink chase).
 fn is_subpath(base: &Path, candidate: &Path) -> bool {
     let mut bc = base.components();
@@ -172,7 +190,7 @@ pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
         return Ok(p);
     };
 
-    let candidate = if t == "." {
+    let candidate_lexical = if t == "." {
         base.clone()
     } else if Path::new(t).is_absolute() {
         lexical_normalize(PathBuf::from(t))
@@ -180,7 +198,10 @@ pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
         lexical_normalize(base.join(t))
     };
 
-    let base_norm = lexical_normalize(base);
+    let base_norm = base
+        .canonicalize()
+        .map_err(|e| format!("canonicalize workspace root {}: {e}", base.display()))?;
+    let candidate = canonicalize_existing_or_parent(&candidate_lexical)?;
     if !is_subpath(&base_norm, &candidate) {
         return Err(format!(
             "path escapes thread workspace (allowed under {})",

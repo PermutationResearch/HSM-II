@@ -26,9 +26,27 @@ function DialogPortal({
 }
 
 function DialogClose({
+  render,
+  children,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Close>) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
+}: React.ComponentProps<typeof DialogPrimitive.Close> & {
+  render?: React.ReactElement
+}) {
+  if (render) {
+    return (
+      <DialogPrimitive.Close data-slot="dialog-close" asChild {...props}>
+        {React.cloneElement(render, {
+          children,
+        } as React.HTMLAttributes<HTMLElement>)}
+      </DialogPrimitive.Close>
+    )
+  }
+
+  return <DialogPrimitive.Close data-slot="dialog-close" {...props}>{children}</DialogPrimitive.Close>
+}
+
+function DialogPanel({ className, ...props }: React.ComponentProps<"div">) {
+  return <div data-slot="dialog-panel" className={cn("min-w-0", className)} {...props} />
 }
 
 function DialogOverlay({
@@ -152,6 +170,7 @@ export {
   DialogFooter,
   DialogHeader,
   DialogOverlay,
+  DialogPanel,
   DialogPortal,
   DialogTitle,
   DialogTrigger,

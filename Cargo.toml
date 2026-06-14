@@ -27,6 +27,11 @@ tokio-stream = "0.1"
 futures = "0.3"
 futures-util = "0.3"
 async-stream = "0.3"
+# Structured concurrency runtime candidate for Company OS owned regions.
+# Optional because asupersync 0.3.x currently uses unstable Rust features and
+# must not raise the default Company OS build/runtime floor until the gated
+# adapter compile check passes.
+asupersync = { version = "0.3.4", default-features = false, optional = true }
 
 # Database & Persistence
 mysql_async = "0.34"
@@ -130,6 +135,7 @@ pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]
 python-ffi = ["dep:pyo3"]
+asupersync-runtime = ["dep:asupersync"]
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }

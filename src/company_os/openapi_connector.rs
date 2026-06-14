@@ -583,7 +583,7 @@ pub async fn execute_http_tool(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| {
             (
@@ -945,10 +945,16 @@ async fn resolve_credential(
 async fn fetch_spec(url: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if resp.status().is_redirection() {
+        return Err(format!(
+            "redirects are blocked by SSRF policy (HTTP {})",
+            resp.status().as_u16()
+        ));
+    }
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }

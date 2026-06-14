@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+  buildMemoryPromotionEvidence,
+  buildReadyWorkSnapshot,
+  buildRegionRunReport,
+  normalizeTaskEnvelope,
+  resolveEnvelopeEquivalence,
+  routeFlatBead,
+} from "../web/company-console/app/lib/persona-assistant-adaptation.mjs";
+import { collectPersonaSidecarDependencyStatus } from "./company-os-persona-sidecar-dependencies.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+const outDir = resolve(process.env.HSM_EVIDENCE_PACK_DIR || join(root, "runs", "evidence-packs", stamp));
+const webBase = (process.env.HSM_COMPANY_CONSOLE_URL || "http://127.0.0.1:3050").replace(/\/+$/, "");
+const reportPath = process.env.HSM_E2E_REPORT_PATH || "";
+
+const REQUIRED_SECTIONS = [
+  "task_envelope",
+  "equivalence_report",
+  "bead_routing_decision",
+  "context_cache_snapshot",
+  "run_evidence",
+  "memory_promotion_evidence",
+  "region_run_report",
+  "sidecar_dependency_status",
+];
+
+function unavailable(reason) {
+  return { available: false, unavailable_reason: reason };
+}
+
+function normalizeOutcome(outcome) {
+  if (outcome === "verified_completion") return "verified_worker_completion";
+  if (outcome === "worker_dispatch" || outcome === "worker_handoff_running") return "worker_handoff_pending";
+  if (outcome === "direct_conversational") return "final_answer";
+  return outcome ?? null;
+}
+
+async function fetchJson(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${webBase}${path}`, { signal: controller.signal });
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { error: "non_json_response", status: res.status, body_preview: text.slice(0, 500) };
+    }
+  } catch (error) {
+    return unavailable(error instanceof Error ? error.message : String(error));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readJsonIfPresent(path) {
+  if (!path) return null;
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
+  const reply = endpointReport?.reply ?? {};
+  const stream = endpointReport?.stream ?? {};
+  const companyId = endpointReport?.company_id ?? null;
+  const taskId = endpointReport?.task_id ?? null;
+  const runId = reply.run_id ?? null;
+  const outcome = normalizeOutcome(
+    stream.done_payload_outcome ?? stream.done_outcome ?? reply.payload_outcome ?? reply.outcome ?? null,
+  );
+  const taskEnvelope = normalizeTaskEnvelope({
+    source: "manual",
+    sourceRef: taskId,
+    intent: "agentchat.operator",
+    priority: "normal",
+    customerHint: companyId,
+    evidenceRefs: ["health.json", "runtime.json", "demo-task.ndjson", "trace.jsonl"],
+    tags: ["agentchat", "trl-evidence"],
+  });
+  const equivalenceReport = resolveEnvelopeEquivalence(
+    taskEnvelope,
+    endpointReport?.equivalence_candidates ?? endpointReport?.equivalenceCandidates ?? [],
+  );
+  const beadRoutingDecision = routeFlatBead(taskEnvelope, equivalenceReport);
+  const sidecarDependencyStatus = collectPersonaSidecarDependencyStatus();
+  const brDependency = sidecarDependencyStatus.dependencies.find((dependency) => dependency.source === "beads_rust");
+  const bvDependency = sidecarDependencyStatus.dependencies.find((dependency) => dependency.source === "beads_viewer");
+  const brReadyTasks = Array.isArray(brDependency?.ready)
+    ? brDependency.ready.map((task) => ({
+        id: task.id,
+        title: task.title,
+        state: task.status,
+        priority: Number(task.priority) <= 1 ? "high" : Number(task.priority) === 2 ? "normal" : "low",
+        evidenceRefs: [".beads/issues.jsonl"],
+      }))
+    : [];
+  const fallbackReadyTasks = taskId
+    ? [
+        {
+          id: taskId,
+          title: "AgentChat operator proof run",
+          state: outcome === "verified_worker_completion" ? "verified" : "open",
+          priority: "normal",
+          evidenceRefs: ["demo-task.ndjson"],
+        },
+      ]
+    : [];
+  const readyWorkSnapshot = {
+    ...buildReadyWorkSnapshot(brReadyTasks.length > 0 ? brReadyTasks : fallbackReadyTasks),
+    source: brReadyTasks.length > 0 ? "beads_rust.br_ready" : "local_endpoint_report",
+    beadsViewerNext: bvDependency?.robot_next_available ? bvDependency.robot_next : null,
+    beadsViewerTriage: bvDependency?.robot_triage_available ? bvDependency.robot_triage : null,
+  };
+  const memoryPromotionEvidence = buildMemoryPromotionEvidence(
+    endpointReport?.memory_promotion_candidate ?? endpointReport?.memoryPromotionCandidate ?? {},
+  );
+  const regionRunReport = buildRegionRunReport({
+    parentRunId: runId,
+    regionId: reply.region_id ?? stream.done_region_id ?? null,
+    childWork: reply.child_work ?? reply.worker_child_work ?? stream.child_work ?? [],
+    cancellation: reply.cancellation ?? stream.cancellation ?? {},
+    rollbackEvidence: reply.rollback_evidence ?? stream.rollback_evidence ?? [],
+  });
+
+  return {
+    schema: "company_os.persona_evidence_pack.v1",
+    generated_at: new Date().toISOString(),
+    source_report: reportPath || null,
+    required_sections: REQUIRED_SECTIONS,
+    task_envelope: taskEnvelope,
+    equivalence_report: equivalenceReport,
+    bead_routing_decision: {
+      available: Boolean(taskId),
+      ...beadRoutingDecision,
+      unavailable_reason: taskId ? null : "No task id found in endpoint report.",
+    },
+    ready_work_snapshot: readyWorkSnapshot,
+    context_cache_snapshot: {
+      l1: "Evidence policy, tool discipline, health/runtime provider state.",
+      l2: endpointReport ? "Endpoint report and run/task identifiers." : null,
+      l3: "Raw NDJSON/trace files when attached.",
+      runtime_provider: runtime?.chat?.provider ?? runtime?.worker?.primary_provider ?? null,
+      runtime_model: runtime?.chat?.model ?? runtime?.worker?.default_llm_model ?? null,
+      health,
+    },
+    run_evidence: {
+      run_id: runId,
+      company_id: companyId,
+      task_id: taskId,
+      outcome,
+      execution_mode: stream.done_execution_mode ?? reply.execution_mode ?? null,
+      execution_verified: stream.done_execution_verified ?? reply.execution_verified ?? false,
+      worker_evidence: reply.worker_evidence ?? null,
+      event_count: stream.event_count ?? null,
+      files_touched: [],
+      citations: [],
+      verifier_verdict: stream.done_execution_verified === true ? "verified_by_endpoint_gate" : "not_verified",
+    },
+    memory_promotion_evidence: memoryPromotionEvidence,
+    region_run_report: regionRunReport,
+    sidecar_dependency_status: sidecarDependencyStatus,
+  };
+}
+
+async function main() {
+  await mkdir(outDir, { recursive: true });
+  const [health, runtime, endpointReport] = await Promise.all([
+    fetchJson("/api/company/health"),
+    fetchJson("/api/agent-chat-runtime"),
+    readJsonIfPresent(reportPath),
+  ]);
+  const pack = buildPersonaEvidencePack({ health, runtime, endpointReport });
+
+  await writeFile(join(outDir, "health.json"), `${JSON.stringify(health, null, 2)}\n`);
+  await writeFile(join(outDir, "runtime.json"), `${JSON.stringify(runtime, null, 2)}\n`);
+  await writeFile(join(outDir, "persona-evidence-pack.json"), `${JSON.stringify(pack, null, 2)}\n`);
+  await writeFile(join(outDir, "task_envelope.json"), `${JSON.stringify(pack.task_envelope, null, 2)}\n`);
+  await writeFile(join(outDir, "equivalence_report.json"), `${JSON.stringify(pack.equivalence_report, null, 2)}\n`);
+  await writeFile(join(outDir, "bead_routing_decision.json"), `${JSON.stringify(pack.bead_routing_decision, null, 2)}\n`);
+  await writeFile(join(outDir, "ready_work_snapshot.json"), `${JSON.stringify(pack.ready_work_snapshot, null, 2)}\n`);
+  await writeFile(join(outDir, "memory_promotion_evidence.json"), `${JSON.stringify(pack.memory_promotion_evidence, null, 2)}\n`);
+  await writeFile(join(outDir, "region_run_report.json"), `${JSON.stringify(pack.region_run_report, null, 2)}\n`);
+  await writeFile(join(outDir, "sidecar_dependency_status.json"), `${JSON.stringify(pack.sidecar_dependency_status, null, 2)}\n`);
+  await writeFile(join(outDir, "demo-task.ndjson"), endpointReport ? `${JSON.stringify(endpointReport)}\n` : "");
+  await writeFile(join(outDir, "trace.jsonl"), "");
+  await writeFile(
+    join(outDir, "metrics.md"),
+    [
+      "# Evidence Pack Metrics",
+      "",
+      `- Generated at: ${pack.generated_at}`,
+      `- Runtime provider: ${pack.context_cache_snapshot.runtime_provider ?? "unavailable"}`,
+      `- Runtime model: ${pack.context_cache_snapshot.runtime_model ?? "unavailable"}`,
+      `- Outcome: ${pack.run_evidence.outcome ?? "unavailable"}`,
+      `- Execution verified: ${pack.run_evidence.execution_verified === true ? "yes" : "no"}`,
+      `- Event count: ${pack.run_evidence.event_count ?? "unavailable"}`,
+      "",
+    ].join("\n"),
+  );
+  console.log(`Wrote persona evidence pack: ${outDir}`);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

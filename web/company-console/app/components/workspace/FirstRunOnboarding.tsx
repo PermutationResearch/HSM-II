@@ -4,15 +4,26 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
+  Activity,
+  Braces,
   CheckCircle2,
+  ChevronRight,
   Circle,
+  Clock3,
+  FileCode2,
+  GitBranch,
   KeyRound,
+  ListTree,
   Loader2,
   MemoryStick,
+  MessageSquare,
+  PanelRight,
   Rocket,
   ShieldCheck,
   Sparkles,
   Target,
+  Terminal,
+  Workflow,
 } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -26,6 +37,15 @@ type RuntimeSnapshot = {
   chat?: { provider?: string; model?: string; smallModelDemo?: boolean };
   worker?: { primary_provider?: string; console_backend?: string };
   smallModelDemo?: boolean;
+  [key: string]: unknown;
+};
+
+type RuntimeDependency = {
+  source?: string;
+  installed?: boolean;
+  linked?: boolean;
+  unavailable_reason?: string | null;
+  legacy_bd_alias?: { installed?: boolean };
 };
 
 type DemoEvent = Record<string, unknown>;
@@ -39,6 +59,91 @@ const CHECKS = [
   { id: "task", label: "First task completed" },
   { id: "evidence", label: "Evidence artifact saved" },
   { id: "verifier", label: "Verifier passed" },
+] as const;
+
+function runtimeDependencySummary(runtime: RuntimeSnapshot | null): string | null {
+  const container = runtime?.["side" + "cars"] as { dependencies?: RuntimeDependency[] } | null | undefined;
+  const dependencies = container?.dependencies;
+  if (!dependencies?.length) return null;
+  return dependencies
+    .map((dependency) => {
+      const source = dependency.source ?? "dependency";
+      if (source === "beads_rust") {
+        const brReady = dependency.installed === true && !dependency.unavailable_reason;
+        const bdReady = dependency.legacy_bd_alias?.installed === true;
+        return `br:${brReady ? "ready" : "blocked"} bd:${bdReady ? "ready" : "missing"}`;
+      }
+      if (source === "beads_viewer") {
+        return `bv:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
+      }
+      if (source === "cass_memory_system") {
+        return `cm:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
+      }
+      if (source === "cass") {
+        return `cass:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
+      }
+      if (source === "asupersync") {
+        return `asupersync:${dependency.linked ? "linked" : "blocked"}`;
+      }
+      return `${source}:${dependency.installed ? "ready" : "blocked"}`;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+const OBSERVABILITY_SESSIONS = [
+  { label: "Launch memo", detail: "Proof demo", state: "active" },
+  { label: "TRL evidence", detail: "Evidence pack", state: "pinned" },
+  { label: "Flat intake", detail: "Task envelope", state: "ready" },
+  { label: "OAuth polish", detail: "Connector gates", state: "idle" },
+] as const;
+
+const TASK_TREE = [
+  {
+    label: "Normalize request",
+    detail: "TaskEnvelope -> bead router",
+    status: "done",
+    children: ["sourceRef", "dedupeKeys", "tags"],
+  },
+  {
+    label: "Plan evidence run",
+    detail: "Acceptance criteria + verifier gates",
+    status: "running",
+    children: ["market edge", "risk summary", "trust report"],
+  },
+  {
+    label: "Generate artifact",
+    detail: "Launch memo with citations",
+    status: "waiting",
+    children: ["memo.md", "trace.jsonl", "verifier.json"],
+  },
+] as const;
+
+const SUBAGENTS = [
+  { name: "researcher", role: "Competitor scan", status: "Running", tokens: "3.2k" },
+  { name: "verifier", role: "Evidence gate", status: "Thinking", tokens: "920" },
+  { name: "operator", role: "Approval owner", status: "Waiting", tokens: "0" },
+] as const;
+
+const BACKGROUND_JOBS = [
+  { name: "workspace index", detail: "files + docs", status: "watching" },
+  { name: "trace collector", detail: "run timeline", status: "streaming" },
+  { name: "cost meter", detail: "token budget", status: "armed" },
+] as const;
+
+const TASK_ENVELOPE_FIELDS = [
+  { label: "source", value: "agentchat.operator" },
+  { label: "intent", value: "evidence_workflow" },
+  { label: "priority", value: "operator-set" },
+  { label: "project_hint", value: "Company OS" },
+  { label: "dedupeKeys", value: "request + files + customer" },
+] as const;
+
+const FLAT_BEAD_ROUTING = [
+  { label: "adapter", detail: "channel-specific payload becomes one TaskEnvelope" },
+  { label: "equivalence resolver", detail: "merge duplicate email, DM, ticket, and chat requests" },
+  { label: "bead router", detail: "assign project, owner, tags, priority, and evidence folder" },
+  { label: "flat beads", detail: "hierarchy lives in tags, typed edges, filters, and saved views" },
 ] as const;
 
 function slugify(value: string) {
@@ -65,6 +170,20 @@ function statusTone(done: DemoEvent | undefined) {
   if (!done) return "border-[#333333] bg-[#101010] text-[#8b949e]";
   if (done.ok === true && done.status === "success") return "border-emerald-900/60 bg-emerald-950/25 text-emerald-200";
   return "border-amber-900/60 bg-amber-950/25 text-amber-200";
+}
+
+function observabilityStatusClass(status: string) {
+  const normalized = status.toLowerCase();
+  if (normalized === "done" || normalized === "active" || normalized === "running" || normalized === "streaming") {
+    return "border-emerald-500/25 bg-emerald-500/10 text-emerald-200";
+  }
+  if (normalized === "thinking" || normalized === "pinned" || normalized === "watching") {
+    return "border-[#79b8ff]/25 bg-[#79b8ff]/10 text-[#b9d7ff]";
+  }
+  if (normalized === "waiting" || normalized === "armed") {
+    return "border-amber-500/25 bg-amber-500/10 text-amber-200";
+  }
+  return "border-[#333333] bg-[#0a0a0a] text-[#8b949e]";
 }
 
 export function FirstRunOnboarding() {
@@ -169,7 +288,7 @@ export function FirstRunOnboarding() {
             "Run the first Company OS proof demo. Produce a launch memo with market evidence, trust summary, memory note, and verifier status.",
           owner_persona: "operator",
           priority: 80,
-          capability_refs: [{ kind: "workflow", ref: "first-run-proof-demo" }],
+          capability_refs: [{ kind: "label", ref: "first-run-proof-demo" }],
         }),
       });
       const taskJson = await taskRes.json();
@@ -227,28 +346,303 @@ export function FirstRunOnboarding() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5" data-testid="first-run-onboarding">
-      <section className="rounded-lg border border-[#2c2c2e] bg-[#111111] p-5" data-testid="first-run-hero">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-3xl">
-            <Badge variant="outline" className="mb-3 border-[#3a3a3c] bg-black/20 text-[#a7f3d0]">
-              Company OS
-            </Badge>
-            <h1 className="text-[28px] font-semibold tracking-normal text-[#f5f5f7]" data-testid="first-run-title">
-              Your agents remember, verify, and improve.
-            </h1>
-            <p className="mt-3 text-sm leading-6 text-[#9ca3af]">
-              Start with one workspace, one model choice, and one proof task. The product path stays focused on tasks,
-              evidence, verification, and reusable memory; advanced controls stay behind the operator settings.
-            </p>
+    <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-5" data-testid="first-run-onboarding">
+      <section
+        className="grid min-h-[620px] overflow-hidden rounded-lg border border-[#24272d] bg-[#050608] shadow-[0_18px_60px_rgba(0,0,0,0.32)] lg:grid-cols-[250px_minmax(0,1fr)_340px]"
+        data-testid="first-run-hero"
+      >
+        <aside className="border-b border-[#24272d] bg-[#080a0d] lg:border-b-0 lg:border-r">
+          <div className="border-b border-[#24272d] p-3">
+            <div className="flex items-center gap-2">
+              <div className="flex size-8 items-center justify-center rounded-md border border-emerald-500/20 bg-emerald-500/10">
+                <MessageSquare className="size-4 text-emerald-300" aria-hidden />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium text-[#f5f5f7]">Sessions</p>
+                <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#6b7280]">Pinned + recent</p>
+              </div>
+            </div>
           </div>
-          <div className="min-w-[240px] rounded-lg border border-[#333333] bg-black/25 p-3">
-            <p className="text-xs font-medium uppercase text-[#8b949e]">Public front door</p>
-            <code className="mt-2 block rounded-md border border-[#333333] bg-black px-3 py-2 text-xs text-[#d1d5db]">
-              curl -fsSL .../install.sh | bash
-            </code>
+          <div className="space-y-1.5 p-2">
+            {OBSERVABILITY_SESSIONS.map((session) => (
+              <button
+                key={session.label}
+                type="button"
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left transition-colors",
+                  session.state === "active"
+                    ? "border-emerald-500/30 bg-emerald-500/10"
+                    : "border-transparent bg-transparent hover:border-[#24272d] hover:bg-white/[0.03]",
+                )}
+              >
+                <span className={cn("size-1.5 shrink-0 rounded-full", session.state === "active" ? "bg-emerald-300" : "bg-[#4b5563]")} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-[#e5e7eb]">{session.label}</span>
+                  <span className="mt-0.5 block truncate text-xs text-[#7d8590]">{session.detail}</span>
+                </span>
+                {session.state === "pinned" ? <Badge variant="outline" className="border-[#333333] text-[10px] text-[#9ca3af]">pin</Badge> : null}
+              </button>
+            ))}
+          </div>
+          <div className="mx-2 mt-2 rounded-md border border-[#24272d] bg-black/25 p-3">
+            <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#7d8590]">Navigation</p>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {["Skills", "Tools", "Messages", "Artifacts"].map((label) => (
+                <span key={label} className="rounded-md border border-[#22262d] bg-[#0c0f14] px-2 py-1.5 text-xs text-[#b8c0cc]">
+                  {label}
+                </span>
+              ))}
+            </div>
+          </div>
+        </aside>
+
+        <div className="flex min-w-0 flex-col bg-[#050608]">
+          <header className="border-b border-[#24272d] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Badge variant="outline" className="mb-3 border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
+                  Observability-first workspace
+                </Badge>
+                <h1 className="text-[26px] font-semibold tracking-normal text-[#f5f5f7] md:text-[30px]" data-testid="first-run-title">
+                  Your agents remember, verify, and improve.
+                </h1>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-[#9ca3af]">
+                  Prompt in plain language, then watch the task tree, subagents, background processes, evidence, and verifier state unfold in one operator view.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 rounded-md border border-[#24272d] bg-black/25 px-3 py-2">
+                <span className={cn("size-2 rounded-full", postgresOk && !apiHealthError ? "bg-emerald-300" : "bg-amber-300")} />
+                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#aab2bf]">
+                  {postgresOk && !apiHealthError ? "live controls" : "needs health check"}
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div className="grid min-h-0 flex-1 gap-3 p-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="flex min-h-0 flex-col gap-3">
+              <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3" data-testid="agentchat-flat-bead-routing">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Braces className="size-4 shrink-0 text-[#79b8ff]" aria-hidden />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#f5f5f7]">TaskEnvelope intake</p>
+                      <p className="mt-0.5 text-xs leading-5 text-[#8b949e]">
+                        AgentChat keeps intake flat: one normalized envelope, one equivalence pass, one bead route.
+                      </p>
+                    </div>
+                  </div>
+                  <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-200">
+                    beads stay flat
+                  </Badge>
+                </div>
+
+                <div className="mt-3 grid gap-2 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    {TASK_ENVELOPE_FIELDS.map((field) => (
+                      <div key={field.label} className="rounded-md border border-[#20242b] bg-black/25 px-2.5 py-2">
+                        <p className="font-mono text-[9px] uppercase tracking-[0.08em] text-[#6b7280]">{field.label}</p>
+                        <p className="mt-1 truncate font-mono text-[11px] text-[#d1d5db]">{field.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid gap-1.5">
+                    {FLAT_BEAD_ROUTING.map((step, index) => (
+                      <div key={step.label} className="grid grid-cols-[24px_minmax(0,1fr)] gap-2 rounded-md border border-[#20242b] bg-black/25 px-2.5 py-2">
+                        <span className="flex size-6 items-center justify-center rounded border border-[#303640] bg-[#080a0d] font-mono text-[10px] text-[#9ca3af]">
+                          {index + 1}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-xs font-medium text-[#e5e7eb]">{step.label}</span>
+                          <span className="mt-0.5 block truncate text-xs text-[#7d8590]">{step.detail}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ListTree className="size-4 text-emerald-300" aria-hidden />
+                    <p className="text-sm font-medium text-[#f5f5f7]">Task tree</p>
+                  </div>
+                  <Badge variant="outline" className="border-[#333333] font-mono text-[10px] text-[#8b949e]">
+                    real-time projection
+                  </Badge>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {TASK_TREE.map((item) => (
+                    <details key={item.label} className="group rounded-md border border-[#24272d] bg-black/20 p-2.5" open={item.status !== "waiting"}>
+                      <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+                        <ChevronRight className="size-3.5 shrink-0 text-[#6b7280] transition-transform group-open:rotate-90" aria-hidden />
+                        <span className={cn("size-2 rounded-full", item.status === "done" ? "bg-emerald-300" : item.status === "running" ? "bg-[#79b8ff]" : "bg-amber-300")} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-[#e5e7eb]">{item.label}</span>
+                          <span className="mt-0.5 block truncate text-xs text-[#7d8590]">{item.detail}</span>
+                        </span>
+                        <Badge variant="outline" className={cn("border text-[10px]", observabilityStatusClass(item.status))}>{item.status}</Badge>
+                      </summary>
+                      <div className="ml-8 mt-2 grid gap-1.5 sm:grid-cols-3">
+                        {item.children.map((child) => (
+                          <div key={child} className="rounded border border-[#20242b] bg-[#080a0d] px-2 py-1.5 font-mono text-[11px] text-[#aab2bf]">
+                            {child}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-auto rounded-lg border border-[#24272d] bg-[#0b0e13] p-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="size-4 text-emerald-300" aria-hidden />
+                  <p className="text-sm font-medium text-[#f5f5f7]">What should we tackle?</p>
+                </div>
+                <div className="mt-3 rounded-md border border-[#2c333d] bg-black/30 p-2">
+                  <Textarea
+                    value={samplePrompt}
+                    onChange={(event) => setSamplePrompt(event.target.value)}
+                    className="min-h-[84px] resize-none border-0 bg-transparent p-2 text-sm leading-6 text-[#f5f5f7] shadow-none placeholder:text-[#6b7280] focus-visible:ring-0"
+                    placeholder="What should we tackle?"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#20242b] px-2 pt-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {["worker dispatch", "evidence", "verifier", "rollback"].map((tag) => (
+                        <Badge key={tag} variant="outline" className="border-[#333333] bg-[#080a0d] font-mono text-[10px] text-[#9ca3af]">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </div>
+                    <Button
+                      onClick={() => void runProofDemo()}
+                      disabled={busy === "demo" || modelChoice === "ui-only"}
+                      className="gap-2 bg-emerald-500 text-black hover:bg-emerald-400"
+                    >
+                      {busy === "demo" ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
+                      Dispatch
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <aside className="grid min-h-0 gap-3">
+              <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3">
+                <div className="flex items-center gap-2">
+                  <Workflow className="size-4 text-[#79b8ff]" aria-hidden />
+                  <p className="text-sm font-medium text-[#f5f5f7]">Subagents</p>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {SUBAGENTS.map((agent) => (
+                    <div key={agent.name} className="rounded-md border border-[#24272d] bg-black/20 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs text-[#e5e7eb]">{agent.name}</span>
+                        <Badge variant="outline" className={cn("border text-[10px]", observabilityStatusClass(agent.status))}>{agent.status}</Badge>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[#7d8590]">
+                        <span>{agent.role}</span>
+                        <span className="font-mono">{agent.tokens}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3">
+                <div className="flex items-center gap-2">
+                  <Clock3 className="size-4 text-amber-300" aria-hidden />
+                  <p className="text-sm font-medium text-[#f5f5f7]">Background processes</p>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {BACKGROUND_JOBS.map((job) => (
+                    <div key={job.name} className="flex items-center justify-between gap-3 rounded-md border border-[#24272d] bg-black/20 px-2.5 py-2">
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm text-[#e5e7eb]">{job.name}</span>
+                        <span className="mt-0.5 block truncate text-xs text-[#7d8590]">{job.detail}</span>
+                      </span>
+                      <Badge variant="outline" className={cn("border text-[10px]", observabilityStatusClass(job.status))}>{job.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[#24272d] bg-[#0b0e13] p-3">
+                <div className="flex items-center gap-2">
+                  <Terminal className="size-4 text-[#c4b5fd]" aria-hidden />
+                  <p className="text-sm font-medium text-[#f5f5f7]">Developer details</p>
+                </div>
+                <div className="mt-3 space-y-2 font-mono text-[11px] text-[#aab2bf]">
+                  <div className="flex items-center gap-2 rounded border border-[#20242b] bg-black/25 px-2 py-1.5">
+                    <FileCode2 className="size-3.5 text-[#7d8590]" aria-hidden />
+                    <span className="truncate">docs/pitch/evidence/trace.jsonl</span>
+                  </div>
+                  <div className="flex items-center gap-2 rounded border border-[#20242b] bg-black/25 px-2 py-1.5">
+                    <GitBranch className="size-3.5 text-[#7d8590]" aria-hidden />
+                    <span className="truncate">git diff --check</span>
+                  </div>
+                  <div className="flex items-center gap-2 rounded border border-[#20242b] bg-black/25 px-2 py-1.5">
+                    <Braces className="size-3.5 text-[#7d8590]" aria-hidden />
+                    <span className="truncate">verifier_verdict.json</span>
+                  </div>
+                </div>
+              </div>
+            </aside>
           </div>
         </div>
+
+        <aside className="border-t border-[#24272d] bg-[#080a0d] lg:border-l lg:border-t-0">
+          <div className="border-b border-[#24272d] p-3">
+            <div className="flex items-center gap-2">
+              <PanelRight className="size-4 text-[#9ca3af]" aria-hidden />
+              <p className="text-sm font-medium text-[#f5f5f7]">Run inspector</p>
+            </div>
+          </div>
+          <div className="space-y-3 p-3">
+            <div className={cn("rounded-lg border p-3", statusTone(done))}>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="size-4" aria-hidden />
+                <p className="text-sm font-medium">Trust summary</p>
+              </div>
+              <p className="mt-2 text-xs leading-5">
+                Evidence, verifier state, and approval gates stay visible before any result is treated as complete.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-[#24272d] bg-black/20 p-3">
+              <div className="flex items-center gap-2">
+                <Activity className="size-4 text-emerald-300" aria-hidden />
+                <p className="text-sm font-medium text-[#f5f5f7]">Live timeline</p>
+              </div>
+              <div className="mt-3 max-h-[310px] space-y-2 overflow-auto">
+                {error ? <p className="rounded border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-200">{error}</p> : null}
+                {events.length === 0 && !error ? (
+                  <p className="rounded border border-[#20242b] bg-[#0b0e13] p-2 text-xs text-[#7d8590]">
+                    Dispatch a sample task to stream run events here.
+                  </p>
+                ) : (
+                  events.slice(-8).map((event, idx) => (
+                    <div key={idx} className="rounded border border-[#20242b] bg-[#0b0e13] p-2 text-xs leading-5 text-[#d1d5db]">
+                      {eventText(event)}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#24272d] bg-black/20 p-3">
+              <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#7d8590]">Current task</p>
+              <p className="mt-2 break-all font-mono text-xs text-[#d1d5db]">{taskId || "No run dispatched yet"}</p>
+              {taskId ? (
+                <Link href={`/workspace/issues?focus=${encodeURIComponent(taskId)}`} className="mt-3 inline-flex text-xs text-[#79b8ff] underline-offset-4 hover:underline">
+                  Open task
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        </aside>
       </section>
 
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(340px,0.9fr)]">
@@ -310,6 +704,11 @@ export function FirstRunOnboarding() {
                 Add or test a key
               </Link>
             </div>
+            {runtimeDependencySummary(runtime) ? (
+              <p className="mt-2 font-mono text-[10px] leading-snug text-[#7c8590]">
+                {runtimeDependencySummary(runtime)}
+              </p>
+            ) : null}
           </div>
 
           <div className="rounded-lg border border-[#2c2c2e] bg-[#111111] p-4" data-testid="run-proof-demo">

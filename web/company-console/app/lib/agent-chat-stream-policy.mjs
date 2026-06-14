@@ -34,6 +34,55 @@ export function isInternalToolName(name) {
   return t === "worker_dispatch" || t === "claude_harness";
 }
 
+/** Routing / dispatch lines in context_notes — not a roster persona's substantive chat reply. */
+export function isWorkerDispatchRoutingStubText(text) {
+  const t = typeof text === "string" ? text.trim() : "";
+  if (!t) return false;
+  return (
+    t.startsWith("Routed this turn through the worker agent loop") ||
+    t.startsWith("Routed to worker — no conversational") ||
+    t.startsWith("Routed to worker (quick read/edit") ||
+    /^Dispatched skill `/m.test(t) ||
+    (t.startsWith("Running `") && t.includes("worker agent loop runtime"))
+  );
+}
+
+function isBoilerplateToolMessage(message) {
+  const t = typeof message === "string" ? message.trim() : "";
+  if (!t) return true;
+  if (/^model emitted tool call$/i.test(t)) return true;
+  if (/^model streaming tool input$/i.test(t)) return true;
+  if (/^tool started args=/i.test(t)) return true;
+  if (/^tool started$/i.test(t)) return true;
+  if (/^worker dispatch started$/i.test(t)) return true;
+  if (/^tool input preview complete$/i.test(t)) return true;
+  return false;
+}
+
+export function shouldSuppressAgentChatToolEvent(event) {
+  if (!event || typeof event !== "object") return true;
+  if (event.success === false) return false;
+  const toolName = normalizeToolName(event.tool_name);
+  if (toolName === "worker_dispatch") return true;
+  const eventType = typeof event.event_type === "string" ? event.event_type.trim().toLowerCase() : "";
+  if (eventType === "tool_start_delta") return true;
+  if (eventType === "tool_start" && toolName === "bash") return true;
+  const message = typeof event.message === "string" ? event.message.trim() : "";
+  if (/^tool \(stream_event tool_use\)$/i.test(message)) return true;
+  if (isBoilerplateToolMessage(message)) return true;
+  return false;
+}
+
+export function isTerminalAgentChatStatus(status) {
+  const s = typeof status === "string" ? status.trim().toLowerCase() : "";
+  return s === "success" || s === "error" || s === "cancelled";
+}
+
+export function shouldSkipAgentChatNotePoll(donePayload) {
+  if (!donePayload || typeof donePayload !== "object") return false;
+  return donePayload.finalized === true || isTerminalAgentChatStatus(donePayload.status);
+}
+
 export function shouldExposeRuntimePayload(payload) {
   if (!payload || typeof payload !== "object") return false;
   const eventType = typeof payload.event_type === "string" ? payload.event_type.trim().toLowerCase() : "";

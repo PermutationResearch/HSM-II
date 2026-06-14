@@ -64,17 +64,10 @@ export const POWER_MODE_OFF_FEATURES: Record<PowerFeatureKey, boolean> = {
   runtimeMesh: false,
 };
 
-export function isLocalDevHost(): boolean {
-  if (typeof window === "undefined") return false;
-  const h = window.location.hostname;
-  return h === "localhost" || h === "127.0.0.1" || h === "::1";
-}
-
 export function defaultPowerModeState(): PowerModeState {
-  const devDefault = isLocalDevHost();
   return {
-    powerMode: devDefault,
-    enabledFeatures: devDefault ? { ...POWER_MODE_ON_FEATURES } : { ...POWER_MODE_OFF_FEATURES },
+    powerMode: false,
+    enabledFeatures: { ...POWER_MODE_OFF_FEATURES },
     ralphIterations: 0,
   };
 }

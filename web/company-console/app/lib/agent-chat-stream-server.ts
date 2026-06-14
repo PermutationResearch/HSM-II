@@ -31,6 +31,7 @@ import {
   buildCompactedContextBundle,
   buildStrictToolFlowTrace,
   buildSystemPrompt,
+  classifyAgentChatOutcome,
   companyOsHarnessAddendum,
   compactNotesForLlm,
   recallRelevantArchivedNotes,
@@ -988,6 +989,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     await write({
       type: "done",
       ok: true,
+      outcome: "final_answer",
       reply: `Sentinel reputation for "${sentinelCommand.query}" retrieved.`,
       at: new Date().toISOString(),
       sentinel,
@@ -1174,10 +1176,23 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     const skillReply = result.finalized
       ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
       : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`;
-    await write({
-      type: "done",
-      ok: true,
-      reply: skillReply,
+    if (result.finalized && result.executionMode === "worker" && result.executionVerified !== true) {
+      await write({
+        type: "error",
+        message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+        run_id: result.runId,
+        http_status: 409,
+        execution_mode: result.executionMode,
+        worker_evidence: result.workerEvidence,
+        execution_verified: result.executionVerified,
+      });
+      return;
+    }
+      await write({
+        type: "done",
+        ok: true,
+        outcome: classifyAgentChatOutcome(result),
+        reply: skillReply,
       at: new Date().toISOString(),
       run_id: result.runId,
       skill: detectedSkill,
@@ -1214,6 +1229,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       await write({
         type: "done",
         ok: actionResult.ok,
+        outcome: "final_answer",
         reply: actionResult.message,
         at: new Date().toISOString(),
         task_action: actionResult.kind,
@@ -1329,6 +1345,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       await write({
         type: "done",
         ok: true,
+        outcome: "final_answer",
         reply: optimizeReply,
         at: new Date().toISOString(),
         run_id: optimizeRunId,
@@ -1504,6 +1521,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
               : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
           requireWorkerEvidence: true,
           terminalOnTelemetryTimeout: forceWorkerDispatch === true,
+          forceWorkerDispatch: forceWorkerDispatch === true,
           runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
           extraMeta: {
             trigger: "operator_chat",
@@ -1589,6 +1607,18 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         lastOperatorText,
         executionReply ?? fallbackWorkerReply(result),
       );
+      if (result.finalized && result.executionMode === "worker" && result.executionVerified !== true) {
+        await write({
+          type: "error",
+          message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+          run_id: result.runId,
+          http_status: 409,
+          execution_mode: result.executionMode,
+          worker_evidence: result.workerEvidence,
+          execution_verified: result.executionVerified,
+        });
+        return;
+      }
       const stack = await finalizeAgentChatContinualStack({
         companyId,
         taskId,
@@ -1612,6 +1642,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       await write({
         type: "done",
         ok: true,
+        outcome: classifyAgentChatOutcome(result),
         reply: finalReply + stack.replySuffix,
         at: new Date().toISOString(),
         run_id: result.runId,
@@ -1860,6 +1891,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   await write({
     type: "done",
     ok: true,
+    outcome: "final_answer",
     reply,
     at: new Date().toISOString(),
     skill: detectedSkill ?? undefined,

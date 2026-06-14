@@ -34,7 +34,20 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   if (req.method !== "GET" && req.method !== "HEAD") {
     init.body = await req.arrayBuffer();
   }
-  const res = await fetch(dest, init);
+  let res: Response;
+  try {
+    res = await fetch(dest, init);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return Response.json(
+      {
+        error: "Company OS API unavailable",
+        upstream: UPSTREAM,
+        detail: message,
+      },
+      { status: 503 },
+    );
+  }
   const out = new Headers(res.headers);
   out.delete("transfer-encoding");
   return new Response(res.body, {

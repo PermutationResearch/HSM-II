@@ -22,6 +22,7 @@ import {
   ClipboardList,
   Command as CommandIcon,
   Cpu,
+  Files,
   FolderKanban,
   GitBranch,
   LayoutDashboard,
@@ -77,6 +78,7 @@ const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
   { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
   { href: "/workspace/quality", label: "Results", icon: ClipboardCheck, title: "Quality, evidence, and promotion readiness" },
+  { href: "/workspace/files", label: "Files", icon: Files, title: "Workspace files and document evidence" },
   { href: "/workspace/hire", label: "Hire", icon: Users, title: "Build your AI team — $5/agent" },
   { href: "/workspace/models", label: "Models", icon: BrainCircuit, title: "Provider keys and connection tests" },
   { href: "/workspace/costs", label: "Costs", icon: CircleDollarSign, title: "Cost by agent and task" },
@@ -178,6 +180,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
   if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "Playbooks", href: null }];
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "My Work", href: null }];
+  if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
   if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];
@@ -281,9 +284,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     setCompanyId,
     companies,
     companiesLoading,
-    postgresOk,
-    apiHealthError,
-    postgresConfigured,
+    healthLabel,
+    healthDetail,
     propertiesSelection,
   } = useWorkspace();
   const { isFeatureVisible } = usePowerMode();
@@ -535,13 +537,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           >
             <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">System health</p>
             <p className="mt-0.5 break-all font-mono text-[9.5px] text-[color:var(--apple-secondary-label)]">{apiBase || "same origin /api/*"}</p>
-            {apiHealthError ? (
-              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]" title={apiHealthError}>
-                API health failed
-              </span>
-            ) : !postgresOk ? (
-              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]">
-                {!postgresConfigured ? "Postgres not configured" : "Postgres not responding"}
+            {mounted && healthLabel ? (
+              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]" title={healthDetail ?? healthLabel}>
+                {healthLabel}
               </span>
             ) : null}
           </div>

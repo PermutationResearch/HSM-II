@@ -37,16 +37,12 @@ import type {
   HsmSpendSummaryRow,
   HsmTaskRow,
   HsmMissionControlSummary,
+  HsmCompanyHealth,
 } from "./hsm-api-types";
 
 export function getApiBase(): string {
   return getConsoleApiBase();
 }
-
-export type HsmCompanyHealth = {
-  postgres_configured?: boolean;
-  postgres_ok?: boolean;
-};
 
 async function readJsonObject(r: Response): Promise<Record<string, unknown>> {
   const raw = await r.json().catch(() => ({}));
@@ -67,14 +63,52 @@ export function useCompanyHealth(apiBase: string) {
     queryFn: async () => {
       const r = await fetch(url);
       const body = await readJsonObject(r);
-      if (!r.ok) {
-        throw new Error(`health ${r.status}`);
-      }
-      return {
+      const agentRuntime = asObject(body.agent_runtime);
+      const worker = asObject(agentRuntime?.worker);
+      const modelGateway = asObject(body.model_gateway);
+      const health = {
+        http_status: r.status,
+        error: typeof body.error === "string" ? body.error : undefined,
+        detail: typeof body.detail === "string" ? body.detail : undefined,
+        upstream: typeof body.upstream === "string" ? body.upstream : undefined,
+        agent_runtime: agentRuntime
+          ? {
+              worker: worker
+                ? {
+                    primary_provider:
+                      typeof worker.primary_provider === "string" ? worker.primary_provider : undefined,
+                    default_llm_model:
+                      typeof worker.default_llm_model === "string" ? worker.default_llm_model : undefined,
+                    execute_worker:
+                      typeof worker.execute_worker === "boolean" ? worker.execute_worker : undefined,
+                    llm_providers: asArray(worker.llm_providers).filter(
+                      (provider): provider is string => typeof provider === "string",
+                    ),
+                  }
+                : undefined,
+            }
+          : undefined,
+        model_gateway: modelGateway
+          ? {
+              openrouter_platform_key_configured:
+                typeof modelGateway.openrouter_platform_key_configured === "boolean"
+                  ? modelGateway.openrouter_platform_key_configured
+                  : undefined,
+              active_gateway_scope:
+                typeof modelGateway.active_gateway_scope === "string" || modelGateway.active_gateway_scope === null
+                  ? modelGateway.active_gateway_scope
+                  : undefined,
+            }
+          : undefined,
         postgres_configured:
           typeof body.postgres_configured === "boolean" ? body.postgres_configured : undefined,
         postgres_ok: typeof body.postgres_ok === "boolean" ? body.postgres_ok : undefined,
       } satisfies HsmCompanyHealth;
+      if (!r.ok) {
+        const message = getErrorMessage(body, `health ${r.status}`);
+        throw Object.assign(new Error(message), { health });
+      }
+      return health;
     },
   });
 }

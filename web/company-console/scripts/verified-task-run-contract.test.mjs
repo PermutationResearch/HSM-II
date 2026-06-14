@@ -31,6 +31,8 @@ test("verified task run projection defines envelope statuses and evidence contra
     "command_output",
     "files_touched",
     "browser_proof",
+    "harness_trace",
+    "workflow_plan",
     "failure_reason",
     "final_summary",
     "approval_record",
@@ -41,6 +43,11 @@ test("verified task run projection defines envelope statuses and evidence contra
   assert.match(source, /buildVerifiedTaskRun/);
   assert.match(source, /missingEvidence/);
   assert.match(source, /whyTrustworthy/);
+  assert.match(source, /harnessFlightRecords/);
+  assert.match(source, /workflowPlans/);
+  assert.match(source, /harness_trace/);
+  assert.match(source, /company_workflow_plan/);
+  assert.match(source, /buildHarnessFlightRecord/);
 });
 
 test("verified run timeline route renders trust, missing evidence, and mutation firewall copy", () => {
@@ -55,6 +62,11 @@ test("verified run timeline route renders trust, missing evidence, and mutation 
   assert.match(component, /Why this is trustworthy/);
   assert.match(component, /Missing evidence/);
   assert.match(component, /Mutation firewall/);
+  assert.match(component, /Agent flight recorder/);
+  assert.match(component, /Trace-guided harness diagnosis/);
+  assert.match(component, /diagnosis\.suggestedRepair/);
+  assert.match(component, /Workflow plan/);
+  assert.match(component, /Deterministic phases and specialist subagent steps/);
   assert.match(component, /Approve proposed mutation/);
   assert.match(component, /Reject proposed mutation/);
   assert.match(component, /data-testid=["']verified-run-timeline["']/);
