@@ -1,12 +1,19 @@
 //! Company OS HTTP helpers for agent runtimes (human inbox / escalation, memory pool).
 
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use super::{Tool, ToolOutput};
 use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
+use crate::tools::security::validate_outbound_url;
+
+const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Process-wide scope for execute-worker (survives tokio task hops; one active worker per process is typical).
 fn company_tool_scope_store() -> &'static Mutex<Option<(String, String)>> {
@@ -124,6 +131,7 @@ const TOOL_MEMORY_APPEND: &str = "company_memory_append";
 const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
 const TOOL_MEMORY_INGEST_WEB: &str = "company_memory_ingest_web";
 const TOOL_MEMORY_LIST_ARTIFACTS: &str = "company_memory_list_artifacts";
+const TOOL_PERSONA_SIDECAR_STATUS: &str = "company_persona_sidecar_status";
 const TOOL_WORKSPACE_COLGREP: &str = "workspace_colgrep";
 const TOOL_RUN_FEEDBACK: &str = "company_run_feedback_append";
 const TOOL_PROMOTE_FEEDBACK: &str = "company_promote_feedback_to_task";
@@ -204,8 +212,204 @@ fn apply_company_bearer(mut req: reqwest::RequestBuilder) -> reqwest::RequestBui
 fn company_client() -> Client {
     Client::builder()
         .timeout(std::time::Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("reqwest client")
+}
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            return Err(format!("response body exceeds {} bytes", max));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            return Err(format!("response body exceeds {} bytes", max));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| e.to_string())
+}
+
+fn resolve_repo_root() -> PathBuf {
+    std::env::var("HSM_REPO_ROOT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub struct CompanyPersonaSidecarStatusTool;
+
+impl CompanyPersonaSidecarStatusTool {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for CompanyPersonaSidecarStatusTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyPersonaSidecarStatusTool {
+    fn name(&self) -> &str {
+        TOOL_PERSONA_SIDECAR_STATUS
+    }
+
+    fn description(&self) -> &str {
+        "Run the Company OS persona sidecar dependency probe and return runtime evidence for br/bd/beads, bv, cm/cass, and asupersync. Use this before claiming those sidecars are linked, degraded, or unavailable."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "include_raw": {
+                    "type": "boolean",
+                    "description": "Reserved for callers that want raw dependency command output. Current probe returns redacted structured JSON."
+                }
+            }
+        })
+    }
+
+    async fn execute(&self, _params: Value) -> ToolOutput {
+        let repo_root = resolve_repo_root();
+        let script = repo_root.join("scripts/company-os-persona-sidecar-dependencies.mjs");
+        if !script.exists() {
+            let payload = json!({
+                "schema": "company_os.persona_sidecar_dependency_status.v1",
+                "cwd": repo_root.display().to_string(),
+                "generated_at": chrono::Utc::now().to_rfc3339(),
+                "dependencies": [],
+                "all_required_ready": false,
+                "unavailable_reason": format!("sidecar dependency probe script not found: {}", script.display()),
+            });
+            return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                "schema": "company_os.persona_sidecar_status_tool.v1",
+                "probe_ok": false,
+                "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+            }));
+        }
+
+        let mut cmd = tokio::process::Command::new("node");
+        cmd.arg(&script)
+            .current_dir(&repo_root)
+            .env("HSM_REPO_ROOT", &repo_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let payload = json!({
+                    "schema": "company_os.persona_sidecar_dependency_status.v1",
+                    "cwd": repo_root.display().to_string(),
+                    "generated_at": chrono::Utc::now().to_rfc3339(),
+                    "dependencies": [],
+                    "all_required_ready": false,
+                    "unavailable_reason": format!("failed to spawn node sidecar probe: {e}"),
+                });
+                return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                    "schema": "company_os.persona_sidecar_status_tool.v1",
+                    "probe_ok": false,
+                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                }));
+            }
+        };
+
+        let output =
+            match tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(e)) => {
+                    let payload = json!({
+                        "schema": "company_os.persona_sidecar_dependency_status.v1",
+                        "cwd": repo_root.display().to_string(),
+                        "generated_at": chrono::Utc::now().to_rfc3339(),
+                        "dependencies": [],
+                        "all_required_ready": false,
+                        "unavailable_reason": format!("sidecar probe failed: {e}"),
+                    });
+                    return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                        "schema": "company_os.persona_sidecar_status_tool.v1",
+                        "probe_ok": false,
+                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                    }));
+                }
+                Err(_) => {
+                    let payload = json!({
+                        "schema": "company_os.persona_sidecar_dependency_status.v1",
+                        "cwd": repo_root.display().to_string(),
+                        "generated_at": chrono::Utc::now().to_rfc3339(),
+                        "dependencies": [],
+                        "all_required_ready": false,
+                        "unavailable_reason": "sidecar probe timed out after 20s",
+                    });
+                    return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                        "schema": "company_os.persona_sidecar_status_tool.v1",
+                        "probe_ok": false,
+                        "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                    }));
+                }
+            };
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let payload = json!({
+                "schema": "company_os.persona_sidecar_dependency_status.v1",
+                "cwd": repo_root.display().to_string(),
+                "generated_at": chrono::Utc::now().to_rfc3339(),
+                "dependencies": [],
+                "all_required_ready": false,
+                "unavailable_reason": format!("sidecar probe exited with status {}", output.status),
+                "stderr": stderr,
+            });
+            return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                "schema": "company_os.persona_sidecar_status_tool.v1",
+                "probe_ok": false,
+                "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+            }));
+        }
+
+        let parsed = serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| {
+            json!({
+                "schema": "company_os.persona_sidecar_dependency_status.v1",
+                "cwd": repo_root.display().to_string(),
+                "generated_at": chrono::Utc::now().to_rfc3339(),
+                "dependencies": [],
+                "all_required_ready": false,
+                "unavailable_reason": "sidecar probe returned non-JSON output",
+                "stdout_preview": stdout.chars().take(1000).collect::<String>(),
+            })
+        });
+
+        let dependency_count = parsed
+            .get("dependencies")
+            .and_then(|v| v.as_array())
+            .map(|items| items.len())
+            .unwrap_or(0);
+        let all_required_ready = parsed
+            .get("all_required_ready")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        ToolOutput::success(parsed.to_string()).with_metadata(json!({
+            "schema": "company_os.persona_sidecar_status_tool.v1",
+            "probe_ok": true,
+            "dependency_count": dependency_count,
+            "all_required_ready": all_required_ready,
+            "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+        }))
+    }
 }
 
 fn env_first(keys: &[&str]) -> Option<String> {
@@ -215,17 +419,20 @@ fn env_first(keys: &[&str]) -> Option<String> {
         .find(|s| !s.is_empty())
 }
 
-fn baselayer_api_base(params: &Value) -> String {
-    params
+fn baselayer_api_base(params: &Value) -> Result<String, String> {
+    let configured = params
         .get("api_base")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| env_first(&["HSM_BASELAYER_API_URL", "BASELAYER_API_URL"]))
-        .unwrap_or_else(|| "http://127.0.0.1:3000/v1".to_string())
-        .trim_end_matches('/')
-        .to_string()
+        .or_else(|| env_first(&["HSM_BASELAYER_API_URL", "BASELAYER_API_URL"]));
+    if let Some(base) = configured {
+        let url = validate_outbound_url(&base)
+            .map_err(|e| format!("BaseLayer api_base blocked by outbound policy: {e}"))?;
+        return Ok(url.as_str().trim_end_matches('/').to_string());
+    }
+    Ok("http://127.0.0.1:3000/v1".to_string())
 }
 
 fn baselayer_apply_auth(
@@ -376,7 +583,10 @@ impl Tool for BaseLayerBrowserSessionTool {
         if action.is_empty() {
             return ToolOutput::error("baselayer_browser_session: action is required");
         }
-        let base = baselayer_api_base(&params);
+        let base = match baselayer_api_base(&params) {
+            Ok(base) => base,
+            Err(e) => return ToolOutput::error(e),
+        };
         let mut req = match action {
             "health" => self.client.get(format!("{base}/health")),
             "hosts" => self.client.get(format!("{base}/hosts")),
@@ -467,7 +677,20 @@ impl Tool for BaseLayerBrowserSessionTool {
             Ok(res) => {
                 let status = res.status();
                 let headers = res.headers().clone();
-                let text = res.text().await.unwrap_or_default();
+                if status.is_redirection() {
+                    return ToolOutput::error(format!(
+                        "baselayer_browser_session redirect blocked by outbound policy: HTTP {}",
+                        status.as_u16()
+                    ));
+                }
+                let text = match response_text_limited(res, MAX_COMPANY_PROVIDER_BODY_BYTES).await {
+                    Ok(text) => text,
+                    Err(e) => {
+                        return ToolOutput::error(format!(
+                            "baselayer_browser_session read body failed: {e}"
+                        ))
+                    }
+                };
                 if !status.is_success() {
                     return ToolOutput::error(format!(
                         "baselayer_browser_session HTTP {}: {}",
@@ -564,7 +787,9 @@ impl Tool for CompanyToolDiscoverTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if !status.is_success() {
                     return ToolOutput::error(format!(
                         "company_tool_discover failed HTTP {}: {}",
@@ -642,7 +867,9 @@ impl Tool for CompanyToolDescribeTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if !status.is_success() {
                     return ToolOutput::error(format!(
                         "company_tool_describe failed HTTP {}: {}",
@@ -748,7 +975,9 @@ impl Tool for CompanyToolCallTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if !status.is_success() {
                     return ToolOutput::error(format!(
                         "company_tool_call failed HTTP {}: {}",
@@ -777,7 +1006,9 @@ async fn resolve_from_llm_context(
         .await
         .map_err(|e| format!("llm-context request failed: {e}"))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+        .await
+        .unwrap_or_default();
     if !status.is_success() {
         return Err(format!(
             "llm-context HTTP {}: {}",
@@ -840,7 +1071,9 @@ async fn memory_list_get(
         .await
         .map_err(|e| format!("company memory list failed: {e}"))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+        .await
+        .unwrap_or_default();
     if !status.is_success() {
         return Err(format!(
             "memory list HTTP {}: {}",
@@ -858,16 +1091,7 @@ pub struct CompanyTaskRequiresHumanTool {
 impl CompanyTaskRequiresHumanTool {
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_else(|e| {
-                    eprintln!(
-                        "[HSM-II] CompanyTaskRequiresHumanTool fallback client init: {}",
-                        e
-                    );
-                    Client::new()
-                }),
+            client: company_client(),
         }
     }
 }
@@ -954,7 +1178,9 @@ impl Tool for CompanyTaskRequiresHumanTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     ToolOutput::success(format!(
                         "requires_human={requires_human} OK ({})",
@@ -975,16 +1201,7 @@ impl Tool for CompanyTaskRequiresHumanTool {
 }
 
 fn company_memory_http_client() -> Client {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "[HSM-II] company_memory_http_client fallback client init: {}",
-                e
-            );
-            Client::new()
-        })
+    company_client()
 }
 
 /// Query company shared and/or per-agent memory via the Company OS REST API (server enforces scopes).
@@ -1366,7 +1583,9 @@ impl Tool for CompanyMemoryAppendTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     ToolOutput::success(format!("memory entry created ({})", status.as_u16()))
                         .with_metadata(json!({ "url": url, "response": text }))
@@ -1514,7 +1733,9 @@ impl Tool for CompanyAgentRunFeedbackTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     ToolOutput::success(format!("feedback recorded ({})", status.as_u16()))
                         .with_metadata(json!({ "url": url, "response": text }))
@@ -1670,7 +1891,9 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     ToolOutput::success(format!("task created ({})", status.as_u16()))
                         .with_metadata(json!({ "url": url, "response": text }))
@@ -1787,6 +2010,41 @@ impl Tool for CompanyCreateTaskTool {
                     "description": "Array of {kind, ref} objects linking skills/SOPs/tools to this task. Used for skill-based agent routing.",
                     "items": { "type": "object" }
                 },
+                "source": {
+                    "type": "string",
+                    "description": "Flat intake source: email, dm, ticket, browser, file, api, or manual."
+                },
+                "source_ref": {
+                    "type": "string",
+                    "description": "Stable external reference for equivalence/dedupe, such as message id, ticket id, URL, file id, or API event id."
+                },
+                "intent": {
+                    "type": "string",
+                    "description": "Normalized business intent used by the TaskEnvelope and bead router."
+                },
+                "project_hint": {
+                    "type": "string",
+                    "description": "Project routing hint. Hierarchy remains a tag/view, not a nested intake swarm."
+                },
+                "customer_hint": {
+                    "type": "string",
+                    "description": "Customer routing hint, stored as customer:<value> tag for flat bead views."
+                },
+                "evidence_refs": {
+                    "type": "array",
+                    "description": "Evidence files, screenshots, documents, traces, or URLs attached to the envelope.",
+                    "items": { "type": "string" }
+                },
+                "dedupe_keys": {
+                    "type": "array",
+                    "description": "Caller-provided dedupe keys. The server adds source and customer-ref keys.",
+                    "items": { "type": "string" }
+                },
+                "tags": {
+                    "type": "array",
+                    "description": "Extra flat-bead tags. Use tags and typed edges instead of nested intake swarms.",
+                    "items": { "type": "string" }
+                },
                 "actor": {
                     "type": "string",
                     "description": "Creating agent name for audit (else HSM_COMPANY_TASK_ACTOR / 'agent')."
@@ -1897,6 +2155,27 @@ impl Tool for CompanyCreateTaskTool {
         if let Some(refs) = params.get("capability_refs").and_then(|v| v.as_array()) {
             body["capability_refs"] = json!(refs);
         }
+        for key in [
+            "source",
+            "source_ref",
+            "intent",
+            "project_hint",
+            "customer_hint",
+        ] {
+            if let Some(s) = params
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                body[key] = json!(s);
+            }
+        }
+        for key in ["evidence_refs", "dedupe_keys", "tags"] {
+            if let Some(values) = params.get(key).and_then(|v| v.as_array()) {
+                body[key] = json!(values);
+            }
+        }
 
         let base = company_api_base();
         let url = format!("{base}/api/company/companies/{company_id}/tasks");
@@ -1910,7 +2189,9 @@ impl Tool for CompanyCreateTaskTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     // Extract new task id for confirmation message
                     let task_id = serde_json::from_str::<Value>(&text)
@@ -2059,7 +2340,9 @@ impl Tool for CompanyUpdateTaskTool {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                        .await
+                        .unwrap_or_default();
                     if status.is_success() {
                         results.push(format!("state → {state}"));
                     } else {
@@ -2095,7 +2378,9 @@ impl Tool for CompanyUpdateTaskTool {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                        .await
+                        .unwrap_or_default();
                     if status.is_success() {
                         results.push(format!("assigned → {agent_ref}"));
                     } else {
@@ -2131,7 +2416,9 @@ impl Tool for CompanyUpdateTaskTool {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                        .await
+                        .unwrap_or_default();
                     if status.is_success() {
                         results.push(format!("due_at → {due_at}"));
                     } else {
@@ -2167,7 +2454,9 @@ impl Tool for CompanyUpdateTaskTool {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                        .await
+                        .unwrap_or_default();
                     if status.is_success() {
                         results.push(format!("blocked_by → {blocker_id}"));
                     } else {
@@ -2203,7 +2492,9 @@ impl Tool for CompanyUpdateTaskTool {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                        .await
+                        .unwrap_or_default();
                     if status.is_success() {
                         let n = note_text.chars().count();
                         results.push(format!("note appended ({n} chars)"));
@@ -2351,14 +2642,19 @@ impl Tool for CompanyMemoryIngestFileTool {
             "{}/api/company/companies/{company_id}/memory/ingest/file",
             company_api_base()
         );
-        match self.client.post(&url).json(&body).send().await {
-            Ok(r) if r.status().is_success() => {
-                ToolOutput::success(r.text().await.unwrap_or_default())
-            }
+        let req = apply_company_bearer(self.client.post(&url).json(&body));
+        match req.send().await {
+            Ok(r) if r.status().is_success() => ToolOutput::success(
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default(),
+            ),
             Ok(r) => ToolOutput::error(format!(
                 "company_memory_ingest_file HTTP {}: {}",
                 r.status(),
-                r.text().await.unwrap_or_default()
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default()
             )),
             Err(e) => ToolOutput::error(format!("company_memory_ingest_file: {e}")),
         }
@@ -2442,14 +2738,19 @@ impl Tool for CompanyMemoryIngestWebTool {
             "{}/api/company/companies/{company_id}/memory/ingest/web",
             company_api_base()
         );
-        match self.client.post(&endpoint).json(&body).send().await {
-            Ok(r) if r.status().is_success() => {
-                ToolOutput::success(r.text().await.unwrap_or_default())
-            }
+        let req = apply_company_bearer(self.client.post(&endpoint).json(&body));
+        match req.send().await {
+            Ok(r) if r.status().is_success() => ToolOutput::success(
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default(),
+            ),
             Ok(r) => ToolOutput::error(format!(
                 "company_memory_ingest_web HTTP {}: {}",
                 r.status(),
-                r.text().await.unwrap_or_default()
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default()
             )),
             Err(e) => ToolOutput::error(format!("company_memory_ingest_web: {e}")),
         }
@@ -2526,10 +2827,13 @@ impl Tool for CompanyMemoryListArtifactsTool {
         {
             url.push_str(&format!("?status={}", urlencoding::encode(st)));
         }
-        match self.client.get(&url).send().await {
-            Ok(r) if r.status().is_success() => {
-                ToolOutput::success(r.text().await.unwrap_or_default())
-            }
+        let req = apply_company_bearer(self.client.get(&url));
+        match req.send().await {
+            Ok(r) if r.status().is_success() => ToolOutput::success(
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default(),
+            ),
             Ok(r) => {
                 ToolOutput::error(format!("company_memory_list_artifacts HTTP {}", r.status()))
             }
@@ -2626,14 +2930,19 @@ impl Tool for WorkspaceColgrepTool {
             "{}/api/company/companies/{company_id}/workspace/colgrep",
             company_api_base()
         );
-        match self.client.post(&url).json(&body).send().await {
-            Ok(r) if r.status().is_success() => {
-                ToolOutput::success(r.text().await.unwrap_or_default())
-            }
+        let req = apply_company_bearer(self.client.post(&url).json(&body));
+        match req.send().await {
+            Ok(r) if r.status().is_success() => ToolOutput::success(
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default(),
+            ),
             Ok(r) => ToolOutput::error(format!(
                 "workspace_colgrep HTTP {}: {}",
                 r.status(),
-                r.text().await.unwrap_or_default()
+                response_text_limited(r, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default()
             )),
             Err(e) => ToolOutput::error(format!("workspace_colgrep: {e}")),
         }
@@ -3042,7 +3351,10 @@ impl Tool for CompanySnapshotSessionRunTool {
                         replay_service = match rb.send().await {
                             Ok(resp) => {
                                 let status = resp.status();
-                                let txt = resp.text().await.unwrap_or_default();
+                                let txt =
+                                    response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                                        .await
+                                        .unwrap_or_default();
                                 let parsed = serde_json::from_str::<Value>(&txt)
                                     .unwrap_or_else(|_| json!({"text": txt}));
                                 json!({"ok": status.is_success(), "status": status.as_u16(), "response": parsed})
@@ -3595,7 +3907,9 @@ impl Tool for CompanyBrowserSnapshotCaptureTool {
             Err(e) => return ToolOutput::error(format!("browser shim request failed: {e}")),
         };
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+            .await
+            .unwrap_or_default();
         let captured =
             serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "text": text }));
         if !status.is_success() {
@@ -3640,7 +3954,9 @@ impl Tool for CompanyBrowserSnapshotCaptureTool {
                 persisted = match rb.send().await {
                     Ok(resp) => {
                         let status = resp.status();
-                        let txt = resp.text().await.unwrap_or_default();
+                        let txt = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                            .await
+                            .unwrap_or_default();
                         let parsed = serde_json::from_str::<Value>(&txt)
                             .unwrap_or_else(|_| json!({"text": txt}));
                         json!({"ok": status.is_success(), "status": status.as_u16(), "response": parsed})
@@ -3991,7 +4307,9 @@ impl Tool for CompanyListTasksTool {
         match rb.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
                 if status.is_success() {
                     // Summarise compactly so we don't blow the context window
                     let summary = match serde_json::from_str::<Value>(&text) {

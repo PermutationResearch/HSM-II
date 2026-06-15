@@ -21,7 +21,7 @@ impl HnswLikeIndex {
     }
 
     pub fn insert(&mut self, id: usize, vector: Vec<f32>) {
-        if vector.len() != self.dim {
+        if vector.len() != self.dim || vector.iter().any(|v| !v.is_finite()) {
             return;
         }
         let vector = normalize(vector);
@@ -30,7 +30,7 @@ impl HnswLikeIndex {
             .iter()
             .map(|(&other_id, other)| (other_id, cosine_similarity(&vector, other)))
             .collect();
-        nearest.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        nearest.sort_by(|a, b| b.1.total_cmp(&a.1));
         let linked: Vec<usize> = nearest.into_iter().take(self.m).map(|(id, _)| id).collect();
 
         self.vectors.insert(id, vector);
@@ -46,7 +46,10 @@ impl HnswLikeIndex {
     }
 
     pub fn search(&self, query: &[f32], k: usize) -> Vec<(usize, f32)> {
-        if query.len() != self.dim || self.vectors.is_empty() {
+        if query.len() != self.dim
+            || self.vectors.is_empty()
+            || query.iter().any(|v| !v.is_finite())
+        {
             return Vec::new();
         }
         let query = normalize(query.to_vec());
@@ -73,7 +76,7 @@ impl HnswLikeIndex {
         }
 
         let mut scored: Vec<(usize, f32)> = visited.into_iter().collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(k).collect()
     }
 }
@@ -112,5 +115,14 @@ mod tests {
         index.insert(3, vec![0.9, 0.1, 0.0]);
         let results = index.search(&[1.0, 0.0, 0.0], 2);
         assert_eq!(results[0].0, 1);
+    }
+
+    #[test]
+    fn rejects_non_finite_vectors_without_panicking() {
+        let mut index = HnswLikeIndex::new(3, 4);
+        index.insert(1, vec![1.0, 0.0, 0.0]);
+        index.insert(2, vec![f32::NAN, 0.0, 0.0]);
+        assert!(!index.vectors.contains_key(&2));
+        assert!(index.search(&[f32::NAN, 0.0, 0.0], 2).is_empty());
     }
 }

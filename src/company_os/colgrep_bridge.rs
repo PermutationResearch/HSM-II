@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use super::env_flags;
 
@@ -60,6 +61,8 @@ pub struct ColgrepRequest {
     #[serde(default)]
     pub path: String,
 }
+
+const MAX_COLGREP_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 fn default_action() -> String {
     "search".to_string()
@@ -140,7 +143,7 @@ fn run_search(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
     let mut cmd = base_cmd(home);
     cmd.arg("--json");
     if req.k > 0 {
-        cmd.arg("-k").arg(req.k.to_string());
+        cmd.arg("-k").arg(req.k.min(200).to_string());
     }
     if req.semantic_only {
         cmd.arg("--semantic-only");
@@ -193,26 +196,69 @@ fn scoped_path_arg(home: &Path, rel: &str) -> Result<Option<String>, String> {
     if trimmed.is_empty() || trimmed == "." {
         return Ok(None);
     }
-    let sub = home.join(trimmed.trim_start_matches("./"));
-    if !sub.starts_with(home) {
+    if trimmed.starts_with('/') || trimmed.split('/').any(|part| part == "..") {
         return Err("path escapes workspace".into());
     }
+    let home_canon = home
+        .canonicalize()
+        .map_err(|e| format!("canonicalize workspace: {e}"))?;
+    let sub = home.join(trimmed.trim_start_matches("./"));
     if !sub.exists() {
         return Err(format!("scoped path does not exist: {trimmed}"));
+    }
+    let sub_canon = sub
+        .canonicalize()
+        .map_err(|e| format!("canonicalize scoped path: {e}"))?;
+    if !sub_canon.starts_with(&home_canon) {
+        return Err("path escapes workspace".into());
     }
     Ok(Some(trimmed))
 }
 
 fn run_sync(cmd: &mut std::process::Command) -> Result<(String, String, i32), String> {
-    let output = cmd
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("failed to run colgrep: {e}"))?;
+    let timeout = colgrep_timeout();
+    let started = Instant::now();
+    let output = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                break child
+                    .wait_with_output()
+                    .map_err(|e| format!("colgrep wait: {e}"))?
+            }
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("colgrep timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("colgrep wait: {e}")),
+        }
+    };
+    if output.stdout.len() > MAX_COLGREP_OUTPUT_BYTES
+        || output.stderr.len() > MAX_COLGREP_OUTPUT_BYTES
+    {
+        return Err(format!(
+            "colgrep output too large (max {MAX_COLGREP_OUTPUT_BYTES} bytes)"
+        ));
+    }
     let code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     Ok((stdout, stderr, code))
+}
+
+fn colgrep_timeout() -> Duration {
+    let secs = std::env::var("HSM_COLGREP_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30)
+        .clamp(2, 300);
+    Duration::from_secs(secs)
 }
 
 fn parse_json_results(stdout: &str) -> Value {

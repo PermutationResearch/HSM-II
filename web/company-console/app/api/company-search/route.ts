@@ -6,6 +6,7 @@ import {
   type CompanySearchKind,
   type CompanySearchResult,
 } from "@/app/lib/company-search";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -107,6 +108,10 @@ function firstArray(json: Record<string, unknown> | null, keys: string[]): unkno
 }
 
 export async function GET(req: NextRequest) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json");
+  }
+
   const companyId = req.nextUrl.searchParams.get("companyId")?.trim();
   const q = req.nextUrl.searchParams.get("q")?.trim() ?? "";
   const limit = Math.min(50, Math.max(1, Number.parseInt(req.nextUrl.searchParams.get("limit") ?? "24", 10) || 24));

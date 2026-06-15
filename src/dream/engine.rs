@@ -23,6 +23,25 @@ use super::survival::{apply_survival_pressure, SurvivalResult};
 use super::trajectory::assemble_trajectory;
 use super::{CrystallizedPattern, DreamConfig, DreamCycleResult, ProtoSkill};
 
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn truncate_display_chars(value: &str, max_chars: usize) -> &str {
+    if value.chars().count() <= max_chars {
+        return value;
+    }
+    value
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| &value[..idx])
+        .unwrap_or(value)
+}
+
 /// The Stigmergic Dream Consolidation Engine.
 ///
 /// Maintains crystallized patterns across dream cycles and
@@ -243,13 +262,14 @@ impl StigmergicDreamEngine {
                     }
                 }
                 // Boost by confidence and persistence
-                score *= p.confidence * p.persistence_score.max(0.1);
+                score *= finite_non_negative(p.confidence)
+                    * finite_non_negative(p.persistence_score).max(0.1);
                 (p, score)
             })
             .filter(|(_, s)| *s > 0.0)
             .collect();
 
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| finite_non_negative(b.1).total_cmp(&finite_non_negative(a.1)));
         scored.truncate(top_k);
         scored.into_iter().map(|(p, _)| p).collect()
     }
@@ -306,15 +326,16 @@ fn inject_pattern_wisdom(living_prompt: &mut LivingPrompt, patterns: &[Crystalli
         .iter()
         .filter(|p| p.valence > 0.1 && p.confidence > 0.7)
         .max_by(|a, b| {
-            (a.confidence * a.persistence_score)
-                .partial_cmp(&(b.confidence * b.persistence_score))
-                .unwrap_or(std::cmp::Ordering::Equal)
+            let left = finite_non_negative(a.confidence) * finite_non_negative(a.persistence_score);
+            let right =
+                finite_non_negative(b.confidence) * finite_non_negative(b.persistence_score);
+            left.total_cmp(&right)
         })
     {
         living_prompt.add_insight(format!(
             "[Dream] Beneficial pattern (conf {:.2}): {}",
             best_positive.confidence,
-            &best_positive.narrative[..best_positive.narrative.len().min(200)]
+            truncate_display_chars(&best_positive.narrative, 200)
         ));
     }
 
@@ -323,15 +344,23 @@ fn inject_pattern_wisdom(living_prompt: &mut LivingPrompt, patterns: &[Crystalli
         .iter()
         .filter(|p| p.valence < -0.1 && p.confidence > 0.6)
         .min_by(|a, b| {
-            a.valence
-                .partial_cmp(&b.valence)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            let left = if a.valence.is_finite() {
+                a.valence
+            } else {
+                0.0
+            };
+            let right = if b.valence.is_finite() {
+                b.valence
+            } else {
+                0.0
+            };
+            left.total_cmp(&right)
         })
     {
         living_prompt.add_avoid_pattern(format!(
             "[Dream] Harmful pattern (conf {:.2}): {}",
             worst_negative.confidence,
-            &worst_negative.narrative[..worst_negative.narrative.len().min(200)]
+            truncate_display_chars(&worst_negative.narrative, 200)
         ));
     }
 }
@@ -417,6 +446,31 @@ mod tests {
         let engine = StigmergicDreamEngine::default();
         let results = engine.retrieve_patterns("anything", 5);
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn retrieve_patterns_ignores_non_finite_scores() {
+        let engine = StigmergicDreamEngine {
+            patterns: vec![
+                make_test_pattern("bad", 0.7, f64::NAN, f64::INFINITY, vec!["search_code"]),
+                make_test_pattern("good", 0.7, 0.8, 1.0, vec!["search_code"]),
+            ],
+            ..StigmergicDreamEngine::default()
+        };
+
+        let results = engine.retrieve_patterns("search_code for patterns", 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "good");
+    }
+
+    #[test]
+    fn truncate_display_chars_keeps_utf8_boundaries() {
+        let value = "réussite-分析-pattern";
+
+        assert_eq!(truncate_display_chars(value, 0), "");
+        assert_eq!(truncate_display_chars(value, 1), "r");
+        assert_eq!(truncate_display_chars(value, 8), "réussite");
+        assert_eq!(truncate_display_chars(value, 100), value);
     }
 
     #[test]

@@ -37,6 +37,19 @@ struct Cli {
     profile: Option<String>,
 }
 
+fn path_safe_fragment(input: &str, fallback: &str, max_chars: usize) -> String {
+    let out: String = input
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(max_chars)
+        .collect();
+    if out.is_empty() {
+        fallback.to_string()
+    } else {
+        out
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -71,7 +84,8 @@ async fn main() -> Result<()> {
 
     for item in fetched {
         let uid = item.email.id.clone();
-        let eml_path = staging.join(format!("{uid}.eml"));
+        let safe_uid = path_safe_fragment(&uid, "message", 64);
+        let eml_path = staging.join(format!("{safe_uid}.eml"));
         tokio::fs::write(&eml_path, &item.rfc822).await?;
 
         let rel = eml_path
@@ -96,19 +110,8 @@ async fn main() -> Result<()> {
             .await
             .with_context(|| format!("draft_email_reply failed for uid {}", uid))?;
 
-        let slug: String = item
-            .email
-            .subject
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(48)
-            .collect();
-        let slug = if slug.is_empty() {
-            "message".into()
-        } else {
-            slug
-        };
-        let out_name = format!("{}_{}.txt", uid, slug);
+        let slug = path_safe_fragment(&item.email.subject, "message", 48);
+        let out_name = format!("{}_{}.txt", safe_uid, slug);
         let out_path = drafts_dir.join(out_name);
         let header = format!(
             "# IMAP UID: {}\n# From: {}\n# Subject: {}\n# Source: {}\n\n",

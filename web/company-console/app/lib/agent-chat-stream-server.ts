@@ -56,6 +56,8 @@ import {
   parseTaskManagementAction,
   querySentinelReputation,
   readAgentChatBackend,
+  readJsonCapped,
+  readTextCapped,
   resolveAgentForPersona,
   sanitizeWorkerMirrorText,
   saveCompactionToMemory,
@@ -182,7 +184,7 @@ function logBestEffortFailure(context: string, error: unknown): void {
 async function fetchJsonOrNull(url: string, context: string): Promise<unknown | null> {
   try {
     const res = await fetch(url);
-    return await res.json();
+    return await readJsonCapped(res);
   } catch (error) {
     logBestEffortFailure(context, error);
     return null;
@@ -835,13 +837,13 @@ async function streamAgentChat(params: {
           return streamAgentChatFromResponse(retryRes, backend, write);
         }
         if (retryRes.status !== 429) {
-          const errText = await retryRes.text().catch(() => retryRes.statusText);
+          const errText = (await readTextCapped(retryRes).catch(() => "")) || retryRes.statusText;
           throw new Error(`LLM ${retryRes.status}: ${errText}`);
         }
       }
       throw new Error(`LLM 429: rate limited after ${maxRetries} retries (free-tier model: ${backend.model})`);
     }
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = (await readTextCapped(res).catch(() => "")) || res.statusText;
     throw new Error(`LLM ${res.status}: ${errText}`);
   }
 
@@ -925,7 +927,7 @@ async function classifySemanticTurnRoute(params: {
       body: req.body,
     });
     if (!res.ok) return null;
-    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const json = await readJsonCapped<Record<string, unknown>>(res).catch(() => null);
     if (!json) return null;
     let out = "";
     if (isOpenAiCompatibleBackend(backend)) {

@@ -364,7 +364,7 @@ async fn main() -> anyhow::Result<()> {
     let store = Arc::new(FlagStore::new());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs();
     let flag = FeatureFlag {
         key: "test_feature".to_string(),

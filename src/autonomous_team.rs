@@ -35,6 +35,63 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const MAX_AUTONOMOUS_TEAM_JSON_BYTES: u64 = 2 * 1024 * 1024;
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn safe_file_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(80));
+    for ch in raw.chars().take(80) {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('.').trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "content".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn read_json_file_capped(path: &Path) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("not a regular file: {}", path.display());
+    }
+    if meta.len() > MAX_AUTONOMOUS_TEAM_JSON_BYTES {
+        anyhow::bail!(
+            "state file exceeds {} bytes: {}",
+            MAX_AUTONOMOUS_TEAM_JSON_BYTES,
+            path.display()
+        );
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
+async fn read_json_file_capped_async(path: &Path) -> anyhow::Result<String> {
+    let meta = tokio::fs::symlink_metadata(path).await?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("not a regular file: {}", path.display());
+    }
+    if meta.len() > MAX_AUTONOMOUS_TEAM_JSON_BYTES {
+        anyhow::bail!(
+            "state file exceeds {} bytes: {}",
+            MAX_AUTONOMOUS_TEAM_JSON_BYTES,
+            path.display()
+        );
+    }
+    Ok(tokio::fs::read_to_string(path).await?)
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // Section 1: Business Roles — extends the 6 council roles with 14
 //            business-specific roles that map to organizational
@@ -442,7 +499,7 @@ impl DomainPerformance {
         if self.attempts == 0 {
             0.0
         } else {
-            self.successes as f64 / self.attempts as f64
+            finite_unit(self.successes as f64 / self.attempts as f64, 0.0)
         }
     }
 }
@@ -531,6 +588,7 @@ impl TeamMember {
             .map(|d| d.success_rate())
             .sum::<f64>()
             / (self.domain_history.len().max(1) as f64);
+        let domain_bonus = finite_unit(domain_bonus, 0.0);
 
         // ── Dream advisor signal ─────────────────────────────────────
         let dream_signal = if let Some(adv) = advisor {
@@ -538,7 +596,7 @@ impl TeamMember {
             let task_keys: Vec<&str> = lower.split_whitespace().collect();
             let raw = adv.advise(self.role, &task_keys);
             // Map from [-1, 1] to [0, 1] for the bid formula
-            (raw + 1.0) / 2.0
+            finite_unit((raw + 1.0) / 2.0, 0.5)
         } else {
             0.0
         };
@@ -626,6 +684,7 @@ impl TeamMember {
         } else {
             self.tasks_failed += 1;
         }
+        let quality = finite_unit(quality, 0.0);
         let perf = self.domain_history.entry(domain.to_string()).or_default();
         perf.attempts += 1;
         if success {
@@ -642,7 +701,7 @@ impl TeamMember {
         if total == 0 {
             0.5
         } else {
-            self.tasks_completed as f64 / total as f64
+            finite_unit(self.tasks_completed as f64 / total as f64, 0.5)
         }
     }
 }
@@ -1077,7 +1136,7 @@ impl BrandContext {
     pub fn load(home: &Path) -> Self {
         let path = home.join("brand_context.json");
         if path.exists() {
-            if let Ok(data) = std::fs::read_to_string(&path) {
+            if let Ok(data) = read_json_file_capped(&path) {
                 if let Ok(ctx) = serde_json::from_str(&data) {
                     return ctx;
                 }
@@ -1287,7 +1346,11 @@ impl ChannelConnector for LocalFileConnector {
     }
 
     async fn publish(&self, content: &ContentPiece) -> anyhow::Result<PublishResult> {
-        let filename = format!("{}_{}.json", content.created_at, content.id);
+        let filename = format!(
+            "{}_{}.json",
+            content.created_at,
+            safe_file_segment(&content.id)
+        );
         let path = self.base_dir.join(&filename);
         let json = serde_json::to_string_pretty(content)?;
         tokio::fs::write(&path, json).await?;
@@ -1302,7 +1365,7 @@ impl ChannelConnector for LocalFileConnector {
     async fn fetch_metrics(&self, _lookback_hours: u64) -> anyhow::Result<Vec<ContentMetric>> {
         let metrics_path = self.base_dir.join("metrics.json");
         if metrics_path.exists() {
-            let data = tokio::fs::read_to_string(&metrics_path).await?;
+            let data = read_json_file_capped_async(&metrics_path).await?;
             let metrics: Vec<ContentMetric> = serde_json::from_str(&data)?;
             Ok(metrics)
         } else {
@@ -1313,7 +1376,7 @@ impl ChannelConnector for LocalFileConnector {
     async fn read_activity(&self, _lookback_hours: u64) -> anyhow::Result<Vec<CommunitySignal>> {
         let activity_path = self.base_dir.join("activity.json");
         if activity_path.exists() {
-            let data = tokio::fs::read_to_string(&activity_path).await?;
+            let data = read_json_file_capped_async(&activity_path).await?;
             let signals: Vec<CommunitySignal> = serde_json::from_str(&data)?;
             Ok(signals)
         } else {
@@ -1365,9 +1428,14 @@ pub struct CampaignSnapshot {
 impl CampaignSnapshot {
     pub fn cac(&self) -> f64 {
         if self.total_conversions == 0 {
-            f64::INFINITY
+            0.0
         } else {
-            self.cost_usd / self.total_conversions as f64
+            let cac = self.cost_usd / self.total_conversions as f64;
+            if cac.is_finite() {
+                cac.max(0.0)
+            } else {
+                0.0
+            }
         }
     }
 
@@ -1393,7 +1461,7 @@ impl CampaignStore {
     pub fn load(home: &Path) -> Self {
         let path = home.join("campaigns.json");
         if path.exists() {
-            if let Ok(data) = std::fs::read_to_string(&path) {
+            if let Ok(data) = read_json_file_capped(&path) {
                 if let Ok(mut store) = serde_json::from_str::<CampaignStore>(&data) {
                     store.path = Some(path);
                     return store;
@@ -1465,8 +1533,11 @@ impl CampaignStore {
         let total_clicks: u64 = metrics.iter().map(|m| m.clicks).sum();
         let total_engagements: u64 = metrics.iter().map(|m| m.engagements).sum();
         let total_conversions: u64 = metrics.iter().map(|m| m.conversions).sum();
-        let avg_sentiment =
-            metrics.iter().map(|m| m.sentiment_score).sum::<f64>() / metrics.len() as f64;
+        let avg_sentiment = metrics
+            .iter()
+            .map(|m| finite_unit(m.sentiment_score, 0.0))
+            .sum::<f64>()
+            / metrics.len() as f64;
 
         Some(CampaignSnapshot {
             timestamp: now_ts(),
@@ -1528,9 +1599,7 @@ impl CampaignStore {
             .filter(|m| m.views > 10)
             .collect();
         by_engagement.sort_by(|a, b| {
-            b.engagement_rate()
-                .partial_cmp(&a.engagement_rate())
-                .unwrap_or(std::cmp::Ordering::Equal)
+            finite_unit(b.engagement_rate(), 0.0).total_cmp(&finite_unit(a.engagement_rate(), 0.0))
         });
 
         for m in by_engagement.iter().take(5) {
@@ -1541,7 +1610,7 @@ impl CampaignStore {
                     m.channel,
                     m.engagement_rate() * 100.0,
                     m.ctr() * 100.0,
-                    m.sentiment_score,
+                    finite_unit(m.sentiment_score, 0.0),
                 ),
                 1.0,
             ));
@@ -1576,12 +1645,13 @@ impl CampaignStore {
             entry.total_clicks += m.clicks;
             entry.total_engagements += m.engagements;
             entry.total_conversions += m.conversions;
-            entry.sentiment_sum += m.sentiment_score;
+            entry.sentiment_sum += finite_unit(m.sentiment_score, 0.0);
         }
 
         for summary in summaries.values_mut() {
             if summary.content_count > 0 {
-                summary.avg_sentiment = summary.sentiment_sum / summary.content_count as f64;
+                summary.avg_sentiment =
+                    finite_unit(summary.sentiment_sum / summary.content_count as f64, 0.0);
             }
         }
 
@@ -1686,9 +1756,9 @@ impl TeamOrchestrator {
             .iter()
             .filter(|m| m.status == MemberStatus::Active || m.status == MemberStatus::Idle)
             .max_by(|a, b| {
-                a.bid_with_context(task_description, advisor)
-                    .partial_cmp(&b.bid_with_context(task_description, advisor))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                finite_unit(a.bid_with_context(task_description, advisor), 0.0).total_cmp(
+                    &finite_unit(b.bid_with_context(task_description, advisor), 0.0),
+                )
             })
     }
 
@@ -1742,7 +1812,7 @@ impl TeamOrchestrator {
     pub fn load_members(&mut self) -> anyhow::Result<()> {
         let path = self.home.join("team_members.json");
         if path.exists() {
-            let data = std::fs::read_to_string(&path)?;
+            let data = read_json_file_capped(&path)?;
             let saved: Vec<TeamMember> = serde_json::from_str(&data)?;
             // Merge: keep saved state for existing roles, add defaults for new ones
             for member in &mut self.members {
@@ -2391,6 +2461,99 @@ mod tests {
             "Top bidder should be Dev/CTO for API task, got: {}",
             bids[0].0,
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_non_finite_outcome_quality_does_not_poison_bids() {
+        let mut writer = TeamMember::from_role(BusinessRole::Writer, 109);
+        writer.record_outcome("blog", true, f64::NAN);
+        writer.record_outcome("blog", true, f64::INFINITY);
+
+        let perf = writer.domain_history.get("blog").unwrap();
+        assert!(perf.avg_quality.is_finite());
+        assert!(writer.bid("write a blog post").is_finite());
+    }
+
+    #[test]
+    fn test_non_finite_campaign_metrics_stay_finite() {
+        let mut store = CampaignStore {
+            campaigns: vec![Campaign {
+                id: "c1".to_string(),
+                name: "Campaign".to_string(),
+                goal: "growth".to_string(),
+                channels: vec![ChannelType::Blog],
+                content_ids: vec!["post1".to_string()],
+                started_at: 0,
+                status: CampaignStatus::Active,
+                metrics_snapshots: vec![],
+            }],
+            content_metrics: vec![ContentMetric {
+                content_id: "post1".to_string(),
+                channel: ChannelType::Blog,
+                views: 100,
+                clicks: 10,
+                engagements: 20,
+                conversions: 1,
+                sentiment_score: f64::NAN,
+                measured_at: 0,
+            }],
+            path: None,
+        };
+
+        let snapshot = store.campaign_snapshot("c1").unwrap();
+        assert!(snapshot.avg_sentiment.is_finite());
+        let summary = store.channel_performance_summary();
+        assert!(summary
+            .get(&ChannelType::Blog)
+            .unwrap()
+            .avg_sentiment
+            .is_finite());
+        store.campaigns[0].metrics_snapshots = vec![snapshot.clone(), snapshot];
+        for (_, _, valence) in store.extract_dream_patterns() {
+            assert!(valence.is_finite());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_connector_sanitizes_content_id_filename() {
+        let dir = std::env::temp_dir().join(format!("hsmii_test_publish_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).ok();
+
+        let connector = LocalFileConnector::new(ChannelType::Blog, &dir);
+        let content = ContentPiece {
+            id: "../escape/post".to_string(),
+            title: Some("Test Article".to_string()),
+            body: "This is a test blog post.".to_string(),
+            channel: ChannelType::Blog,
+            tags: vec!["test".to_string()],
+            author_role: BusinessRole::Writer,
+            created_at: 123,
+        };
+
+        let result = connector.publish(&content).await.unwrap();
+        assert!(result.success);
+        assert!(connector.base_dir.join("123_escape_post.json").exists());
+        assert!(!dir.join("escape").exists());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_local_connector_rejects_oversized_metrics_file() {
+        let dir = std::env::temp_dir().join(format!("hsmii_test_metrics_{}", uuid::Uuid::new_v4()));
+        let connector = LocalFileConnector::new(ChannelType::Blog, &dir);
+        let metrics_path = connector.base_dir.join("metrics.json");
+        tokio::fs::write(
+            &metrics_path,
+            " ".repeat((MAX_AUTONOMOUS_TEAM_JSON_BYTES + 1) as usize),
+        )
+        .await
+        .unwrap();
+
+        let err = connector.fetch_metrics(24).await.unwrap_err();
+        assert!(err.to_string().contains("state file exceeds"));
 
         std::fs::remove_dir_all(&dir).ok();
     }

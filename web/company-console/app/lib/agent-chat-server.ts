@@ -79,10 +79,58 @@ function logBestEffortFailure(context: string, error: unknown): void {
   console.warn(`[agent-chat-server] ${context}: ${detail}`);
 }
 
+export async function readTextCapped(res: Response, maxChars = 8_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  try {
+    while (out.length < maxChars) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+      if (out.length >= maxChars) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+    out += decoder.decode();
+  } catch {
+    return out.slice(0, maxChars);
+  }
+  return out.slice(0, maxChars);
+}
+
+export async function readJsonCapped<T = unknown>(res: Response, maxChars = 200_000): Promise<T> {
+  if (!res.body) throw new Error("JSON response had no body");
+  const contentLength = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+  if (Number.isFinite(contentLength) && contentLength > maxChars) {
+    throw new Error(`JSON response exceeded ${maxChars} chars`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  try {
+    while (out.length <= maxChars) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+      if (out.length > maxChars) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`JSON response exceeded ${maxChars} chars`);
+      }
+    }
+    out += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(out) as T;
+}
+
 async function fetchOptionalJson(url: string, context: string): Promise<unknown | null> {
   try {
     const res = await fetch(url);
-    return await res.json();
+    return await readJsonCapped(res);
   } catch (error) {
     logBestEffortFailure(context, error);
     return null;
@@ -893,7 +941,7 @@ export async function safeFetch(url: string, timeoutMs = 3000): Promise<unknown 
     const res = await fetch(url, { signal: ctrl.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
-    return await res.json();
+    return await readJsonCapped(res);
   } catch {
     return null;
   }
@@ -947,9 +995,9 @@ export async function buildStrictToolFlowTrace(
       body: JSON.stringify({ query: q, limit: 5 }),
     });
     if (!discoverRes.ok) return null;
-    const discoverJson = (await discoverRes.json()) as {
+    const discoverJson = await readJsonCapped<{
       matches?: Array<{ tool_key?: string }>;
-    };
+    }>(discoverRes);
     const discovered = (discoverJson.matches ?? [])
       .map((m) => (m.tool_key ?? "").trim())
       .filter(Boolean);
@@ -977,7 +1025,9 @@ export async function buildStrictToolFlowTrace(
         }),
       },
     );
-    const callJson = (await callRes.json().catch(() => ({}))) as { execution?: { id?: string } };
+    const callJson = await readJsonCapped<{ execution?: { id?: string } }>(callRes).catch(
+      (): { execution?: { id?: string } } => ({}),
+    );
     return {
       query: q,
       discovered_tool_keys: discovered,
@@ -1850,6 +1900,130 @@ export function detectGitRepoRootForWorkspace(cwd = process.cwd()): Promise<stri
   });
 }
 
+type PersonaSidecarRunEvidence = {
+  schema: "company_os.persona_sidecar_run_evidence.v1";
+  generated_at: string;
+  all_required_ready: boolean;
+  ready_count: number;
+  blocked_count: number;
+  dependencies: Array<{
+    source: string;
+    label: string;
+    status: "ready" | "blocked" | "missing" | "linked";
+    detail?: string | null;
+  }>;
+};
+
+function compactPersonaSidecarStatus(raw: unknown): PersonaSidecarRunEvidence | null {
+  const root = toObject(raw);
+  const dependencies = Array.isArray(root?.dependencies) ? root.dependencies : [];
+  if (dependencies.length === 0) return null;
+
+  const out: PersonaSidecarRunEvidence["dependencies"] = [];
+  for (const item of dependencies) {
+    const dep = toObject(item);
+    if (!dep) continue;
+    const source = typeof dep.source === "string" && dep.source.trim() ? dep.source.trim() : "dependency";
+    const unavailable =
+      typeof dep.unavailable_reason === "string" && dep.unavailable_reason.trim()
+        ? dep.unavailable_reason.trim()
+        : typeof dep.compatibility_warning === "string" && dep.compatibility_warning.trim()
+          ? dep.compatibility_warning.trim()
+          : null;
+    const installedReady = dep.installed === true && !unavailable;
+
+    if (source === "beads_rust") {
+      const legacy = toObject(dep.legacy_bd_alias);
+      out.push({
+        source,
+        label: "br",
+        status: installedReady ? "ready" : "blocked",
+        detail: unavailable,
+      });
+      out.push({
+        source: "beads",
+        label: "bd",
+        status: legacy?.installed === true ? "ready" : "missing",
+        detail:
+          typeof legacy?.unavailable_reason === "string" && legacy.unavailable_reason.trim()
+            ? legacy.unavailable_reason.trim()
+            : null,
+      });
+      continue;
+    }
+
+    if (source === "beads_viewer") {
+      out.push({ source, label: "bv", status: installedReady ? "ready" : "blocked", detail: unavailable });
+      continue;
+    }
+    if (source === "cass_memory_system") {
+      out.push({ source, label: "cm", status: installedReady ? "ready" : "blocked", detail: unavailable });
+      continue;
+    }
+    if (source === "cass") {
+      out.push({ source, label: "cass", status: installedReady ? "ready" : "blocked", detail: unavailable });
+      continue;
+    }
+    if (source === "asupersync") {
+      out.push({
+        source,
+        label: "asupersync",
+        status: dep.linked === true ? "linked" : "blocked",
+        detail: unavailable,
+      });
+      continue;
+    }
+
+    out.push({
+      source,
+      label: source,
+      status: installedReady ? "ready" : "blocked",
+      detail: unavailable,
+    });
+  }
+
+  const readyCount = out.filter((item) => item.status === "ready" || item.status === "linked").length;
+  return {
+    schema: "company_os.persona_sidecar_run_evidence.v1",
+    generated_at: typeof root?.generated_at === "string" ? root.generated_at : new Date().toISOString(),
+    all_required_ready: root?.all_required_ready === true && readyCount === out.length,
+    ready_count: readyCount,
+    blocked_count: out.length - readyCount,
+    dependencies: out,
+  };
+}
+
+async function collectPersonaSidecarRunEvidence(): Promise<PersonaSidecarRunEvidence | null> {
+  if (process.env.HSM_AGENT_CHAT_SIDECAR_EVIDENCE === "0") return null;
+  const repoRoot = (await detectGitRepoRootForWorkspace()) ?? process.cwd();
+  const script = path.resolve(repoRoot, "scripts", "company-os-persona-sidecar-dependencies.mjs");
+  try {
+    await stat(script);
+  } catch {
+    return null;
+  }
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [script],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, HSM_REPO_ROOT: repoRoot },
+        timeout: 12_000,
+        maxBuffer: 2 * 1024 * 1024,
+      },
+      (err, stdout) => {
+        if (err) return resolve(null);
+        try {
+          resolve(compactPersonaSidecarStatus(JSON.parse(stdout.toString())));
+        } catch {
+          resolve(null);
+        }
+      },
+    );
+  });
+}
+
 function normalizeTaskWorkspacePaths(raw: unknown): string[] {
   if (!raw) return [];
   if (!Array.isArray(raw)) return [];
@@ -1955,6 +2129,7 @@ const HIGH_VALUE_WORKER_TOOLS = new Set([
   "company_task_requires_human",
   "company_tool_discover",
   "company_memory_search",
+  "company_persona_sidecar_status",
   "company_retrieval_program_run",
   "finalize_response",
   "glob_file_search",
@@ -2327,7 +2502,12 @@ export async function dispatchSkillToWorker(params: {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
   }
 
-  if (extraMeta && Object.keys(extraMeta).length > 0) {
+  const sidecarRunEvidence = await collectPersonaSidecarRunEvidence().catch((error) => {
+    logBestEffortFailure("persona sidecar run evidence", error);
+    return null;
+  });
+
+  if ((extraMeta && Object.keys(extraMeta).length > 0) || sidecarRunEvidence) {
     await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -2338,6 +2518,7 @@ export async function dispatchSkillToWorker(params: {
           execution_mode: "pending",
           checkout_fallback_task: checkoutFallbackUsed ? activeTaskId : null,
           checkout_source_task: checkoutFallbackUsed ? taskId : null,
+          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           ...extraMeta,
         },
       }),
@@ -2480,6 +2661,7 @@ export async function dispatchSkillToWorker(params: {
             ax_ship: ax.ship,
             ax_confidence: ax.confidence,
             ax_blocked: ax.blocked,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           },
         }),
       }).catch((error) => logBestEffortFailure("ax gate run meta patch", error));
@@ -2509,6 +2691,7 @@ export async function dispatchSkillToWorker(params: {
             execution_verified: ax.ok,
             ax_ship: ax.ship,
             ax_confidence: ax.confidence,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           },
         }),
       }).catch((error) => logBestEffortFailure("ax gate agent-run finalize", error));
@@ -2622,7 +2805,13 @@ export async function dispatchSkillToWorker(params: {
           status: "error",
           summary: "Canonical harness finished without tool evidence.",
           finished_at: true,
-          meta: { turn_plan: turnPlan, execution_mode: "worker", execution_verified: false, needs_human: true },
+          meta: {
+            turn_plan: turnPlan,
+            execution_mode: "worker",
+            execution_verified: false,
+            needs_human: true,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
+          },
         }),
       }).catch((error) => logBestEffortFailure("canonical harness evidence rejection", error));
       return {
@@ -2659,6 +2848,7 @@ export async function dispatchSkillToWorker(params: {
             execution_mode: "worker",
             execution_verified: sawEvidence && sawHighValue,
             canonical_run: true,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             artifact_grade: gradeMeta.artifact_grade,
             promotion_gate: gradeMeta.promotion_gate,
           },
@@ -2715,7 +2905,7 @@ export async function dispatchSkillToWorker(params: {
     ),
   });
   if (!executeRes.ok) {
-    const errText = await executeRes.text().catch(() => executeRes.statusText);
+    const errText = (await readTextCapped(executeRes).catch(() => "")) || executeRes.statusText;
     return {
       ok: false,
       error: `worker execute start failed: ${errText || executeRes.statusText}`,
@@ -2789,6 +2979,7 @@ export async function dispatchSkillToWorker(params: {
             needs_human: true,
             no_evidence_short_circuit: true,
             no_evidence_timeout_ms: noEvidenceTimeoutMs,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
           },
         }),
       }).catch((error) => logBestEffortFailure("worker no-evidence short-circuit patch", error));
@@ -2929,6 +3120,7 @@ export async function dispatchSkillToWorker(params: {
               execution_phase: "done",
               execution_verified: false,
               needs_human: true,
+              ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             },
           }),
         }).catch((error) => logBestEffortFailure("worker evidence rejection patch", error));
@@ -2973,6 +3165,7 @@ export async function dispatchSkillToWorker(params: {
               execution_phase: "done",
               execution_verified: false,
               needs_human: true,
+              ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             },
           }),
         }).catch((error) => logBestEffortFailure("worker optimistic-completion rejection patch", error));
@@ -3003,6 +3196,7 @@ export async function dispatchSkillToWorker(params: {
                 execution_mode: "worker",
                 execution_verified: false,
                 needs_human: true,
+                ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
               },
             }),
           }).catch((error) => logBestEffortFailure("validate-delivery rejection patch", error));
@@ -3030,6 +3224,7 @@ export async function dispatchSkillToWorker(params: {
             ...(runJson.run?.meta ?? {}),
             execution_mode: finalMode,
             execution_verified: sawWorkerEvidence && sawHighValueToolEvidence,
+            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
             artifact_grade: gradeMeta.artifact_grade,
             promotion_gate: gradeMeta.promotion_gate,
           },
@@ -3110,6 +3305,7 @@ ${oc.summary}`;
           evidence_pending: !sawWorkerEvidence,
           high_value_evidence_pending: !sawHighValueToolEvidence,
           evidence_timeout_ms: waitForTelemetryMs,
+          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
         },
       }),
     }).catch((error) => logBestEffortFailure("worker terminal telemetry-timeout patch", error));
@@ -3146,6 +3342,7 @@ ${oc.summary}`;
           evidence_pending: true,
           high_value_evidence_pending: !sawHighValueToolEvidence,
           evidence_timeout_ms: waitForTelemetryMs,
+          ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
         },
       }),
     }).catch((error) => logBestEffortFailure("worker pending-state patch", error));
@@ -3238,7 +3435,7 @@ export async function executeSkillLlmFlow(params: {
   });
 
   if (!llmRes.ok) {
-    const errText = await llmRes.text().catch(() => llmRes.statusText);
+    const errText = (await readTextCapped(llmRes).catch(() => "")) || llmRes.statusText;
     if (runId) await finalizeAgentRun(companyId, runId, `LLM error: ${errText}`, "error");
     return { ok: false, error: `LLM ${llmRes.status}: ${errText}`, httpStatus: 502, runId };
   }

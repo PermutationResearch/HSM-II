@@ -89,20 +89,11 @@ async function deleteWorkspaceFileRel(
   return fetch(delUrl, { method: "DELETE", headers: { Accept: "application/json" } });
 }
 
-function timeAgo(iso: string | null | undefined): string {
+function formatWorkspaceTimestamp(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const t = new Date(iso).getTime();
-  if (!Number.isFinite(t)) return "—";
-  const sec = Math.floor((Date.now() - t) / 1000);
-  if (sec < 10) return "just now";
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 48) return `${hr}h ago`;
-  const day = Math.floor(hr / 24);
-  if (day < 14) return `${day}d ago`;
-  return new Date(iso).toLocaleDateString();
+  const millis = Date.parse(iso);
+  if (!Number.isFinite(millis)) return "—";
+  return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
 
 type Props = {
@@ -615,7 +606,9 @@ export function AgentWorkspacePanel({
                       <span className="text-right font-mono text-[11px] text-muted-foreground">
                         {e.kind === "dir" ? "—" : formatBytes(e.size_bytes)}
                       </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{timeAgo(e.modified_at)}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {formatWorkspaceTimestamp(e.modified_at)}
+                      </span>
                     </button>
                     <div className="flex w-10 shrink-0 items-center justify-center">
                       {workspaceMode === "manage" && e.kind === "file" ? (
@@ -656,7 +649,7 @@ export function AgentWorkspacePanel({
                     <p className="mt-2 break-all font-mono text-[10px] text-muted-foreground">{openFilePath}</p>
                     <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-muted-foreground">
                       <span>{fileMeta ? formatBytes(fileMeta.size_bytes) : "—"}</span>
-                      <span>{fileMeta?.modified_at ? timeAgo(fileMeta.modified_at) : "—"}</span>
+                      <span>{fileMeta?.modified_at ? formatWorkspaceTimestamp(fileMeta.modified_at) : "—"}</span>
                       <span>{dirty ? "Unsaved changes" : "Saved to disk"}</span>
                     </div>
                   </div>

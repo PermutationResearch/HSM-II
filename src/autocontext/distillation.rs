@@ -5,11 +5,16 @@
 //! validated run data for fine-tuning local models.
 
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tracing::{debug, info, warn};
 
 use crate::ollama_client::OllamaClient;
+use futures_util::StreamExt;
 
 use super::Generation;
+
+const FRONTIER_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_FRONTIER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Model tier for routing decisions.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,7 +202,10 @@ impl DistillationRouter {
             _ => return Err(anyhow::anyhow!("Unknown provider: {}", provider)),
         };
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(FRONTIER_TIMEOUT)
+            .build()?;
         let mut request = client.post(url).json(&body);
 
         // Add auth headers based on provider
@@ -214,7 +222,13 @@ impl DistillationRouter {
 
         let response = request.send().await?;
         let status = response.status();
-        let body: serde_json::Value = response.json().await?;
+        if status.is_redirection() {
+            return Err(anyhow::anyhow!(
+                "Frontier API redirect blocked by outbound policy: HTTP {}",
+                status
+            ));
+        }
+        let body = read_json_capped(response).await?;
 
         if !status.is_success() {
             return Err(anyhow::anyhow!(
@@ -309,6 +323,22 @@ impl DistillationRouter {
             })),
         })
     }
+}
+
+async fn read_json_capped(response: reqwest::Response) -> anyhow::Result<serde_json::Value> {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if out.len().saturating_add(chunk.len()) > MAX_FRONTIER_RESPONSE_BYTES {
+            return Err(anyhow::anyhow!(
+                "Frontier API response exceeds {} bytes",
+                MAX_FRONTIER_RESPONSE_BYTES
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&out)?)
 }
 
 #[cfg(test)]

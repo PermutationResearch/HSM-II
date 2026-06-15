@@ -9,6 +9,7 @@ use crate::tools::{Tool, ToolOutput};
 use async_trait::async_trait;
 use serde_json::json;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// Tool for RLM-based document/code analysis
 #[derive(Default)]
@@ -136,6 +137,53 @@ Use this when the context exceeds ~4000 tokens or when dealing with multiple fil
 }
 
 impl RlmProcessTool {
+    fn resolve_source_path(source: &str) -> anyhow::Result<PathBuf> {
+        crate::harness::resolve_tool_fs_path(source).map_err(anyhow::Error::msg)
+    }
+
+    fn resolve_glob_source(pattern: &str) -> anyhow::Result<String> {
+        let wildcard_at = pattern
+            .char_indices()
+            .find_map(|(idx, ch)| matches!(ch, '*' | '?' | '[').then_some(idx));
+        let Some(wildcard_at) = wildcard_at else {
+            return Self::resolve_source_path(pattern).map(|p| p.to_string_lossy().to_string());
+        };
+
+        let prefix = &pattern[..wildcard_at];
+        let suffix = &pattern[wildcard_at..];
+        let prefix_path = Path::new(prefix);
+        let prefix_ends_at_dir = prefix.ends_with('/') || prefix.ends_with('\\');
+        let trimmed_prefix = prefix.trim_end_matches(['/', '\\']);
+        let base_hint = if prefix.is_empty() {
+            "."
+        } else if prefix_ends_at_dir {
+            if trimmed_prefix.is_empty() {
+                "."
+            } else {
+                trimmed_prefix
+            }
+        } else {
+            prefix_path
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".")
+        };
+        let file_prefix = if prefix_ends_at_dir {
+            ""
+        } else {
+            prefix_path
+                .file_name()
+                .and_then(|p| p.to_str())
+                .unwrap_or("")
+        };
+        let base = Self::resolve_source_path(base_hint)?;
+        Ok(base
+            .join(format!("{file_prefix}{suffix}"))
+            .to_string_lossy()
+            .to_string())
+    }
+
     async fn load_context(&self, source: &str, source_type: &str) -> anyhow::Result<RlmContext> {
         // Auto-detect source type if not specified
         let source_type = if source_type == "auto" {
@@ -153,13 +201,13 @@ impl RlmProcessTool {
         };
 
         match source_type {
-            "file" => RlmContext::from_file(source)
+            "file" => RlmContext::from_file(Self::resolve_source_path(source)?)
                 .await
                 .map_err(|e| anyhow::anyhow!(e)),
-            "directory" => RlmContext::from_directory(source)
+            "directory" => RlmContext::from_directory(Self::resolve_source_path(source)?)
                 .await
                 .map_err(|e| anyhow::anyhow!(e)),
-            "glob" => RlmContext::from_glob(source)
+            "glob" => RlmContext::from_glob(&Self::resolve_glob_source(source)?)
                 .await
                 .map_err(|e| anyhow::anyhow!(e)),
             "url" => RlmContext::from_url(source)
@@ -168,6 +216,49 @@ impl RlmProcessTool {
             "text" => Ok(RlmContext::from_text(source, "direct_text")),
             _ => Err(anyhow::anyhow!("Unknown source type: {}", source_type)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct WorkspaceGuard;
+
+    impl Drop for WorkspaceGuard {
+        fn drop(&mut self) {
+            crate::harness::deactivate_thread_workspace();
+        }
+    }
+
+    fn activate(path: &Path) -> WorkspaceGuard {
+        crate::harness::activate_thread_workspace_at(path).expect("activate workspace");
+        WorkspaceGuard
+    }
+
+    #[test]
+    fn rlm_file_source_uses_workspace_resolver() {
+        let base = tempfile::tempdir().unwrap();
+        let _guard = activate(base.path());
+
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let err = RlmProcessTool::resolve_source_path(outside.path().to_str().unwrap())
+            .expect_err("outside file should be blocked");
+
+        assert!(err.to_string().contains("escapes thread workspace"));
+    }
+
+    #[test]
+    fn rlm_glob_source_resolves_under_workspace() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("docs")).unwrap();
+        let _guard = activate(base.path());
+
+        let resolved = RlmProcessTool::resolve_glob_source("docs/*.md").unwrap();
+        let canonical_docs = base.path().join("docs").canonicalize().unwrap();
+
+        assert!(resolved.starts_with(&canonical_docs.to_string_lossy().to_string()));
+        assert!(resolved.ends_with("*.md"));
     }
 }
 

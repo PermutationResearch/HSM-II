@@ -17,7 +17,7 @@ pub struct SelectionPressure {
 impl SelectionPressure {
     pub fn new(intensity: f64) -> Self {
         Self {
-            intensity: intensity.clamp(0.0, 1.0),
+            intensity: finite_unit(intensity, 0.0),
             history: Vec::new(),
         }
     }
@@ -33,13 +33,13 @@ impl SelectionPressure {
             .iter()
             .enumerate()
             .map(|(idx, entity)| {
-                let score = self.calculate_persistence(entity, environment);
+                let score = finite_non_negative(self.calculate_persistence(entity, environment));
                 (idx, score)
             })
             .collect();
 
         // Sort by persistence (highest first)
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         // Calculate how many to remove based on intensity
         let remove_count = ((before_count as f64) * self.intensity * 0.1) as usize;
@@ -82,14 +82,14 @@ impl SelectionPressure {
     /// 4. Environmental adaptation
     fn calculate_persistence(&self, entity: &Replicator, environment: &Environment) -> f64 {
         // Base persistence from survival time
-        let time_persistence = entity.persistence_score();
+        let time_persistence = finite_non_negative(entity.persistence_score());
 
         // Energy stability (higher is better, but penalize extremes)
-        let energy_ratio = entity.energy() / 100.0; // Assuming 100 is max
+        let energy_ratio = finite_non_negative(entity.energy()) / 100.0; // Assuming 100 is max
         let energy_stability = 1.0 - (energy_ratio - 0.5).abs() * 2.0;
 
         // DKS stability metric
-        let dks_stability = (entity.dks_stability() + 1.0) / 2.0; // Normalize to 0-1
+        let dks_stability = finite_unit((entity.dks_stability() + 1.0) / 2.0, 0.0); // Normalize to 0-1
 
         // Environmental adaptation bonus
         let adaptation = if environment.temperature() > 1.2 {
@@ -100,7 +100,12 @@ impl SelectionPressure {
         };
 
         // Weighted combination
-        time_persistence * 0.4 + energy_stability * 0.2 + dks_stability * 0.3 + adaptation
+        finite_non_negative(
+            time_persistence * 0.4
+                + finite_unit(energy_stability, 0.0) * 0.2
+                + dks_stability * 0.3
+                + adaptation,
+        )
     }
 
     /// Get selection history
@@ -129,13 +134,43 @@ pub struct PersistenceMeasure {
 impl PersistenceMeasure {
     /// Combined persistence score
     pub fn score(&self) -> f64 {
-        let stability_bonus = if self.dks_stability > 0.0 { 1.0 } else { 0.0 };
+        let stability_bonus = if finite_score(self.dks_stability) > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
 
-        self.survival_time as f64 * 0.3
-            + self.average_energy * 0.2
-            + (100.0 - self.energy_variance) * 0.01
-            + self.replication_count as f64 * 0.5
-            + stability_bonus * 10.0
+        finite_non_negative(
+            self.survival_time as f64 * 0.3
+                + finite_non_negative(self.average_energy) * 0.2
+                + (100.0 - finite_non_negative(self.energy_variance)) * 0.01
+                + self.replication_count as f64 * 0.5
+                + stability_bonus * 10.0,
+        )
+    }
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn finite_score(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
     }
 }
 

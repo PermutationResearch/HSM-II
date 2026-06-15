@@ -47,20 +47,30 @@ function Button({
   asChild = false,
   render,
   children,
+  type,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
     render?: React.ReactElement
-  }) {
+}) {
   if (render) {
-    return React.cloneElement(render, {
+    const renderProps: React.HTMLAttributes<HTMLElement> &
+      Record<string, unknown> & { type?: React.ComponentProps<"button">["type"] } = {
       ...props,
       className: cn(buttonVariants({ variant, size, className }), render.props.className),
       children,
       "data-slot": "button",
       "data-variant": variant,
       "data-size": size,
+    }
+    if (type) {
+      renderProps.type = type
+    } else if (render.type === "button") {
+      renderProps.type = "button"
+    }
+    return React.cloneElement(render, {
+      ...renderProps,
     } as React.HTMLAttributes<HTMLElement>)
   }
 
@@ -68,6 +78,7 @@ function Button({
 
   return (
     <Comp
+      {...(!asChild ? { type: type ?? "button" } : type ? { type } : {})}
       data-slot="button"
       data-variant={variant}
       data-size={size}

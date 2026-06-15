@@ -10,6 +10,8 @@ use crate::agent::AgentId;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
+const MAX_SWARM_MESSAGE_QUEUE: usize = 10_000;
+
 /// Swarm communication for collective behavior
 pub struct SwarmCommunication {
     /// Stigmergic fields
@@ -48,6 +50,9 @@ impl SwarmCommunication {
     /// Broadcast a message to the swarm
     pub fn broadcast(&mut self, message: MessageEnvelope) {
         self.message_queue.push_back(message);
+        while self.message_queue.len() > MAX_SWARM_MESSAGE_QUEUE {
+            self.message_queue.pop_front();
+        }
     }
 
     /// Retrieve messages for an agent
@@ -112,6 +117,9 @@ impl SwarmCommunication {
 
     /// Perform waggle dance to communicate location
     pub fn perform_waggle_dance(&mut self, agent_id: AgentId, location: Position, quality: f64) {
+        if !quality.is_finite() {
+            return;
+        }
         let dance = WaggleDance {
             performer: agent_id,
             location,
@@ -324,6 +332,9 @@ impl StigmergicField {
 
     /// Deposit pheromone at position
     pub fn deposit(&mut self, position: Position, strength: f64) {
+        if !strength.is_finite() {
+            return;
+        }
         let coord = position_to_grid(position);
         *self.grid.entry(coord).or_insert(0.0) += strength;
     }
@@ -393,4 +404,17 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_non_finite_pheromone_strength() {
+        let mut field = StigmergicField::new(FieldType::Resource);
+        let position = Position::new(1.0, 2.0, 3.0);
+        field.deposit(position, f64::NAN);
+        assert_eq!(field.value_at(position), 0.0);
+    }
 }

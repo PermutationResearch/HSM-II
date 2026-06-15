@@ -189,6 +189,7 @@ export default function WorkspaceHirePage() {
     setError(null);
     const toHire = TEMPLATES.filter((t) => selected.has(t.id) && !existingNames.has(t.name));
     const results: string[] = [];
+    let failed = false;
 
     for (const t of toHire) {
       try {
@@ -207,6 +208,7 @@ export default function WorkspaceHirePage() {
         if (!r.ok) throw new Error(j.error ?? `${r.status}`);
         results.push(t.name);
       } catch (e) {
+        failed = true;
         setError(`Failed to hire ${t.name}: ${e instanceof Error ? e.message : String(e)}`);
         break;
       }
@@ -217,7 +219,7 @@ export default function WorkspaceHirePage() {
     await qc.invalidateQueries({ queryKey: ["hsm", "agents", apiBase, companyId] });
     setHiring(false);
 
-    if (results.length > 0 && !error) {
+    if (results.length > 0 && !failed) {
       router.push("/workspace/agents");
     }
   }

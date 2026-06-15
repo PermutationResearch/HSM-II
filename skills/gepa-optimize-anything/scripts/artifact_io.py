@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +23,10 @@ from typing import Optional
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SKILLS_DIR = REPO_ROOT / "skills"
 HSM_CONSOLE_URL = os.environ.get("HSM_CONSOLE_URL", "http://127.0.0.1:3847")
+MAX_ARTIFACT_BYTES = int(os.environ.get("GEPA_MAX_ARTIFACT_BYTES", str(2 * 1024 * 1024)))
+MAX_REMOTE_ARTIFACT_BYTES = int(
+    os.environ.get("GEPA_MAX_REMOTE_ARTIFACT_BYTES", str(2 * 1024 * 1024))
+)
 
 
 def resolve_artifact(ref: str, company_id: Optional[str] = None) -> tuple[str, str]:
@@ -29,14 +35,15 @@ def resolve_artifact(ref: str, company_id: Optional[str] = None) -> tuple[str, s
     Raises ValueError if the reference cannot be resolved.
     """
     if ref.startswith("file:"):
-        path = Path(ref[5:])
+        path = Path(urllib.parse.unquote(ref[5:]))
         if not path.is_absolute():
             path = REPO_ROOT / path
-        content = path.read_text(encoding="utf-8")
-        return content, f"file:{path.relative_to(REPO_ROOT)}"
+        path = path.resolve()
+        content = _read_text_capped(path, MAX_ARTIFACT_BYTES)
+        return content, f"file:{_display_path(path)}"
 
     if ref.startswith("skill:"):
-        slug = ref[6:].strip("/")
+        slug = _safe_slug(ref[6:])
         skill_path = SKILLS_DIR / slug / "SKILL.md"
         if not skill_path.exists():
             # Also try agent_tools and company pack skills
@@ -47,7 +54,7 @@ def resolve_artifact(ref: str, company_id: Optional[str] = None) -> tuple[str, s
                     break
             else:
                 raise ValueError(f"Skill not found: {slug} (tried {skill_path})")
-        content = skill_path.read_text(encoding="utf-8")
+        content = _read_text_capped(skill_path.resolve(), MAX_ARTIFACT_BYTES)
         return content, f"skill:{slug}"
 
     if ref.startswith("memory:"):
@@ -56,9 +63,8 @@ def resolve_artifact(ref: str, company_id: Optional[str] = None) -> tuple[str, s
         return content, f"memory:{artifact_id}"
 
     if ref.startswith(("http://", "https://")):
-        import urllib.request
         with urllib.request.urlopen(ref, timeout=15) as resp:
-            content = resp.read().decode("utf-8", errors="replace")
+            content = _read_response_text_capped(resp, MAX_REMOTE_ARTIFACT_BYTES)
         return content, f"url:{ref}"
 
     # Inline text
@@ -128,7 +134,6 @@ def default_objective(artifact_type: str) -> str:
 
 def _fetch_memory_artifact(artifact_id: str, company_id: Optional[str]) -> str:
     """Fetch artifact content from Company OS memory API."""
-    import urllib.request
     import json
 
     if not company_id:
@@ -144,15 +149,52 @@ def _fetch_memory_artifact(artifact_id: str, company_id: Optional[str]) -> str:
     )
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read())
+        data = json.loads(_read_response_text_capped(resp, MAX_REMOTE_ARTIFACT_BYTES))
     # The artifact content is typically in data["content"] or data["text"]
     content = data.get("content") or data.get("text") or json.dumps(data)
+    if len(content.encode("utf-8")) > MAX_ARTIFACT_BYTES:
+        raise ValueError(
+            f"memory:{artifact_id} exceeded GEPA_MAX_ARTIFACT_BYTES "
+            f"({MAX_ARTIFACT_BYTES} bytes)"
+        )
     return content
 
 
 def save_artifact(content: str, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def _safe_slug(raw: str) -> str:
+    slug = raw.strip("/")
+    if not slug or Path(slug).is_absolute() or ".." in Path(slug).parts:
+        raise ValueError(f"Invalid skill slug: {raw!r}")
+    return slug
+
+
+def _display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _read_text_capped(path: Path, limit: int) -> str:
+    if not path.exists():
+        raise ValueError(f"Artifact file not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Artifact path is not a regular file: {path}")
+    size = path.stat().st_size
+    if size > limit:
+        raise ValueError(f"Artifact file exceeds {limit} bytes: {path} ({size} bytes)")
+    return path.read_text(encoding="utf-8")
+
+
+def _read_response_text_capped(resp, limit: int) -> str:
+    body = resp.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError(f"Remote artifact exceeded {limit} bytes")
+    return body.decode("utf-8", errors="replace")
 
 
 if __name__ == "__main__":

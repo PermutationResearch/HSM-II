@@ -170,7 +170,7 @@ impl DKSSystem {
         self.population
             .entities()
             .iter()
-            .map(|e| e.persistence_score().max(0.0) + 1e-9)
+            .map(|e| finite_non_negative(e.persistence_score()) + 1e-9)
             .collect()
     }
 
@@ -197,7 +197,7 @@ impl DKSSystem {
             .filter(|(a, f)| a.is_finite() && f.is_finite())
             .collect();
 
-        points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
         if points.is_empty() {
             return vec![(0.5, self.population.average_persistence())];
         }
@@ -302,7 +302,26 @@ pub struct DKSTickResult {
 /// Negative values indicate population decline
 /// Zero indicates equilibrium (DKS state)
 pub fn calculate_dks_stability(replication_rate: f64, decay_rate: f64) -> f64 {
-    replication_rate / (decay_rate + 1e-10) - 1.0
+    let replication_rate = finite_non_negative(replication_rate);
+    let decay_rate = if decay_rate.is_finite() {
+        decay_rate.max(0.0)
+    } else {
+        1.0
+    };
+    let stability = replication_rate / (decay_rate + 1e-10) - 1.0;
+    if stability.is_finite() {
+        stability
+    } else {
+        0.0
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn current_timestamp() -> u64 {
@@ -311,4 +330,28 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dks_stability_neutralizes_non_finite_inputs() {
+        assert_eq!(calculate_dks_stability(f64::NAN, 0.1), -1.0);
+        assert!(calculate_dks_stability(1.0, f64::INFINITY).is_finite());
+        assert!(calculate_dks_stability(0.5, 0.25).is_finite());
+    }
+
+    #[test]
+    fn multifractal_spectrum_rejects_bad_inputs_without_panicking() {
+        let spectrum = MultifractalSpectrum::from_persistence_distribution(
+            &[1.0, f64::NAN, f64::INFINITY, -3.0, 0.0],
+            &[0, 1, 2],
+        );
+
+        assert!(spectrum.alpha_values.iter().all(|v| v.is_finite()));
+        assert!(spectrum.fractal_dimensions.iter().all(|v| v.is_finite()));
+        assert!(spectrum.width().is_finite());
+    }
 }

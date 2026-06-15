@@ -117,6 +117,19 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
 
 /** Maximum number of notes accepted per request (guards against memory exhaustion). */
 const MAX_NOTES = 500;
+const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
+const MAX_NOTE_TEXT_CHARS = 20_000;
+
+function requestBodyTooLarge(req: NextRequest): boolean {
+  const raw = req.headers.get("content-length");
+  if (!raw) return false;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > MAX_REQUEST_BYTES;
+}
+
+function notesWithinBounds(notes: StigNote[]): boolean {
+  return notes.every((note) => typeof note?.text === "string" && note.text.length <= MAX_NOTE_TEXT_CHARS);
+}
 
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
@@ -130,6 +143,9 @@ export async function POST(req: NextRequest) {
         { status: 429 },
       );
     }
+  }
+  if (requestBodyTooLarge(req)) {
+    return NextResponse.json({ error: `request body exceeds maximum size (${MAX_REQUEST_BYTES} bytes)` }, { status: 413 });
   }
   const bodyRaw = await req.json().catch(() => null);
   const bodyObj = asObject(bodyRaw);
@@ -149,6 +165,12 @@ export async function POST(req: NextRequest) {
   }
   if (body.notes.length > MAX_NOTES) {
     return NextResponse.json({ error: `notes array exceeds maximum length (${MAX_NOTES})` }, { status: 400 });
+  }
+  if (!notesWithinBounds(body.notes)) {
+    return NextResponse.json(
+      { error: `each note text must be a string no longer than ${MAX_NOTE_TEXT_CHARS} characters` },
+      { status: 400 },
+    );
   }
 
   const { taskId, persona, companyId, notes } = body;

@@ -292,11 +292,7 @@ pub async fn get_member(
         "reliability": member.reliability(),
         "domain_history": member.domain_history,
         "activation_keywords": member.role.activation_keywords(),
-        "system_prompt_preview": if prompt.len() > 500 {
-            format!("{}...", &prompt[..500])
-        } else {
-            prompt
-        },
+        "system_prompt_preview": preview_chars(&prompt, 500),
     })))
 }
 
@@ -869,6 +865,14 @@ fn parse_channel_type(s: &str) -> Option<ChannelType> {
     }
 }
 
+fn preview_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(max_chars).collect::<String>())
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // Section 10: Tests
 // ═══════════════════════════════════════════════════════════════════
@@ -903,6 +907,12 @@ mod tests {
         assert_eq!(parse_channel_type("x"), Some(ChannelType::Twitter));
         assert_eq!(parse_channel_type("hn"), Some(ChannelType::HackerNews));
         assert_eq!(parse_channel_type("unknown"), None);
+    }
+
+    #[test]
+    fn preview_chars_is_unicode_safe() {
+        let preview = preview_chars(&"é".repeat(600), 500);
+        assert!(preview.ends_with("..."));
     }
 
     #[tokio::test]

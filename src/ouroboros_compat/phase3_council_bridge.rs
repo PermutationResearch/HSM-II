@@ -6,6 +6,10 @@ use crate::ouroboros_compat::phase2_risk_gate::RiskAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn finite_unit_or_invalid(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CouncilBridgeConfig {
     pub min_confidence_for_approval: f64,
@@ -91,7 +95,8 @@ impl CouncilBridge {
             ActionKind::MemoryMutation => 0.50,
             ActionKind::ReadOnly => 0.25,
         };
-        proposal.complexity = ((risk.score + proposal.urgency) / 2.0).clamp(0.0, 1.0);
+        let risk_score = finite_unit_or_invalid(risk.score).unwrap_or(1.0);
+        proposal.complexity = ((risk_score + proposal.urgency) / 2.0).clamp(0.0, 1.0);
         proposal.estimate_complexity();
         proposal
     }
@@ -102,9 +107,20 @@ impl CouncilBridge {
         evidence_coverage: f64,
         policy_allows_execution: bool,
     ) -> bool {
+        let Some(council_confidence) = finite_unit_or_invalid(council_confidence) else {
+            return false;
+        };
+        let Some(evidence_coverage) = finite_unit_or_invalid(evidence_coverage) else {
+            return false;
+        };
+        let min_confidence =
+            finite_unit_or_invalid(self.config.min_confidence_for_approval).unwrap_or(1.0);
+        let min_evidence =
+            finite_unit_or_invalid(self.config.min_evidence_coverage_for_approval).unwrap_or(1.0);
+
         policy_allows_execution
-            && council_confidence >= self.config.min_confidence_for_approval
-            && evidence_coverage >= self.config.min_evidence_coverage_for_approval
+            && council_confidence >= min_confidence
+            && evidence_coverage >= min_evidence
     }
 }
 
@@ -149,5 +165,13 @@ mod tests {
         let plan = bridge.plan(&action, &risk, &members);
         assert!(plan.council_required);
         assert!(plan.mode_report.is_some());
+    }
+
+    #[test]
+    fn approval_rejects_non_finite_scores() {
+        let bridge = CouncilBridge::new(CouncilBridgeConfig::default());
+
+        assert!(!bridge.should_approve(f64::NAN, 1.0, true));
+        assert!(!bridge.should_approve(0.9, f64::INFINITY, true));
     }
 }

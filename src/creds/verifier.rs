@@ -18,6 +18,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::tools::security::validate_outbound_url;
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -130,17 +132,16 @@ pub fn parse_adapter(s: &str) -> Result<Adapter> {
 // ---------------------------------------------------------------------------
 
 async fn verify_http(cred_name: &str, secret: &str, url: &str) -> Result<VerifyResult> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("build HTTP client")?;
+    let url = validate_outbound_url(url).map_err(anyhow::Error::msg)?;
+    let url_for_error = url.to_string();
+    let client = verifier_client(std::time::Duration::from_secs(10))?;
 
     let resp = client
         .get(url)
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
-        .with_context(|| format!("GET {url}"))?;
+        .with_context(|| format!("GET {url_for_error}"))?;
 
     let code = resp.status().as_u16();
     if resp.status().is_success() {
@@ -153,36 +154,28 @@ async fn verify_http(cred_name: &str, secret: &str, url: &str) -> Result<VerifyR
             &format!("HTTP {code} — credential rejected"),
         ))
     } else {
-        // Non-auth error (e.g. 404, 500) — credential may still be valid.
-        Ok(VerifyResult {
-            cred_name: cred_name.to_string(),
-            adapter: "http".to_string(),
-            valid: true,
-            status_code: Some(code),
-            message: format!("HTTP {code} — endpoint error, credential not rejected"),
-            checked_at: Utc::now(),
-            recommend_reauth: false,
-        })
+        Ok(VerifyResult::fail(
+            cred_name,
+            "http",
+            Some(code),
+            &format!("HTTP {code} — verifier endpoint did not accept the credential"),
+        ))
     }
 }
 
 async fn verify_supabase(cred_name: &str, secret: &str, base_url: &str) -> Result<VerifyResult> {
-    // Strip trailing slash.
-    let base = base_url.trim_end_matches('/');
-    let url = format!("{base}/rest/v1/");
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("build HTTP client")?;
+    let base = validate_outbound_url(base_url).map_err(anyhow::Error::msg)?;
+    let url = base.join("rest/v1/").context("build Supabase REST URL")?;
+    let url_for_error = url.to_string();
+    let client = verifier_client(std::time::Duration::from_secs(10))?;
 
     let resp = client
-        .get(&url)
+        .get(url)
         .header("apikey", secret)
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
-        .with_context(|| format!("Supabase ping {url}"))?;
+        .with_context(|| format!("Supabase ping {url_for_error}"))?;
 
     let code = resp.status().as_u16();
     match code {
@@ -202,10 +195,7 @@ async fn verify_supabase(cred_name: &str, secret: &str, base_url: &str) -> Resul
 }
 
 async fn verify_anthropic(cred_name: &str, secret: &str) -> Result<VerifyResult> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .context("build HTTP client")?;
+    let client = verifier_client(std::time::Duration::from_secs(15))?;
 
     // Minimal valid request — single token, will be fast.
     let body = serde_json::json!({
@@ -251,10 +241,7 @@ async fn verify_anthropic(cred_name: &str, secret: &str) -> Result<VerifyResult>
 }
 
 async fn verify_openai(cred_name: &str, secret: &str) -> Result<VerifyResult> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("build HTTP client")?;
+    let client = verifier_client(std::time::Duration::from_secs(10))?;
 
     let resp = client
         .get("https://api.openai.com/v1/models")
@@ -304,4 +291,12 @@ fn verify_env_present(cred_name: &str, var_name: &str) -> VerifyResult {
             &format!("${var_name} is not set or empty"),
         ),
     }
+}
+
+fn verifier_client(timeout: std::time::Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("build HTTP client")
 }

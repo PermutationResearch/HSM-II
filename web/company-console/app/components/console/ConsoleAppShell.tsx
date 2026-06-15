@@ -286,6 +286,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     companiesLoading,
     healthLabel,
     healthDetail,
+    healthRecoveryCommand,
     propertiesSelection,
   } = useWorkspace();
   const { isFeatureVisible } = usePowerMode();
@@ -538,9 +539,19 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <p className="text-[11px] font-medium text-[color:var(--apple-tertiary-label)]">System health</p>
             <p className="mt-0.5 break-all font-mono text-[9.5px] text-[color:var(--apple-secondary-label)]">{apiBase || "same origin /api/*"}</p>
             {mounted && healthLabel ? (
-              <span className="mt-1 block text-[11px] text-[color:var(--nd-warning)]" title={healthDetail ?? healthLabel}>
-                {healthLabel}
-              </span>
+              <div className="mt-1 space-y-1">
+                <span className="block text-[11px] text-[color:var(--nd-warning)]" title={healthDetail ?? healthLabel}>
+                  {healthLabel}
+                </span>
+                {healthRecoveryCommand ? (
+                  <code
+                    className="block whitespace-pre-wrap break-words rounded-md border border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-fill-secondary)] px-1.5 py-1 font-mono text-[9.5px] leading-snug text-[color:var(--apple-secondary-label)]"
+                    title="Recovery command"
+                  >
+                    {healthRecoveryCommand}
+                  </code>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </aside>

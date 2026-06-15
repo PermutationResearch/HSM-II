@@ -7,6 +7,8 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+const MAX_RUNS_JSONL_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Stable hex digest of a JSONL line (dedupe key).
 pub fn hash_index_line(line: &str) -> String {
     let mut h = Sha256::new();
@@ -180,7 +182,7 @@ pub fn sync_index_line_to_sqlite(db_path: &Path, line: &serde_json::Value) -> an
 
 /// Append non-empty JSONL lines; **skips duplicates** (same line bytes as before).
 pub fn ingest_jsonl(conn: &Connection, jsonl_path: &Path) -> anyhow::Result<(usize, usize)> {
-    let text = std::fs::read_to_string(jsonl_path)
+    let text = read_text_file_limited(jsonl_path, MAX_RUNS_JSONL_BYTES)
         .with_context(|| format!("read {}", jsonl_path.display()))?;
     let mut seen = 0usize;
     let mut inserted = 0usize;
@@ -195,6 +197,17 @@ pub fn ingest_jsonl(conn: &Connection, jsonl_path: &Path) -> anyhow::Result<(usi
         }
     }
     Ok((seen, inserted))
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }
 
 /// Wipe `runs` and `runs_fts` (triggers do not maintain FTS on bulk delete).

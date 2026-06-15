@@ -365,6 +365,15 @@ function buildMenu(win: BrowserWindow): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+function canOpenExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
+
 async function createWindow(): Promise<void> {
   let uiUrl: string;
   try {
@@ -406,7 +415,11 @@ async function createWindow(): Promise<void> {
 
   Menu.setApplicationMenu(buildMenu(win));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (canOpenExternalUrl(url)) {
+      void shell.openExternal(url);
+    } else {
+      console.warn("[electron] blocked external URL", url);
+    }
     return { action: "deny" };
   });
 

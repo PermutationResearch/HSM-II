@@ -23,6 +23,39 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+const MAX_DREAM_ADVISOR_BYTES: u64 = 1_048_576;
+
+fn finite_unit_signed(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn read_string_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        anyhow::bail!("not a regular file: {}", path.display());
+    }
+    if metadata.len() > max_bytes {
+        anyhow::bail!(
+            "file too large: {} bytes exceeds {}",
+            metadata.len(),
+            max_bytes
+        );
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // Section 1: DreamAdvisor
 // ═══════════════════════════════════════════════════════════════════
@@ -87,7 +120,7 @@ where
             let role_str = &key[..colon_pos];
             let domain = key[colon_pos + 1..].to_string();
             if let Some(role) = parse_business_role(role_str) {
-                result.insert((role, domain), adj);
+                result.insert((role, domain), finite_unit_signed(adj));
             }
         }
     }
@@ -133,11 +166,11 @@ impl DreamAdvisor {
             for role in BusinessRole::all() {
                 let relevance = Self::compute_role_relevance(*role, &narrative_lower);
                 if relevance > 0.0 {
-                    let adjustment = valence * relevance * 0.5; // Dampen to avoid volatile swings
+                    let adjustment = finite_unit_signed(*valence) * relevance * 0.5; // Dampen to avoid volatile swings
                     let key = (*role, domain.clone());
                     let entry = self.role_domain_adjustments.entry(key).or_insert(0.0);
                     // Exponential moving average: old * 0.7 + new * 0.3
-                    *entry = (*entry * 0.7 + adjustment * 0.3).clamp(-1.0, 1.0);
+                    *entry = finite_unit_signed(*entry * 0.7 + adjustment * 0.3);
                 }
             }
         }
@@ -155,7 +188,9 @@ impl DreamAdvisor {
     /// Filters out low-quality patterns (confidence < 0.3 or persistence < 0.1).
     pub fn ingest_crystallized_patterns(&mut self, patterns: &[CrystallizedPattern]) {
         for pattern in patterns {
-            if pattern.confidence < 0.3 || pattern.persistence_score < 0.1 {
+            let confidence = finite_non_negative(pattern.confidence);
+            let persistence = finite_non_negative(pattern.persistence_score);
+            if confidence < 0.3 || persistence < 0.1 {
                 continue;
             }
 
@@ -167,7 +202,7 @@ impl DreamAdvisor {
                 let affinity = pattern
                     .role_affinity
                     .get(&council_role)
-                    .copied()
+                    .map(|v| finite_unit_signed(*v))
                     .unwrap_or(0.0);
 
                 if affinity.abs() < 0.01 {
@@ -176,16 +211,16 @@ impl DreamAdvisor {
 
                 // Weighted: affinity × valence × confidence × persistence
                 let adjustment = affinity
-                    * pattern.valence
-                    * pattern.confidence
-                    * pattern.persistence_score.min(1.0);
+                    * finite_unit_signed(pattern.valence)
+                    * confidence
+                    * persistence.min(1.0);
 
                 for key in task_keys {
                     let entry = self
                         .role_domain_adjustments
                         .entry((*role, key.clone()))
                         .or_insert(0.0);
-                    *entry = (*entry * 0.7 + adjustment * 0.3).clamp(-1.0, 1.0);
+                    *entry = finite_unit_signed(*entry * 0.7 + adjustment * 0.3);
                 }
 
                 // Expand keyword vocabulary for this role from task_keys
@@ -222,16 +257,19 @@ impl DreamAdvisor {
 
         for key in task_keys {
             if let Some(&adj) = self.role_domain_adjustments.get(&(role, key.to_string())) {
-                total += adj;
+                total += finite_unit_signed(adj);
                 matches += 1;
             }
         }
 
         if matches > 0 {
-            (total / matches as f64).clamp(-1.0, 1.0)
+            finite_unit_signed(total / matches as f64)
         } else {
             // Fall back to aggregate role adjustment
-            self.role_adjustments.get(&role).copied().unwrap_or(0.0)
+            self.role_adjustments
+                .get(&role)
+                .map(|v| finite_unit_signed(*v))
+                .unwrap_or(0.0)
         }
     }
 
@@ -269,7 +307,7 @@ impl DreamAdvisor {
     pub fn load(path: &Path) -> Self {
         let file = path.join("dream_advisor.json");
         if file.exists() {
-            if let Ok(data) = std::fs::read_to_string(&file) {
+            if let Ok(data) = read_string_capped(&file, MAX_DREAM_ADVISOR_BYTES) {
                 if let Ok(advisor) = serde_json::from_str(&data) {
                     return advisor;
                 }
@@ -298,13 +336,14 @@ impl DreamAdvisor {
 
         for ((role, _), &adj) in &self.role_domain_adjustments {
             let entry = role_sums.entry(*role).or_insert((0.0, 0));
-            entry.0 += adj;
+            entry.0 += finite_unit_signed(adj);
             entry.1 += 1;
         }
 
         for (role, (sum, count)) in role_sums {
             if count > 0 {
-                self.role_adjustments.insert(role, sum / count as f64);
+                self.role_adjustments
+                    .insert(role, finite_unit_signed(sum / count as f64));
             }
         }
     }
@@ -377,6 +416,21 @@ mod tests {
             "Negative campaign should penalize Marketer, got {}",
             marketer_signal
         );
+    }
+
+    #[test]
+    fn non_finite_campaign_values_do_not_poison_advice() {
+        let mut advisor = DreamAdvisor::new();
+        advisor.ingest_campaign_patterns(&[(
+            "campaign:nan".to_string(),
+            "Blog content writing campaign".to_string(),
+            f64::NAN,
+        )]);
+
+        assert_eq!(advisor.generation, 1);
+        let signal = advisor.advise(BusinessRole::Writer, &["campaign:nan"]);
+        assert!(signal.is_finite());
+        assert_eq!(signal, 0.0);
     }
 
     #[test]
@@ -458,6 +512,41 @@ mod tests {
         advisor.ingest_crystallized_patterns(&[pattern]);
         // Should remain empty since pattern was filtered
         assert!(advisor.is_empty());
+    }
+
+    #[test]
+    fn non_finite_crystallized_pattern_values_are_ignored() {
+        let mut advisor = DreamAdvisor::new();
+        let mut role_affinity = HashMap::new();
+        role_affinity.insert(Role::Catalyst, f64::INFINITY);
+
+        let pattern = CrystallizedPattern {
+            id: "bad_numeric".into(),
+            narrative: "Non-finite pattern".into(),
+            embedding: vec![],
+            motif: TemporalMotif {
+                trace_sequence: vec![TraceKind::PromiseMade],
+                typical_duration_ticks: 1,
+                associated_task_keys: vec!["social_media".into()],
+                transition_weights: vec![],
+                min_match_length: 1,
+            },
+            valence: f64::NAN,
+            confidence: 0.9,
+            observation_count: 10,
+            role_affinity,
+            origin_generation: 0,
+            last_reinforced_generation: 0,
+            temporal_reach: 0,
+            persistence_score: 0.9,
+            created_at: 0,
+            last_reinforced_at: 0,
+        };
+
+        advisor.ingest_crystallized_patterns(&[pattern]);
+        let signal = advisor.advise(BusinessRole::Cmo, &["social_media"]);
+        assert!(signal.is_finite());
+        assert_eq!(signal, 0.0);
     }
 
     #[test]
@@ -544,5 +633,19 @@ mod tests {
 
         let signal = loaded.advise(BusinessRole::Writer, &["persist_test"]);
         assert!(signal > 0.0);
+    }
+
+    #[test]
+    fn oversized_advisor_state_loads_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("dream_advisor.json"),
+            vec![b' '; (MAX_DREAM_ADVISOR_BYTES + 1) as usize],
+        )
+        .unwrap();
+
+        let loaded = DreamAdvisor::load(tmp.path());
+        assert!(loaded.is_empty());
+        assert_eq!(loaded.generation, 0);
     }
 }

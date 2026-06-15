@@ -35,9 +35,12 @@ bash scripts/company-os-harness.sh smoke
 ```bash
 python3 -m sglang.launch_server \
   --model-path "nvidia/Nemotron-Labs-Diffusion-8B" \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 30000
 ```
+
+Use `--host 0.0.0.0` only on an isolated host or behind an authenticated private
+gateway. The SGLang server exposes an OpenAI-compatible generation API.
 
 Use Docker instead of local Python with:
 

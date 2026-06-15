@@ -478,7 +478,7 @@ mod tests {
             );
         }
 
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         println!("\n--- RANKING ---");
         for (i, (agent, score)) in scores.iter().enumerate() {

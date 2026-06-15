@@ -13,6 +13,14 @@ use crate::stigmergic_policy::StigmergicMemory;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+fn finite_weight_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        fallback.max(0.0)
+    }
+}
+
 /// A council operating in debate mode
 pub struct DebateCouncil {
     council_id: CouncilId,
@@ -303,7 +311,9 @@ impl DebateCouncil {
         for round in &self.rounds {
             for arg in &round.arguments {
                 let member = members.iter().find(|m| m.agent_id == arg.agent_id);
-                let weight = member.map(|m| m.participation_weight).unwrap_or(1.0);
+                let weight = member
+                    .map(|m| finite_weight_or(m.participation_weight, 1.0))
+                    .unwrap_or(1.0);
 
                 match arg.stance {
                     Stance::For => for_weight += weight,

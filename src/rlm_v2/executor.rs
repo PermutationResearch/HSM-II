@@ -238,11 +238,24 @@ impl RlmExecutor {
         })?;
 
         let output = tool.execute(call.parameters.clone()).await;
+        let result = if output.result.chars().count() > self.config.max_output_size {
+            format!(
+                "{}\n\n[... output truncated to {} chars ...]",
+                output
+                    .result
+                    .chars()
+                    .take(self.config.max_output_size)
+                    .collect::<String>(),
+                self.config.max_output_size
+            )
+        } else {
+            output.result
+        };
 
         Ok(RlmToolResult {
             call_id: call.call_id.clone(),
             success: output.success,
-            output: output.result,
+            output: result,
             error: output.error,
         })
     }
@@ -415,5 +428,50 @@ mod tests {
         // This would need the executor instance to check properly
         // Just verify the pattern exists
         assert!(config.blocked_patterns.contains(&"rm -rf /".to_string()));
+    }
+
+    struct LongOutputTool;
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for LongOutputTool {
+        fn name(&self) -> &str {
+            "long_output"
+        }
+
+        fn description(&self) -> &str {
+            "returns a long output"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({})
+        }
+
+        async fn execute(&self, _params: Value) -> crate::tools::ToolOutput {
+            crate::tools::ToolOutput::success("abcdef")
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_single_tool_caps_output() {
+        let config = SandboxConfig {
+            max_output_size: 5,
+            allowed_tools: vec!["long_output".to_string()],
+            ..SandboxConfig::default()
+        };
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(LongOutputTool));
+        let mut executor = RlmExecutor::with_registry(Arc::new(registry), config);
+        let result = executor
+            .execute_action(&RlmAction::ExecuteTools {
+                tool_calls: vec![RlmToolCall {
+                    tool_name: "long_output".to_string(),
+                    parameters: serde_json::json!({}),
+                    call_id: "call_1".to_string(),
+                }],
+            })
+            .await
+            .unwrap();
+        assert!(result.tool_results[0].output.contains("truncated"));
+        assert!(result.tool_results[0].output.starts_with("abcde"));
     }
 }

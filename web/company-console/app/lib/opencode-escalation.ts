@@ -20,6 +20,14 @@ export function openCodeEscalationEnabled(): boolean {
   return process.env.HSM_OPENCODE_ESCALATION === "1";
 }
 
+const MAX_OPENCODE_OUTPUT_CHARS = 16_000;
+const MAX_OPENCODE_STDERR_CHARS = 8_000;
+
+function appendCapped(current: string, chunk: unknown, maxChars: number): string {
+  if (current.length >= maxChars) return current;
+  return (current + String(chunk)).slice(0, maxChars);
+}
+
 export async function tryOpenCodeEscalation(params: {
   taskPrompt: string;
   skillSlug: string;
@@ -50,10 +58,10 @@ export async function tryOpenCodeEscalation(params: {
     let out = "";
     let err = "";
     child.stdout?.on("data", (c) => {
-      out += String(c);
+      out = appendCapped(out, c, MAX_OPENCODE_OUTPUT_CHARS);
     });
     child.stderr?.on("data", (c) => {
-      err += String(c);
+      err = appendCapped(err, c, MAX_OPENCODE_STDERR_CHARS);
     });
     const timer = setTimeout(() => {
       child.kill("SIGTERM");

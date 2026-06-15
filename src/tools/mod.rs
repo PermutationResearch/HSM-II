@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod bash_policy;
+pub mod coding_primitives_tools;
 pub mod connector_runtime;
 pub mod file_tools;
 pub mod harness_gate;
@@ -78,6 +79,10 @@ pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
 
+pub use coding_primitives_tools::{
+    CompanyUriResolveTool, DapBridgeRequestTool, EditPreviewCreateTool, EditResolveApplyTool,
+    LspBridgeRequestTool, MemoryCheckpointActionTool, WorktreeSwarmPlanTool,
+};
 pub use file_tools::{EditTool, ReadTool, WriteTool};
 pub use firecrawl_tool::FirecrawlScrapeTool;
 pub use integrated_executor::IntegratedToolExecutor;
@@ -148,16 +153,21 @@ pub use ops_tools::register_personal_ops_tools;
 pub mod batch_tools;
 pub use batch_tools::{ExecuteToolsBatchTool, EXECUTE_TOOLS_BATCH};
 
+/// Terminal worker response tool.
+pub mod finalize_tool;
+pub use finalize_tool::FinalizeResponseTool;
+
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_os_tools;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentRunFeedbackTool, CompanyBrowserSnapshotCaptureTool,
     CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyListTasksTool,
     CompanyMemoryAppendTool, CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool,
-    CompanyMemoryListArtifactsTool, CompanyMemorySearchTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyRetrievalProgramRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
-    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
-    CompanyUpdateTaskTool, CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
+    CompanyMemoryListArtifactsTool, CompanyMemorySearchTool, CompanyPersonaSidecarStatusTool,
+    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool,
+    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
+    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
+    CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -342,6 +352,19 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
     registry.register(Arc::new(ExecuteToolsBatchTool::new()));
+    registry.register(Arc::new(FinalizeResponseTool::new()));
+    // Coding-agent primitives: company_uri_resolve, lsp_bridge_request,
+    // dap_bridge_request, worktree_swarm_plan, edit_preview_create,
+    // edit_resolve_apply, memory_checkpoint_action. Hash policy uses
+    // expected_sha256 and rejects stale edit anchor drift; previews remain
+    // preview_only_until_edit_resolve_apply_receives_matching_expected_sha256.
+    registry.register(Arc::new(CompanyUriResolveTool::new()));
+    registry.register(Arc::new(LspBridgeRequestTool::new()));
+    registry.register(Arc::new(DapBridgeRequestTool::new()));
+    registry.register(Arc::new(WorktreeSwarmPlanTool::new()));
+    registry.register(Arc::new(EditPreviewCreateTool::new()));
+    registry.register(Arc::new(EditResolveApplyTool::new()));
+    registry.register(Arc::new(MemoryCheckpointActionTool::new()));
 
     // Browser tools
     registry.register(Arc::new(BrowserNavigateTool::new()));
@@ -391,6 +414,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyMemoryIngestFileTool::new()));
     registry.register(Arc::new(CompanyMemoryIngestWebTool::new()));
     registry.register(Arc::new(CompanyMemoryListArtifactsTool::new()));
+    registry.register(Arc::new(CompanyPersonaSidecarStatusTool::new()));
     registry.register(Arc::new(WorkspaceColgrepTool::new()));
     registry.register(Arc::new(CompanyRetrievalProgramRunTool::new()));
     registry.register(Arc::new(CompanySnapshotSessionRunTool::new()));

@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +19,7 @@ use hyper_stigmergy::eval::{
 use hyper_stigmergy::llm::client::LlmClient;
 
 const DEFAULT_PROMOTE_TO: &str = "config/hsm_harness.default.json";
+const MAX_CANDIDATE_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(name = "hsm_meta_harness")]
@@ -248,7 +248,7 @@ struct CandidateFile {
 }
 
 fn load_candidate_configs(path: &Path) -> anyhow::Result<Vec<HsmRunnerConfig>> {
-    let text = fs::read_to_string(path)
+    let text = read_text_file_limited(path, MAX_CANDIDATE_CONFIG_BYTES)
         .with_context(|| format!("read harness candidate file {}", path.display()))?;
     let v: serde_json::Value = serde_json::from_str(&text).context("parse candidate JSON")?;
     if let Ok(list) = serde_json::from_value::<Vec<HsmRunnerConfig>>(v.clone()) {
@@ -613,13 +613,10 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
     }
 
     results.sort_by(|a, b| {
-        b.objective_ci95_lower
-            .partial_cmp(&a.objective_ci95_lower)
-            .unwrap_or(Ordering::Equal)
+        finite_score(b.objective_ci95_lower)
+            .total_cmp(&finite_score(a.objective_ci95_lower))
             .then_with(|| {
-                b.objective_score
-                    .partial_cmp(&a.objective_score)
-                    .unwrap_or(Ordering::Equal)
+                finite_score(b.objective_score).total_cmp(&finite_score(a.objective_score))
             })
     });
 
@@ -630,23 +627,19 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
 
     let mut frontier = pareto_frontier(&results);
     frontier.sort_by(|a, b| {
-        b.keyword_delta_vs_baseline
-            .partial_cmp(&a.keyword_delta_vs_baseline)
-            .unwrap_or(Ordering::Equal)
+        finite_score(b.keyword_delta_vs_baseline)
+            .total_cmp(&finite_score(a.keyword_delta_vs_baseline))
             .then_with(|| {
-                b.recall_delta_vs_baseline
-                    .partial_cmp(&a.recall_delta_vs_baseline)
-                    .unwrap_or(Ordering::Equal)
+                finite_score(b.recall_delta_vs_baseline)
+                    .total_cmp(&finite_score(a.recall_delta_vs_baseline))
             })
             .then_with(|| {
-                b.rubric_composite_delta
-                    .partial_cmp(&a.rubric_composite_delta)
-                    .unwrap_or(Ordering::Equal)
+                finite_score(b.rubric_composite_delta)
+                    .total_cmp(&finite_score(a.rubric_composite_delta))
             })
             .then_with(|| {
-                a.latency_ratio_vs_baseline
-                    .partial_cmp(&b.latency_ratio_vs_baseline)
-                    .unwrap_or(Ordering::Equal)
+                finite_score(a.latency_ratio_vs_baseline)
+                    .total_cmp(&finite_score(b.latency_ratio_vs_baseline))
             })
     });
 
@@ -780,4 +773,23 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
     println!("Artifacts written to {}", run_dir.display());
 
     Ok(())
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(fs::read_to_string(path)?)
+}
+
+fn finite_score(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
 }

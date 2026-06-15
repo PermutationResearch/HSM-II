@@ -3,12 +3,15 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::StreamExt;
+
 use crate::agent::Role;
 use crate::hyper_stigmergy::{BeliefSource, HyperStigmergicMorphogenesis};
 use crate::tools::scored_tool_router::rank_tools_for_prompt;
 use crate::tools::{ToolOutput, ToolRegistry};
 
 const DEFAULT_RLM_TOOL_PROMPT_CAP: usize = 24;
+const MAX_RLM_OLLAMA_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 fn tool_prompt_cap_from_env() -> usize {
     std::env::var("HSM_TOOL_PROMPT_CAP")
@@ -1054,6 +1057,7 @@ impl RLM {
     /// Call Ollama for reflection (non-streaming, just get the full response)
     async fn call_ollama(&self, prompt: &str) -> Result<String, String> {
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("HTTP client error: {}", e))?;
@@ -1068,8 +1072,9 @@ impl RLM {
             }
         });
 
+        let url = rlm_ollama_url(&self.ollama.endpoint, "/api/generate")?;
         let resp = client
-            .post(format!("{}/api/generate", self.ollama.endpoint))
+            .post(url)
             .json(&body)
             .send()
             .await
@@ -1079,10 +1084,7 @@ impl RLM {
             return Err(format!("Ollama returned status {}", resp.status()));
         }
 
-        let json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("JSON parse error: {}", e))?;
+        let json = read_ollama_json_capped(resp).await?;
 
         json["response"]
             .as_str()
@@ -1209,6 +1211,34 @@ impl RLM {
             .filter(|s| !s.is_empty())
             .collect()
     }
+}
+
+fn rlm_ollama_url(endpoint: &str, path: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(endpoint.trim())
+        .map_err(|e| format!("Invalid Ollama endpoint: {e}"))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        _ => return Err("Invalid Ollama endpoint: only http/https are allowed".to_string()),
+    }
+    url.set_path(path.trim_start_matches('/'));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+async fn read_ollama_json_capped(resp: reqwest::Response) -> Result<serde_json::Value, String> {
+    let mut stream = resp.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Response read error: {e}"))?;
+        if out.len().saturating_add(chunk.len()) > MAX_RLM_OLLAMA_RESPONSE_BYTES {
+            return Err(format!(
+                "Ollama response body exceeds {MAX_RLM_OLLAMA_RESPONSE_BYTES} bytes"
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&out).map_err(|e| format!("JSON parse error: {e}"))
 }
 
 #[cfg(test)]
@@ -1438,5 +1468,17 @@ mod tests {
             Some("cargo build".to_string())
         );
         assert_eq!(RLM::extract_command_from_intent("just some text"), None);
+    }
+
+    #[test]
+    fn rlm_ollama_url_rejects_non_http_schemes() {
+        let err = rlm_ollama_url("file:///tmp/ollama.sock", "/api/generate").unwrap_err();
+        assert!(err.contains("http/https"));
+    }
+
+    #[test]
+    fn rlm_ollama_url_replaces_path_query_and_fragment() {
+        let url = rlm_ollama_url("http://localhost:11434/base?x=1#frag", "/api/generate").unwrap();
+        assert_eq!(url.as_str(), "http://localhost:11434/api/generate");
     }
 }

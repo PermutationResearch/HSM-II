@@ -14,6 +14,12 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatUtcDateTime(input: string): string {
+  const millis = Date.parse(input);
+  if (!Number.isFinite(millis)) return input;
+  return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+}
+
 type Props = {
   apiBase: string;
   companyId: string;
@@ -185,12 +191,7 @@ export function AgentInstructionsSkillsPanel({
                         {formatBytes(f.size_bytes)}
                       </span>
                       <span className="hidden font-mono text-[10px] text-muted-foreground sm:block">
-                        {f.modified_at
-                          ? new Date(f.modified_at).toLocaleString(undefined, {
-                              dateStyle: "short",
-                              timeStyle: "short",
-                            })
-                          : "—"}
+                        {f.modified_at ? formatUtcDateTime(f.modified_at) : "—"}
                       </span>
                     </li>
                   ))}

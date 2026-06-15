@@ -73,16 +73,9 @@ function kindVariant(
 
 function fmtTs(ts: string | null): string {
   if (!ts) return "—";
-  try {
-    return new Date(ts).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return ts;
-  }
+  const millis = Date.parse(ts);
+  if (!Number.isFinite(millis)) return ts;
+  return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
 
 function executionModeLabel(run: AgentRun): string {

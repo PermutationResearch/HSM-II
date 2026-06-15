@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use clap::Parser;
+use futures_util::StreamExt;
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing_subscriber::EnvFilter;
@@ -14,6 +16,9 @@ use uuid::Uuid;
 
 use hyper_stigmergy::eval::{init_eval_env, HsmRunner, HsmRunnerConfig};
 use hyper_stigmergy::llm::client::{LlmClient, Message};
+
+const MAX_HIL_EVAL_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_AGENT_CHAT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "hsm-hil-eval")]
@@ -420,13 +425,10 @@ async fn resolve_company_id(
         return Ok(id);
     }
     let url = format!("{}/api/company/companies", api_base.trim_end_matches('/'));
-    let list: CompanyListResponse = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let resp = client.get(url).send().await?;
+    let list: CompanyListResponse = read_json_response_limited(resp, MAX_AGENT_CHAT_RESPONSE_BYTES)
+        .await
+        .context("parse company list response")?;
     list.companies
         .first()
         .map(|c| c.id)
@@ -451,15 +453,10 @@ async fn agent_chat_call(
         actor,
         thread_id,
     };
-    let resp: AgentChatResponse = client
-        .post(url)
-        .json(&req)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(resp)
+    let resp = client.post(url).json(&req).send().await?;
+    read_json_response_limited(resp, MAX_AGENT_CHAT_RESPONSE_BYTES)
+        .await
+        .context("parse agent-chat response")
 }
 
 async fn run_eval_runner_baseline(task: &HilTask) -> anyhow::Result<String> {
@@ -493,7 +490,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let raw = std::fs::read_to_string(&cli.input)
+    let raw = read_text_file_limited(&cli.input, MAX_HIL_EVAL_INPUT_BYTES)
         .with_context(|| format!("read {}", cli.input.display()))?;
     let mut dataset: HilTaskFile = serde_json::from_str(&raw).context("parse hil task file")?;
     if let Some(limit) = cli.limit {
@@ -507,6 +504,7 @@ async fn main() -> anyhow::Result<()> {
 
     let http = Client::builder()
         .timeout(Duration::from_secs(cli.request_timeout_secs.max(10)))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let company_id = resolve_company_id(&http, &cli.api_base, cli.company_id).await?;
     eprintln!("using company_id={company_id}");
@@ -727,4 +725,36 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
+async fn read_json_response_limited<T: DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> anyhow::Result<T> {
+    let status = resp.status();
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            anyhow::bail!("HTTP response exceeded {max_bytes} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        let snippet: String = String::from_utf8_lossy(&body).chars().take(500).collect();
+        anyhow::bail!("HTTP {status}: {snippet}");
+    }
+    Ok(serde_json::from_slice(&body)?)
 }

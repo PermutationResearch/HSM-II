@@ -12,6 +12,10 @@ use crate::tools::{ToolCall, ToolRegistry};
 
 use super::{ArtifactType, Playbook, RunArtifact, Step};
 
+fn preview_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 /// Executes playbooks using the ToolRegistry.
 pub struct PlaybookHarness {
     /// Max retries per step (overridden by step.max_retries)
@@ -226,7 +230,7 @@ impl PlaybookHarness {
              \nOutput (first 500 chars):\n{}\n\
              \nRespond with only YES or NO.",
             step.success_criteria,
-            &artifact.content[..artifact.content.len().min(500)]
+            preview_chars(&artifact.content, 500)
         );
 
         let result = llm.generate(&prompt).await;

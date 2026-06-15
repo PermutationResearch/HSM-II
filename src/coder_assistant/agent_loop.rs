@@ -270,19 +270,16 @@ impl AgentLoop {
         content: String,
         event_tx: mpsc::Sender<AgentEvent>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.messages.push(Message {
+        let message = Message {
             role: MessageRole::User,
             content,
             tool_calls: None,
             tool_results: None,
             timestamp: now(),
-        });
+        };
+        self.messages.push(message.clone());
 
-        event_tx
-            .send(AgentEvent::MessageAdded(
-                self.messages.last().unwrap().clone(),
-            ))
-            .await?;
+        event_tx.send(AgentEvent::MessageAdded(message)).await?;
 
         // Run the agent loop
         self.run_loop(event_tx).await

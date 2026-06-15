@@ -43,6 +43,7 @@ type WorkspaceContextValue = {
   healthStatus: WorkspaceHealthStatus;
   healthLabel: string | null;
   healthDetail: string | null;
+  healthRecoveryCommand: string | null;
   refreshWorkspace: () => Promise<void>;
   propertiesSelection: PropertiesSelection;
   setPropertiesSelection: (s: PropertiesSelection) => void;
@@ -96,6 +97,21 @@ function classifyWorkspaceHealth(params: {
   return { status: "unknown", label: "Health check unavailable", detail };
 }
 
+function healthRecoveryCommand(status: WorkspaceHealthStatus): string | null {
+  switch (status) {
+    case "api_unreachable":
+      return "bash scripts/company-os-up.sh";
+    case "postgres_missing":
+      return "bash scripts/company_os_postgres.sh up && export HSM_COMPANY_OS_DATABASE_URL=postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os";
+    case "postgres_down":
+      return "bash scripts/company_os_postgres.sh up";
+    case "model_key_missing":
+      return "export OPENROUTER_API_KEY=... && bash scripts/company-os-up.sh";
+    default:
+      return null;
+  }
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const apiBase = useMemo(() => getApiBase(), []);
   const qc = useQueryClient();
@@ -130,6 +146,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     error: healthQueryErr,
     isError: healthQueryError,
   });
+  const recoveryCommand = healthRecoveryCommand(healthState.status);
   const postgresConfigured = health?.postgres_configured === true;
   const postgresOk = !!(health?.postgres_configured && health?.postgres_ok);
   const apiHealthError = healthQueryError
@@ -152,6 +169,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       healthStatus: healthState.status,
       healthLabel: healthState.label,
       healthDetail: healthState.detail,
+      healthRecoveryCommand: recoveryCommand,
       refreshWorkspace,
       propertiesSelection,
       setPropertiesSelection,
@@ -168,6 +186,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       healthState.status,
       healthState.label,
       healthState.detail,
+      recoveryCommand,
       refreshWorkspace,
       propertiesSelection,
     ],

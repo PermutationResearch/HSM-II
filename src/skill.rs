@@ -751,9 +751,7 @@ impl SkillBank {
                     .as_ref()
                     .map(|e| cosine_similarity(ctx_emb, e))
                     .unwrap_or(0.0);
-                sim_b
-                    .partial_cmp(&sim_a)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                sim_b.total_cmp(&sim_a)
             });
 
             // Filter by threshold
@@ -769,11 +767,7 @@ impl SkillBank {
         specific.truncate(self.retrieval_top_k);
 
         // Sort general by confidence (highest first)
-        general.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        general.sort_by(|a, b| finite_f64(b.confidence).total_cmp(&finite_f64(a.confidence)));
 
         RetrievedSkills { general, specific }
     }
@@ -1834,7 +1828,7 @@ impl SkillBank {
             .collect();
 
         // Sort by score descending
-        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         // Return top-N
         candidates
@@ -2029,6 +2023,9 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
+    if !a.iter().all(|x| x.is_finite()) || !b.iter().all(|x| x.is_finite()) {
+        return 0.0;
+    }
     let dot: f64 = a
         .iter()
         .zip(b.iter())
@@ -2036,10 +2033,23 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
         .sum();
     let mag_a: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
     let mag_b: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    if mag_a == 0.0 || mag_b == 0.0 {
+    if !mag_a.is_finite() || !mag_b.is_finite() || mag_a == 0.0 || mag_b == 0.0 {
         return 0.0;
     }
-    dot / (mag_a * mag_b)
+    let similarity = dot / (mag_a * mag_b);
+    if similarity.is_finite() {
+        similarity
+    } else {
+        0.0
+    }
+}
+
+fn finite_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
 }
 
 fn truncate(s: &str, max_len: usize) -> &str {
@@ -2093,5 +2103,23 @@ fn find_common_patterns(contexts: &[&str]) -> Vec<String> {
     } else {
         common.truncate(3);
         common
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cosine_similarity_rejects_non_finite_vectors() {
+        assert_eq!(cosine_similarity(&[f32::NAN], &[1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[f32::INFINITY], &[1.0]), 0.0);
+    }
+
+    #[test]
+    fn finite_f64_falls_back_for_non_finite_scores() {
+        assert_eq!(finite_f64(f64::NAN), 0.0);
+        assert_eq!(finite_f64(f64::INFINITY), 0.0);
+        assert_eq!(finite_f64(0.42), 0.42);
     }
 }

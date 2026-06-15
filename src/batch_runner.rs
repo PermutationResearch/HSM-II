@@ -27,6 +27,34 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
+const MAX_CREDIT_FEEDBACK_BYTES: u64 = 512 * 1024;
+
+fn finite_f64(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn read_credit_feedback_file(
+    path: &Path,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(format!("credit feedback is not a regular file: {}", path.display()).into());
+    }
+    if meta.len() > MAX_CREDIT_FEEDBACK_BYTES {
+        return Err(format!(
+            "credit feedback exceeds {} bytes: {}",
+            MAX_CREDIT_FEEDBACK_BYTES,
+            path.display()
+        )
+        .into());
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
 /// Batch experiment configuration
 #[derive(Clone, Debug)]
 pub struct BatchConfig {
@@ -403,7 +431,7 @@ impl BatchRunner {
 
         let auto_seed_base = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         for run_idx in 0..config.num_runs {
             let seed = config.seed_base.unwrap_or(auto_seed_base) + run_idx as u64;
@@ -2368,8 +2396,16 @@ impl BatchRunner {
         if !path.exists() {
             return Ok(None);
         }
-        let content = std::fs::read_to_string(path)?;
-        let feedback: CreditFeedback = serde_json::from_str(&content)?;
+        let content = read_credit_feedback_file(&path)?;
+        let mut feedback: CreditFeedback = serde_json::from_str(&content)?;
+        feedback
+            .council_mode_bias
+            .retain(|_, value| value.is_finite());
+        for value in feedback.council_mode_bias.values_mut() {
+            *value = value.clamp(-0.2, 0.2);
+        }
+        feedback.skill_promotion_bias =
+            finite_f64(feedback.skill_promotion_bias, 0.0).clamp(-0.2, 0.2);
         Ok(Some(feedback))
     }
 
@@ -2390,6 +2426,7 @@ impl BatchRunner {
                 .or_else(|| stats.credit_delta_mean.get("council"))
                 .copied()
                 .unwrap_or(0.0);
+            let delta = finite_f64(delta, 0.0);
             let bias = (delta * scale).tanh() * clamp;
             feedback.council_mode_bias.insert(mode.to_string(), bias);
         }
@@ -2399,6 +2436,7 @@ impl BatchRunner {
             .get("skill_distillation")
             .copied()
             .unwrap_or(0.0);
+        let skill_delta = finite_f64(skill_delta, 0.0);
         let mut skill_bias = skill_delta * 2.0;
         skill_bias = skill_bias.clamp(-0.2, 0.2);
         feedback.skill_promotion_bias = skill_bias;
@@ -2407,5 +2445,81 @@ impl BatchRunner {
         let serialized = serde_json::to_string_pretty(&feedback)?;
         std::fs::write(path, serialized)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn unique_test_dir(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("hsmii_batch_{label}_{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn credit_feedback_load_rejects_oversized_file() {
+        let dir = unique_test_dir("oversized_feedback");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("credit_feedback.json"),
+            " ".repeat((MAX_CREDIT_FEEDBACK_BYTES + 1) as usize),
+        )
+        .unwrap();
+
+        let err = BatchRunner::load_credit_feedback(&dir).unwrap_err();
+        assert!(err.to_string().contains("credit feedback exceeds"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn credit_feedback_load_sanitizes_non_finite_values() {
+        let dir = unique_test_dir("non_finite_feedback");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("credit_feedback.json"),
+            r#"{"council_mode_bias":{"Simple":0.5,"LLM":-999.0},"skill_promotion_bias":999.0}"#,
+        )
+        .unwrap();
+
+        let feedback = BatchRunner::load_credit_feedback(&dir).unwrap().unwrap();
+        assert_eq!(feedback.council_mode_bias.get("Simple").copied(), Some(0.2));
+        assert_eq!(feedback.council_mode_bias.get("LLM").copied(), Some(-0.2));
+        assert_eq!(feedback.skill_promotion_bias, 0.2);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn credit_feedback_write_ignores_non_finite_deltas() {
+        let dir = unique_test_dir("write_feedback");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut credit_delta_mean = HashMap::new();
+        credit_delta_mean.insert("council:Simple".to_string(), f64::NAN);
+        credit_delta_mean.insert("skill_distillation".to_string(), f64::INFINITY);
+        let stats = crate::metrics::AggregatedStats {
+            coherence_trajectories: vec![],
+            final_coherence_mean: 0.0,
+            final_coherence_std: 0.0,
+            final_coherence_cv: 0.0,
+            coherence_growth_mean: 0.0,
+            coherence_growth_std: 0.0,
+            skills_promoted_mean: 0.0,
+            skills_promoted_std: 0.0,
+            council_approve_rate_mean: 0.0,
+            council_approve_rate_std: 0.0,
+            dks_stability_mean: 0.0,
+            dks_stability_std: 0.0,
+            credit_delta_mean,
+            credit_delta_std: HashMap::new(),
+        };
+
+        BatchRunner::write_credit_feedback(&dir, &stats).unwrap();
+        let feedback = BatchRunner::load_credit_feedback(&dir).unwrap().unwrap();
+        assert_eq!(feedback.council_mode_bias.get("Simple").copied(), Some(0.0));
+        assert_eq!(feedback.skill_promotion_bias, 0.0);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -24,14 +24,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Context};
-use futures_util::future::join_all;
+use futures_util::{future::join_all, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::llm::client::{LlmClient, LlmRequest, Message};
+use crate::tools::security::validate_outbound_url;
 
 use super::runtime::HarnessRuntime;
+
+const MAX_CC_AGENT_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// How reviewers are paired with drafts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +164,7 @@ impl CcOrchestrator {
             llm,
             http: Client::builder()
                 .timeout(std::time::Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .context("cc orchestrator http client")?,
             endpoints,
@@ -476,24 +480,30 @@ async fn llm_chat(
 }
 
 async fn post_agent(http: &Client, url: &str, body: &CcHttpRequest<'_>) -> anyhow::Result<String> {
+    let url = validate_outbound_url(url).map_err(anyhow::Error::msg)?;
+    let url_for_error = url.to_string();
     let res = http
         .post(url)
         .json(body)
         .send()
         .await
-        .with_context(|| format!("POST {url}"))?;
+        .with_context(|| format!("POST {url_for_error}"))?;
     if !res.status().is_success() {
         let status = res.status();
-        let txt = res.text().await.unwrap_or_default();
+        let txt = response_text_limited(res, MAX_CC_AGENT_BODY_BYTES)
+            .await
+            .unwrap_or_default();
         return Err(anyhow!("HTTP {status}: {txt}"));
     }
-    let bytes = res.bytes().await.context("read body")?;
-    if let Ok(j) = serde_json::from_slice::<CcHttpResponse>(&bytes) {
+    let text = response_text_limited(res, MAX_CC_AGENT_BODY_BYTES)
+        .await
+        .context("read body")?;
+    if let Ok(j) = serde_json::from_str::<CcHttpResponse>(&text) {
         if let Some(t) = j.text.or(j.content) {
             return Ok(t);
         }
     }
-    String::from_utf8(bytes.to_vec()).context("utf8 body")
+    Ok(text)
 }
 
 fn parse_endpoints_from_env(n_agents: usize) -> anyhow::Result<Vec<Option<String>>> {
@@ -501,6 +511,10 @@ fn parse_endpoints_from_env(n_agents: usize) -> anyhow::Result<Vec<Option<String
         Ok(s) if !s.trim().is_empty() => s,
         _ => return Ok(vec![None; n_agents]),
     };
+    parse_endpoint_list(&raw, n_agents)
+}
+
+fn parse_endpoint_list(raw: &str, n_agents: usize) -> anyhow::Result<Vec<Option<String>>> {
     let parts: Vec<String> = raw
         .split(',')
         .map(|s| s.trim().to_string())
@@ -513,7 +527,33 @@ fn parse_endpoints_from_env(n_agents: usize) -> anyhow::Result<Vec<Option<String
             n_agents
         );
     }
-    Ok(parts.into_iter().map(Some).collect())
+    parts
+        .into_iter()
+        .map(|part| {
+            validate_outbound_url(&part)
+                .map(|url| Some(url.to_string()))
+                .map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> anyhow::Result<String> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).context("utf8 body")
 }
 
 fn review_pairs(mode: CcCrossReviewMode, n: usize) -> Vec<(usize, usize)> {
@@ -616,5 +656,23 @@ mod tests {
     fn round_robin_pairs() {
         let p = review_pairs(CcCrossReviewMode::RoundRobin, 3);
         assert_eq!(p, vec![(0, 1), (1, 2), (2, 0)]);
+    }
+
+    #[test]
+    fn endpoint_list_rejects_non_http_urls() {
+        let err = parse_endpoint_list("file:///tmp/agent", 1)
+            .expect_err("non-http endpoints must be rejected");
+        assert!(err.to_string().contains("only http/https"));
+    }
+
+    #[test]
+    fn endpoint_list_rejects_loopback_by_default() {
+        if std::env::var("HSM_ALLOW_PRIVATE_EGRESS").is_ok() {
+            return;
+        }
+
+        let err = parse_endpoint_list("http://127.0.0.1:9000/agent", 1)
+            .expect_err("loopback endpoints require explicit private egress opt-in");
+        assert!(err.to_string().contains("blocked"));
     }
 }

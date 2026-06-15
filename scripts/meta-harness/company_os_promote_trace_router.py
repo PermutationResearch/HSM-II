@@ -18,6 +18,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+MAX_POLICY_BYTES = 4 * 1024 * 1024
+
+
+def read_json_capped(path: Path) -> Any:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_POLICY_BYTES:
+        raise ValueError(f"policy file too large: {path} ({st.st_size} bytes)")
+    return json.loads(path.read_text(encoding="utf-8"))
+
 
 def console_base() -> str:
     return (os.environ.get("HSM_CONSOLE_URL") or os.environ.get("HSM_URL") or "http://127.0.0.1:3847").rstrip("/")
@@ -70,7 +81,7 @@ def main() -> int:
     ap.add_argument("--activate", action="store_true", help="Activate delta after create (requires --post)")
     args = ap.parse_args()
 
-    policy = json.loads(args.policy.read_text())
+    policy = read_json_capped(args.policy)
     payload = build_delta_payload(policy_path=args.policy, policy=policy, title=args.title)
     print(json.dumps(payload, indent=2))
 

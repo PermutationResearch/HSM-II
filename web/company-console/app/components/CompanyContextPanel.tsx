@@ -82,7 +82,7 @@ export function CompanyContextPanel({ api, companyId, contextMarkdown, setCoErr,
             {saving ? "Saving…" : "Save company context"}
           </button>
           <span className="text-xs text-gray-600">
-            {draft.length.toLocaleString()} chars · included in export bundle
+            {draft.length} chars · included in export bundle
           </span>
         </div>
       </div>

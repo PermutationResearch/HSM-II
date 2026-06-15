@@ -402,6 +402,7 @@ impl SocialMemory {
         requester: Option<AgentId>,
         jw: f64,
     ) -> DelegationCandidate {
+        let jw = finite_unit(jw, 0.0);
         let rep = self.reputations.get(&candidate);
         let observed_score = rep
             .map(|r| {
@@ -431,8 +432,7 @@ impl SocialMemory {
         // Cold starts lean on JW, but once we have delivery evidence the observed record
         // should dominate delegate selection.
         let prior_score =
-            (0.65 * jw.clamp(0.0, 1.0) + 0.25 * observed_score + 0.10 * collaboration_score)
-                .clamp(0.0, 1.0);
+            (0.65 * jw + 0.25 * observed_score + 0.10 * collaboration_score).clamp(0.0, 1.0);
         let evidence_score = (0.90 * observed_score + 0.10 * collaboration_score).clamp(0.0, 1.0);
         let final_score = (evidence_weight * evidence_score
             + (1.0 - evidence_weight) * prior_score)
@@ -440,12 +440,12 @@ impl SocialMemory {
 
         DelegationCandidate {
             agent_id: candidate,
-            score: final_score,
+            score: finite_unit(final_score, 0.0),
             components: DelegationScoreComponents {
                 observed_score,
                 capability_score,
                 collaboration_score,
-                jw_prior: jw.clamp(0.0, 1.0),
+                jw_prior: jw,
                 evidence_weight,
             },
         }
@@ -468,7 +468,7 @@ impl SocialMemory {
                 }
             })
             .map(|(agent_id, jw)| self.delegation_score(*agent_id, task_key, requester, *jw))
-            .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap())
+            .max_by(|a, b| a.score.total_cmp(&b.score))
     }
 
     pub fn collaboration_score(&self, a: AgentId, b: AgentId) -> Option<f64> {
@@ -502,6 +502,14 @@ fn ordered_pair(a: AgentId, b: AgentId) -> (AgentId, AgentId) {
         (a, b)
     } else {
         (b, a)
+    }
+}
+
+fn finite_unit(value: f64, default: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        default.clamp(0.0, 1.0)
     }
 }
 
@@ -662,5 +670,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(chosen.agent_id, 2);
+    }
+
+    #[test]
+    fn non_finite_jw_candidate_does_not_panic_delegate_selection() {
+        let memory = SocialMemory::default();
+        let chosen = memory
+            .recommend_delegate(&[(1, f64::NAN), (2, 0.5)], None, None, None)
+            .unwrap();
+
+        assert_eq!(chosen.agent_id, 2);
+        assert!(chosen.score.is_finite());
     }
 }

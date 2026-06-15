@@ -177,8 +177,7 @@ mod tests {
 
     #[test]
     fn checkout_ttl_defaults_to_3600_when_missing() {
-        let parsed: CheckoutTaskRequest =
-            serde_json::from_str(r#"{"agent_ref":"demo"}"#).unwrap();
+        let parsed: CheckoutTaskRequest = serde_json::from_str(r#"{"agent_ref":"demo"}"#).unwrap();
         assert_eq!(parsed.ttl_sec, 3600);
     }
 }

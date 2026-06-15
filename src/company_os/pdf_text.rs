@@ -170,29 +170,20 @@ fn extract_with_pdftotext(bytes: &[u8]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn scratch_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let base = std::env::temp_dir().join(format!("hsm-pdf-ocr-{stamp}"));
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    Ok((base.join("input.pdf"), base.clone(), base.join("page")))
-}
-
-fn cleanup_scratch(base: &Path) {
-    let _ = std::fs::remove_dir_all(base);
-}
-
 /// Render PDF pages to PNG with `pdftoppm`, then OCR each page with `tesseract`.
 fn extract_with_ocr(bytes: &[u8]) -> Result<(String, u32), String> {
-    let (pdf_path, scratch_dir, prefix) = scratch_paths()?;
-    let _guard = OcrScratchGuard(scratch_dir.clone());
+    let scratch = tempfile::Builder::new()
+        .prefix("hsm-pdf-ocr-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let scratch_dir = scratch.path().to_path_buf();
+    let pdf_path = scratch.path().join("input.pdf");
+    let prefix = scratch.path().join("page");
     std::fs::write(&pdf_path, bytes).map_err(|e| format!("temp pdf write: {e}"))?;
     let pp_cmd =
         std::env::var("HSM_PDF_OCR_PDFTOPPM_CMD").unwrap_or_else(|_| "pdftoppm".to_string());
     let max_pages = max_ocr_pages();
-    let status = Command::new(&pp_cmd)
+    let child = Command::new(&pp_cmd)
         .args([
             "-png",
             "-r",
@@ -206,9 +197,10 @@ fn extract_with_ocr(bytes: &[u8]) -> Result<(String, u32), String> {
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .status()
+        .spawn()
         .map_err(|e| format!("spawn {pp_cmd}: {e}"))?;
-    if !status.success() {
+    let out = wait_with_timeout_named(child, Duration::from_secs(45), &pp_cmd)?;
+    if !out.status.success() {
         return Err(format!("{pp_cmd} failed (is poppler installed?)"));
     }
 
@@ -237,14 +229,6 @@ fn extract_with_ocr(bytes: &[u8]) -> Result<(String, u32), String> {
     Ok((parts.join("\n\n"), parts.len() as u32))
 }
 
-struct OcrScratchGuard(PathBuf);
-
-impl Drop for OcrScratchGuard {
-    fn drop(&mut self) {
-        cleanup_scratch(&self.0);
-    }
-}
-
 fn list_page_images(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -258,14 +242,15 @@ fn list_page_images(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn ocr_image(tess_cmd: &str, image: &Path, lang: &str) -> Result<String, String> {
-    let out = Command::new(tess_cmd)
+    let child = Command::new(tess_cmd)
         .arg(image)
         .arg("stdout")
         .args(["-l", lang, "--psm", "3"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("spawn {tess_cmd}: {e}"))?;
+    let out = wait_with_timeout_named(child, Duration::from_secs(45), tess_cmd)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -278,8 +263,16 @@ fn ocr_image(tess_cmd: &str, image: &Path, lang: &str) -> Result<String, String>
 }
 
 fn wait_with_timeout(
+    child: std::process::Child,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    wait_with_timeout_named(child, timeout, "pdftotext")
+}
+
+fn wait_with_timeout_named(
     mut child: std::process::Child,
     timeout: Duration,
+    label: &str,
 ) -> Result<std::process::Output, String> {
     #[cfg(unix)]
     {
@@ -291,17 +284,17 @@ fn wait_with_timeout(
                 Ok(Some(_)) => {
                     return child
                         .wait_with_output()
-                        .map_err(|e| format!("pdftotext wait: {e}"));
+                        .map_err(|e| format!("{label} wait: {e}"));
                 }
                 Ok(None) => {
                     if started.elapsed() > timeout {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err("pdftotext timed out".into());
+                        return Err(format!("{label} timed out"));
                     }
                     thread::sleep(Duration::from_millis(50));
                 }
-                Err(e) => return Err(format!("pdftotext try_wait: {e}")),
+                Err(e) => return Err(format!("{label} try_wait: {e}")),
             }
         }
     }
@@ -310,7 +303,7 @@ fn wait_with_timeout(
         let _ = timeout;
         child
             .wait_with_output()
-            .map_err(|e| format!("pdftotext wait: {e}"))
+            .map_err(|e| format!("{label} wait: {e}"))
     }
 }
 

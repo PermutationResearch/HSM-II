@@ -20,6 +20,8 @@ use rusqlite::Connection;
 
 use super::memory_graph::{BipartiteMemoryGraph, MemoryEntity, ReifiedFact};
 
+const MAX_MEMORY_GRAPH_JSON_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Full DDL (enables foreign keys; safe to run multiple times).
 pub const MEMORY_GRAPH_DDL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -207,12 +209,23 @@ ORDER BY f.tx_time_unix ASC
 
 /// Parse JSON (e.g. `memory_graph.json` from `hsm-eval`) and upsert into `db_path`.
 pub fn ingest_json_file(db_path: &Path, json_path: &Path) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(json_path)?;
+    let text = read_text_file_limited(json_path, MAX_MEMORY_GRAPH_JSON_BYTES)?;
     let g: BipartiteMemoryGraph = serde_json::from_str(&text)?;
     let mut conn = Connection::open(db_path)?;
     init_schema(&conn)?;
     upsert_bipartite_graph(&mut conn, &g)?;
     Ok(())
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }
 
 #[cfg(test)]

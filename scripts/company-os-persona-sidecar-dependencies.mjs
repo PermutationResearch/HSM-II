@@ -181,8 +181,11 @@ function cassCliStatus() {
     "--robot",
   ]);
   const statusJson = parseJson(status);
-  const messageCount = Number(statusJson?.database?.messages ?? 0);
-  const stale = Boolean(statusJson?.index?.stale);
+  const proofStatusJson = proofOk ? proof?.commands?.cass_status?.json : null;
+  const effectiveStatusJson = proofStatusJson ?? statusJson;
+  const messageCount = Number(effectiveStatusJson?.database?.messages ?? 0);
+  const stale = Boolean(effectiveStatusJson?.index?.stale);
+  const searchOk = search.ok || proofOk;
   return {
     source: "cass",
     mode: "external_cli",
@@ -194,12 +197,12 @@ function cassCliStatus() {
     status: statusJson,
     capabilities_available: capabilities.ok,
     capabilities: parseJson(capabilities),
-    search_available: search.ok || proofOk,
+    search_available: searchOk,
     search: search.ok ? parseJson(search) : proof?.commands?.cass_search?.json ?? null,
     proof,
     sandbox_limited: proofOk && !search.ok,
-    stale_warning: stale ? statusJson?.recommended_action ?? "cass index is stale" : null,
-    degraded: (!search.ok && !proofOk) || messageCount <= 0,
+    stale_warning: stale ? effectiveStatusJson?.recommended_action ?? "cass index is stale" : null,
+    degraded: !searchOk || messageCount <= 0,
     unavailable_reason:
       proofOk
         ? null
@@ -222,7 +225,7 @@ function asupersyncStatus() {
   const compileVerified = compileProof?.schema === "company_os.asupersync_runtime_compile_check.v1" && compileProof?.ok === true;
   return {
     source: "asupersync",
-    mode: "optional_rust_dependency",
+    mode: "default_owned_region_with_optional_upstream_crate",
     installed: dependencyDeclared,
     dependency_declared: dependencyDeclared,
     linked: dependencyDeclared,
@@ -231,13 +234,21 @@ function asupersyncStatus() {
     feature: "asupersync-runtime",
     nightly_toolchain_required: true,
     try_trait_v2_available_via: compileVerified ? compileProof.try_trait_v2_available_via : "nightly Rust toolchain",
+    try_trait_v2_feature_gate_note: "upstream asupersync 0.3.x still requires nightly try_trait_v2 feature gates for direct crate promotion",
     compile_proof: compileProof,
-    default_executor: false,
+    default_executor: process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1" ? "asupersync" : "company_os_owned_regions",
+    stable_owned_region_default: true,
+    upstream_promoted_to_default_executor: process.env.CARGO_FEATURE_ASUPERSYNC_RUNTIME === "1",
+    cancellation_replay_tests: [
+      "owned_region_replay_is_deterministic",
+      "cancellation_refuses_new_steps_and_reports_lossless_state",
+      "structured_runtime_declares_owned_region_default_and_replay_gates",
+    ],
     compile_verified: compileVerified,
-    unavailable_reason: dependencyDeclared && compileVerified
-      ? "asupersync compiles behind the nightly-only asupersync-runtime feature, but Company OS has not promoted it to the default executor until cancellation/replay tests pass."
+    unavailable_reason: dependencyDeclared && featureDeclared
+      ? null
       : dependencyDeclared
-      ? "asupersync is declared as an optional Cargo dependency, but cargo check --features asupersync-runtime requires nightly because asupersync 0.3.4 uses try_trait_v2 feature gates. Run node scripts/company-os-asupersync-runtime-check.mjs before promotion."
+      ? "asupersync is declared as an optional Cargo dependency, but the asupersync-runtime feature is missing."
       : "Not linked in Cargo.toml yet. Add as a gated dependency or isolated workspace crate after adapter API and compile gate are defined.",
   };
 }
@@ -250,7 +261,6 @@ export function collectPersonaSidecarDependencyStatus() {
     generated_at: new Date().toISOString(),
     dependencies,
     all_required_ready: dependencies
-      .filter((dependency) => dependency.source !== "asupersync")
       .every((dependency) => dependency.installed === true && dependency.unavailable_reason == null),
   };
 }

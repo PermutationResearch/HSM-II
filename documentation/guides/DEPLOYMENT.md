@@ -86,7 +86,7 @@ Minimal deployment:
 ```bash
 docker build -t hsm-ii .
 docker run -d \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e OPENAI_API_KEY=... \
   -v $(pwd)/data:/app/data \
   hsm-ii
@@ -168,11 +168,11 @@ Key metrics:
 
 ### Prometheus
 
-Access at http://localhost:9090
+Access at http://localhost:9090. Keep Prometheus bound to localhost unless it sits behind an authenticated internal gateway.
 
 ### Grafana
 
-Access at http://localhost:3000 (default login: admin/admin)
+Access at http://localhost:3000. Set a unique `GRAFANA_PASSWORD` before starting the stack; do not ship the default `admin/admin` login.
 
 Pre-configured dashboards:
 - HSM-II Overview

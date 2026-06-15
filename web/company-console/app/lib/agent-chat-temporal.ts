@@ -14,6 +14,24 @@ import {
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 
+async function readTextCapped(res: Response, maxChars = 8_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > maxChars) {
+      await reader.cancel().catch(() => undefined);
+      return out.slice(0, maxChars);
+    }
+  }
+  out += decoder.decode();
+  return out.slice(0, maxChars);
+}
+
 export function temporalTwoPassEnabled(): boolean {
   return process.env.HSM_AGENT_CHAT_TEMPORAL_TWO_PASS === "1";
 }
@@ -105,7 +123,7 @@ async function chatCompletionNonStream(params: {
     body: req.body,
   });
   if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = (await readTextCapped(res)) || res.statusText;
     throw new Error(`LLM ${res.status}: ${errText}`);
   }
   const dataRaw = await res.json().catch(() => ({}));

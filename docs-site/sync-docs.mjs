@@ -17,8 +17,24 @@ const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "sync-manifest.
 const { githubRepo, defaultBranch, entries } = manifest;
 const EDIT_BASE = `https://github.com/${githubRepo}/edit/${defaultBranch}`;
 
+function assertInside(root, candidate, label) {
+  const rel = path.relative(root, candidate);
+  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+    return candidate;
+  }
+  throw new Error(`sync-docs: ${label} escapes ${root}: ${candidate}`);
+}
+
+function safeRelativePath(value, label) {
+  const raw = String(value || "");
+  if (!raw || path.isAbsolute(raw) || raw.split(/[\\/]+/).includes("..")) {
+    throw new Error(`sync-docs: invalid ${label}: ${raw}`);
+  }
+  return raw.split(/[\\/]+/);
+}
+
 function readRepoFile(repoPath) {
-  const abs = path.join(ROOT, ...repoPath.split("/"));
+  const abs = assertInside(ROOT, path.resolve(ROOT, ...safeRelativePath(repoPath, "repoPath")), "repoPath");
   if (!fs.existsSync(abs)) {
     console.error("sync-docs: missing", abs);
     process.exit(1);
@@ -42,9 +58,10 @@ function stripFrontmatter(md) {
 }
 
 function copySiteMd(relFromDocsSite, publicName) {
-  const abs = path.join(__dirname, relFromDocsSite);
+  const abs = assertInside(__dirname, path.resolve(__dirname, ...safeRelativePath(relFromDocsSite, "site markdown path")), "site markdown path");
   const raw = fs.readFileSync(abs, "utf8");
-  fs.writeFileSync(path.join(publicLlm, publicName), stripFrontmatter(raw), "utf8");
+  const dst = assertInside(publicLlm, path.resolve(publicLlm, ...safeRelativePath(publicName, "publicFile")), "publicFile");
+  fs.writeFileSync(dst, stripFrontmatter(raw), "utf8");
   console.log("sync-docs: public/llm/", publicName);
 }
 
@@ -70,11 +87,16 @@ fs.mkdirSync(publicLlm, { recursive: true });
 const refRows = [];
 
 for (const ent of entries) {
+  const slug = String(ent.slug || "");
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    throw new Error(`sync-docs: invalid slug: ${slug}`);
+  }
   const body = readRepoFile(ent.repoPath);
   const title = (ent.title && String(ent.title).trim()) || extractTitle(body);
   const fm = frontmatter({ title, editPath: ent.repoPath });
 
-  fs.writeFileSync(path.join(publicLlm, ent.publicFile), body, "utf8");
+  const publicFilePath = assertInside(publicLlm, path.resolve(publicLlm, ...safeRelativePath(ent.publicFile, "publicFile")), "publicFile");
+  fs.writeFileSync(publicFilePath, body, "utf8");
   console.log("sync-docs: public/llm/", ent.publicFile);
 
   if (ent.handbook) {
@@ -82,12 +104,12 @@ for (const ent of entries) {
     fs.writeFileSync(dst, fm + body, "utf8");
     console.log("sync-docs:", dst);
   } else {
-    const dst = path.join(refDir, `${ent.slug}.md`);
+    const dst = path.join(refDir, `${slug}.md`);
     fs.writeFileSync(dst, fm + body, "utf8");
     console.log("sync-docs:", dst);
     refRows.push({
       label: ent.sidebarLabel || title,
-      browse: `/guide/reference/${ent.slug}`,
+      browse: `/guide/reference/${slug}`,
       llm: `/llm/${ent.publicFile}`,
       repoPath: ent.repoPath,
     });
@@ -144,7 +166,7 @@ addRoutes(routeToLlm, ["/guide/operator-handbook", "/guide/operator-handbook/", 
 
 for (const ent of entries) {
   if (ent.handbook) continue;
-  const slug = ent.slug;
+  const slug = String(ent.slug || "");
   const llm = `/llm/${ent.publicFile}`;
   addRoutes(routeToLlm, [`/guide/reference/${slug}`, `/guide/reference/${slug}.html`], llm);
 }

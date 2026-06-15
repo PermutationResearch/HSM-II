@@ -16,6 +16,9 @@ import sys
 import urllib.request
 from pathlib import Path
 
+MAX_TRACE_ROUTER_EXPORT_BYTES = 32 * 1024 * 1024
+MAX_TRACE_ROUTER_LINE_BYTES = 1 * 1024 * 1024
+
 
 FEATURE_KEYS = [
     "text_len",
@@ -44,12 +47,20 @@ def featurize(row: dict) -> dict[str, float]:
 
 
 def load_rows(path: Path) -> list[dict]:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_TRACE_ROUTER_EXPORT_BYTES:
+        raise ValueError(f"trace-router export too large: {path} ({st.st_size} bytes)")
     rows = []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        rows.append(json.loads(line))
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            if len(line.encode("utf-8")) > MAX_TRACE_ROUTER_LINE_BYTES:
+                raise ValueError(f"trace-router export line too large in {path}")
+            line = line.strip()
+            if not line:
+                continue
+            rows.append(json.loads(line))
     return rows
 
 

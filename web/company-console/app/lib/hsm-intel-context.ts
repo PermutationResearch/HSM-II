@@ -15,6 +15,14 @@ function pythonBin(): string {
   return (process.env.HSM_PYTHON ?? process.env.PYTHON ?? "python3").trim() || "python3";
 }
 
+const MAX_INTEL_CONTEXT_OUTPUT_CHARS = 24_000;
+const MAX_INTEL_CONTEXT_STDERR_CHARS = 4_000;
+
+function appendCapped(current: string, chunk: unknown, maxChars: number): string {
+  if (current.length >= maxChars) return current;
+  return (current + String(chunk)).slice(0, maxChars);
+}
+
 async function runIntelScript(args: string[], timeoutMs: number): Promise<string> {
   const script = path.join(repoRoot(), "scripts/lib/hsm_intel_context.py");
   return new Promise((resolve) => {
@@ -26,10 +34,10 @@ async function runIntelScript(args: string[], timeoutMs: number): Promise<string
     let out = "";
     let err = "";
     child.stdout?.on("data", (c) => {
-      out += String(c);
+      out = appendCapped(out, c, MAX_INTEL_CONTEXT_OUTPUT_CHARS);
     });
     child.stderr?.on("data", (c) => {
-      err += String(c);
+      err = appendCapped(err, c, MAX_INTEL_CONTEXT_STDERR_CHARS);
     });
     const timer = setTimeout(() => {
       child.kill("SIGTERM");

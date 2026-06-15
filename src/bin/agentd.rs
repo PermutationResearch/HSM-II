@@ -1,9 +1,14 @@
 use std::time::Duration;
 
 use clap::Parser;
+use futures_util::StreamExt;
 use rand::seq::SliceRandom;
+use serde::de::DeserializeOwned;
 
 use hyper_stigmergy::{Action, Agent, BidSubmission, Drives, Objectives, WorldSnapshot};
+
+const HTTP_TIMEOUT_SECS: u64 = 10;
+const MAX_DAEMON_JSON_BYTES: usize = 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "agentd", about = "HSM-II Agent Service")]
@@ -23,7 +28,10 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
     let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
 
     loop {
@@ -71,7 +79,8 @@ async fn tick_agent(client: &reqwest::Client, args: &Args) -> anyhow::Result<()>
     };
 
     let bid_value = compute_bid(&agent, &full_context, args.temperature);
-    let weight = (0.2 + bid_value.min(1.0)) as f32;
+    let bid_value = finite_unit(bid_value, 0.0);
+    let weight = (0.2 + bid_value).clamp(0.0, 1.2) as f32;
 
     let action = Action::LinkAgents {
         vertices: vec![agent.id as usize, target_id as usize],
@@ -123,7 +132,7 @@ fn compute_bid(agent: &hyper_stigmergy::AgentSnapshot, context: &str, temperatur
     let mut local = Agent::new(agent.id, drives, agent.learning_rate);
     local.role = agent.role;
     local.bid_bias = agent.bid_bias;
-    local.calculate_bid(context, temperature)
+    finite_unit(local.calculate_bid(context, temperature), 0.0)
 }
 
 async fn fetch_role_prompt(
@@ -133,32 +142,31 @@ async fn fetch_role_prompt(
 ) -> anyhow::Result<String> {
     let url = format!("{}/api/role_prompts", base_url);
     let resp = client.get(url).send().await?.error_for_status()?;
-    let map = resp
-        .json::<std::collections::HashMap<String, String>>()
-        .await?;
+    let map = read_json_limited::<std::collections::HashMap<String, String>>(resp).await?;
     let key = format!("{:?}", role);
     Ok(map.get(&key).cloned().unwrap_or_default())
 }
 
 fn derive_objectives(snapshot: &WorldSnapshot, bid_value: f64) -> Objectives {
-    let coherence = (1.0 - snapshot.coherence).clamp(0.0, 1.0);
+    let snapshot_coherence = finite_unit(snapshot.coherence, 0.0);
+    let coherence = finite_unit(1.0 - snapshot_coherence, 0.0);
     let novelty = {
         let scale = snapshot.edge_count.max(1) as f64 / (snapshot.agents.len().max(1) as f64 * 2.0);
-        scale.clamp(0.0, 1.0)
+        finite_unit(scale, 0.0)
     };
-    let safety = snapshot.coherence.clamp(0.0, 1.0);
-    let boost = (0.5 + 0.5 * bid_value.clamp(0.0, 1.0)).clamp(0.1, 1.0);
+    let safety = snapshot_coherence;
+    let boost = finite_unit(0.5 + 0.5 * finite_unit(bid_value, 0.0), 0.5).clamp(0.1, 1.0);
     Objectives {
-        coherence: (coherence * boost).clamp(0.0, 1.0),
-        novelty: (novelty * boost).clamp(0.0, 1.0),
-        safety: (safety * boost).clamp(0.0, 1.0),
+        coherence: finite_unit(coherence * boost, 0.0),
+        novelty: finite_unit(novelty * boost, 0.0),
+        safety: finite_unit(safety * boost, 0.0),
     }
 }
 
 async fn fetch_snapshot(client: &reqwest::Client, base_url: &str) -> anyhow::Result<WorldSnapshot> {
     let url = format!("{}/snapshot", base_url);
     let resp = client.get(url).send().await?.error_for_status()?;
-    Ok(resp.json::<WorldSnapshot>().await?)
+    read_json_limited(resp).await
 }
 
 async fn submit_bid(
@@ -174,6 +182,32 @@ async fn submit_bid(
         .await?
         .error_for_status()?;
     Ok(())
+}
+
+async fn read_json_limited<T: DeserializeOwned>(resp: reqwest::Response) -> anyhow::Result<T> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_DAEMON_JSON_BYTES as u64 {
+            anyhow::bail!("daemon response exceeds {MAX_DAEMON_JSON_BYTES} bytes");
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len().saturating_add(chunk.len()) > MAX_DAEMON_JSON_BYTES {
+            anyhow::bail!("daemon response exceeds {MAX_DAEMON_JSON_BYTES} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback.clamp(0.0, 1.0)
+    }
 }
 
 async fn send_message(

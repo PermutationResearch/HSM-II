@@ -19,6 +19,7 @@ export type HsmTask = {
   decision_mode?: string;
   priority?: number;
   checked_out_by?: string | null;
+  checked_out_until?: string | null;
   /** Per-company sequential key (shown as {issue_key_prefix}-{n}). */
   display_number?: number | null;
   run?: HsmTaskRun | null;

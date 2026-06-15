@@ -64,7 +64,13 @@ fn object_key(cfg: &S3Config, company_id: Uuid, task_id: Uuid, label: &str) -> S
     let prefix = cfg.key_prefix.trim().trim_matches('/');
     let safe_label: String = label
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     format!(
         "{prefix}/company/{company_id}/tasks/{task_id}/{safe_label}/{}.json",
@@ -82,17 +88,35 @@ fn company_level_key(
     let prefix = cfg.key_prefix.trim().trim_matches('/');
     let safe_type: String = artifact_type
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let host = host_id.unwrap_or("unknown-host");
     let safe_host: String = host
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let run = run_label.unwrap_or("run");
     let safe_run: String = run
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let date = chrono::Utc::now().format("%Y%m%d");
     format!(

@@ -25,6 +25,32 @@ function makeEvent(
   } as CompletionEvent;
 }
 
+async function responseTextLimited(res: Response, maxBytes = 65_536): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      text += '\n[truncated]';
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  return text + decoder.decode();
+}
+
+async function responseJsonLimited(res: Response, maxBytes = 1_048_576): Promise<unknown> {
+  const text = await responseTextLimited(res, maxBytes);
+  return text.trim() ? JSON.parse(text) : {};
+}
+
 function hsmBase(): string {
   return (
     process.env['HSM_CONSOLE_URL']?.trim() ||
@@ -56,7 +82,7 @@ async function resolveCompanyId(taskId: string, hint?: string): Promise<string> 
   const base = hsmBase();
   const res = await fetch(`${base}/api/company/tasks/${encodeURIComponent(taskId)}`);
   if (res.ok) {
-    const j = (await res.json()) as { task?: { company_id?: string }; company_id?: string };
+    const j = (await responseJsonLimited(res)) as { task?: { company_id?: string }; company_id?: string };
     const id = j.task?.company_id ?? j.company_id;
     if (typeof id === 'string' && id.trim()) return id.trim();
   }
@@ -85,7 +111,7 @@ async function fetchTaskRun(
     `${hsmBase()}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
   );
   if (!res.ok) return null;
-  const j = (await res.json()) as {
+  const j = (await responseJsonLimited(res)) as {
     tasks?: Array<{ id: string; run?: TaskRunSnapshot | null }>;
   };
   const row = (j.tasks ?? []).find((t) => t.id === taskId);
@@ -186,7 +212,7 @@ export async function* runCompanyTask(req: RunRequest): AsyncGenerator<Completio
   );
 
   if (!execRes.ok) {
-    const errText = await execRes.text().catch(() => execRes.statusText);
+    const errText = await responseTextLimited(execRes).catch(() => execRes.statusText);
     yield makeEvent({
       event_type: 'background_completion',
       success: false,

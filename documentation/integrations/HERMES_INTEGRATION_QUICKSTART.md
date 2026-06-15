@@ -23,8 +23,11 @@ You should see:
 INFO:     Started server process [12345]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:8000
+INFO:     Uvicorn running on http://127.0.0.1:8000
 ```
+
+Keep the bridge bound to `127.0.0.1` for local development. If you expose it on
+`0.0.0.0`, put it behind authentication and a private network boundary first.
 
 Test it's working:
 ```bash

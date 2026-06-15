@@ -2,12 +2,15 @@ import { promises as fs } from "fs";
 import path from "path";
 import { spawn } from "child_process";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CONSOLE_UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
+const LOCAL_PROCESS_CONFIRM_HEADER = "x-company-os-operator-confirm";
+const LOCAL_PROCESS_CONFIRM_VALUE = "run-local-process";
+const MAX_PROCESS_OUTPUT_CHARS = 2_000_000;
 
 type RunRequest = {
   companies?: Array<{
@@ -45,6 +48,36 @@ type ExternalBenchmarkResult = {
   stdout_tail: string;
   stderr_tail: string;
 };
+
+function isLocalHost(host: string | null): boolean {
+  const hostname = (host ?? "").split(":")[0]?.toLowerCase();
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function requireLocalProcessOperatorGate(request: NextRequest): NextResponse | null {
+  if (process.env.HSM_ALLOW_UNGATED_LOCAL_PROCESS_ROUTES === "1") return null;
+  const host = request.headers.get("host");
+  const origin = request.headers.get("origin");
+  if (!isLocalHost(host)) {
+    return NextResponse.json({ error: "Local process routes require a localhost Host header." }, { status: 403 });
+  }
+  if (origin) {
+    try {
+      if (!isLocalHost(new URL(origin).host)) {
+        return NextResponse.json({ error: "Local process routes require a localhost Origin." }, { status: 403 });
+      }
+    } catch {
+      return NextResponse.json({ error: "Invalid Origin header." }, { status: 403 });
+    }
+  }
+  if (request.headers.get(LOCAL_PROCESS_CONFIRM_HEADER) !== LOCAL_PROCESS_CONFIRM_VALUE) {
+    return NextResponse.json(
+      { error: `Missing ${LOCAL_PROCESS_CONFIRM_HEADER}: ${LOCAL_PROCESS_CONFIRM_VALUE}` },
+      { status: 428 }
+    );
+  }
+  return null;
+}
 
 function repoRunsRoot(): string {
   // cwd is web/company-console when Next runs this route → ../../runs = repo runs/
@@ -150,9 +183,11 @@ async function runCommand(command: string[], cwd: string, env: NodeJS.ProcessEnv
 
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
+      if (stdout.length > MAX_PROCESS_OUTPUT_CHARS) stdout = tail(stdout, MAX_PROCESS_OUTPUT_CHARS);
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
+      if (stderr.length > MAX_PROCESS_OUTPUT_CHARS) stderr = tail(stderr, MAX_PROCESS_OUTPUT_CHARS);
     });
     child.on("error", reject);
 
@@ -275,8 +310,11 @@ async function executeBenchmark(
   };
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
+    const gate = requireLocalProcessOperatorGate(request);
+    if (gate) return gate;
+
     const body = (await request.json()) as RunRequest;
     const companies = Array.isArray(body.companies) ? body.companies.filter((row) => row?.company_id) : [];
     if (companies.length === 0) {

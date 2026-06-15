@@ -19,6 +19,8 @@
 
 use std::time::Duration;
 
+use crate::tools::security::validate_outbound_url;
+
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Result of a credential liveness check.
@@ -86,6 +88,10 @@ pub async fn verify_all(checks: Vec<(String, String, ProviderAdapter)>) -> Vec<C
 // ── Provider adapters ─────────────────────────────────────────────────────────
 
 async fn bearer_check(provider_key: &str, secret: &str, url: &str) -> CredentialStatus {
+    let url = match validate_outbound_url(url) {
+        Ok(url) => url,
+        Err(e) => return policy_err(provider_key, e),
+    };
     match client()
         .get(url)
         .header("Authorization", format!("Bearer {secret}"))
@@ -113,9 +119,16 @@ async fn bearer_check(provider_key: &str, secret: &str, url: &str) -> Credential
 async fn supabase_check(provider_key: &str, secret: &str, project_url: &str) -> CredentialStatus {
     // Supabase: a valid anon/service key returns 200 (or 400 on bad params) on the schema endpoint.
     // An invalid key returns 401.
-    let url = format!("{}/rest/v1/", project_url.trim_end_matches('/'));
+    let base = match validate_outbound_url(project_url) {
+        Ok(url) => url,
+        Err(e) => return policy_err(provider_key, e),
+    };
+    let url = match base.join("rest/v1/") {
+        Ok(url) => url,
+        Err(e) => return policy_err(provider_key, format!("invalid Supabase REST URL: {e}")),
+    };
     match client()
-        .get(&url)
+        .get(url)
         .header("apikey", secret)
         .header("Authorization", format!("Bearer {secret}"))
         .send()
@@ -230,9 +243,20 @@ async fn slack_check(provider_key: &str, secret: &str) -> CredentialStatus {
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("hsm-credential-verifier/1.0")
         .build()
         .expect("reqwest client init failed")
+}
+
+fn policy_err(provider_key: &str, e: impl Into<String>) -> CredentialStatus {
+    CredentialStatus {
+        provider_key: provider_key.to_string(),
+        valid: false,
+        http_status: None,
+        needs_reauth: false,
+        error: Some(format!("credential verifier outbound policy: {}", e.into())),
+    }
 }
 
 fn net_err(provider_key: &str, e: reqwest::Error) -> CredentialStatus {

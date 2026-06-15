@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 type SessionListener = Box<dyn Fn(&SessionEvent) + Send + Sync>;
+const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CONTEXT_SUMMARY_BYTES: u64 = 512 * 1024;
 
 /// Session metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -193,6 +195,9 @@ impl SessionManager {
 
     /// Delete a session
     pub fn delete(&mut self, session_id: &str) -> bool {
+        if safe_session_id(session_id).is_none() {
+            return false;
+        }
         if self.sessions.remove(session_id).is_some() {
             // Delete from disk too
             let path = self.session_file_path(session_id);
@@ -209,6 +214,9 @@ impl SessionManager {
 
     /// Save session to disk
     pub fn save(&self, session_id: &str) -> Result<(), SessionError> {
+        if safe_session_id(session_id).is_none() {
+            return Err(SessionError::InvalidSessionId);
+        }
         let session = self
             .sessions
             .get(session_id)
@@ -231,12 +239,21 @@ impl SessionManager {
 
     /// Load session from disk
     pub fn load(&mut self, session_id: &str) -> Result<&mut Session, SessionError> {
+        if safe_session_id(session_id).is_none() {
+            return Err(SessionError::InvalidSessionId);
+        }
         let path = self.session_file_path(session_id);
-        let json =
-            std::fs::read_to_string(&path).map_err(|e| SessionError::IoError(e.to_string()))?;
+        let json = read_text_file_limited(&path, MAX_SESSION_JSON_BYTES)
+            .map_err(|e| SessionError::IoError(e.to_string()))?;
 
         let session = Session::from_json(&json)
             .map_err(|e| SessionError::SerializationError(e.to_string()))?;
+        if session.id != session_id {
+            return Err(SessionError::SerializationError(format!(
+                "session id mismatch: file requested {session_id}, payload contains {}",
+                session.id
+            )));
+        }
 
         let id = session.id.clone();
         self.sessions.insert(id.clone(), session);
@@ -301,6 +318,32 @@ impl SessionManager {
     }
 }
 
+fn safe_session_id(session_id: &str) -> Option<&str> {
+    let ok = !session_id.is_empty()
+        && session_id.len() <= 80
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then_some(session_id)
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} exceeds {max_bytes} bytes", path.display()),
+        ));
+    }
+    std::fs::read_to_string(path)
+}
+
 impl Default for SessionManager {
     fn default() -> Self {
         Self::new("./sessions")
@@ -311,6 +354,7 @@ impl Default for SessionManager {
 #[derive(Debug, Clone)]
 pub enum SessionError {
     SessionNotFound,
+    InvalidSessionId,
     SerializationError(String),
     IoError(String),
 }
@@ -319,6 +363,7 @@ impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SessionError::SessionNotFound => write!(f, "Session not found"),
+            SessionError::InvalidSessionId => write!(f, "Invalid session id"),
             SessionError::SerializationError(msg) => write!(f, "Serialization error: {}", msg),
             SessionError::IoError(msg) => write!(f, "IO error: {}", msg),
         }
@@ -389,7 +434,7 @@ impl ProjectContext {
                     }
                 }) {
                     // Generate simple summary
-                    if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Ok(content) = read_text_file_limited(&path, MAX_CONTEXT_SUMMARY_BYTES) {
                         let lines: Vec<&str> = content.lines().take(10).collect();
                         let summary = lines.join("\n");
                         self.file_summaries.insert(path_str, summary);
@@ -419,5 +464,41 @@ impl ProjectContext {
         }
 
         prompt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_manager_rejects_path_like_session_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+
+        assert!(matches!(
+            manager.load("../escape"),
+            Err(SessionError::InvalidSessionId)
+        ));
+        assert!(matches!(
+            manager.save("../escape"),
+            Err(SessionError::InvalidSessionId)
+        ));
+        assert!(!manager.delete("../escape"));
+    }
+
+    #[test]
+    fn session_load_rejects_payload_id_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let payload = Session::new("mismatch")
+            .to_json()
+            .expect("serialize session");
+        std::fs::write(dir.path().join("expected.json"), payload).expect("write session");
+
+        assert!(matches!(
+            manager.load("expected"),
+            Err(SessionError::SerializationError(msg)) if msg.contains("session id mismatch")
+        ));
     }
 }

@@ -44,6 +44,8 @@ use hyper_stigmergy::creds::{
     verifier,
 };
 
+const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
 // ---------------------------------------------------------------------------
 // CLI definition
 // ---------------------------------------------------------------------------
@@ -626,8 +628,8 @@ fn read_stdin_line(prompt: &str) -> Result<String> {
 /// SUPABASE_URL=https://...
 /// ```
 fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
-    let content =
-        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let content = read_text_file_limited(path, MAX_IMPORT_FILE_BYTES)
+        .with_context(|| format!("read {}", path.display()))?;
 
     // JSON array detection.
     let trimmed = content.trim_start();
@@ -677,8 +679,8 @@ fn parse_import_file(path: &std::path::Path) -> Result<Vec<ImportEntry>> {
 /// Overwrite all `KEY=VALUE` lines in `file` that contain a non-trivial value
 /// with `KEY=[REDACTED]`.  Only operates on .env-style files.
 fn redact_file(path: &std::path::Path) -> Result<()> {
-    let content =
-        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let content = read_text_file_limited(path, MAX_IMPORT_FILE_BYTES)
+        .with_context(|| format!("read {}", path.display()))?;
     let redacted: Vec<String> = content
         .lines()
         .map(|line| {
@@ -694,6 +696,17 @@ fn redact_file(path: &std::path::Path) -> Result<()> {
         .collect();
     std::fs::write(path, redacted.join("\n") + "\n")?;
     Ok(())
+}
+
+fn read_text_file_limited(path: &std::path::Path, max_bytes: u64) -> Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
 }
 
 fn shell_quote(s: &str) -> String {

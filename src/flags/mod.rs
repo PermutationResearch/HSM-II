@@ -89,12 +89,25 @@ impl FeatureFlag {
         }
 
         // Percentage rollout
-        if self.rollout_percentage < 100.0 {
+        let rollout_percentage = self.normalized_rollout_percentage();
+        if rollout_percentage <= 0.0 {
+            return false;
+        }
+        if rollout_percentage < 100.0 {
             let bucket = self.hash_context(ctx);
-            return ((bucket % 100) as f64) < self.rollout_percentage;
+            let bucket_fraction = (bucket % 10_000) as f64 / 100.0;
+            return bucket_fraction < rollout_percentage;
         }
 
         true
+    }
+
+    fn normalized_rollout_percentage(&self) -> f64 {
+        if self.rollout_percentage.is_finite() {
+            self.rollout_percentage.clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
     }
 
     fn hash_context(&self, ctx: &EvaluationContext) -> u64 {
@@ -359,6 +372,36 @@ mod tests {
             "Expected ~50 enabled, got {}",
             enabled_count
         );
+    }
+
+    #[test]
+    fn test_rollout_percentage_is_defensively_normalized() {
+        let ctx = EvaluationContext {
+            user_id: Some("user_1".to_string()),
+            ..Default::default()
+        };
+
+        let mut flag = FeatureFlag {
+            key: "normalized".to_string(),
+            enabled: true,
+            rollout_percentage: f64::NAN,
+            targeting_rules: vec![],
+            metadata: FlagMetadata {
+                created_by: "test".to_string(),
+                created_at: 0,
+                description: "Normalization test".to_string(),
+                rollback_on_error: false,
+                error_threshold: None,
+            },
+        };
+
+        assert!(!flag.is_enabled(&ctx));
+
+        flag.rollout_percentage = -10.0;
+        assert!(!flag.is_enabled(&ctx));
+
+        flag.rollout_percentage = 150.0;
+        assert!(flag.is_enabled(&ctx));
     }
 
     #[tokio::test]

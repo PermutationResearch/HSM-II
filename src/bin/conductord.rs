@@ -8,6 +8,8 @@ use axum::{
     Json, Router,
 };
 use clap::Parser;
+use futures_util::StreamExt;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::sync::RwLock;
 
@@ -20,6 +22,9 @@ use hyper_stigmergy::{
     ApplyActionRequest, ApplyActionResponse, BidSubmission, DecisionResult, GrpoReward,
     GrpoUpdateRequest, TickResponse,
 };
+
+const HTTP_TIMEOUT_SECS: u64 = 10;
+const MAX_DAEMON_JSON_BYTES: usize = 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "conductord", about = "HSM-II Conductor Service")]
@@ -91,8 +96,11 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         bids: Arc::new(RwLock::new(Vec::new())),
         hypergraph_url: args.hypergraph_url.clone(),
-        client: reqwest::Client::new(),
-        softmax_temperature: args.softmax_temperature,
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
+        softmax_temperature: finite_unit(args.softmax_temperature, 0.7).max(0.001),
         llm_scorer: args.llm_scorer,
         llm_scorer_model: resolve(&args.llm_scorer_model),
         optimize_interval_ms: args.optimize_interval_ms,
@@ -237,13 +245,13 @@ async fn apply_action(
         .send()
         .await?
         .error_for_status()?;
-    Ok(resp.json::<ApplyActionResponse>().await?)
+    read_json_limited(resp).await
 }
 
 async fn tick_world(state: &AppState) -> anyhow::Result<TickResponse> {
     let url = format!("{}/tick", state.hypergraph_url);
     let resp = state.client.post(url).send().await?.error_for_status()?;
-    Ok(resp.json::<TickResponse>().await?)
+    read_json_limited(resp).await
 }
 
 async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::Result<()> {
@@ -271,8 +279,10 @@ async fn apply_grpo_update(state: &AppState, bids: &[BidSubmission]) -> anyhow::
 
 fn reward_from_bid(bid: &BidSubmission) -> f64 {
     let o = &bid.objectives;
-    let reward = o.coherence * 0.5 + o.novelty * 0.3 + o.safety * 0.2;
-    reward.clamp(0.0, 1.0)
+    let reward = finite_unit(o.coherence, 0.0) * 0.5
+        + finite_unit(o.novelty, 0.0) * 0.3
+        + finite_unit(o.safety, 0.0) * 0.2;
+    finite_unit(reward, 0.0)
 }
 
 async fn select_bid(
@@ -297,8 +307,10 @@ async fn select_bid(
 
 fn combined_score(bid: &BidSubmission) -> f64 {
     let o = &bid.objectives;
-    let obj_avg = (o.coherence + o.novelty + o.safety) / 3.0;
-    (0.5 * bid.bid + 0.5 * obj_avg).clamp(0.0, 1.0)
+    let obj_avg =
+        (finite_unit(o.coherence, 0.0) + finite_unit(o.novelty, 0.0) + finite_unit(o.safety, 0.0))
+            / 3.0;
+    finite_unit(0.5 * finite_unit(bid.bid, 0.0) + 0.5 * obj_avg, 0.0)
 }
 
 fn pareto_frontier(bids: &[BidSubmission]) -> Vec<BidSubmission> {
@@ -324,10 +336,14 @@ fn pareto_frontier(bids: &[BidSubmission]) -> Vec<BidSubmission> {
 fn dominates(a: &BidSubmission, b: &BidSubmission) -> bool {
     let ao = &a.objectives;
     let bo = &b.objectives;
-    let not_worse =
-        ao.coherence >= bo.coherence && ao.novelty >= bo.novelty && ao.safety >= bo.safety;
-    let strictly_better =
-        ao.coherence > bo.coherence || ao.novelty > bo.novelty || ao.safety > bo.safety;
+    let a_coherence = finite_unit(ao.coherence, 0.0);
+    let a_novelty = finite_unit(ao.novelty, 0.0);
+    let a_safety = finite_unit(ao.safety, 0.0);
+    let b_coherence = finite_unit(bo.coherence, 0.0);
+    let b_novelty = finite_unit(bo.novelty, 0.0);
+    let b_safety = finite_unit(bo.safety, 0.0);
+    let not_worse = a_coherence >= b_coherence && a_novelty >= b_novelty && a_safety >= b_safety;
+    let strictly_better = a_coherence > b_coherence || a_novelty > b_novelty || a_safety > b_safety;
     not_worse && strictly_better
 }
 
@@ -335,26 +351,33 @@ fn sample_softmax(scores: &[f64], temperature: f64) -> Option<usize> {
     if scores.is_empty() {
         return None;
     }
+    let temperature = if temperature.is_finite() {
+        temperature
+    } else {
+        0.7
+    };
     if temperature <= 0.0 {
         let mut best = 0usize;
-        let mut best_score = scores[0];
+        let mut best_score = finite_unit(scores[0], 0.0);
         for (i, s) in scores.iter().enumerate().skip(1) {
-            if *s > best_score {
-                best_score = *s;
+            let score = finite_unit(*s, 0.0);
+            if score > best_score {
+                best_score = score;
                 best = i;
             }
         }
         return Some(best);
     }
-    let max_score = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let finite_scores: Vec<f64> = scores.iter().map(|s| finite_unit(*s, 0.0)).collect();
+    let max_score = finite_scores.iter().copied().fold(0.0, f64::max);
     let mut exp_scores = Vec::with_capacity(scores.len());
     let mut sum = 0.0;
-    for s in scores {
+    for s in finite_scores {
         let v = ((s - max_score) / temperature).exp();
         exp_scores.push(v);
         sum += v;
     }
-    if sum <= 0.0 {
+    if !sum.is_finite() || sum <= 0.0 {
         return Some(0);
     }
     let mut pick = rand::random::<f64>() * sum;
@@ -388,7 +411,7 @@ async fn score_with_llm(candidates: &[BidSubmission], model: &str) -> Vec<f64> {
             .await
             .map(|r| r.score)
             .unwrap_or(0.5);
-        scores.push(score);
+        scores.push(finite_unit(score, 0.5));
     }
     scores
 }
@@ -424,11 +447,11 @@ async fn optimize_role_prompts(state: &AppState) -> anyhow::Result<()> {
         }
         let (tx, _rx) = tokio::sync::broadcast::channel(8);
         session.run(tx).await;
-        if let Some(best) = session.candidates.iter().max_by(|a, b| {
-            a.score
-                .partial_cmp(&b.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }) {
+        if let Some(best) = session
+            .candidates
+            .iter()
+            .max_by(|a, b| finite_unit(a.score, 0.0).total_cmp(&finite_unit(b.score, 0.0)))
+        {
             post_role_prompt(
                 &state.client,
                 &state.hypergraph_url,
@@ -448,9 +471,7 @@ async fn fetch_role_prompt(
 ) -> anyhow::Result<String> {
     let url = format!("{}/api/role_prompts", base_url);
     let resp = client.get(url).send().await?.error_for_status()?;
-    let map = resp
-        .json::<std::collections::HashMap<String, String>>()
-        .await?;
+    let map = read_json_limited::<std::collections::HashMap<String, String>>(resp).await?;
     Ok(map.get(role).cloned().unwrap_or_default())
 }
 
@@ -469,4 +490,30 @@ async fn post_role_prompt(
         .await?
         .error_for_status()?;
     Ok(())
+}
+
+async fn read_json_limited<T: DeserializeOwned>(resp: reqwest::Response) -> anyhow::Result<T> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_DAEMON_JSON_BYTES as u64 {
+            anyhow::bail!("daemon response exceeds {MAX_DAEMON_JSON_BYTES} bytes");
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len().saturating_add(chunk.len()) > MAX_DAEMON_JSON_BYTES {
+            anyhow::bail!("daemon response exceeds {MAX_DAEMON_JSON_BYTES} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback.clamp(0.0, 1.0)
+    }
 }

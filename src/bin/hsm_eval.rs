@@ -6,7 +6,7 @@
 //!   hsm-eval --json results.json     # Export comparison JSON (per suite + combined)
 //!   hsm-eval --artifacts runs/foo    # manifest + JSONL turns + optional traces
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -22,6 +22,8 @@ use hyper_stigmergy::eval::{
 };
 use hyper_stigmergy::eval::{init_memory_graph_sqlite_schema, upsert_memory_graph_sqlite};
 use hyper_stigmergy::llm::client::LlmClient;
+
+const MAX_EVAL_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(name = "hsm-eval")]
@@ -187,7 +189,7 @@ fn resolve_suites(cli: &Cli) -> anyhow::Result<Vec<WeightedEvalSuite>> {
 
 fn hsm_runner_config(cli: &Cli) -> anyhow::Result<HsmRunnerConfig> {
     let mut cfg = if let Some(ref path) = cli.hsm_config {
-        let text = std::fs::read_to_string(path)
+        let text = read_text_file_limited(path, MAX_EVAL_CONFIG_BYTES)
             .map_err(|e| anyhow::anyhow!("read {}: {}", path.display(), e))?;
         serde_json::from_str(&text)
             .map_err(|e| anyhow::anyhow!("parse HSM config {}: {}", path.display(), e))?
@@ -225,6 +227,17 @@ fn hsm_runner_config(cli: &Cli) -> anyhow::Result<HsmRunnerConfig> {
         cfg.session_compaction_keep_tail_messages = n;
     }
     Ok(cfg)
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }
 
 #[tokio::main]
@@ -295,16 +308,15 @@ async fn main() -> anyhow::Result<()> {
             tasks.len()
         );
         let report = if cli.compounding_agent {
-            let home = hyper_stigmergy::personal::resolve_hsmii_home(
-                cli.hsmii_home.clone(),
-                None,
-            );
+            let home = hyper_stigmergy::personal::resolve_hsmii_home(cli.hsmii_home.clone(), None);
             println!("  driving EnhancedPersonalAgent (real distillation, cold-start + ephemeral) — home {}", home.display());
             let mut agent =
                 hyper_stigmergy::personal::EnhancedPersonalAgent::initialize_fresh(home).await?;
             if cli.ablate_theory {
                 agent.config.enable_dks = false;
-                println!("  ABLATION: DKS disabled (enable_dks=false); dream off unless HSM_AUTODREAM=1");
+                println!(
+                    "  ABLATION: DKS disabled (enable_dks=false); dream off unless HSM_AUTODREAM=1"
+                );
             } else {
                 println!(
                     "  theory layer: DKS={}, autodream={}",
@@ -318,8 +330,7 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 println!("  coordination: Council={}", agent.config.enable_council);
             }
-            hyper_stigmergy::eval::run_compounding_agent(&mut agent, &tasks, epochs, model)
-                .await
+            hyper_stigmergy::eval::run_compounding_agent(&mut agent, &tasks, epochs, model).await
         } else {
             let mut runner = HsmRunner::with_config(LlmClient::new()?, hsm_cfg.clone());
             hyper_stigmergy::eval::run_compounding(&mut runner, &tasks, epochs, model).await
@@ -334,11 +345,7 @@ async fn main() -> anyhow::Result<()> {
         let csv_path = json_path.with_file_name("compounding.csv");
         std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
         std::fs::write(&csv_path, report.to_csv())?;
-        println!(
-            "\nWrote {} and {}",
-            json_path.display(),
-            csv_path.display()
-        );
+        println!("\nWrote {} and {}", json_path.display(), csv_path.display());
         if let Some(ref root) = cli.artifacts {
             std::fs::create_dir_all(root)?;
             std::fs::write(
@@ -375,7 +382,11 @@ async fn main() -> anyhow::Result<()> {
             });
             let idx = hyper_stigmergy::eval::default_runs_index(root);
             hyper_stigmergy::eval::append_runs_index(&idx, &summary)?;
-            println!("Artifacts: {} (indexed → {})", root.display(), idx.display());
+            println!(
+                "Artifacts: {} (indexed → {})",
+                root.display(),
+                idx.display()
+            );
         }
         return Ok(());
     }

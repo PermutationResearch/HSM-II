@@ -11,7 +11,7 @@ use crate::ollama_client::OllamaClient;
 use crate::tools::ToolRegistry;
 
 use super::harness::{PlaybookHarness, ScenarioBuilder};
-use super::Playbook;
+use super::{finite_unit_or, Playbook};
 
 /// Validation stages in order of strictness.
 #[derive(
@@ -174,10 +174,12 @@ impl ValidationPipeline {
         }
 
         // Quality score threshold
-        if playbook.quality_score < self.config.unit_score_threshold {
+        let quality_score = finite_unit_or(playbook.quality_score, 0.0);
+        let unit_score_threshold = finite_unit_or(self.config.unit_score_threshold, 1.0);
+        if quality_score < unit_score_threshold {
             issues.push(format!(
                 "Quality score {:.2} below threshold {:.2}",
-                playbook.quality_score, self.config.unit_score_threshold
+                quality_score, unit_score_threshold
             ));
             score -= 0.3;
         }
@@ -307,7 +309,7 @@ impl ValidationPipeline {
 
         let success_rate = successes as f64 / scenarios.len().max(1) as f64;
         let avg_score = total_score / scenarios.len().max(1) as f64;
-        let passed = success_rate >= self.config.staged_success_rate;
+        let passed = success_rate >= finite_unit_or(self.config.staged_success_rate, 1.0);
 
         StageResult {
             stage: ValidationStage::Staged,

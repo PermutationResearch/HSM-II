@@ -157,7 +157,10 @@ impl Tool for ReadEmlTool {
         if path.is_empty() {
             return ToolOutput::error("path is required");
         }
-        let p = Path::new(path);
+        let p = match crate::harness::resolve_tool_fs_path(path) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(e),
+        };
         match tokio::fs::read(p).await {
             Ok(raw) => {
                 if raw.len() > 20 * 1024 * 1024 {
@@ -230,7 +233,11 @@ impl Tool for MaildirListTool {
             .unwrap_or(30)
             .min(MAX_MAILDIR_LIST as u64) as usize;
 
-        let root_path = Path::new(root);
+        let root_path = match crate::harness::resolve_tool_fs_path(root) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(e),
+        };
+        let root_path = root_path.as_path();
         let dirs = maildir_candidates(root_path);
         if dirs.is_empty() {
             return ToolOutput::error(
@@ -309,6 +316,10 @@ impl Tool for MaildirReadTool {
         if path.is_empty() {
             return ToolOutput::error("path is required");
         }
+        let path = match crate::harness::resolve_tool_fs_path(path) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(e),
+        };
         match tokio::fs::read(path).await {
             Ok(raw) => {
                 if raw.len() > 20 * 1024 * 1024 {

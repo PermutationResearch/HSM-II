@@ -20,6 +20,9 @@ impl InMemoryEmbeddingIndex {
     /// Insert or update an embedding (normalizes on insert)
     pub fn insert(&mut self, id: usize, embedding: Vec<f32>) {
         if embedding.len() == self.dim {
+            if embedding.iter().any(|x| !x.is_finite()) {
+                return;
+            }
             let norm = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
             let normalized = if norm > 0.0 {
                 embedding.iter().map(|x| x / norm).collect()
@@ -33,6 +36,9 @@ impl InMemoryEmbeddingIndex {
     /// Search for k nearest neighbors using cosine similarity
     pub fn search(&self, query: &[f32], k: usize) -> Vec<(usize, f32)> {
         if query.len() != self.dim {
+            return Vec::new();
+        }
+        if query.iter().any(|x| !x.is_finite()) {
             return Vec::new();
         }
 
@@ -50,10 +56,10 @@ impl InMemoryEmbeddingIndex {
                 let sim = cosine_similarity(&query_norm, vec);
                 (id, sim)
             })
-            .filter(|(_, sim)| *sim > 0.0)
+            .filter(|(_, sim)| sim.is_finite() && *sim > 0.0)
             .collect();
 
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         scores.into_iter().take(k).collect()
     }
 
@@ -102,6 +108,9 @@ impl InMemoryEmbeddingIndex {
     }
 
     fn lsh_search(&self, query: &[f32], k: usize, _threshold: f32) -> Vec<(usize, f32)> {
+        if query.len() != self.dim || query.iter().any(|x| !x.is_finite()) {
+            return Vec::new();
+        }
         let norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
         let query_norm: Vec<f32> = if norm > 0.0 {
             query.iter().map(|x| x / norm).collect()
@@ -117,10 +126,10 @@ impl InMemoryEmbeddingIndex {
                 let sim = cosine_similarity(&query_norm, vec);
                 (id, sim)
             })
-            .filter(|(_, sim)| *sim > 0.5)
+            .filter(|(_, sim)| sim.is_finite() && *sim > 0.5)
             .collect();
 
-        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
         candidates.into_iter().take(k).collect()
     }
 }
@@ -132,10 +141,20 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm_a == 0.0 || norm_b == 0.0 {
+    if norm_a == 0.0
+        || norm_b == 0.0
+        || !dot.is_finite()
+        || !norm_a.is_finite()
+        || !norm_b.is_finite()
+    {
         return 0.0;
     }
-    dot / (norm_a * norm_b)
+    let similarity = dot / (norm_a * norm_b);
+    if similarity.is_finite() {
+        similarity
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +179,18 @@ mod tests {
         let index = InMemoryEmbeddingIndex::new(3);
         let results = index.search(&[1.0, 0.0, 0.0], 5);
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_finite_vectors_without_panicking() {
+        let mut index = InMemoryEmbeddingIndex::new(3);
+        index.insert(0, vec![f32::NAN, 0.0, 0.0]);
+        index.insert(1, vec![1.0, 0.0, 0.0]);
+
+        assert_eq!(index.len(), 1);
+        assert!(index.search(&[f32::NAN, 0.0, 0.0], 5).is_empty());
+
+        let results = index.search(&[1.0, 0.0, 0.0], 5);
+        assert_eq!(results, vec![(1, 1.0)]);
     }
 }

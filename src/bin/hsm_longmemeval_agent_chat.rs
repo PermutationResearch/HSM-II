@@ -1,16 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use clap::Parser;
+use futures_util::StreamExt;
 use regex::Regex;
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
+
+const MAX_LONGMEMEVAL_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LONGMEMEVAL_RESUME_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_AGENT_CHAT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 use hyper_stigmergy::eval::{init_eval_env, longmemeval_quick_match, HsmRunner, HsmRunnerConfig};
 use hyper_stigmergy::llm::client::{LlmClient, Message};
@@ -476,13 +482,10 @@ async fn resolve_company_id(
         return Ok(id);
     }
     let url = format!("{}/api/company/companies", api_base.trim_end_matches('/'));
-    let list: CompanyListResponse = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let resp = client.get(url).send().await?;
+    let list: CompanyListResponse = read_json_response_limited(resp, MAX_AGENT_CHAT_RESPONSE_BYTES)
+        .await
+        .context("parse company list response")?;
     list.companies
         .first()
         .map(|c| c.id)
@@ -507,15 +510,10 @@ async fn agent_chat_call(
         actor,
         thread_id,
     };
-    let resp: AgentChatResponse = client
-        .post(url)
-        .json(&req)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(resp)
+    let resp = client.post(url).json(&req).send().await?;
+    read_json_response_limited(resp, MAX_AGENT_CHAT_RESPONSE_BYTES)
+        .await
+        .context("parse agent-chat response")
 }
 
 struct AgentChatRetryParams<'a> {
@@ -664,7 +662,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let text = std::fs::read_to_string(&cli.input)
+    let text = read_text_file_limited(&cli.input, MAX_LONGMEMEVAL_INPUT_BYTES)
         .with_context(|| format!("read {}", cli.input.display()))?;
     let mut entries: Vec<LongMemEvalEntry> =
         serde_json::from_str(&text).with_context(|| "parse LongMemEval JSON")?;
@@ -678,7 +676,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut completed = BTreeSet::new();
     if cli.resume && cli.output.exists() {
-        let existing = std::fs::read_to_string(&cli.output)?;
+        let existing = read_text_file_limited(&cli.output, MAX_LONGMEMEVAL_RESUME_BYTES)?;
         for line in existing.lines().filter(|l| !l.trim().is_empty()) {
             if let Ok(row) = serde_json::from_str::<PredictionRow>(line) {
                 completed.insert(row.question_id);
@@ -694,6 +692,7 @@ async fn main() -> anyhow::Result<()> {
 
     let http = Client::builder()
         .timeout(Duration::from_secs(cli.request_timeout_secs.max(30)))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let company_id = resolve_company_id(&http, &cli.api_base, cli.company_id).await?;
     eprintln!("using company_id={company_id}");
@@ -969,4 +968,36 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
+async fn read_json_response_limited<T: DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> anyhow::Result<T> {
+    let status = resp.status();
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            anyhow::bail!("HTTP response exceeded {max_bytes} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        let snippet: String = String::from_utf8_lossy(&body).chars().take(500).collect();
+        anyhow::bail!("HTTP {status}: {snippet}");
+    }
+    Ok(serde_json::from_slice(&body)?)
 }

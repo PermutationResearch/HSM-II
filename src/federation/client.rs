@@ -1,5 +1,10 @@
 use super::types::*;
 use crate::meta_graph::MetaGraph;
+use crate::tools::security::validate_outbound_url;
+use futures_util::StreamExt;
+use serde::de::DeserializeOwned;
+
+const MAX_FEDERATION_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Outbound federation client for communicating with remote instances.
 #[derive(Clone)]
@@ -12,10 +17,43 @@ pub struct FederationClient {
 impl FederationClient {
     pub fn new(local_system_id: SystemId, known_peers: Vec<String>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("federation reqwest client"),
             known_peers,
             local_system_id,
         }
+    }
+
+    fn endpoint(peer_url: &str, path: &str) -> anyhow::Result<reqwest::Url> {
+        let base = peer_url.trim_end_matches('/');
+        let path = path.trim_start_matches('/');
+        validate_outbound_url(&format!("{base}/{path}")).map_err(anyhow::Error::msg)
+    }
+
+    async fn response_text_limited(resp: reqwest::Response, max: usize) -> anyhow::Result<String> {
+        if let Some(len) = resp.content_length() {
+            if len > max as u64 {
+                anyhow::bail!("response body exceeds {max} bytes");
+            }
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buf = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if buf.len().saturating_add(chunk.len()) > max {
+                anyhow::bail!("response body exceeds {max} bytes");
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    async fn read_json_limited<T: DeserializeOwned>(resp: reqwest::Response) -> anyhow::Result<T> {
+        let body = Self::response_text_limited(resp, MAX_FEDERATION_BODY_BYTES).await?;
+        serde_json::from_str(&body).map_err(anyhow::Error::from)
     }
 
     /// Inject edges into a remote peer.
@@ -24,7 +62,7 @@ impl FederationClient {
         peer_url: &str,
         edges: Vec<HyperedgeInjectionRequest>,
     ) -> anyhow::Result<ImportResult> {
-        let url = format!("{}/hyperedges", peer_url.trim_end_matches('/'));
+        let url = Self::endpoint(peer_url, "/hyperedges")?;
 
         let body = serde_json::json!({
             "edges": edges,
@@ -33,7 +71,7 @@ impl FederationClient {
 
         let resp = self
             .http
-            .post(&url)
+            .post(url)
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -48,7 +86,7 @@ impl FederationClient {
             result: ImportResult,
         }
 
-        let parsed: ImportResponse = resp.json().await?;
+        let parsed: ImportResponse = Self::read_json_limited(resp).await?;
         Ok(parsed.result)
     }
 
@@ -59,17 +97,18 @@ impl FederationClient {
         callback_url: &str,
         filter: SubscriptionFilter,
     ) -> anyhow::Result<()> {
-        let url = format!("{}/subscribe", peer_url.trim_end_matches('/'));
+        let url = Self::endpoint(peer_url, "/subscribe")?;
+        let callback_url = validate_outbound_url(callback_url).map_err(anyhow::Error::msg)?;
 
         let body = serde_json::json!({
             "subscriber_system": self.local_system_id,
-            "callback_url": callback_url,
+            "callback_url": callback_url.as_str(),
             "filter": filter,
         });
 
         let resp = self
             .http
-            .post(&url)
+            .post(url)
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -88,7 +127,7 @@ impl FederationClient {
         peer_url: &str,
         filter: &SubscriptionFilter,
     ) -> anyhow::Result<Vec<SharedEdge>> {
-        let url = format!("{}/hyperedges", peer_url.trim_end_matches('/'));
+        let url = Self::endpoint(peer_url, "/hyperedges")?;
 
         let mut query_params = Vec::new();
         if let Some(ref types) = filter.edge_types {
@@ -103,7 +142,7 @@ impl FederationClient {
 
         let resp = self
             .http
-            .get(&url)
+            .get(url)
             .query(&query_params)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -113,7 +152,7 @@ impl FederationClient {
             anyhow::bail!("poll_updates failed: HTTP {}", resp.status());
         }
 
-        let edges: Vec<SharedEdge> = resp.json().await?;
+        let edges: Vec<SharedEdge> = Self::read_json_limited(resp).await?;
         Ok(edges)
     }
 
@@ -123,13 +162,13 @@ impl FederationClient {
         peer_url: &str,
         vote: CrossSystemVote,
     ) -> anyhow::Result<()> {
-        let url = format!("{}/consensus/vote", peer_url.trim_end_matches('/'));
+        let url = Self::endpoint(peer_url, "/consensus/vote")?;
 
         let body = serde_json::json!({ "vote": vote });
 
         let resp = self
             .http
-            .post(&url)
+            .post(url)
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -144,11 +183,11 @@ impl FederationClient {
 
     /// Query system info from a remote peer.
     pub async fn get_system_info(&self, peer_url: &str) -> anyhow::Result<SystemInfo> {
-        let url = format!("{}/system/info", peer_url.trim_end_matches('/'));
+        let url = Self::endpoint(peer_url, "/system/info")?;
 
         let resp = self
             .http
-            .get(&url)
+            .get(url)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await?;
@@ -157,7 +196,7 @@ impl FederationClient {
             anyhow::bail!("get_system_info failed: HTTP {}", resp.status());
         }
 
-        let info: SystemInfo = resp.json().await?;
+        let info: SystemInfo = Self::read_json_limited(resp).await?;
         Ok(info)
     }
 
@@ -167,11 +206,11 @@ impl FederationClient {
         peer_url: &str,
         target_system: &SystemId,
     ) -> anyhow::Result<f64> {
-        let url = format!("{}/trust/{}", peer_url.trim_end_matches('/'), target_system);
+        let url = Self::endpoint(peer_url, &format!("/trust/{target_system}"))?;
 
         let resp = self
             .http
-            .get(&url)
+            .get(url)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await?;
@@ -185,7 +224,7 @@ impl FederationClient {
             score: f64,
         }
 
-        let parsed: TrustResponse = resp.json().await?;
+        let parsed: TrustResponse = Self::read_json_limited(resp).await?;
         Ok(parsed.score)
     }
 
@@ -201,7 +240,13 @@ impl FederationClient {
             let matching_subs = meta_graph.matching_subscriptions(edge);
 
             for sub in matching_subs {
-                let url = &sub.callback_url;
+                let Ok(url) = validate_outbound_url(&sub.callback_url) else {
+                    tracing::warn!(
+                        "Skipping unsafe federation callback URL for {}",
+                        sub.subscriber_system
+                    );
+                    continue;
+                };
                 let payload = serde_json::json!({
                     "edges": [edge],
                     "from_system": self.local_system_id,
@@ -248,5 +293,28 @@ impl FederationClient {
         }
 
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_rejects_non_http_peer_urls() {
+        let err = FederationClient::endpoint("file:///tmp/fed", "/hyperedges")
+            .expect_err("file scheme must be rejected");
+        assert!(err.to_string().contains("only http/https"));
+    }
+
+    #[test]
+    fn endpoint_rejects_loopback_peers_by_default() {
+        if std::env::var("HSM_ALLOW_PRIVATE_EGRESS").is_ok() {
+            return;
+        }
+
+        let err = FederationClient::endpoint("http://127.0.0.1:8787", "/hyperedges")
+            .expect_err("loopback peers require explicit private egress opt-in");
+        assert!(err.to_string().contains("blocked"));
     }
 }

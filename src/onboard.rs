@@ -11,6 +11,8 @@ use crate::rlm::LivingPrompt;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+const INGEST_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Layer 1: Structured Onboarding Questionnaire
 // ─────────────────────────────────────────────────────────────────────────────
@@ -467,11 +469,13 @@ pub async fn ingest_file(
     file_path: &str,
     config: &IngestConfig,
 ) -> Result<IngestResult> {
-    let path = std::path::Path::new(file_path);
+    let path = crate::harness::resolve_tool_fs_path(file_path)
+        .map_err(|e| anyhow::anyhow!("File path is outside allowed workspace roots: {e}"))?;
 
     if !path.exists() {
         anyhow::bail!("File not found: {}", file_path);
     }
+    ensure_ingest_file_size(&path)?;
 
     let extension = path
         .extension()
@@ -481,15 +485,15 @@ pub async fn ingest_file(
 
     // Read file content based on type
     let content = match extension.as_str() {
-        "txt" | "md" | "markdown" | "rst" => std::fs::read_to_string(path)?,
+        "txt" | "md" | "markdown" | "rst" => std::fs::read_to_string(&path)?,
         "csv" | "tsv" => {
             // Read CSV and format as readable text
-            let raw = std::fs::read_to_string(path)?;
+            let raw = std::fs::read_to_string(&path)?;
             csv_to_readable(&raw, &extension)
         }
         "json" => {
             // Pretty-print JSON for readability
-            let raw = std::fs::read_to_string(path)?;
+            let raw = std::fs::read_to_string(&path)?;
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 serde_json::to_string_pretty(&val).unwrap_or(raw)
             } else {
@@ -498,12 +502,12 @@ pub async fn ingest_file(
         }
         "html" | "htm" => {
             // Strip HTML tags, keep text
-            let raw = std::fs::read_to_string(path)?;
+            let raw = std::fs::read_to_string(&path)?;
             strip_html_tags(&raw)
         }
         _ => {
             // Try to read as plain text
-            std::fs::read_to_string(path).map_err(|e| {
+            std::fs::read_to_string(&path).map_err(|e| {
                 anyhow::anyhow!(
                     "Cannot read '{}' (unsupported format or binary file): {}",
                     extension,
@@ -598,6 +602,21 @@ pub async fn ingest_file(
     }
 
     Ok(result)
+}
+
+fn ensure_ingest_file_size(path: &std::path::Path) -> Result<()> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        anyhow::bail!("Ingest path is not a regular file: {}", path.display());
+    }
+    if metadata.len() > INGEST_MAX_FILE_BYTES {
+        anyhow::bail!(
+            "Ingest file is too large: {} bytes exceeds {} byte limit",
+            metadata.len(),
+            INGEST_MAX_FILE_BYTES
+        );
+    }
+    Ok(())
 }
 
 /// Split text into overlapping chunks
@@ -952,5 +971,18 @@ mod tests {
         assert_eq!(config.chunk_overlap, 200);
         assert_eq!(config.max_beliefs_per_chunk, 5);
         assert!((config.min_confidence - 0.6).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn ingest_rejects_oversized_files_before_reading() {
+        let temp_path =
+            std::env::temp_dir().join(format!("hsm-onboard-large-{}.txt", uuid::Uuid::new_v4()));
+        let file = std::fs::File::create(&temp_path).unwrap();
+        file.set_len(INGEST_MAX_FILE_BYTES + 1).unwrap();
+
+        let err = ensure_ingest_file_size(&temp_path).unwrap_err();
+        let _ = std::fs::remove_file(&temp_path);
+
+        assert!(err.to_string().contains("too large"));
     }
 }

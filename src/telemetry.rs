@@ -117,9 +117,25 @@ impl TelemetryClient {
     }
 
     fn new(config: TelemetryConfig) -> Self {
-        let enabled = config.master_on && !config.endpoint.is_empty();
+        let endpoint = if config.master_on && !config.endpoint.is_empty() {
+            match crate::tools::security::validate_outbound_url(&config.endpoint) {
+                Ok(url) => url.to_string(),
+                Err(e) => {
+                    tracing::warn!(
+                        target: "hsm.telemetry",
+                        error = %e,
+                        "telemetry endpoint rejected by outbound policy"
+                    );
+                    String::new()
+                }
+            }
+        } else {
+            String::new()
+        };
+        let enabled = config.master_on && !endpoint.is_empty();
         let http = if enabled {
             reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(15))
                 .build()
                 .ok()
@@ -144,7 +160,7 @@ impl TelemetryClient {
             inner: Arc::new(Inner {
                 enabled,
                 mode: config.mode,
-                endpoint: config.endpoint,
+                endpoint,
                 api_key: config.api_key,
                 http,
                 session_id: Uuid::new_v4().to_string(),
@@ -490,5 +506,20 @@ mod tests {
     fn short_hash_stable() {
         assert_eq!(short_hash("workspace-a"), short_hash("workspace-a"));
         assert_ne!(short_hash("a"), short_hash("b"));
+    }
+
+    #[test]
+    fn telemetry_config_rejects_non_http_endpoint() {
+        let c = TelemetryClient::new(TelemetryConfig {
+            master_on: true,
+            mode: TelemetryMode::Minimal,
+            endpoint: "file:///tmp/telemetry.json".to_string(),
+            api_key: None,
+            include_conversation: false,
+            include_account_metadata: false,
+            install_id: None,
+        });
+
+        assert!(!c.is_enabled());
     }
 }

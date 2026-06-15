@@ -188,6 +188,30 @@ pub fn write_and_commit_decision(
     std::fs::write(&abs_path, &doc)
         .map_err(|e| anyhow::anyhow!("write {}: {e}", abs_path.display()))?;
 
+    let staged_before = Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| anyhow::anyhow!("git diff --cached: {e}"))?;
+    if !staged_before.status.success() {
+        return Err(anyhow::anyhow!(
+            "git diff --cached failed: {}",
+            String::from_utf8_lossy(&staged_before.stderr)
+        ));
+    }
+    let staged_before = String::from_utf8_lossy(&staged_before.stdout);
+    let preexisting: Vec<&str> = staged_before
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if !preexisting.is_empty() {
+        return Err(anyhow::anyhow!(
+            "refusing canonical promotion commit because git index already has staged files: {}",
+            preexisting.join(", ")
+        ));
+    }
+
     // Stage the file.
     let add = Command::new("git")
         .args(["add", rel_path.to_str().unwrap_or("")])
@@ -198,6 +222,34 @@ pub fn write_and_commit_decision(
         return Err(anyhow::anyhow!(
             "git add failed: {}",
             String::from_utf8_lossy(&add.stderr)
+        ));
+    }
+    let staged_after = Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| anyhow::anyhow!("git diff --cached after add: {e}"))?;
+    if !staged_after.status.success() {
+        return Err(anyhow::anyhow!(
+            "git diff --cached after add failed: {}",
+            String::from_utf8_lossy(&staged_after.stderr)
+        ));
+    }
+    let rel_path_string = rel_path.to_string_lossy().to_string();
+    let staged_after: Vec<String> = String::from_utf8_lossy(&staged_after.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if staged_after.is_empty() {
+        return Ok(rel_path);
+    }
+    if staged_after != vec![rel_path_string.clone()] {
+        return Err(anyhow::anyhow!(
+            "refusing canonical promotion commit because staged files are not limited to {}: {}",
+            rel_path_string,
+            staged_after.join(", ")
         ));
     }
 
@@ -285,6 +337,35 @@ async fn promote_memory_to_canonical(
     }
 
     // Governance gate: require a governance_event referencing this entry unless forced.
+    if body.force
+        && std::env::var("HSM_ALLOW_CANONICAL_FORCE_PROMOTION")
+            .map(|v| {
+                let s = v.trim();
+                s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
+            })
+            .unwrap_or(false)
+            == false
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "force promotion requires HSM_ALLOW_CANONICAL_FORCE_PROMOTION=1"
+            })),
+        ));
+    }
+
+    if body.force
+        && !matches!(
+            body.promoted_by.as_str(),
+            "operator" | "operator-ui" | "admin"
+        )
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "force promotion requires operator/admin promoted_by" })),
+        ));
+    }
+
     if !body.force {
         let has_event: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(

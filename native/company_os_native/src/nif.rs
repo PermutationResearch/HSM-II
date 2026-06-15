@@ -54,8 +54,8 @@ fn region_json(resource: &RegionResource) -> NifResult<Value> {
 /// unavailable envelope instead of panicking inside the scheduler.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn run_skill<'a>(env: Env<'a>, task_id: String, opts: Term) -> NifResult<Term<'a>> {
-    let task_id = Uuid::parse_str(&task_id)
-        .map_err(|e| rustler::Error::Term(Box::new(e.to_string())))?;
+    let task_id =
+        Uuid::parse_str(&task_id).map_err(|e| rustler::Error::Term(Box::new(e.to_string())))?;
     let opts = decode_json_opts(opts);
     encode_json_binary(
         env,

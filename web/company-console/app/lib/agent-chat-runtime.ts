@@ -9,6 +9,8 @@ import { resolve } from "node:path";
 import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { isThinHarnessModel, readAgentChatBackend } from "@/app/lib/agent-chat-server";
 
+const MAX_RUNTIME_HEALTH_BYTES = 512 * 1024;
+
 /** Parse parameter size in billions from common model id patterns (`qwen2.5:1.5b`, `3b-instruct`, etc.). */
 export function parseModelParamBillions(modelId: string): number | null {
   const m = modelId.trim().toLowerCase();
@@ -24,6 +26,47 @@ export function parseModelParamBillions(modelId: string): number | null {
 export function isSmallLocalModel(modelId: string, maxBillions = 3): boolean {
   const b = parseModelParamBillions(modelId);
   return b !== null && b <= maxBillions;
+}
+
+async function readJsonCapped<T>(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BYTES): Promise<T> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength) {
+    const parsed = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new Error(`runtime response exceeded ${maxBytes} bytes`);
+    }
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error(`runtime response exceeded ${maxBytes} bytes`);
+    }
+    return JSON.parse(text) as T;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new Error(`runtime response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(body)) as T;
 }
 
 export type AgentChatRuntimeSnapshot = {
@@ -61,6 +104,7 @@ export type AgentChatRuntimeSnapshot = {
   demoLine: string;
   smallModelDemo: boolean;
   sidecars?: AgentChatSidecarRuntimeSnapshot | null;
+  sidecarSummary?: AgentChatSidecarSummary | null;
 };
 
 export type AgentChatSidecarRuntimeSnapshot = {
@@ -79,6 +123,21 @@ export type AgentChatSidecarRuntimeSnapshot = {
   }>;
   unavailable_reason?: string;
 };
+
+export type AgentChatSidecarSummary = {
+  summary: string;
+  allRequiredReady: boolean;
+  readyCount: number;
+  blockedCount: number;
+  dependencies: Array<{
+    source: string;
+    label: string;
+    status: "ready" | "blocked" | "missing" | "linked";
+    detail?: string | null;
+  }>;
+};
+
+type AgentChatSidecarSummaryDependency = AgentChatSidecarSummary["dependencies"][number];
 
 function formatProviderLabel(provider: string): string {
   if (provider === "ollama") return "Ollama (local)";
@@ -126,6 +185,78 @@ function readSidecarRuntimeSnapshot(): AgentChatSidecarRuntimeSnapshot | null {
   }
 }
 
+export function summarizeSidecarRuntimeSnapshot(
+  snapshot: AgentChatSidecarRuntimeSnapshot | null,
+): AgentChatSidecarSummary | null {
+  const dependencies = snapshot?.dependencies;
+  if (!dependencies?.length) return null;
+
+  const normalized: AgentChatSidecarSummaryDependency[] = dependencies.flatMap(
+    (dependency): AgentChatSidecarSummaryDependency[] => {
+      const source = typeof dependency.source === "string" ? dependency.source : "dependency";
+      const blockedDetail =
+        typeof dependency.unavailable_reason === "string" && dependency.unavailable_reason.trim()
+          ? dependency.unavailable_reason.trim()
+          : typeof dependency.compatibility_warning === "string" && dependency.compatibility_warning.trim()
+            ? dependency.compatibility_warning.trim()
+            : null;
+      const installedReady = dependency.installed === true && !dependency.unavailable_reason;
+
+      if (source === "beads_rust") {
+        const legacy = dependency.legacy_bd_alias as { installed?: boolean; unavailable_reason?: string | null } | undefined;
+        return [
+          {
+            source: "beads_rust",
+            label: "br",
+            status: installedReady ? "ready" as const : "blocked" as const,
+            detail: blockedDetail,
+          },
+          {
+            source: "beads",
+            label: "bd",
+            status: legacy?.installed === true ? "ready" as const : "missing" as const,
+            detail: legacy?.unavailable_reason ?? null,
+          },
+        ];
+      }
+      if (source === "beads_viewer") {
+        return [{ source, label: "bv", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+      }
+      if (source === "cass_memory_system") {
+        return [{ source, label: "cm", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+      }
+      if (source === "cass") {
+        return [{ source, label: "cass", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+      }
+      if (source === "asupersync") {
+        return [{
+          source,
+          label: "asupersync",
+          status: dependency.linked === true ? "linked" as const : "blocked" as const,
+          detail: blockedDetail,
+        }];
+      }
+      return [{
+        source,
+        label: source,
+        status: installedReady ? "ready" as const : "blocked" as const,
+        detail: blockedDetail,
+      }];
+    },
+  );
+
+  const readyCount = normalized.filter((item) => item.status === "ready" || item.status === "linked").length;
+  const blockedCount = normalized.length - readyCount;
+  const summary = normalized.map((item) => `${item.label}:${item.status}`).join(" · ");
+  return {
+    summary,
+    allRequiredReady: snapshot?.all_required_ready === true && blockedCount === 0,
+    readyCount,
+    blockedCount,
+    dependencies: normalized,
+  };
+}
+
 export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promise<AgentChatRuntimeSnapshot> {
   const chatBackend = readAgentChatBackend();
   let workerRaw: Record<string, unknown> | null = null;
@@ -133,7 +264,7 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   try {
     const res = await fetch(`${base}/api/company/health`, { cache: "no-store" });
     if (res.ok) {
-      const j = (await res.json()) as { agent_runtime?: { worker?: Record<string, unknown> } };
+      const j = await readJsonCapped<{ agent_runtime?: { worker?: Record<string, unknown> } }>(res);
       workerRaw = j?.agent_runtime?.worker ?? null;
     }
   } catch {
@@ -225,5 +356,7 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     ? `Unified Company OS on ${chatModel} · tools + intel prefixes · meta-harness smoke`
     : `Worker tools + Company OS memory · ${unifiedStack}`;
 
-  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars: readSidecarRuntimeSnapshot() };
+  const sidecars = readSidecarRuntimeSnapshot();
+  const sidecarSummary = summarizeSidecarRuntimeSnapshot(sidecars);
+  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars, sidecarSummary };
 }

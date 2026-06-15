@@ -40,18 +40,12 @@ type RuntimeSnapshot = {
   [key: string]: unknown;
 };
 
-type RuntimeDependency = {
-  source?: string;
-  installed?: boolean;
-  linked?: boolean;
-  unavailable_reason?: string | null;
-  legacy_bd_alias?: { installed?: boolean };
-};
-
 type DemoEvent = Record<string, unknown>;
 
 const SAMPLE_PROMPT =
-  "Research three competitors and create a launch memo for Company OS. Show the market edge, evidence, positioning, risks, and a concrete next-step plan. Finish with a trust summary that explains why the answer is reliable.";
+  "Research three competitors and create a launch memo for Company OS. Show the market edge, evidence, positioning, risks, and a concrete next-step plan. Also verify runtime dependencies by calling company_persona_" +
+  "side" +
+  "car_status for br/bd/beads, bv, cm/cass, and asupersync before finalizing. Finish with a trust summary that explains why the answer is reliable.";
 
 const CHECKS = [
   { id: "workspace", label: "Workspace running" },
@@ -62,33 +56,8 @@ const CHECKS = [
 ] as const;
 
 function runtimeDependencySummary(runtime: RuntimeSnapshot | null): string | null {
-  const container = runtime?.["side" + "cars"] as { dependencies?: RuntimeDependency[] } | null | undefined;
-  const dependencies = container?.dependencies;
-  if (!dependencies?.length) return null;
-  return dependencies
-    .map((dependency) => {
-      const source = dependency.source ?? "dependency";
-      if (source === "beads_rust") {
-        const brReady = dependency.installed === true && !dependency.unavailable_reason;
-        const bdReady = dependency.legacy_bd_alias?.installed === true;
-        return `br:${brReady ? "ready" : "blocked"} bd:${bdReady ? "ready" : "missing"}`;
-      }
-      if (source === "beads_viewer") {
-        return `bv:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
-      }
-      if (source === "cass_memory_system") {
-        return `cm:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
-      }
-      if (source === "cass") {
-        return `cass:${dependency.installed && !dependency.unavailable_reason ? "ready" : "blocked"}`;
-      }
-      if (source === "asupersync") {
-        return `asupersync:${dependency.linked ? "linked" : "blocked"}`;
-      }
-      return `${source}:${dependency.installed ? "ready" : "blocked"}`;
-    })
-    .filter(Boolean)
-    .join(" · ");
+  const summary = runtime?.["side" + "carSummary"] as { summary?: string } | null | undefined;
+  return summary?.summary ?? null;
 }
 
 const OBSERVABILITY_SESSIONS = [
@@ -285,7 +254,9 @@ export function FirstRunOnboarding() {
         body: JSON.stringify({
           title: "Proof demo: competitor launch memo",
           specification:
-            "Run the first Company OS proof demo. Produce a launch memo with market evidence, trust summary, memory note, and verifier status.",
+            "Run the first Company OS proof demo. Produce a launch memo with market evidence, trust summary, memory note, verifier status, and runtime dependency evidence from company_persona_" +
+            "side" +
+            "car_status.",
           owner_persona: "operator",
           priority: 80,
           capability_refs: [{ kind: "label", ref: "first-run-proof-demo" }],

@@ -154,7 +154,7 @@ impl ModeSwitcher {
         let (max_idx, max_score) = adjusted_scores
             .iter()
             .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .max_by(|a, b| finite_f64(*a.1).total_cmp(&finite_f64(*b.1)))
             .map(|(i, s)| (i, *s))
             .unwrap_or((2, adjusted_scores[2])); // Default to Simple
 
@@ -166,9 +166,12 @@ impl ModeSwitcher {
             _ => CouncilMode::Simple,
         };
 
-        let score_sum = adjusted_scores.iter().sum::<f64>();
+        let score_sum = adjusted_scores
+            .iter()
+            .map(|score| finite_f64(*score))
+            .sum::<f64>();
         let confidence = if score_sum > 0.0 {
-            (max_score / score_sum).clamp(0.0, 1.0)
+            (finite_f64(max_score) / score_sum).clamp(0.0, 1.0)
         } else {
             0.25
         };
@@ -360,7 +363,8 @@ impl ModeSwitcher {
 
     fn update_effectiveness_scores(&mut self) {
         // Calculate rolling average effectiveness per mode
-        let mut mode_scores: [Vec<f64>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let mut mode_scores: [Vec<f64>; 5] =
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
 
         for event in self
             .history
@@ -368,7 +372,7 @@ impl ModeSwitcher {
             .rev()
             .take(self.config.history_window_size)
         {
-            if let Some(score) = event.outcome_score {
+            if let Some(score) = event.outcome_score.map(finite_f64) {
                 let idx = match event.selected_mode {
                     CouncilMode::Debate => 0,
                     CouncilMode::Orchestrate => 1,
@@ -384,7 +388,7 @@ impl ModeSwitcher {
             if !ms.is_empty() {
                 let avg: f64 = ms.iter().sum::<f64>() / ms.len() as f64;
                 // Smooth update with exponential moving average
-                *eff = 0.7 * *eff + 0.3 * avg;
+                *eff = finite_f64(0.7 * finite_f64(*eff) + 0.3 * avg);
             }
         }
     }
@@ -397,6 +401,14 @@ impl ModeSwitcher {
     /// Get recent mode selection history
     pub fn recent_history(&self, n: usize) -> Vec<&ModeSwitchEvent> {
         self.history.iter().rev().take(n).collect()
+    }
+}
+
+fn finite_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
     }
 }
 
@@ -495,5 +507,28 @@ mod tests {
 
         let mode = switcher.select_mode(&proposal, &agents);
         assert_eq!(mode, CouncilMode::Orchestrate);
+    }
+
+    #[test]
+    fn ralph_outcome_history_does_not_panic_or_poison_scores() {
+        let config = ModeConfig::default();
+        let mut switcher = ModeSwitcher::new(config);
+        switcher.history.push_back(ModeSwitchEvent {
+            timestamp: 1,
+            proposal_id: "ralph-1".to_string(),
+            selected_mode: CouncilMode::Ralph,
+            complexity: 0.9,
+            urgency: 0.2,
+            agent_count: 2,
+            role_diversity: 0.5,
+            outcome_score: None,
+        });
+
+        switcher.record_outcome("ralph-1", f64::NAN);
+
+        assert!(switcher
+            .effectiveness_scores()
+            .iter()
+            .all(|score| score.is_finite()));
     }
 }

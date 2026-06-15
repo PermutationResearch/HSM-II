@@ -148,6 +148,7 @@ pub async fn upsert_delegation(
 ) -> anyhow::Result<()> {
     let del = delegator_id.to_string();
     let tid = task_id.to_string();
+    let confidence = finite_unit(confidence);
     let created = created_at.format("%Y-%m-%dT%H:%M:%S").to_string();
 
     client
@@ -272,7 +273,7 @@ pub async fn query_delegation_candidates(
                     .filter_map(|row| {
                         let aid = str_col(row, "aid")?;
                         let aname = str_col(row, "aname")?;
-                        let p = dbl_col(row, "p").unwrap_or(0.0);
+                        let p = finite_unit(dbl_col(row, "p").unwrap_or(0.0));
                         Some((aid, aname, p))
                     })
                     .collect())
@@ -298,9 +299,9 @@ pub async fn query_delegation_candidates(
         let reliability = if stats.total == 0 {
             0.5
         } else {
-            stats.reliability
+            finite_unit(stats.reliability)
         };
-        let composite_score = 0.6 * proficiency + 0.4 * reliability;
+        let composite_score = finite_unit(0.6 * proficiency + 0.4 * reliability);
 
         candidates.push(DelegationCandidate {
             agent_id: aid,
@@ -312,7 +313,7 @@ pub async fn query_delegation_candidates(
         });
     }
 
-    candidates.sort_by(|a, b| b.composite_score.partial_cmp(&a.composite_score).unwrap());
+    candidates.sort_by(|a, b| b.composite_score.total_cmp(&a.composite_score));
     Ok(candidates)
 }
 
@@ -364,4 +365,26 @@ fn dbl_col(row: &typedb_driver::answer::ConceptRow, var: &str) -> Option<f64> {
     let c = row.get(var).ok()??;
     c.try_get_double()
         .or_else(|| c.try_get_integer().map(|i| i as f64))
+}
+
+fn finite_unit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_unit_rejects_non_finite_scores() {
+        assert_eq!(finite_unit(f64::NAN), 0.0);
+        assert_eq!(finite_unit(f64::INFINITY), 0.0);
+        assert_eq!(finite_unit(-1.0), 0.0);
+        assert_eq!(finite_unit(2.0), 1.0);
+        assert_eq!(finite_unit(0.42), 0.42);
+    }
 }

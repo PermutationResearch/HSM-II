@@ -14,7 +14,7 @@
  *   done → Done
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -139,15 +139,19 @@ function agentInitials(name: string): string {
     .slice(0, 2);
 }
 
-function isOverdue(due_at?: string | null): boolean {
-  if (!due_at) return false;
-  return new Date(due_at) < new Date();
+function isOverdue(due_at: string | null | undefined, nowMs: number | null): boolean {
+  if (!due_at || nowMs == null) return false;
+  const dueMs = new Date(due_at).getTime();
+  return Number.isFinite(dueMs) && dueMs < nowMs;
 }
 
-function formatDue(due_at?: string | null): string {
+function formatDue(due_at?: string | null, includeTime = false): string {
   if (!due_at) return "";
   const d = new Date(due_at);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (Number.isNaN(d.getTime())) return due_at;
+  const iso = d.toISOString();
+  if (!includeTime) return iso.slice(0, 10);
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
 
 // ── Run status indicator ──────────────────────────────────────────────────────
@@ -168,11 +172,13 @@ function RunStatusDot({ status }: { status?: string | null }) {
 function TaskCard({
   task,
   agents,
+  nowMs,
   onDragStart,
   onClick,
 }: {
   task: BoardTask;
   agents: BoardAgent[];
+  nowMs: number | null;
   onDragStart: (e: React.DragEvent, taskId: string) => void;
   onClick: (task: BoardTask) => void;
 }) {
@@ -181,7 +187,7 @@ function TaskCard({
     [agents, task.owner_persona],
   );
 
-  const overdue = isOverdue(task.due_at);
+  const overdue = isOverdue(task.due_at, nowMs);
   const pri = task.priority ?? 0;
 
   return (
@@ -278,6 +284,7 @@ function KanbanColumn({
   col,
   tasks,
   agents,
+  nowMs,
   isDropTarget,
   onDragOver,
   onDragLeave,
@@ -288,6 +295,7 @@ function KanbanColumn({
   col: (typeof COLUMNS)[number];
   tasks: BoardTask[];
   agents: BoardAgent[];
+  nowMs: number | null;
   isDropTarget: boolean;
   onDragOver: (e: React.DragEvent, state: string) => void;
   onDragLeave: () => void;
@@ -337,6 +345,7 @@ function KanbanColumn({
             key={task.id}
             task={task}
             agents={agents}
+            nowMs={nowMs}
             onDragStart={onDragStart}
             onClick={onCardClick}
           />
@@ -354,11 +363,13 @@ function KanbanColumn({
 function TaskDetailDrawer({
   task,
   agents,
+  nowMs,
   onClose,
   onMove,
 }: {
   task: BoardTask | null;
   agents: BoardAgent[];
+  nowMs: number | null;
   onClose: () => void;
   onMove: (taskId: string, toState: string) => void;
 }) {
@@ -456,8 +467,8 @@ function TaskDetailDrawer({
 
             {task.due_at && (
               <Row label="Due">
-                <span className={cn("text-xs", isOverdue(task.due_at) ? "text-red-400" : "text-gray-400")}>
-                  {new Date(task.due_at).toLocaleString()}
+                <span className={cn("text-xs", isOverdue(task.due_at, nowMs) ? "text-red-400" : "text-gray-400")}>
+                  {formatDue(task.due_at, true)}
                 </span>
               </Row>
             )}
@@ -509,6 +520,11 @@ export function KanbanBoardPanel() {
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<BoardTask | null>(null);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setNowMs(new Date().getTime());
+  }, []);
 
   const handleDragStart = useCallback((e: React.DragEvent, taskId: string) => {
     setDraggedTaskId(taskId);
@@ -607,6 +623,7 @@ export function KanbanBoardPanel() {
                 col={col}
                 tasks={tasks}
                 agents={agents}
+                nowMs={nowMs}
                 isDropTarget={dropTarget === col.state}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
@@ -624,6 +641,7 @@ export function KanbanBoardPanel() {
         <TaskDetailDrawer
           task={selectedTask}
           agents={agents}
+          nowMs={nowMs}
           onClose={() => setSelectedTask(null)}
           onMove={handleMove}
         />

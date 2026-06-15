@@ -60,6 +60,24 @@ async function fileExists(p: string): Promise<boolean> {
   }
 }
 
+async function readTextCapped(res: Response, maxChars = 128_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > maxChars) {
+      await reader.cancel().catch(() => undefined);
+      return out.slice(0, maxChars);
+    }
+  }
+  out += decoder.decode();
+  return out.slice(0, maxChars);
+}
+
 /** Best-effort read of promoted meta-harness config (active_config.json or latest candidate). */
 export async function loadActiveHarnessConfig(): Promise<ActiveHarnessConfig | null> {
   const root = resolveMetaHarnessDataDir();
@@ -233,7 +251,7 @@ export async function runAxGateTurn(params: {
       signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) return null;
-    const text = await res.text();
+    const text = await readTextCapped(res);
     let answer = "";
     let confidence = 0;
     let ship: "approve" | "block" = "approve";
@@ -304,7 +322,7 @@ export async function persistTurnArtifactToFilOne(params: {
       signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
-      const err = await res.text().catch(() => res.statusText);
+      const err = (await readTextCapped(res, 8_000)) || res.statusText;
       return { ok: false, error: err.slice(0, 500) };
     }
     const json = (await res.json()) as { key?: string };

@@ -86,12 +86,12 @@ In `/workspace/files` or `/workspace/runs`, show whether the selected run has th
 
 ## Done criteria
 
-- [ ] A real command or route generates a persona-assistant evidence pack.
-- [ ] Missing capabilities are represented as missing/unavailable, not invented.
-- [ ] The UI can show which evidence sections exist for a run.
-- [ ] TRL docs point to the generated artifact path/command.
-- [ ] Typecheck and product-surface contracts pass.
-- [ ] `plans/README.md` status row updated.
+- [x] A real command or route generates a persona-assistant evidence pack.
+- [x] Missing capabilities are represented as missing/unavailable, not invented.
+- [x] The UI can show which evidence sections exist for a run.
+- [x] TRL docs point to the generated artifact path/command.
+- [x] Typecheck and product-surface contracts pass.
+- [x] `plans/README.md` status row updated.
 
 ## STOP conditions
 

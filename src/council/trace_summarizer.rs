@@ -6,6 +6,7 @@
 use crate::agent::AgentId;
 use crate::social_memory::{DataSensitivity, PromiseStatus, SocialMemory};
 use crate::stigmergic_policy::{StigmergicMemory, TraceKind};
+use std::cmp::Ordering;
 
 /// Summary of recent stigmergic activity for council consumption
 #[derive(Clone, Debug, Default)]
@@ -154,13 +155,13 @@ impl TraceSummarizer {
             .reputations
             .values()
             .map(|rep| {
-                let score = rep.reliability_score();
+                let score = finite_f64(rep.reliability_score());
                 (rep.agent_id, score)
             })
             .filter(|(_, score)| *score >= 0.7)
             .collect();
 
-        agents.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        agents.sort_by(|a, b| cmp_f64_desc(a.1, b.1));
         agents.truncate(max_items);
         agents
     }
@@ -257,11 +258,11 @@ impl TraceSummarizer {
                 shift_id: s.id.clone(),
                 description: s.rationale.clone(),
                 scope: format!("{} -> {:?}", s.category, s.target_agent),
-                confidence: s.confidence,
+                confidence: finite_f64(s.confidence),
             })
             .collect();
 
-        shifts.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
+        shifts.sort_by(|a, b| cmp_f64_desc(a.confidence, b.confidence));
         shifts.truncate(max_items);
         shifts
     }
@@ -279,7 +280,7 @@ impl TraceSummarizer {
             .filter(|t| current_tick.saturating_sub(t.tick) < self.max_trace_age)
             .filter(|t| {
                 t.outcome_score
-                    .map(|score| score >= self.min_confidence)
+                    .map(|score| finite_f64(score) >= finite_f64(self.min_confidence))
                     .unwrap_or(true)
             })
             .filter(|t| {
@@ -292,14 +293,12 @@ impl TraceSummarizer {
                 agent_id: t.agent_id,
                 kind: t.kind.clone(),
                 summary: t.summary.clone(),
-                confidence: t.outcome_score,
+                confidence: t.outcome_score.map(finite_f64),
             })
             .collect();
 
         traces.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap()
+            cmp_optional_f64_desc(a.confidence, b.confidence)
                 .then_with(|| b.trace_id.cmp(&a.trace_id))
         });
         traces.truncate(max_items);
@@ -413,9 +412,33 @@ impl TraceSummarizer {
     }
 }
 
+fn finite_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
+    finite_f64(b).total_cmp(&finite_f64(a))
+}
+
+fn cmp_optional_f64_desc(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => cmp_f64_desc(a, b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::social_memory::DataSensitivity;
+    use crate::stigmergic_policy::{StigmergicTrace, TraceKind};
+    use std::collections::HashMap;
 
     #[test]
     fn test_trace_summarizer_default() {
@@ -431,5 +454,32 @@ mod tests {
         let summary = TraceSummary::default();
         let output = summarizer.to_bullet_points(&summary);
         assert_eq!(output, "No significant stigmergic context available.");
+    }
+
+    #[test]
+    fn non_finite_trace_confidence_does_not_panic() {
+        let summarizer = TraceSummarizer::default();
+        let memory = StigmergicMemory {
+            traces: vec![StigmergicTrace {
+                id: "trace-nan".to_string(),
+                agent_id: 7,
+                model_id: "test".to_string(),
+                task_key: Some("compile".to_string()),
+                kind: TraceKind::Observation,
+                summary: "non-finite score from imported trace".to_string(),
+                success: Some(true),
+                outcome_score: Some(f64::NAN),
+                sensitivity: DataSensitivity::Internal,
+                planned_tool: None,
+                recorded_at: 1,
+                tick: 1,
+                metadata: HashMap::new(),
+            }],
+            ..StigmergicMemory::default()
+        };
+
+        let summary = summarizer.summarize_for_council(&memory, None, 2, Some("compile"));
+
+        assert_eq!(summary.relevant_traces.len(), 0);
     }
 }

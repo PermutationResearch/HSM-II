@@ -9,6 +9,10 @@ import type { AgentChatRunRequest } from './types.js';
 
 const PORT = parseInt(process.env['HSM_AGENT_CHAT_HARNESS_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_AGENT_CHAT_HARNESS_HOST'] ?? '127.0.0.1';
+const MAX_REQUEST_BODY_BYTES = Math.max(
+  1024,
+  parseInt(process.env['HSM_AGENT_CHAT_HARNESS_MAX_BODY_BYTES'] ?? '1048576', 10) || 1_048_576,
+);
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -18,7 +22,16 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
 async function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        reject(new Error(`request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
     req.on('error', reject);
   });

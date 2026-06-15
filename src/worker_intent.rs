@@ -150,10 +150,7 @@ pub fn operator_collaborative_planning_reply(open_tasks: &[OpenTaskLine]) -> Str
                 .priority
                 .map(|p| format!("p{p}"))
                 .unwrap_or_else(|| "p?".to_string());
-            out.push_str(&format!(
-                "- [{}/{}] {}\n",
-                line.state, prio, line.title
-            ));
+            out.push_str(&format!("- [{}/{}] {}\n", line.state, prio, line.title));
         }
         if open_tasks.len() > 8 {
             out.push_str(&format!("- … and {} more\n", open_tasks.len() - 8));
@@ -190,7 +187,10 @@ mod tests {
     #[test]
     fn extract_from_your_task_section() {
         let p = "/agent ctx\n---\n\n## Your task\n\nwhat are your capabilities?";
-        assert_eq!(extract_operator_message(p).trim(), "what are your capabilities?");
+        assert_eq!(
+            extract_operator_message(p).trim(),
+            "what are your capabilities?"
+        );
     }
 
     #[test]

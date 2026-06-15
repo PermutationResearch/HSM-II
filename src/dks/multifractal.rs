@@ -41,6 +41,14 @@ impl MultifractalSpectrum {
     /// Uses the method of moments (box-counting with varying q)
     pub fn from_persistence_distribution(persistence_values: &[f64], box_sizes: &[usize]) -> Self {
         let mut spectrum = Self::new();
+        let values: Vec<f64> = persistence_values
+            .iter()
+            .map(|v| finite_non_negative(*v))
+            .collect();
+        let box_sizes: Vec<usize> = box_sizes.iter().copied().filter(|b| *b > 0).collect();
+        if values.is_empty() || box_sizes.is_empty() {
+            return spectrum;
+        }
 
         // Calculate partition functions for different q values
         let q_values: Vec<f64> = (-20..=20).map(|q| q as f64 / 4.0).collect();
@@ -48,9 +56,9 @@ impl MultifractalSpectrum {
         for q in &q_values {
             let mut tau_q = 0.0;
 
-            for &box_size in box_sizes {
-                let partition = Self::calculate_partition(persistence_values, box_size, *q);
-                if partition > 0.0 {
+            for &box_size in &box_sizes {
+                let partition = Self::calculate_partition(&values, box_size, *q);
+                if partition.is_finite() && partition > 0.0 {
                     tau_q += partition.ln() / (box_size as f64).ln();
                 }
             }
@@ -59,7 +67,7 @@ impl MultifractalSpectrum {
             let d_q = tau_q / (1.0 - q);
 
             spectrum.moments.push(*q);
-            spectrum.generalized_dimensions.push(d_q);
+            spectrum.generalized_dimensions.push(finite_score(d_q));
         }
 
         // Calculate α and f(α) via Legendre transform
@@ -89,9 +97,13 @@ impl MultifractalSpectrum {
             .map(|&p| {
                 let prob = p / total;
                 if q == 1.0 {
-                    prob * prob.ln()
+                    if prob > 0.0 {
+                        prob * prob.ln()
+                    } else {
+                        0.0
+                    }
                 } else {
-                    prob.powf(q)
+                    finite_non_negative(prob.powf(q))
                 }
             })
             .sum()
@@ -134,13 +146,15 @@ impl MultifractalSpectrum {
             .alpha_values
             .iter()
             .cloned()
+            .filter(|v| v.is_finite())
             .fold(f64::NEG_INFINITY, f64::max);
         let min_alpha = self
             .alpha_values
             .iter()
             .cloned()
+            .filter(|v| v.is_finite())
             .fold(f64::INFINITY, f64::min);
-        max_alpha - min_alpha
+        finite_non_negative(max_alpha - min_alpha)
     }
 
     /// Check if system is multifractal (width > threshold)
@@ -150,7 +164,10 @@ impl MultifractalSpectrum {
 
     /// Get maximum fractal dimension (capacity dimension)
     pub fn capacity_dimension(&self) -> f64 {
-        self.fractal_dimensions.iter().cloned().fold(0.0, f64::max)
+        self.fractal_dimensions
+            .iter()
+            .map(|v| finite_non_negative(*v))
+            .fold(0.0, f64::max)
     }
 }
 
@@ -205,12 +222,20 @@ impl MultiscaleDKS {
         // Coarse-grain the data
         let coarse: Vec<f64> = values
             .chunks(scale)
-            .map(|chunk| chunk.iter().sum::<f64>() / chunk.len() as f64)
+            .map(|chunk| {
+                chunk.iter().map(|v| finite_non_negative(*v)).sum::<f64>() / chunk.len() as f64
+            })
             .collect();
 
         let n = coarse.len();
-        let avg = coarse.iter().sum::<f64>() / n as f64;
-        let variance = coarse.iter().map(|&x| (x - avg).powi(2)).sum::<f64>() / n as f64;
+        let avg = finite_non_negative(coarse.iter().sum::<f64>() / n as f64);
+        let variance = finite_non_negative(
+            coarse
+                .iter()
+                .map(|&x| (finite_non_negative(x) - avg).powi(2))
+                .sum::<f64>()
+                / n as f64,
+        );
 
         // Calculate DKS stability for this scale
         let replication = avg.max(0.0);
@@ -245,9 +270,8 @@ impl MultiscaleDKS {
         self.scales
             .iter()
             .max_by(|a, b| {
-                a.persistence_variance
-                    .partial_cmp(&b.persistence_variance)
-                    .unwrap()
+                finite_non_negative(a.persistence_variance)
+                    .total_cmp(&finite_non_negative(b.persistence_variance))
             })
             .map(|s| s.scale)
     }
@@ -266,9 +290,28 @@ pub fn compositionality_measure(
     whole_description_length: f64,
     part_description_lengths: &[f64],
 ) -> f64 {
-    let sum_parts: f64 = part_description_lengths.iter().sum();
+    let sum_parts: f64 = part_description_lengths
+        .iter()
+        .map(|v| finite_non_negative(*v))
+        .sum();
 
     // K(m_x | m_xa, m_xb) > 0 indicates compositional structure
     // Return the excess complexity
-    (whole_description_length - sum_parts).max(0.0)
+    finite_non_negative(finite_non_negative(whole_description_length) - sum_parts)
+}
+
+fn finite_score(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
 }

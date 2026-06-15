@@ -237,6 +237,9 @@ impl TenantRegistry {
 
     /// Look up a tenant by ID.
     pub async fn get_tenant(&self, tenant_id: &str) -> Option<Tenant> {
+        if !valid_tenant_id(tenant_id) {
+            return None;
+        }
         let tenants = self.tenants.read().await;
         tenants.get(tenant_id).cloned()
     }
@@ -251,6 +254,7 @@ impl TenantRegistry {
     ///
     /// Checks LRU cache first; on miss, loads from disk (~5ms).
     pub async fn get_orchestrator(&self, tenant_id: &str) -> Result<Arc<RwLock<TeamOrchestrator>>> {
+        validate_tenant_id(tenant_id)?;
         // Check cache
         {
             let mut cache = self.cache.write().await;
@@ -290,6 +294,7 @@ impl TenantRegistry {
 
     /// Save a tenant's orchestrator state to disk.
     pub async fn save_tenant_state(&self, tenant_id: &str) -> Result<()> {
+        validate_tenant_id(tenant_id)?;
         let orch = {
             let mut cache = self.cache.write().await;
             cache.get(tenant_id)
@@ -306,12 +311,16 @@ impl TenantRegistry {
 
     /// Evict a tenant from the cache (does NOT delete from disk).
     pub async fn evict(&self, tenant_id: &str) {
+        if !valid_tenant_id(tenant_id) {
+            return;
+        }
         let mut cache = self.cache.write().await;
         cache.remove(tenant_id);
     }
 
     /// Delete a tenant entirely (from registry, cache, and disk).
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<()> {
+        validate_tenant_id(tenant_id)?;
         // Remove from cache
         {
             let mut cache = self.cache.write().await;
@@ -340,6 +349,7 @@ impl TenantRegistry {
 
     /// Update a tenant's plan (and settings).
     pub async fn update_plan(&self, tenant_id: &str, plan: TenantPlan) -> Result<()> {
+        validate_tenant_id(tenant_id)?;
         let mut tenants = self.tenants.write().await;
         let tenant = tenants
             .get_mut(tenant_id)
@@ -392,8 +402,24 @@ impl TenantRegistry {
 
         let data = std::fs::read_to_string(&path)?;
         let tenants: Vec<Tenant> = serde_json::from_str(&data)?;
-        let map = tenants.into_iter().map(|t| (t.id.clone(), t)).collect();
+        let map = tenants
+            .into_iter()
+            .filter(|t| valid_tenant_id(&t.id))
+            .map(|t| (t.id.clone(), t))
+            .collect();
         Ok(map)
+    }
+}
+
+fn valid_tenant_id(tenant_id: &str) -> bool {
+    uuid::Uuid::parse_str(tenant_id).is_ok()
+}
+
+fn validate_tenant_id(tenant_id: &str) -> Result<()> {
+    if valid_tenant_id(tenant_id) {
+        Ok(())
+    } else {
+        Err(anyhow!("invalid tenant id"))
     }
 }
 
@@ -546,6 +572,16 @@ mod tests {
 
         let result = registry.get_orchestrator("nonexistent").await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_path_like_tenant_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = TenantRegistry::new(tmp.path());
+
+        assert!(registry.get_tenant("../escape").await.is_none());
+        assert!(registry.get_orchestrator("../escape").await.is_err());
+        assert!(registry.delete_tenant("../escape").await.is_err());
     }
 
     #[tokio::test]

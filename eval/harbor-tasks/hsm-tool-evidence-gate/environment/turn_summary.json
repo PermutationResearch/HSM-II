@@ -1,7 +1,21 @@
 {
-  "task_key": "eng_repo_intel",
-  "tool_calls": 10,
+  "schema": "company_os.harbor_tool_evidence_turn_summary.v1",
+  "turn_id": "fixture-tool-evidence-positive",
   "finalize_ok": true,
-  "score": 1.0,
-  "execute_backend": "native_hermes"
+  "tool_calls": 3,
+  "tools": [
+    {
+      "name": "company_create_task",
+      "status": "success"
+    },
+    {
+      "name": "company_update_task",
+      "status": "success"
+    },
+    {
+      "name": "company_persona_sidecar_status",
+      "status": "success"
+    }
+  ],
+  "expected_evidence": "YES"
 }

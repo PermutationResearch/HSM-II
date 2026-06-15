@@ -13,8 +13,11 @@
 //! reporting results as beliefs and experiences in the hypergraph.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::memory::{AgentTool, ToolContext, ToolResult, ToolSideEffect};
 
@@ -28,6 +31,113 @@ const GREP_MAX_LINES: usize = 100;
 const MAX_LINE_LENGTH: usize = 500;
 /// Maximum files for find/ls
 const MAX_FILES: usize = 1000;
+/// Maximum command output to retain per stream.
+const MAX_COMMAND_OUTPUT_BYTES: usize = 10_000;
+/// Default bash timeout.
+const DEFAULT_BASH_TIMEOUT_SECS: u64 = 120;
+/// Maximum caller-provided bash timeout.
+const MAX_BASH_TIMEOUT_SECS: u64 = 600;
+
+fn project_root() -> Result<PathBuf, String> {
+    std::env::current_dir()
+        .map_err(|e| format!("Cannot determine project directory: {e}"))?
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve project directory: {e}"))
+}
+
+fn candidate_path(root: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+fn ensure_under_root(root: &Path, path: &Path) -> Result<(), String> {
+    if path.starts_with(root) {
+        Ok(())
+    } else {
+        Err("Path outside project directory".to_string())
+    }
+}
+
+fn resolve_existing_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let candidate = candidate_path(root, path);
+    let meta =
+        fs::symlink_metadata(&candidate).map_err(|e| format!("Cannot read file metadata: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("Path is not a regular file".to_string());
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve file path: {e}"))?;
+    ensure_under_root(root, &canonical)?;
+    Ok(canonical)
+}
+
+fn resolve_existing_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let candidate = candidate_path(root, path);
+    let meta = fs::symlink_metadata(&candidate)
+        .map_err(|e| format!("Cannot read directory metadata: {e}"))?;
+    if !meta.file_type().is_dir() {
+        return Err("Path is not a directory".to_string());
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve directory path: {e}"))?;
+    ensure_under_root(root, &canonical)?;
+    Ok(canonical)
+}
+
+fn resolve_write_target(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let candidate = candidate_path(root, path);
+    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+        if !meta.file_type().is_file() {
+            return Err("Write target is not a regular file".to_string());
+        }
+        let canonical = candidate
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve write target: {e}"))?;
+        ensure_under_root(root, &canonical)?;
+        return Ok(canonical);
+    }
+
+    let parent = candidate
+        .parent()
+        .ok_or_else(|| "Write target has no parent directory".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Error creating directories: {e}"))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve parent directory: {e}"))?;
+    ensure_under_root(root, &parent)?;
+    let name = candidate
+        .file_name()
+        .ok_or_else(|| "Write target has no file name".to_string())?;
+    Ok(parent.join(name))
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(max_chars).collect::<String>())
+    }
+}
+
+fn read_text_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read file: {e}"))?;
+    let mut bytes = Vec::with_capacity(max_bytes.min(1024 * 1024) as usize);
+    file.by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read file: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "File too large: more than {max_bytes} bytes (max: {max_bytes})"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8: {e}"))
+}
 
 // ============================================================================
 // Read Tool
@@ -43,18 +153,7 @@ impl PiReadTool {
 
     /// Read file with optional offset and limit
     fn read_file(&self, path: &Path, offset: usize, limit: usize) -> Result<String, String> {
-        let metadata =
-            fs::metadata(path).map_err(|e| format!("Cannot read file metadata: {}", e))?;
-
-        if metadata.len() > MAX_READ_BYTES {
-            return Err(format!(
-                "File too large: {} bytes (max: {})",
-                metadata.len(),
-                MAX_READ_BYTES
-            ));
-        }
-
-        let content = fs::read_to_string(path).map_err(|e| format!("Cannot read file: {}", e))?;
+        let content = read_text_capped(path, MAX_READ_BYTES)?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
@@ -135,18 +234,13 @@ impl AgentTool for PiReadTool {
             }
         };
 
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let full_path = if path.is_absolute() {
-            if !path.starts_with(&cwd) {
-                return ToolResult {
-                    output: "Error: Path outside project directory".to_string(),
-                    side_effects: vec![],
-                    confidence: 0.0,
-                };
-            }
-            path
-        } else {
-            cwd.join(path)
+        let root = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
+        };
+        let full_path = match resolve_existing_file(&root, &path) {
+            Ok(path) => path,
+            Err(e) => return tool_error(e),
         };
 
         match self.read_file(&full_path, offset, limit) {
@@ -231,37 +325,19 @@ impl AgentTool for PiWriteTool {
             }
         };
 
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let full_path = if path.is_absolute() {
-            if !path.starts_with(&cwd) {
-                return ToolResult {
-                    output: "Error: Path outside project directory".to_string(),
-                    side_effects: vec![],
-                    confidence: 0.0,
-                };
-            }
-            path
-        } else {
-            cwd.join(path)
+        let root = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
         };
-
-        if let Some(parent) = full_path.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                return ToolResult {
-                    output: format!("Error creating directories: {}", e),
-                    side_effects: vec![],
-                    confidence: 0.0,
-                };
-            }
-        }
+        let full_path = match resolve_write_target(&root, &path) {
+            Ok(path) => path,
+            Err(e) => return tool_error(e),
+        };
+        let existed = full_path.exists();
 
         match fs::write(&full_path, &content) {
             Ok(_) => {
-                let action = if full_path.exists() {
-                    "Updated"
-                } else {
-                    "Created"
-                };
+                let action = if existed { "Updated" } else { "Created" };
                 ToolResult {
                     output: format!(
                         "✓ {} {} ({} bytes)",
@@ -348,25 +424,20 @@ impl AgentTool for PiEditTool {
             }
         };
 
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let full_path = if path.is_absolute() {
-            if !path.starts_with(&cwd) {
-                return ToolResult {
-                    output: "Error: Path outside project directory".to_string(),
-                    side_effects: vec![],
-                    confidence: 0.0,
-                };
-            }
-            path
-        } else {
-            cwd.join(path)
+        let root = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
+        };
+        let full_path = match resolve_existing_file(&root, &path) {
+            Ok(path) => path,
+            Err(e) => return tool_error(e),
         };
 
-        let content = match fs::read_to_string(&full_path) {
+        let content = match read_text_capped(&full_path, MAX_READ_BYTES) {
             Ok(c) => c,
             Err(e) => {
                 return ToolResult {
-                    output: format!("Error reading file: {}", e),
+                    output: format!("Error reading file: {e}"),
                     side_effects: vec![],
                     confidence: 0.0,
                 }
@@ -378,7 +449,7 @@ impl AgentTool for PiEditTool {
                 output: format!(
                     "Error: oldText not found in file.\n\nLooking for ({} chars):\n```\n{}\n```",
                     old_text.len(),
-                    &old_text[..old_text.len().min(100)]
+                    truncate_chars(&old_text, 100)
                 ),
                 side_effects: vec![],
                 confidence: 0.0,
@@ -445,7 +516,7 @@ impl PiBashTool {
     fn run_command(
         &self,
         command: &str,
-        _timeout_secs: Option<u64>,
+        timeout_secs: Option<u64>,
         cwd: &Path,
     ) -> Result<(String, i32), String> {
         let blocked = [
@@ -461,38 +532,82 @@ impl PiBashTool {
             }
         }
 
-        let output = Command::new("bash")
+        let timeout_secs = timeout_secs
+            .unwrap_or(DEFAULT_BASH_TIMEOUT_SECS)
+            .clamp(1, MAX_BASH_TIMEOUT_SECS);
+        let mut child = Command::new("bash")
             .arg("-c")
             .arg(command)
             .current_dir(cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|e| format!("Failed to execute: {}", e))?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed to capture stdout".to_string())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "Failed to capture stderr".to_string())?;
+        let stdout_handle = thread::spawn(move || read_stream_capped(stdout));
+        let stderr_handle = thread::spawn(move || read_stream_capped(stderr));
+
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Command timed out after {timeout_secs}s"));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Failed to poll command: {e}"));
+                }
+            }
+        };
+
+        let stdout = stdout_handle
+            .join()
+            .map_err(|_| "stdout reader panicked".to_string())??;
+        let stderr = stderr_handle
+            .join()
+            .map_err(|_| "stderr reader panicked".to_string())??;
 
         let result = if stderr.is_empty() {
-            stdout.to_string()
+            stdout
         } else if stdout.is_empty() {
-            stderr.to_string()
+            stderr
         } else {
             format!("stdout:\n{}\n\nstderr:\n{}", stdout, stderr)
         };
 
-        let truncated = if result.len() > 10_000 {
-            format!(
-                "{}... [truncated, total: {} chars]",
-                &result[..10_000],
-                result.len()
-            )
-        } else {
-            result
-        };
-
-        Ok((truncated, output.status.code().unwrap_or(-1)))
+        Ok((result, status.code().unwrap_or(-1)))
     }
+}
+
+fn read_stream_capped<R: Read>(mut reader: R) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(MAX_COMMAND_OUTPUT_BYTES);
+    reader
+        .by_ref()
+        .take(MAX_COMMAND_OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read command output: {e}"))?;
+    let was_truncated = bytes.len() > MAX_COMMAND_OUTPUT_BYTES;
+    if was_truncated {
+        bytes.truncate(MAX_COMMAND_OUTPUT_BYTES);
+    }
+    let mut out = String::from_utf8_lossy(&bytes).to_string();
+    if was_truncated {
+        out.push_str("\n... [truncated]");
+    }
+    Ok(out)
 }
 
 impl AgentTool for PiBashTool {
@@ -525,7 +640,10 @@ impl AgentTool for PiBashTool {
             };
         }
 
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let cwd = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
+        };
 
         match self.run_command(&command, timeout, &cwd) {
             Ok((output, exit_code)) => {
@@ -576,6 +694,12 @@ impl PiGrepTool {
             return Ok(());
         }
 
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Ok(());
+            }
+        }
+
         if path.is_file() {
             if let Some(ext) = path.extension() {
                 let ext = ext.to_string_lossy().to_lowercase();
@@ -584,7 +708,7 @@ impl PiGrepTool {
                 }
             }
 
-            let content = match fs::read_to_string(path) {
+            let content = match read_text_capped(path, MAX_READ_BYTES) {
                 Ok(c) => c,
                 Err(_) => return Ok(()),
             };
@@ -592,7 +716,7 @@ impl PiGrepTool {
             for (line_num, line) in content.lines().enumerate() {
                 if line.contains(pattern) {
                     let truncated_line = if line.len() > MAX_LINE_LENGTH {
-                        format!("{}...", &line[..MAX_LINE_LENGTH])
+                        truncate_chars(line, MAX_LINE_LENGTH)
                     } else {
                         line.to_string()
                     };
@@ -625,7 +749,11 @@ impl PiGrepTool {
                     continue;
                 }
 
-                self.grep_recursive(pattern, &entry.path(), results)?;
+                let entry_path = entry.path();
+                if is_symlink(&entry_path) {
+                    continue;
+                }
+                self.grep_recursive(pattern, &entry_path, results)?;
                 if results.len() >= GREP_MAX_LINES {
                     return Ok(());
                 }
@@ -647,7 +775,10 @@ impl AgentTool for PiGrepTool {
     }
 
     fn execute(&self, input: &str, _ctx: &ToolContext) -> ToolResult {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let cwd = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
+        };
         let pattern = input.trim();
 
         if pattern.is_empty() {
@@ -750,6 +881,10 @@ impl PiFindTool {
                 }
             }
 
+            if is_symlink(&entry_path) {
+                continue;
+            }
+
             if entry_path.is_dir() {
                 self.find_recursive(pattern, &entry_path, results)?;
             }
@@ -840,13 +975,19 @@ impl AgentTool for PiLsTool {
     }
 
     fn execute(&self, input: &str, _ctx: &ToolContext) -> ToolResult {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let cwd = match project_root() {
+            Ok(root) => root,
+            Err(e) => return tool_error(e),
+        };
         let path_str = input.trim();
 
         let path = if path_str.is_empty() {
             cwd
         } else {
-            cwd.join(path_str)
+            match resolve_existing_dir(&cwd, Path::new(path_str)) {
+                Ok(path) => path,
+                Err(e) => return tool_error(e),
+            }
         };
 
         match fs::read_dir(&path) {
@@ -859,6 +1000,9 @@ impl AgentTool for PiLsTool {
                         Ok(m) => m,
                         Err(_) => continue,
                     };
+                    if is_symlink(&entry.path()) {
+                        continue;
+                    }
 
                     let name = entry.file_name().to_string_lossy().to_string();
                     if metadata.is_dir() {
@@ -907,6 +1051,20 @@ impl AgentTool for PiLsTool {
     }
 }
 
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+}
+
+fn tool_error(output: impl Into<String>) -> ToolResult {
+    ToolResult {
+        output: format!("Error: {}", output.into()),
+        side_effects: vec![],
+        confidence: 0.0,
+    }
+}
+
 // ============================================================================
 // Tool Collection
 // ============================================================================
@@ -921,4 +1079,56 @@ pub fn create_pi_tools() -> Vec<Box<dyn AgentTool>> {
         Box::new(PiFindTool::new()),
         Box::new(PiLsTool::new()),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_existing_file_rejects_symlink_escape() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        symlink(outside.path(), root.path().join("linked.txt")).unwrap();
+
+        let root = root.path().canonicalize().unwrap();
+        let err = resolve_existing_file(&root, Path::new("linked.txt")).unwrap_err();
+        assert!(err.contains("regular file"));
+    }
+
+    #[test]
+    fn write_target_rejects_parent_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let err = resolve_write_target(&root, Path::new("../outside.txt")).unwrap_err();
+        assert!(err.contains("outside project directory"));
+    }
+
+    #[test]
+    fn bash_timeout_is_enforced() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = PiBashTool::new();
+        let started = Instant::now();
+        let err = tool
+            .run_command("sleep 2", Some(1), root.path())
+            .unwrap_err();
+        assert!(err.contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn command_output_is_capped() {
+        let data = vec![b'a'; MAX_COMMAND_OUTPUT_BYTES + 32];
+        let out = read_stream_capped(&data[..]).unwrap();
+        assert!(out.len() < MAX_COMMAND_OUTPUT_BYTES + 64);
+        assert!(out.contains("[truncated]"));
+    }
+
+    #[test]
+    fn unicode_truncation_is_char_safe() {
+        assert_eq!(truncate_chars("ééé", 2), "éé...");
+    }
 }

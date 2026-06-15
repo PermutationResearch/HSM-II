@@ -147,7 +147,8 @@ impl SemanticGraph {
         }
 
         // Sort by strength and take top
-        related.sort_by(|a, b| b.strength.partial_cmp(&a.strength).unwrap());
+        related.retain(|r| r.strength.is_finite());
+        related.sort_by(|a, b| b.strength.total_cmp(&a.strength));
         related.truncate(limit);
 
         related
@@ -216,8 +217,11 @@ impl SemanticGraph {
                 // Pick best neighbor (simplified - would use goal embedding)
                 let best = neighbors
                     .iter()
-                    .max_by(|a, b| a.weight.partial_cmp(&b.weight).unwrap())
-                    .unwrap();
+                    .filter(|edge| edge.weight.is_finite())
+                    .max_by(|a, b| a.weight.total_cmp(&b.weight));
+                let Some(best) = best else {
+                    break;
+                };
 
                 let next = if best.source == current {
                     &best.target
@@ -249,14 +253,20 @@ impl SemanticGraph {
     /// Persist graph edges to database
     pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
         for edge in &self.edges {
+            if !edge.weight.is_finite() {
+                continue;
+            }
+            let source_sql = super::sql_string_literal(&edge.source);
+            let target_sql = super::sql_string_literal(&edge.target);
+            let edge_type_sql = super::sql_string_literal(&format!("{:?}", edge.edge_type));
             let sql = format!(
                 "INSERT INTO cass_graph_edges 
                  (source_skill, target_skill, edge_type, weight, created_at)
-                 VALUES ('{}', '{}', '{:?}', {}, {})
+                 VALUES ({}, {}, {}, {}, {})
                  ON DUPLICATE KEY UPDATE weight = VALUES(weight)",
-                edge.source,
-                edge.target,
-                edge.edge_type,
+                source_sql,
+                target_sql,
+                edge_type_sql,
                 edge.weight,
                 current_timestamp()
             );
@@ -266,6 +276,9 @@ impl SemanticGraph {
     }
 
     fn add_edge(&mut self, source: String, target: String, edge_type: EdgeType, weight: f64) {
+        if !weight.is_finite() {
+            return;
+        }
         self.edges.push(SemanticEdge {
             source,
             target,

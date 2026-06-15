@@ -227,7 +227,11 @@ fn llm_turn0_max_attempts() -> u32 {
         .ok()
         .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
-    if ollama_eval { 3 } else { 1 }
+    if ollama_eval {
+        3
+    } else {
+        1
+    }
 }
 
 /// Agent-facing tool failure text — include `result` when set (partial multi-step tools).
@@ -235,10 +239,7 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     if output.success {
         return output.result.clone();
     }
-    let err = output
-        .error
-        .as_deref()
-        .unwrap_or("Tool execution failed");
+    let err = output.error.as_deref().unwrap_or("Tool execution failed");
     if output.result.trim().is_empty() {
         format!("ERROR: {err}")
     } else {
@@ -2387,6 +2388,7 @@ impl EnhancedPersonalAgent {
             "\n             - Always call tools to gather concrete evidence before writing any final answer.\n\
              - Use `bash` for shell commands (git, cargo, npm, test runners).\n\
              - Use `read`, `grep`, `list_directory`, `search_files` for file inspection.\n\
+             - For br/bd/beads/bv/cm/cass/asupersync/persona-sidecar/runtime-dependency proof requests, call `company_persona_sidecar_status` before finalizing.\n\
              - Do NOT stop after one tool call — keep calling tools until you have enough evidence.\n"
         } else {
             ""
@@ -2467,8 +2469,7 @@ impl EnhancedPersonalAgent {
         }
 
         if collaborative_planning_intent {
-            let reply =
-                crate::worker_intent::operator_collaborative_planning_reply(&[]);
+            let reply = crate::worker_intent::operator_collaborative_planning_reply(&[]);
             let call = ToolCallEntry {
                 name: "finalize_response".to_string(),
                 parameters: serde_json::json!({ "message": reply }),
@@ -2610,9 +2611,7 @@ impl EnhancedPersonalAgent {
                             .get("priority")
                             .map(|v| {
                                 v.as_i64().map(|n| n >= 1).unwrap_or(false)
-                                    || v.as_str()
-                                        .map(|s| !s.trim().is_empty())
-                                        .unwrap_or(false)
+                                    || v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
                             })
                             .unwrap_or(false);
                         if tool_name == "company_create_task" || has_due || has_prio {
@@ -2672,14 +2671,9 @@ impl EnhancedPersonalAgent {
                             .map(|s| s.trim().is_empty())
                             .unwrap_or(true);
                         let missing_prio = match params.get("priority") {
-                            Some(v) => v
-                                .as_i64()
-                                .map(|n| n < 1)
-                                .unwrap_or_else(|| {
-                                    v.as_str()
-                                        .map(|s| s.trim().is_empty())
-                                        .unwrap_or(true)
-                                }),
+                            Some(v) => v.as_i64().map(|n| n < 1).unwrap_or_else(|| {
+                                v.as_str().map(|s| s.trim().is_empty()).unwrap_or(true)
+                            }),
                             None => true,
                         };
                         if (missing_due || missing_prio) && create_task_fix_attempts < 3 {
@@ -2808,9 +2802,9 @@ impl EnhancedPersonalAgent {
                         };
                         context.tool_steps.push(ToolStepRecord {
                             name: tool_name.to_string(),
-                            args_redacted: serde_json::to_string(
-                                &trace2skill::redact_params(params),
-                            )
+                            args_redacted: serde_json::to_string(&trace2skill::redact_params(
+                                params,
+                            ))
                             .unwrap_or_else(|_| "{}".to_string()),
                             ok: batch_output.success,
                             result_summary: trace2skill::summarize_tool_output(
@@ -2889,6 +2883,11 @@ impl EnhancedPersonalAgent {
                         if let Some(ref cap) = self.sft_capture {
                             cap.push_tool_result(tool_name, &tool_output, result.output.success)
                                 .await;
+                        }
+
+                        if tool_name == "finalize_response" {
+                            final_content = tool_output;
+                            break;
                         }
 
                         // Feed tool result back as next user message.
@@ -2997,7 +2996,9 @@ impl EnhancedPersonalAgent {
                     {
                         if let Some(message) = json
                             .get("parameters")
-                            .and_then(|params| params.get("message").or_else(|| params.get("answer")))
+                            .and_then(|params| {
+                                params.get("message").or_else(|| params.get("answer"))
+                            })
                             .and_then(|v| v.as_str())
                         {
                             final_content = message.to_string();

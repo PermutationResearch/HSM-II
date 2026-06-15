@@ -38,6 +38,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_FILE = REPO_ROOT / "companies-lock.json"
 PACKS_ROOT = Path.home() / ".hsm" / "company-packs" / "paperclipai" / "companies"
+MAX_FETCHED_MARKDOWN_BYTES = 1 * 1024 * 1024
 
 # Upstream GitHub owner/repo for each pack
 UPSTREAM = {
@@ -116,6 +117,14 @@ def locked_at() -> str:
     return "1970-01-01T00:00:00Z"
 
 
+def is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def fetch_pack(slug: str) -> int:
     """Pull latest files from upstream into the local pack.  Always returns 0 (non-fatal)."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
@@ -156,6 +165,15 @@ def fetch_pack(slug: str) -> int:
             rel = src_file.relative_to(src_root)
             dst_file = pack_dir / rel
             try:
+                if src_file.is_symlink():
+                    print(f"fetch {slug}: skipping symlink {rel}", file=sys.stderr)
+                    continue
+                if not is_relative_to(dst_file, pack_dir):
+                    print(f"fetch {slug}: skipping outside-pack path {rel}", file=sys.stderr)
+                    continue
+                if src_file.stat().st_size > MAX_FETCHED_MARKDOWN_BYTES:
+                    print(f"fetch {slug}: skipping oversized markdown {rel}", file=sys.stderr)
+                    continue
                 src_bytes = src_file.read_bytes()
                 if dst_file.exists():
                     if dst_file.read_bytes() == src_bytes:

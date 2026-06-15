@@ -1,6 +1,9 @@
 //! Attachments - Image and document handling
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+
+const MAX_ATTACHMENT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Attachment type
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -61,13 +64,43 @@ impl Attachment {
     /// Create from file path
     pub async fn from_path(path: impl AsRef<std::path::Path>) -> Result<Self, std::io::Error> {
         let path = path.as_ref();
+        let metadata = tokio::fs::symlink_metadata(path).await?;
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to read symlinked attachment",
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "attachment path must be a regular file",
+            ));
+        }
+        if metadata.len() > MAX_ATTACHMENT_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("attachment exceeds {MAX_ATTACHMENT_BYTES} bytes"),
+            ));
+        }
+
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown")
             .to_string();
 
-        let data = tokio::fs::read(path).await?;
+        let file = tokio::fs::File::open(path).await?;
+        let mut data = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_ATTACHMENT_BYTES.saturating_add(1))
+            .read_to_end(&mut data)
+            .await?;
+        if data.len() as u64 > MAX_ATTACHMENT_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("attachment exceeds {MAX_ATTACHMENT_BYTES} bytes"),
+            ));
+        }
 
         let mime_type = match path.extension() {
             Some(ext) => match ext.to_str() {
@@ -101,7 +134,7 @@ impl Attachment {
         };
 
         let text_content = if attachment_type == AttachmentType::Code || mime_type == "text/plain" {
-            String::from_utf8(data.clone()).ok()
+            std::str::from_utf8(&data).ok().map(ToOwned::to_owned)
         } else {
             None
         };

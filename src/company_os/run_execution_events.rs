@@ -138,7 +138,10 @@ fn join_raw_output(stdout: Option<String>, stderr: Option<String>) -> Option<Str
     }
 }
 
-fn normalize_payload_for_raw_output_contract(tool_name: Option<&str>, payload: Option<Value>) -> Value {
+fn normalize_payload_for_raw_output_contract(
+    tool_name: Option<&str>,
+    payload: Option<Value>,
+) -> Value {
     let mut object = match payload.unwrap_or_else(|| json!({})) {
         Value::Object(map) => map,
         other => {
@@ -150,7 +153,12 @@ fn normalize_payload_for_raw_output_contract(tool_name: Option<&str>, payload: O
 
     let raw_output = string_field(&object, "raw_output")
         .or_else(|| string_field(&object, "rawOutput"))
-        .or_else(|| join_raw_output(string_field(&object, "stdout"), string_field(&object, "stderr")));
+        .or_else(|| {
+            join_raw_output(
+                string_field(&object, "stdout"),
+                string_field(&object, "stderr"),
+            )
+        });
 
     let raw_available = raw_output.is_some();
     if let Some(raw) = raw_output {

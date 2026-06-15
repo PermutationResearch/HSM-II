@@ -2,9 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{
@@ -36,6 +36,12 @@ use hyper_stigmergy::{
     HyperStigmergicMorphogenesis, RooDb, RooDbConfig, TickResponse, WorldSnapshot,
 };
 use uuid::Uuid;
+
+const MAX_WORLD_STATE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LOCAL_STATE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_VISUAL_JSON_BYTES: u64 = 256 * 1024;
+const MAX_VISUAL_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PROXY_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 type WorldState = (
     HyperStigmergicMorphogenesis,
@@ -81,6 +87,62 @@ struct Persistence {
     export_path: PathBuf,
     role_prompts_path: PathBuf,
     messages_path: PathBuf,
+}
+
+fn no_redirect_http_client() -> anyhow::Result<Client> {
+    Ok(Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()?)
+}
+
+fn read_file_capped(path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("not a regular file: {}", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("file exceeds {} bytes: {}", max_bytes, path.display());
+    }
+    Ok(fs::read(path)?)
+}
+
+fn read_string_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    Ok(String::from_utf8(read_file_capped(path, max_bytes)?)?)
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let truncated = value.chars().take(max_chars).collect::<String>();
+    if value.chars().count() > max_chars {
+        format!("{truncated}...")
+    } else {
+        truncated
+    }
+}
+
+async fn response_bytes_capped(
+    mut resp: reqwest::Response,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|len| len > max_bytes) {
+        return Err(format!("upstream response exceeds {max_bytes} bytes"));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if out.len() + chunk.len() > max_bytes as usize {
+            return Err(format!("upstream response exceeds {max_bytes} bytes"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 #[tokio::main]
@@ -132,13 +194,14 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    let http_client = no_redirect_http_client()?;
     let monolith_url = if args.monolith_url.trim().is_empty() {
         None
     } else {
         let base = args.monolith_url.trim().trim_end_matches('/').to_string();
         let health_url = format!("{}/api/health", base);
         let probe = tokio::time::timeout(std::time::Duration::from_millis(1200), async {
-            Client::new()
+            http_client
                 .get(&health_url)
                 .send()
                 .await
@@ -174,7 +237,7 @@ async fn main() -> anyhow::Result<()> {
         message_log: Arc::new(RwLock::new(message_log)),
         reload_tx,
         monolith_url,
-        http_client: Client::new(),
+        http_client,
         vault_dir: Some(PathBuf::from(args.vault_dir)),
         roodb,
     };
@@ -268,7 +331,7 @@ fn now_ts() -> u64 {
 
 fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<WorldState> {
     let world = if persistence.world_path.exists() {
-        let bytes = fs::read(&persistence.world_path)?;
+        let bytes = read_file_capped(&persistence.world_path, MAX_WORLD_STATE_BYTES)?;
         let mut world: HyperStigmergicMorphogenesis = bincode::deserialize(&bytes)?;
         world.rebuild_adjacency();
         world
@@ -278,7 +341,7 @@ fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<W
 
     let mut log_lines = VecDeque::new();
     if persistence.events_path.exists() {
-        if let Ok(contents) = fs::read_to_string(&persistence.events_path) {
+        if let Ok(contents) = read_string_capped(&persistence.events_path, MAX_LOCAL_STATE_BYTES) {
             let lines: Vec<&str> = contents.lines().collect();
             let start = lines.len().saturating_sub(200);
             for line in &lines[start..] {
@@ -295,7 +358,9 @@ fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<W
 
     let mut role_prompts = HashMap::new();
     if persistence.role_prompts_path.exists() {
-        if let Ok(contents) = fs::read_to_string(&persistence.role_prompts_path) {
+        if let Ok(contents) =
+            read_string_capped(&persistence.role_prompts_path, MAX_LOCAL_STATE_BYTES)
+        {
             if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&contents) {
                 role_prompts = map;
             }
@@ -304,7 +369,8 @@ fn load_world(persistence: &Persistence, agent_count: usize) -> anyhow::Result<W
 
     let mut message_log = VecDeque::new();
     if persistence.messages_path.exists() {
-        if let Ok(contents) = fs::read_to_string(&persistence.messages_path) {
+        if let Ok(contents) = read_string_capped(&persistence.messages_path, MAX_LOCAL_STATE_BYTES)
+        {
             let lines: Vec<&str> = contents.lines().collect();
             let start = lines.len().saturating_sub(200);
             for line in &lines[start..] {
@@ -591,13 +657,10 @@ async fn components_skills(State(state): State<AppState>) -> impl IntoResponse {
     let world = state.world.read().await;
     let mut all = world.skill_bank.all_skills();
     all.sort_by(|a, b| {
-        b.credit_ema
-            .partial_cmp(&a.credit_ema)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        finite_non_negative(b.credit_ema)
+            .total_cmp(&finite_non_negative(a.credit_ema))
             .then_with(|| {
-                b.confidence
-                    .partial_cmp(&a.confidence)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                finite_non_negative(b.confidence).total_cmp(&finite_non_negative(a.confidence))
             })
     });
     let top_skills: Vec<UiSkillInfo> = all
@@ -775,7 +838,7 @@ fn local_visual_list() -> anyhow::Result<serde_json::Value> {
                     let mut title = name.clone();
                     let mut viz_type = "unknown".to_string();
                     let mut format = "unknown".to_string();
-                    if let Ok(content) = fs::read_to_string(&path) {
+                    if let Ok(content) = read_string_capped(&path, MAX_VISUAL_JSON_BYTES) {
                         if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&content) {
                             if let Some(t) = json_val.get("title").and_then(|v| v.as_str()) {
                                 title = t.to_string();
@@ -811,7 +874,7 @@ fn local_visual_file(name: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
     if !canonical.starts_with(&canonical_root) {
         anyhow::bail!("invalid visual file path");
     }
-    let bytes = fs::read(canonical)?;
+    let bytes = read_file_capped(&canonical, MAX_VISUAL_FILE_BYTES)?;
     Ok((bytes, Some("application/json".to_string())))
 }
 
@@ -824,8 +887,9 @@ async fn visual_file_stub(
         if let Ok((bytes, content_type)) = proxy_get_bytes(&state, &path).await {
             let mut resp = axum::response::Response::new(axum::body::Body::from(bytes));
             if let Some(ct) = content_type {
-                resp.headers_mut()
-                    .insert("content-type", ct.parse().unwrap());
+                if let Ok(value) = ct.parse() {
+                    resp.headers_mut().insert("content-type", value);
+                }
             }
             return resp;
         }
@@ -834,8 +898,9 @@ async fn visual_file_stub(
         Ok((bytes, content_type)) => {
             let mut resp = axum::response::Response::new(axum::body::Body::from(bytes));
             if let Some(ct) = content_type {
-                resp.headers_mut()
-                    .insert("content-type", ct.parse().unwrap());
+                if let Ok(value) = ct.parse() {
+                    resp.headers_mut().insert("content-type", value);
+                }
             }
             resp
         }
@@ -1011,8 +1076,8 @@ async fn learn_from_interaction(state: &AppState, channel: &str, text: &str) {
     }
 
     let cleaned = text.trim();
-    let compact = if cleaned.len() > 240 {
-        format!("{}...", &cleaned[..240])
+    let compact = if cleaned.chars().count() > 240 {
+        truncate_chars(cleaned, 240)
     } else {
         cleaned.to_string()
     };
@@ -1143,9 +1208,8 @@ async fn proxy_get_json(state: &AppState, path: &str) -> Result<serde_json::Valu
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?;
-    resp.json::<serde_json::Value>()
-        .await
-        .map_err(|e| e.to_string())
+    let bytes = response_bytes_capped(resp, MAX_PROXY_RESPONSE_BYTES).await?;
+    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
 }
 
 async fn proxy_post_json(
@@ -1167,9 +1231,8 @@ async fn proxy_post_json(
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?;
-    resp.json::<serde_json::Value>()
-        .await
-        .map_err(|e| e.to_string())
+    let bytes = response_bytes_capped(resp, MAX_PROXY_RESPONSE_BYTES).await?;
+    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
 }
 
 async fn proxy_get_bytes(
@@ -1194,8 +1257,8 @@ async fn proxy_get_bytes(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    Ok((bytes.to_vec(), content_type))
+    let bytes = response_bytes_capped(resp, MAX_PROXY_RESPONSE_BYTES).await?;
+    Ok((bytes, content_type))
 }
 
 async fn proxy_delete_json(state: &AppState, path: &str) -> Result<serde_json::Value, String> {
@@ -1212,7 +1275,7 @@ async fn proxy_delete_json(state: &AppState, path: &str) -> Result<serde_json::V
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?;
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = response_bytes_capped(resp, MAX_PROXY_RESPONSE_BYTES).await?;
     if bytes.is_empty() {
         return Ok(json!({"ok": true}));
     }
@@ -1558,4 +1621,33 @@ struct UiDagInfoSnapshot {
     summary_nodes: usize,
     large_file_nodes: usize,
     max_depth: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_chars_keeps_utf8_boundaries() {
+        assert_eq!(truncate_chars("éééé", 2), "éé...");
+        assert_eq!(truncate_chars("abc", 8), "abc");
+    }
+
+    #[test]
+    fn finite_non_negative_neutralizes_bad_scores() {
+        assert_eq!(finite_non_negative(f64::NAN), 0.0);
+        assert_eq!(finite_non_negative(f64::INFINITY), 0.0);
+        assert_eq!(finite_non_negative(-3.0), 0.0);
+        assert_eq!(finite_non_negative(0.42), 0.42);
+    }
+
+    #[test]
+    fn capped_reader_rejects_oversized_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(&path, "abcdef").unwrap();
+
+        let err = read_string_capped(&path, 3).unwrap_err();
+        assert!(err.to_string().contains("file exceeds"));
+    }
 }

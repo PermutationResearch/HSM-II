@@ -184,10 +184,10 @@ impl BenchSuite {
         let min = durations.iter().copied().min().unwrap_or(Duration::ZERO);
         let max = durations.iter().copied().max().unwrap_or(Duration::ZERO);
         let total_secs = total.as_secs_f64();
-        let ops = if total_secs > 0.0 {
-            iterations as f64 / total_secs
+        let ops = if total_secs.is_finite() && total_secs > 0.0 {
+            (iterations as f64 / total_secs).max(0.0)
         } else {
-            f64::INFINITY
+            iterations as f64
         };
 
         BenchResult {
@@ -368,7 +368,7 @@ pub fn bench_context_ranking(suite: &mut BenchSuite) {
                 (i, cosine)
             })
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| finite_score(b.1).total_cmp(&finite_score(a.1)));
         std::hint::black_box(&scored);
     });
 
@@ -400,9 +400,7 @@ pub fn bench_context_ranking(suite: &mut BenchSuite) {
             .collect();
         // Partial sort: only need top 10
         let nth = 9.min(scored.len().saturating_sub(1));
-        scored.select_nth_unstable_by(nth, |a, b| {
-            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.select_nth_unstable_by(nth, |a, b| finite_score(b.1).total_cmp(&finite_score(a.1)));
         let top10: Vec<_> = scored[..10.min(scored.len())].to_vec();
         std::hint::black_box(&top10);
     });
@@ -444,9 +442,17 @@ pub fn bench_context_ranking(suite: &mut BenchSuite) {
                 (i, cosine)
             })
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| finite_score(b.1).total_cmp(&finite_score(a.1)));
         std::hint::black_box(&scored);
     });
+}
+
+fn finite_score(score: f64) -> f64 {
+    if score.is_finite() {
+        score
+    } else {
+        0.0
+    }
 }
 
 /// Benchmark: Multi-perspective council simulation.

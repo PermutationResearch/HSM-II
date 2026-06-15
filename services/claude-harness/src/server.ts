@@ -17,6 +17,10 @@ import type {
 
 const PORT = parseInt(process.env['HSM_CLAUDE_HARNESS_PORT'] ?? '3848', 10);
 const HOST = process.env['HSM_CLAUDE_HARNESS_HOST'] ?? '127.0.0.1';
+const MAX_REQUEST_BODY_BYTES = Math.max(
+  1024,
+  parseInt(process.env['HSM_CLAUDE_HARNESS_MAX_BODY_BYTES'] ?? '1048576', 10) || 1_048_576,
+);
 
 function writeNdjson(
   res: http.ServerResponse,
@@ -35,10 +39,45 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
 async function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        reject(new Error(`request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
     req.on('error', reject);
   });
+}
+
+async function responseJsonLimited(res: Response, maxBytes = 1_048_576): Promise<unknown> {
+  if (!res.body) return {};
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      await reader.cancel().catch(() => {});
+      return { error: 'upstream response exceeded body limit' };
+    }
+  }
+  text += decoder.decode();
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return { error: 'upstream response was not valid JSON', body: text.slice(0, 4000) };
+  }
 }
 
 async function handleRun(
@@ -117,7 +156,7 @@ async function handleElicitRespond(
         signal: AbortSignal.timeout(10_000),
       },
     );
-    const data = (await upstream.json()) as unknown;
+    const data = await responseJsonLimited(upstream);
     json(res, upstream.ok ? 200 : upstream.status, data);
   } catch (err) {
     json(res, 502, { error: String(err) });
@@ -167,7 +206,7 @@ async function handleResumeInteraction(
         signal: AbortSignal.timeout(10_000),
       },
     );
-    const data = (await upstream.json().catch(() => ({}))) as unknown;
+    const data = await responseJsonLimited(upstream).catch(() => ({}));
     if (upstream.ok) {
       await clearPendingInteraction(taskId, resumeToken).catch(() => {});
     }

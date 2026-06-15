@@ -30,6 +30,12 @@ function normalizeSkillRef(raw: string): string {
   return value.replace(/^skills\//i, "").replace(/\/SKILL\.md$/i, "").replace(/\/+$/g, "").trim();
 }
 
+function formatUtcTimestamp(input: string | number): string {
+  const millis = typeof input === "number" ? input : Date.parse(input);
+  if (!Number.isFinite(millis)) return "unknown";
+  return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+}
+
 export function CompanySkillsPanel({
   api,
   companyId,
@@ -82,7 +88,7 @@ export function CompanySkillsPanel({
       .filter((value) => Number.isFinite(value))
       .sort((a, b) => b - a)[0];
     if (!latest) return null;
-    return new Date(latest).toLocaleString();
+    return formatUtcTimestamp(latest);
   }, [skills]);
 
   useEffect(() => {
@@ -168,7 +174,7 @@ export function CompanySkillsPanel({
                     <div className="border-t border-line/60 px-3 py-3">
                       <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
                         <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono">{skill.skill_path}</span>
-                        <span>Imported {new Date(skill.updated_at).toLocaleString()}</span>
+                        <span>Imported {formatUtcTimestamp(skill.updated_at)}</span>
                       </div>
                       <pre className="max-h-[320px] overflow-auto rounded-lg border border-line bg-black/30 px-3 py-3 font-mono text-xs leading-relaxed text-gray-300">
                         <code>{skill.body || "_No body content in SKILL.md_"}</code>

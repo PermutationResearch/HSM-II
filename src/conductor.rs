@@ -15,6 +15,8 @@ use crate::reward::{DefaultTaskEvaluator, TaskEvalContext, TaskEvaluator};
 use crate::rlm::{ReflectionResult, RLM};
 use crate::skill::{SkillBank, SkillCreditRecord};
 
+const REWARD_REPORT_LINE_MAX_BYTES: usize = 1024 * 1024;
+
 pub struct Conductor {
     pub model: String,
     pub world: Arc<RwLock<HyperStigmergicMorphogenesis>>,
@@ -96,12 +98,41 @@ impl Conductor {
         if reader.seek(std::io::SeekFrom::Start(*offset)).is_err() {
             return None;
         }
-        let mut line = String::new();
-        let bytes = reader.read_line(&mut line).ok()?;
-        if bytes == 0 {
+        let mut line = Vec::new();
+        let mut consumed = 0usize;
+
+        loop {
+            let available = reader.fill_buf().ok()?;
+            if available.is_empty() {
+                break;
+            }
+
+            let newline_pos = available.iter().position(|byte| *byte == b'\n');
+            let take = match newline_pos {
+                Some(pos) => pos + 1,
+                None => available
+                    .len()
+                    .min(REWARD_REPORT_LINE_MAX_BYTES + 1 - line.len()),
+            };
+            line.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            consumed += take;
+
+            if newline_pos.is_some() || line.len() > REWARD_REPORT_LINE_MAX_BYTES {
+                break;
+            }
+        }
+
+        if consumed == 0 {
             return None;
         }
-        *offset += bytes as u64;
+        *offset += consumed as u64;
+
+        if line.len() > REWARD_REPORT_LINE_MAX_BYTES {
+            return None;
+        }
+
+        let line = std::str::from_utf8(&line).ok()?;
         TaskEvalContext::from_json_str(line.trim())
     }
 
@@ -594,4 +625,29 @@ pub enum UiEvent {
     Token(String),
     StreamFinished(String),
     Error(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn reward_report_loader_skips_oversized_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reward.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(&vec![b'a'; REWARD_REPORT_LINE_MAX_BYTES + 8])
+            .unwrap();
+        file.write_all(b"\n{\"coherence_delta\":0.25,\"exec_ok\":true}\n")
+            .unwrap();
+        drop(file);
+
+        let mut offset = 0;
+        let first = Conductor::load_next_reward_report(Some(&path), &mut offset);
+        let second = Conductor::load_next_reward_report(Some(&path), &mut offset);
+
+        assert!(first.is_none());
+        assert_eq!(second.unwrap().coherence_delta, 0.25);
+    }
 }

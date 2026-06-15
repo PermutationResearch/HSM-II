@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::flat_intake::{
+    append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
+};
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
@@ -324,13 +327,14 @@ async fn promote_customer_request_to_task(
             Option<String>,
             String,
             String,
+            Option<String>,
             i32,
             Value,
             Option<Uuid>,
             Option<String>,
         ),
     >(
-        r#"SELECT r.id, r.title, r.body, r.request_type, r.source, r.priority, r.evidence,
+        r#"SELECT r.id, r.title, r.body, r.request_type, r.source, r.source_ref, r.priority, r.evidence,
                   r.task_id, c.name
            FROM customer_requests r
            LEFT JOIN company_customers c ON c.id = r.customer_id
@@ -348,6 +352,7 @@ async fn promote_customer_request_to_task(
         req_body,
         request_type,
         source,
+        source_ref,
         req_priority,
         evidence,
         existing_task_id,
@@ -378,14 +383,40 @@ async fn promote_customer_request_to_task(
     let display_number = next_task_display_number_tx(&mut tx, company_id)
         .await
         .map_err(|e| db_err("promote_customer_request_to_task.display_number", e))?;
-    let capability_refs = json!([
-        {
-            "kind": "customer_request",
+    let flat_intake = flat_intake_artifacts(
+        TaskEnvelopeInput {
+            source: Some(source.clone()),
+            source_ref: source_ref.clone().or_else(|| Some(request_id.to_string())),
+            intent: Some(request_type.clone()),
+            priority: Some(priority),
+            project_hint: Some("customer-requests".to_string()),
+            customer_hint: customer_name.clone(),
+            evidence_refs: evidence
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            dedupe_keys: vec![format!("customer-request:{request_id}")],
+            tags: vec![
+                "customer-request".to_string(),
+                format!("request_type:{request_type}"),
+            ],
+        },
+        &[],
+    );
+    let capability_refs = serde_json::to_value(append_flat_bead_capability_refs(
+        Some(vec![json!({
+            "kind": "ticket",
             "ref": request_id.to_string(),
-            "source": source,
-            "request_type": request_type
-        }
-    ]);
+            "role": "customer_request"
+        })]),
+        &flat_intake,
+    ))
+    .unwrap_or_else(|_| json!([]));
     let task_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO tasks
            (company_id, title, specification, capability_refs, state, owner_persona, priority, display_number)
@@ -422,7 +453,7 @@ async fn promote_customer_request_to_task(
     .bind(company_id)
     .bind(trim_optional(body.created_by).unwrap_or_else(|| "operator".to_string()))
     .bind(request_id.to_string())
-    .bind(SqlxJson(json!({ "task_id": task_id, "priority": priority })))
+    .bind(SqlxJson(json!({ "task_id": task_id, "priority": priority, "flat_intake": flat_intake.clone() })))
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err("promote_customer_request_to_task.governance", e))?;
@@ -430,7 +461,9 @@ async fn promote_customer_request_to_task(
     tx.commit()
         .await
         .map_err(|e| db_err("promote_customer_request_to_task.commit", e))?;
-    Ok(Json(json!({ "task_id": task_id, "already_linked": false })))
+    Ok(Json(
+        json!({ "task_id": task_id, "already_linked": false, "flat_intake": flat_intake }),
+    ))
 }
 
 #[cfg(test)]

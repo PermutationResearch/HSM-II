@@ -4,9 +4,35 @@
 //! Supports files, directories, URLs, and raw text.
 
 use super::RlmError;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+
+const MAX_URL_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String, RlmError> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            return Err(RlmError::StorageError(format!(
+                "response body exceeds {max} bytes"
+            )));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| RlmError::StorageError(format!("Failed to read response: {e}")))?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            return Err(RlmError::StorageError(format!(
+                "response body exceeds {max} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
+}
 
 /// Context loaded for RLM processing
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,21 +269,28 @@ impl Context {
 
     /// Fetch context from URL
     pub async fn from_url(url: &str) -> Result<Self, RlmError> {
+        let url = crate::tools::security::validate_outbound_url(url)
+            .map_err(|e| RlmError::StorageError(format!("URL blocked by outbound policy: {e}")))?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| RlmError::StorageError(e.to_string()))?;
 
         let response = client
-            .get(url)
+            .get(url.clone())
             .send()
             .await
             .map_err(|e| RlmError::StorageError(format!("HTTP error: {}", e)))?;
 
-        let content = response
-            .text()
-            .await
-            .map_err(|e| RlmError::StorageError(format!("Failed to read response: {}", e)))?;
+        if response.status().is_redirection() {
+            return Err(RlmError::StorageError(format!(
+                "redirect blocked by outbound policy: HTTP {}",
+                response.status()
+            )));
+        }
+
+        let content = response_text_limited(response, MAX_URL_CONTEXT_BYTES).await?;
 
         let metadata = ContextMetadata {
             source: url.to_string(),

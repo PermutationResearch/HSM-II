@@ -20,6 +20,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+MAX_OVERLAY_TEXT_BYTES = 512 * 1024
+
+
+def read_text_capped(path: Path) -> str:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_OVERLAY_TEXT_BYTES:
+        raise ValueError(f"overlay file too large: {path} ({st.st_size} bytes)")
+    return path.read_text(encoding="utf-8")
+
 
 def _base() -> str:
     return (os.environ.get("HSM_CONSOLE_URL") or os.environ.get("HSM_URL") or "http://127.0.0.1:3847").rstrip("/")
@@ -77,7 +88,7 @@ def main() -> int:
         else:
             text = args.text
             if args.text_file:
-                text = args.text_file.read_text(encoding="utf-8")
+                text = read_text_capped(args.text_file)
             text = text.strip()
             if not text:
                 raise ValueError("--text or non-empty --text-file required for apply")

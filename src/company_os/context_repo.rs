@@ -36,6 +36,10 @@ use super::company_memory_hybrid as hybrid;
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
 
+const MAX_CONTEXT_REPO_FILE_BYTES: u64 = 1 * 1024 * 1024;
+const MAX_CONTEXT_REPO_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONTEXT_REPO_NOTES: usize = 400;
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -285,12 +289,8 @@ async fn post_publish(
             ),
         ));
     }
-    let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let manifest_raw = read_context_repo_text(&manifest_path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     let manifest: ContextRepoManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -306,12 +306,9 @@ async fn post_publish(
         ));
     }
     let manifest_sha = crate::harness::context_repo::sha256_hex(manifest_raw.as_bytes());
-    let index_txt = std::fs::read_to_string(&index_path).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let index_txt = read_context_repo_text(&index_path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let mut total_bytes = manifest_raw.len() + index_txt.len();
     let notes_root = root.join(NOTES_DIR);
     let mut note_sections = String::new();
     if notes_root.is_dir() {
@@ -322,9 +319,31 @@ async fn post_publish(
             .map(|e| e.path().to_path_buf())
             .collect();
         paths.sort();
+        if paths.len() > MAX_CONTEXT_REPO_NOTES {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("too many context repo notes: {} (max {MAX_CONTEXT_REPO_NOTES})", paths.len())
+                })),
+            ));
+        }
         for p in paths {
             let rel = p.strip_prefix(&root).unwrap_or(&p);
-            let piece = std::fs::read_to_string(&p).unwrap_or_default();
+            let piece = read_context_repo_text(&p).map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e, "path": rel.to_string_lossy() })),
+                )
+            })?;
+            total_bytes = total_bytes.saturating_add(piece.len());
+            if total_bytes > MAX_CONTEXT_REPO_TOTAL_BYTES {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!("context repo publish too large (max {MAX_CONTEXT_REPO_TOTAL_BYTES} bytes)")
+                    })),
+                ));
+            }
             note_sections.push_str(&format!("\n### {}\n\n{}\n", rel.display(), piece));
         }
     }
@@ -453,6 +472,17 @@ async fn post_publish(
         "content_sha256": content_sha,
         "supersedes_memory_id": old_memory_id,
     })))
+}
+
+fn read_context_repo_text(path: &PathBuf) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("metadata {}: {e}", path.display()))?;
+    if meta.len() > MAX_CONTEXT_REPO_FILE_BYTES {
+        return Err(format!(
+            "{} is larger than {MAX_CONTEXT_REPO_FILE_BYTES} bytes",
+            path.display()
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
 }
 
 #[derive(Deserialize)]

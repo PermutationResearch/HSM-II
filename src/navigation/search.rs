@@ -47,13 +47,13 @@ impl SemanticSearch {
 
             scored.push(ScoredUnit {
                 unit_id: id.clone(),
-                score,
+                score: finite_score(score),
                 unit,
             });
         }
 
         // Sort by score and take top results
-        scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
 
         scored
             .into_iter()
@@ -114,6 +114,9 @@ impl SemanticSearch {
     fn keyword_match_score(&self, query: &str, unit: &ParsedUnit) -> f64 {
         let query_lower = query.to_lowercase();
         let query_words: Vec<&str> = query_lower.split_whitespace().collect();
+        if query_words.is_empty() {
+            return 0.0;
+        }
         let mut matches = 0;
 
         // Check name
@@ -234,11 +237,16 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
 
-    if norm_a == 0.0 || norm_b == 0.0 {
+    if norm_a == 0.0
+        || norm_b == 0.0
+        || !dot.is_finite()
+        || !norm_a.is_finite()
+        || !norm_b.is_finite()
+    {
         return 0.0;
     }
 
-    (dot / (norm_a * norm_b)) as f64
+    finite_score((dot / (norm_a * norm_b)) as f64)
 }
 
 /// Convert text to embedding
@@ -277,6 +285,71 @@ fn truncate(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len])
+        let boundary = s
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .take_while(|idx| *idx <= max_len)
+            .last()
+            .unwrap_or(0);
+        format!("{}...", &s[..boundary])
+    }
+}
+
+fn finite_score(score: f64) -> f64 {
+    if score.is_finite() {
+        score
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::navigation::indexer::CodeIndex;
+    use crate::navigation::parser::{Language, UnitType};
+
+    fn parsed_unit(id: &str, content: &str, embedding: Option<Vec<f32>>) -> ParsedUnit {
+        ParsedUnit {
+            id: id.to_string(),
+            name: id.to_string(),
+            unit_type: UnitType::Function,
+            language: Language::Rust,
+            file_path: "src/lib.rs".to_string(),
+            line_start: 1,
+            line_end: 1,
+            content: content.to_string(),
+            documentation: None,
+            signature: "fn demo()".to_string(),
+            dependencies: Vec::new(),
+            embedding,
+            topic: None,
+        }
+    }
+
+    #[test]
+    fn search_handles_empty_query_and_non_finite_embeddings() {
+        let mut index = CodeIndex::new();
+        index.add_unit(parsed_unit("bad", "fn bad() {}", Some(vec![f32::NAN; 128])));
+        index.add_unit(parsed_unit("good", "fn good() {}", Some(vec![1.0; 128])));
+
+        let results = SemanticSearch::new().search("", &index, 10);
+
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|result| result.relevance_score.is_finite()));
+    }
+
+    #[test]
+    fn snippet_truncation_respects_utf8_boundaries() {
+        let content = "é".repeat(120);
+        let mut index = CodeIndex::new();
+        index.add_unit(parsed_unit("unicode", &content, Some(vec![1.0; 128])));
+
+        let results = SemanticSearch::new().search("unicode", &index, 1);
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].snippet.ends_with("..."));
     }
 }

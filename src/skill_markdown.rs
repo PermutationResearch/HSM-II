@@ -7,12 +7,15 @@
 //! Use [`SkillMdCatalog::read_skill_resource`] for `scripts/`, `references/`, `assets/` (on demand).
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use serde_json::json;
 use serde_yaml::Value as YamlValue;
+
+const MAX_SKILL_MD_BYTES: u64 = 1024 * 1024;
 
 /// [Agent Skills](https://agentskills.io/specification) YAML front matter (all optional at parse time;
 /// the spec requires `name` + `description` for compliant skills).
@@ -146,7 +149,8 @@ impl SkillMdCatalog {
         let s = self
             .get(slug)
             .ok_or_else(|| anyhow!("unknown skill slug: {}", slug))?;
-        let raw = std::fs::read_to_string(&s.path).with_context(|| s.path.display().to_string())?;
+        let raw = read_text_capped(&s.path, MAX_SKILL_MD_BYTES)
+            .with_context(|| s.path.display().to_string())?;
         let (_, _, body) = parse_skill_md_raw(&raw)?;
         Ok(truncate_utf8(&body, max_bytes))
     }
@@ -162,7 +166,8 @@ impl SkillMdCatalog {
             .get(slug)
             .ok_or_else(|| anyhow!("unknown skill slug: {}", slug))?;
         let target = safe_join_under_skill_dir(&s.skill_dir, relative)?;
-        let raw = std::fs::read_to_string(&target).with_context(|| target.display().to_string())?;
+        let raw = read_text_capped(&target, max_bytes.max(1) as u64)
+            .with_context(|| target.display().to_string())?;
         Ok(truncate_utf8(&raw, max_bytes))
     }
 
@@ -318,9 +323,16 @@ fn collect_skill_md_paths(_root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> s
             continue;
         }
         let p = e.path();
-        if p.is_dir() {
+        let meta = match e.file_type() {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_skill_md_paths(_root, &p, out)?;
-        } else if name_s.eq_ignore_ascii_case("skill.md") {
+        } else if meta.is_file() && name_s.eq_ignore_ascii_case("skill.md") {
             out.push(p);
         }
     }
@@ -408,7 +420,7 @@ fn summarize_skill_file(root: &Path, skill_md: &Path) -> Result<SkillMdSummary> 
         .map(|p| p.to_path_buf())
         .ok_or_else(|| anyhow!("SKILL.md has no parent directory"))?;
     let leaf = leaf_dir_of_skill_md(skill_md);
-    let raw = std::fs::read_to_string(skill_md)?;
+    let raw = read_text_capped(skill_md, MAX_SKILL_MD_BYTES)?;
     let (fm_opt, body) = parse_frontmatter_block(&raw)?;
     let strict = agentskills_strict();
     let missing_sections = skill_contract_missing_sections(&body);
@@ -643,6 +655,34 @@ fn safe_join_under_skill_dir(skill_dir: &Path, relative: &str) -> Result<PathBuf
     Ok(target)
 }
 
+fn read_text_capped(path: &Path, max_bytes: u64) -> Result<String> {
+    let meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(anyhow!("refusing to read symlinked skill file"));
+    }
+    if !meta.file_type().is_file() {
+        return Err(anyhow!("skill path is not a regular file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(anyhow!(
+            "skill file too large: {} bytes (max: {})",
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(anyhow!("skill file too large: more than {max_bytes} bytes"));
+    }
+    String::from_utf8(bytes).context("skill file is not valid UTF-8")
+}
+
 fn titlecase_kebab(s: &str) -> String {
     s.split('-')
         .map(|w| {
@@ -830,6 +870,44 @@ mod tests {
         assert_eq!(body, "hello");
         assert!(cat
             .read_skill_resource("my-skill", "../my-skill/references/note.txt", 1024)
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_skips_symlinked_skill_md() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join("linked")).unwrap();
+        fs::write(
+            outside.path().join("linked/SKILL.md"),
+            "---\nname: linked\ndescription: outside\n---\n",
+        )
+        .unwrap();
+        symlink(outside.path().join("linked"), root.join("linked")).unwrap();
+
+        let cat = SkillMdCatalog::from_roots(&[root.to_path_buf()]);
+        assert!(cat.get("linked").is_none());
+    }
+
+    #[test]
+    fn read_skill_resource_rejects_oversized_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let skill = root.join("my-skill");
+        fs::create_dir_all(skill.join("references")).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: my-skill\ndescription: test\n---\n",
+        )
+        .unwrap();
+        fs::write(skill.join("references/big.txt"), "abcdef").unwrap();
+        let cat = SkillMdCatalog::from_roots(&[root.to_path_buf()]);
+        assert!(cat
+            .read_skill_resource("my-skill", "references/big.txt", 5)
             .is_err());
     }
 

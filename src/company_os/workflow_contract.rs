@@ -153,19 +153,19 @@ struct ViolationRow {
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
-            "/api/company/workflows/:workflow_id/contract/evaluate",
+            "/api/company/companies/:company_id/workflows/:workflow_id/contract/evaluate",
             post(evaluate_contract),
         )
         .route(
-            "/api/company/workflows/:workflow_id/contract/violations",
+            "/api/company/companies/:company_id/workflows/:workflow_id/contract/violations",
             get(list_violations).post(record_violation),
         )
         .route(
-            "/api/company/workflows/:workflow_id/contract/violations/:id/resolve",
+            "/api/company/companies/:company_id/workflows/:workflow_id/contract/violations/:id/resolve",
             post(resolve_violation),
         )
         .route(
-            "/api/company/workflows/:workflow_id/contract",
+            "/api/company/companies/:company_id/workflows/:workflow_id/contract",
             get(get_contract),
         )
 }
@@ -220,7 +220,7 @@ pub struct ResolveBody {
 /// Returns whether the contract permits proceeding and what violations exist.
 async fn evaluate_contract(
     State(st): State<ConsoleState>,
-    Path(workflow_id): Path<Uuid>,
+    Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<EvaluateContractBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
@@ -230,9 +230,10 @@ async fn evaluate_contract(
         r#"SELECT company_id, phase, contract, created_at,
                   (SELECT COUNT(*) FROM company_tool_executions WHERE company_id = w.company_id
                    AND flow->>'workflow_id' = w.id::text) as tool_call_count
-           FROM company_workflow_states w WHERE id = $1"#,
+           FROM company_workflow_states w WHERE id = $1 AND company_id = $2"#,
     )
     .bind(workflow_id)
+    .bind(company_id)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?
@@ -426,38 +427,43 @@ async fn evaluate_contract(
 
 async fn get_contract(
     State(st): State<ConsoleState>,
-    Path(workflow_id): Path<Uuid>,
+    Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
-    let contract: Value =
-        sqlx::query_scalar("SELECT contract FROM company_workflow_states WHERE id = $1")
-            .bind(workflow_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db_err)?
-            .ok_or_else(|| not_found("workflow not found"))?;
+    let contract: Value = sqlx::query_scalar(
+        "SELECT contract FROM company_workflow_states WHERE id = $1 AND company_id = $2",
+    )
+    .bind(workflow_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| not_found("workflow not found"))?;
 
     Ok(Json(
-        json!({ "workflow_id": workflow_id, "contract": contract }),
+        json!({ "company_id": company_id, "workflow_id": workflow_id, "contract": contract }),
     ))
 }
 
 async fn list_violations(
     State(st): State<ConsoleState>,
-    Path(workflow_id): Path<Uuid>,
+    Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
+
+    ensure_workflow_company(pool, workflow_id, company_id).await?;
 
     let rows = sqlx::query_as::<_, ViolationRow>(
         r#"SELECT id, workflow_id, company_id, violation_kind, violation_ref,
                   description, severity, action_taken,
                   context, resolved, resolved_by, resolved_at, created_at
            FROM company_workflow_contract_violations
-           WHERE workflow_id = $1
+           WHERE workflow_id = $1 AND company_id = $2
            ORDER BY created_at DESC"#,
     )
     .bind(workflow_id)
+    .bind(company_id)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -473,19 +479,12 @@ async fn list_violations(
 
 async fn record_violation(
     State(st): State<ConsoleState>,
-    Path(workflow_id): Path<Uuid>,
+    Path((company_id, workflow_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<RecordViolationBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
 
-    // Get company_id from workflow
-    let company_id: Uuid =
-        sqlx::query_scalar("SELECT company_id FROM company_workflow_states WHERE id = $1")
-            .bind(workflow_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db_err)?
-            .ok_or_else(|| not_found("workflow not found"))?;
+    ensure_workflow_company(pool, workflow_id, company_id).await?;
 
     sqlx::query(
         r#"INSERT INTO company_workflow_contract_violations
@@ -511,10 +510,11 @@ async fn record_violation(
                 phase = 'failed',
                 failed_reason = $2,
                 updated_at = NOW()
-               WHERE id = $1 AND phase != 'failed'"#,
+               WHERE id = $1 AND company_id = $3 AND phase != 'failed'"#,
         )
         .bind(workflow_id)
         .bind(format!("Contract violation: {}", body.description))
+        .bind(company_id)
         .execute(pool)
         .await;
     }
@@ -527,21 +527,24 @@ async fn record_violation(
 
 async fn resolve_violation(
     State(st): State<ConsoleState>,
-    Path((workflow_id, violation_id)): Path<(Uuid, Uuid)>,
+    Path((company_id, workflow_id, violation_id)): Path<(Uuid, Uuid, Uuid)>,
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = require_pool(&st)?;
+
+    ensure_workflow_company(pool, workflow_id, company_id).await?;
 
     let affected = sqlx::query(
         r#"UPDATE company_workflow_contract_violations SET
             resolved = TRUE,
             resolved_by = $2,
             resolved_at = NOW()
-           WHERE id = $1 AND workflow_id = $3 AND resolved = FALSE"#,
+           WHERE id = $1 AND workflow_id = $3 AND company_id = $4 AND resolved = FALSE"#,
     )
     .bind(violation_id)
     .bind(&body.resolved_by)
     .bind(workflow_id)
+    .bind(company_id)
     .execute(pool)
     .await
     .map_err(db_err)?
@@ -660,6 +663,27 @@ fn require_pool(st: &ConsoleState) -> Result<&PgPool, (StatusCode, Json<Value>)>
             Json(json!({ "error": "Company OS database not configured" })),
         )
     })
+}
+
+async fn ensure_workflow_company(
+    pool: &PgPool,
+    workflow_id: Uuid,
+    company_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM company_workflow_states WHERE id = $1 AND company_id = $2",
+    )
+    .bind(workflow_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    if exists.is_some() {
+        Ok(())
+    } else {
+        Err(not_found("workflow not found"))
+    }
 }
 
 fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {

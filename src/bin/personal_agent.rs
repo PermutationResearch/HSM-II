@@ -1141,6 +1141,17 @@ async fn cmd_onboard(home: &PathBuf) -> Result<()> {
     Ok(())
 }
 
+fn truncate_display_chars(value: &str, max_chars: usize) -> &str {
+    if value.chars().count() <= max_chars {
+        return value;
+    }
+    value
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| &value[..idx])
+        .unwrap_or(value)
+}
+
 /// Run MiroFish trajectory prediction
 async fn cmd_predict(
     home: &PathBuf,
@@ -1465,7 +1476,7 @@ async fn cmd_predict(
                     "  {} ({:.0}%): {}",
                     branch.variant,
                     branch.confidence * 100.0,
-                    &branch.prediction[..branch.prediction.len().min(120)]
+                    truncate_display_chars(&branch.prediction, 120)
                 );
             }
             println!();
@@ -1516,7 +1527,7 @@ async fn cmd_predict(
                 "  {} ({:.0}%): {}",
                 branch.variant,
                 branch.confidence * 100.0,
-                &branch.prediction[..branch.prediction.len().min(120)]
+                truncate_display_chars(&branch.prediction, 120)
             );
         }
         println!("\n🧩 Synthesis: {}", report.synthesis);
@@ -1692,161 +1703,167 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
 
     let mut last_tick = tokio::time::Instant::now();
     let tick_rate = tokio::time::Duration::from_millis(100);
-    let result: Result<()> = loop {
-        // Update autocomplete suggestions based on input
-        if state.input.starts_with('/') {
-            let suggestions = get_autocomplete_suggestions(&state.input);
-            let autocomplete_suggestions: Vec<AutocompleteSuggestion> = suggestions
-                .into_iter()
-                .map(|(cmd, desc)| AutocompleteSuggestion {
-                    command: cmd.to_string(),
-                    description: desc.to_string(),
-                })
-                .collect();
-            state.update_autocomplete(autocomplete_suggestions);
-        } else {
-            state.show_autocomplete = false;
-        }
+    let result: Result<()> = async {
+        loop {
+            // Update autocomplete suggestions based on input
+            if state.input.starts_with('/') {
+                let suggestions = get_autocomplete_suggestions(&state.input);
+                let autocomplete_suggestions: Vec<AutocompleteSuggestion> = suggestions
+                    .into_iter()
+                    .map(|(cmd, desc)| AutocompleteSuggestion {
+                        command: cmd.to_string(),
+                        description: desc.to_string(),
+                    })
+                    .collect();
+                state.update_autocomplete(autocomplete_suggestions);
+            } else {
+                state.show_autocomplete = false;
+            }
 
-        // Draw UI
-        terminal.draw(|f| {
-            draw_codex_interface(
-                f,
-                hyper_stigmergy::tui_codex_style::DrawCodexParams {
-                    area: f.size(),
-                    agent_name: &state.agent_name,
-                    version: &state.version,
-                    model: &state.model,
-                    current_dir: &state.current_dir,
-                    input_text: &state.input,
-                    messages: &state.messages,
-                    state: Some(&state),
-                },
-            );
-        })?;
+            // Draw UI
+            terminal.draw(|f| {
+                draw_codex_interface(
+                    f,
+                    hyper_stigmergy::tui_codex_style::DrawCodexParams {
+                        area: f.size(),
+                        agent_name: &state.agent_name,
+                        version: &state.version,
+                        model: &state.model,
+                        current_dir: &state.current_dir,
+                        input_text: &state.input,
+                        messages: &state.messages,
+                        state: Some(&state),
+                    },
+                );
+            })?;
 
-        // Check for pending agent response
-        if let Ok(response) = response_rx.try_recv() {
-            state.set_thinking(false);
-            match response {
-                Ok(agent_response) => {
-                    state.push_message("agent", &agent_response);
-                }
-                Err(e) => {
-                    state.push_message("agent", &format!("Error: {}", e));
+            // Check for pending agent response
+            if let Ok(response) = response_rx.try_recv() {
+                state.set_thinking(false);
+                match response {
+                    Ok(agent_response) => {
+                        state.push_message("agent", &agent_response);
+                    }
+                    Err(e) => {
+                        state.push_message("agent", &format!("Error: {}", e));
+                    }
                 }
             }
-        }
 
-        // Advance thinking animation if thinking
-        if state.is_thinking {
-            state.advance_thinking_animation();
-        }
+            // Advance thinking animation if thinking
+            if state.is_thinking {
+                state.advance_thinking_animation();
+            }
 
-        // Handle events with timeout
-        let timeout = tick_rate.saturating_sub(last_tick.elapsed());
+            // Handle events with timeout
+            let timeout = tick_rate.saturating_sub(last_tick.elapsed());
 
-        if crossterm::event::poll(timeout)? {
-            match handle_tui_event(&state).await? {
-                CodexEvent::Quit => break Ok(()),
-                CodexEvent::Submit => {
-                    if !state.input.is_empty() && !state.is_thinking {
-                        let user_input = state.input.clone();
-                        state.push_message("user", &user_input);
-                        state.clear_input();
+            if crossterm::event::poll(timeout)? {
+                match handle_tui_event(&state).await? {
+                    CodexEvent::Quit => break Ok(()),
+                    CodexEvent::Submit => {
+                        if !state.input.is_empty() && !state.is_thinking {
+                            let user_input = state.input.clone();
+                            state.push_message("user", &user_input);
+                            state.clear_input();
 
-                        // Handle slash commands
-                        if user_input.starts_with("/") {
-                            handle_slash_command(&user_input, &mut state).await;
+                            // Handle slash commands
+                            if user_input.starts_with("/") {
+                                handle_slash_command(&user_input, &mut state).await;
+                            } else {
+                                // Set thinking state immediately
+                                state.set_thinking(true);
+
+                                // Spawn agent handling in a separate task
+                                let agent_clone = Arc::clone(&agent);
+                                let response_tx_clone = response_tx.clone();
+                                let msg = gateway::Message {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    platform: gateway::Platform::Cli,
+                                    channel_id: "tui".to_string(),
+                                    channel_name: None,
+                                    user_id: "user".to_string(),
+                                    user_name: "User".to_string(),
+                                    content: user_input,
+                                    timestamp: chrono::Utc::now(),
+                                    attachments: vec![],
+                                    reply_to: None,
+                                    thread_workspace_root: None,
+                                };
+
+                                tokio::spawn(async move {
+                                    let mut agent = agent_clone.lock().await;
+                                    let result = agent
+                                        .handle_message(msg)
+                                        .await
+                                        .map_err(|e| anyhow::anyhow!(e));
+                                    let _ = response_tx_clone.send(result);
+                                });
+                            }
+                        }
+                    }
+                    CodexEvent::Input(c) => {
+                        state.input.push(c);
+                    }
+                    CodexEvent::Backspace => {
+                        state.input.pop();
+                        if state.input.is_empty() {
+                            state.show_autocomplete = false;
+                        }
+                    }
+                    CodexEvent::AutocompleteNext => {
+                        state.autocomplete_next();
+                    }
+                    CodexEvent::AutocompletePrev => {
+                        state.autocomplete_prev();
+                    }
+                    CodexEvent::AutocompleteSelect => {
+                        state.apply_autocomplete();
+                        // After applying autocomplete, also submit the command
+                        if !state.input.is_empty() {
+                            let user_input = state.input.clone();
+                            state.push_message("user", &user_input);
+                            state.clear_input();
+
+                            // Handle slash commands
+                            if user_input.starts_with("/") {
+                                handle_slash_command(&user_input, &mut state).await;
+                            }
+                        }
+                    }
+                    CodexEvent::ChangeModel => {
+                        // Toggle between simple display modes
+                        state.model = if state.model == "compact" {
+                            "full".to_string()
                         } else {
-                            // Set thinking state immediately
-                            state.set_thinking(true);
-
-                            // Spawn agent handling in a separate task
-                            let agent_clone = Arc::clone(&agent);
-                            let response_tx_clone = response_tx.clone();
-                            let msg = gateway::Message {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                platform: gateway::Platform::Cli,
-                                channel_id: "tui".to_string(),
-                                channel_name: None,
-                                user_id: "user".to_string(),
-                                user_name: "User".to_string(),
-                                content: user_input,
-                                timestamp: chrono::Utc::now(),
-                                attachments: vec![],
-                                reply_to: None,
-                                thread_workspace_root: None,
-                            };
-
-                            tokio::spawn(async move {
-                                let mut agent = agent_clone.lock().await;
-                                let result = agent
-                                    .handle_message(msg)
-                                    .await
-                                    .map_err(|e| anyhow::anyhow!(e));
-                                let _ = response_tx_clone.send(result);
-                            });
+                            "compact".to_string()
+                        };
+                    }
+                    CodexEvent::NoOp => {
+                        // Close autocomplete if it was showing (Esc pressed)
+                        if state.show_autocomplete {
+                            state.show_autocomplete = false;
                         }
-                    }
-                }
-                CodexEvent::Input(c) => {
-                    state.input.push(c);
-                }
-                CodexEvent::Backspace => {
-                    state.input.pop();
-                    if state.input.is_empty() {
-                        state.show_autocomplete = false;
-                    }
-                }
-                CodexEvent::AutocompleteNext => {
-                    state.autocomplete_next();
-                }
-                CodexEvent::AutocompletePrev => {
-                    state.autocomplete_prev();
-                }
-                CodexEvent::AutocompleteSelect => {
-                    state.apply_autocomplete();
-                    // After applying autocomplete, also submit the command
-                    if !state.input.is_empty() {
-                        let user_input = state.input.clone();
-                        state.push_message("user", &user_input);
-                        state.clear_input();
-
-                        // Handle slash commands
-                        if user_input.starts_with("/") {
-                            handle_slash_command(&user_input, &mut state).await;
-                        }
-                    }
-                }
-                CodexEvent::ChangeModel => {
-                    // Toggle between simple display modes
-                    state.model = if state.model == "compact" {
-                        "full".to_string()
-                    } else {
-                        "compact".to_string()
-                    };
-                }
-                CodexEvent::NoOp => {
-                    // Close autocomplete if it was showing (Esc pressed)
-                    if state.show_autocomplete {
-                        state.show_autocomplete = false;
                     }
                 }
             }
-        }
 
-        if last_tick.elapsed() >= tick_rate {
-            last_tick = tokio::time::Instant::now();
+            if last_tick.elapsed() >= tick_rate {
+                last_tick = tokio::time::Instant::now();
+            }
         }
-    };
+    }
+    .await;
 
-    // Restore terminal
-    disable_raw_mode()?;
-    terminal.backend_mut().execute(LeaveAlternateScreen)?;
+    // Always attempt terminal restoration before returning any loop error.
+    let raw_mode_result = disable_raw_mode();
+    let alternate_screen_result = terminal.backend_mut().execute(LeaveAlternateScreen);
 
     // Save agent state
     agent.lock().await.save().await?;
+
+    raw_mode_result?;
+    alternate_screen_result?;
 
     result
 }
@@ -2210,5 +2227,20 @@ async fn handle_tui_event(state: &CodexState) -> Result<CodexEvent> {
         }
     } else {
         Ok(CodexEvent::NoOp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_display_chars;
+
+    #[test]
+    fn truncate_display_chars_keeps_utf8_boundaries() {
+        let value = "éclair-分析-ready";
+
+        assert_eq!(truncate_display_chars(value, 0), "");
+        assert_eq!(truncate_display_chars(value, 1), "é");
+        assert_eq!(truncate_display_chars(value, 8), "éclair-分");
+        assert_eq!(truncate_display_chars(value, 100), value);
     }
 }

@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +61,9 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
 type Ctx = { params: Promise<{ path?: string[] }> };
 
 async function handle(req: NextRequest, ctx: Ctx) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json");
+  }
   const { path } = await ctx.params;
   return proxyToRust(req, path ?? []);
 }

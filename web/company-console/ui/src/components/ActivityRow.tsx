@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Identity } from "./Identity";
 import { timeAgo } from "../lib/timeAgo";
 import { cn } from "../lib/utils";
@@ -65,6 +66,7 @@ export function ActivityRow({
   className,
   onOpenSubject,
 }: ActivityRowProps) {
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const verb = formatVerb(event.action, event.details ?? undefined);
   const name = entityNameMap.get(`${event.entityType}:${event.entityId}`);
   const entityTitle = entityTitleMap?.get(`${event.entityType}:${event.entityId}`);
@@ -83,9 +85,15 @@ export function ActivityRow({
       <span className="text-muted-foreground">{verb}</span>
       {name ? <span className="text-foreground">{name}</span> : null}
       {entityTitle ? <span className="text-muted-foreground">— {entityTitle}</span> : null}
-      <span className="ml-auto text-xs text-muted-foreground">{timeAgo(event.createdAt)}</span>
+      <span className="ml-auto text-xs text-muted-foreground">
+        {nowMs == null ? "—" : timeAgo(event.createdAt, nowMs)}
+      </span>
     </div>
   );
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
 
   const classes = cn(
     "border-b border-border px-4 py-3 text-sm transition-colors last:border-b-0",

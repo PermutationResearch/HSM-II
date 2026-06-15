@@ -9,7 +9,7 @@
 //! hsm_outer_loop list-runs --index runs/runs_index.jsonl
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -23,6 +23,9 @@ use hyper_stigmergy::eval::{
     run_external_sync, search_fts, try_git_head, write_manifest, ArtifactPaths,
     ExternalBenchmarkBatch, ExternalBenchmarkSpec, ProposerOptions, RunManifest, RunManifestParams,
 };
+
+const MAX_EXTERNAL_SPEC_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RUNS_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(name = "hsm_outer_loop")]
@@ -154,7 +157,7 @@ fn main() -> anyhow::Result<()> {
             println!("cargo check --workspace OK (cwd {})", workspace.display());
         }
         Commands::External { spec, out } => {
-            let text = std::fs::read_to_string(&spec)
+            let text = read_text_file_limited(&spec, MAX_EXTERNAL_SPEC_BYTES)
                 .with_context(|| format!("read {}", spec.display()))?;
             let b: ExternalBenchmarkSpec =
                 serde_json::from_str(&text).context("parse ExternalBenchmarkSpec JSON")?;
@@ -183,7 +186,7 @@ fn main() -> anyhow::Result<()> {
             out,
             fail_fast,
         } => {
-            let text = std::fs::read_to_string(&spec)
+            let text = read_text_file_limited(&spec, MAX_EXTERNAL_SPEC_BYTES)
                 .with_context(|| format!("read {}", spec.display()))?;
             let batch: ExternalBenchmarkBatch =
                 serde_json::from_str(&text).context("parse ExternalBenchmarkBatch JSON")?;
@@ -309,8 +312,8 @@ fn main() -> anyhow::Result<()> {
                 println!("(no index file at {})", index.display());
                 return Ok(());
             }
-            let text =
-                std::fs::read_to_string(&index).with_context(|| index.display().to_string())?;
+            let text = read_text_file_limited(&index, MAX_RUNS_INDEX_BYTES)
+                .with_context(|| index.display().to_string())?;
             let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
             let start = lines.len().saturating_sub(limit);
             for line in &lines[start..] {
@@ -369,4 +372,15 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }

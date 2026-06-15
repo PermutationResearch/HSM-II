@@ -23,6 +23,22 @@ use crate::agent::{Agent, Role};
 use crate::federation::types::{CrossSystemVote, RemoteAgentBid, SystemId};
 use crate::skill::{Skill, SkillBank};
 
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn finite_unit_or(value: f64, fallback: f64) -> f64 {
+    finite_or(value, fallback).clamp(0.0, 1.0)
+}
+
+fn finite_positive_or(value: f64, fallback: f64) -> f64 {
+    finite_or(value, fallback).max(0.0)
+}
+
 // ── Emergent Association Types ──────────────────────────────────────────
 
 /// An emergent association detected post-skill application.
@@ -168,8 +184,8 @@ impl Default for BayesianConfidence {
 impl BayesianConfidence {
     pub fn new(prior_alpha: f64, prior_beta: f64) -> Self {
         Self {
-            alpha: prior_alpha,
-            beta: prior_beta,
+            alpha: finite_positive_or(prior_alpha, 1.0).max(f64::EPSILON),
+            beta: finite_positive_or(prior_beta, 1.0).max(f64::EPSILON),
         }
     }
 
@@ -184,13 +200,17 @@ impl BayesianConfidence {
 
     /// Posterior mean: E[θ] = α / (α + β)
     pub fn mean(&self) -> f64 {
-        self.alpha / (self.alpha + self.beta)
+        let alpha = finite_positive_or(self.alpha, 1.0).max(f64::EPSILON);
+        let beta = finite_positive_or(self.beta, 1.0).max(f64::EPSILON);
+        finite_unit_or(alpha / (alpha + beta), 0.5)
     }
 
     /// Posterior variance: Var[θ] = αβ / ((α+β)²(α+β+1))
     pub fn variance(&self) -> f64 {
-        let total = self.alpha + self.beta;
-        (self.alpha * self.beta) / (total * total * (total + 1.0))
+        let alpha = finite_positive_or(self.alpha, 1.0).max(f64::EPSILON);
+        let beta = finite_positive_or(self.beta, 1.0).max(f64::EPSILON);
+        let total = alpha + beta;
+        finite_positive_or((alpha * beta) / (total * total * (total + 1.0)), 0.0)
     }
 
     /// 95% credible interval lower bound (conservative estimate)
@@ -203,7 +223,9 @@ impl BayesianConfidence {
 
     /// Total observations
     pub fn total_observations(&self) -> f64 {
-        self.alpha + self.beta - 2.0 // subtract priors
+        let alpha = finite_positive_or(self.alpha, 1.0);
+        let beta = finite_positive_or(self.beta, 1.0);
+        (alpha + beta - 2.0).max(0.0) // subtract priors
     }
 
     /// Whether we have enough data for a confident assessment
@@ -269,6 +291,7 @@ impl ConsensusEngine {
         let association_count = relevant.len();
 
         // Execute via topological jury layers
+        let coherence_delta = finite_or(coherence_delta, 0.0);
         let bids = self.execute_jury_pipeline(skill, &relevant, agents, coherence_delta);
 
         // Anti-correlation aggregation (ACPO) with enhanced correlation penalty
@@ -342,7 +365,11 @@ impl ConsensusEngine {
             let layer0_avg = if all_bids.is_empty() {
                 0.5
             } else {
-                all_bids.iter().map(|b| b.bid_value).sum::<f64>() / all_bids.len() as f64
+                all_bids
+                    .iter()
+                    .map(|b| finite_unit_or(b.bid_value, 0.5))
+                    .sum::<f64>()
+                    / all_bids.len() as f64
             };
 
             // Chronicler's synthesis bid is anchored to layer-0 average but adjusted by consistency
@@ -351,12 +378,12 @@ impl ConsensusEngine {
             } else {
                 0.5
             };
-            let synth_bid = (layer0_avg * 0.6 + consistency * 0.4) * synth.bid_bias;
+            let synth_bid = (layer0_avg * 0.6 + consistency * 0.4) * finite_or(synth.bid_bias, 1.0);
 
             all_bids.push(AgentBid {
                 agent_id: synth.id,
                 role: synth.role,
-                bid_value: synth_bid.clamp(0.0, 1.0),
+                bid_value: finite_unit_or(synth_bid, 0.5),
                 rationale: BidRationale::PatternConsistency(consistency),
             });
         }
@@ -399,7 +426,7 @@ impl ConsensusEngine {
 
                 let combined = structural_score * 0.6 + coherence_delta.max(0.0) * 0.4;
                 (
-                    combined * agent.bid_bias,
+                    combined * finite_or(agent.bid_bias, 1.0),
                     BidRationale::StructuralImprovement(structural_score),
                 )
             }
@@ -407,12 +434,15 @@ impl ConsensusEngine {
                 // Catalysts value novelty and new connections
                 let new_connections: usize =
                     associations.iter().map(|a| a.vertices_involved.len()).sum();
-                let novelty_avg = associations.iter().map(|a| a.novelty_score).sum::<f64>()
+                let novelty_avg = associations
+                    .iter()
+                    .map(|a| finite_unit_or(a.novelty_score, 0.0))
+                    .sum::<f64>()
                     / associations.len().max(1) as f64;
 
                 let combined = (new_connections as f64 / 20.0).min(1.0) * 0.5 + novelty_avg * 0.5;
                 (
-                    combined * agent.bid_bias,
+                    combined * finite_or(agent.bid_bias, 1.0),
                     BidRationale::NewConnections(new_connections),
                 )
             }
@@ -432,7 +462,7 @@ impl ConsensusEngine {
                 let bonus = if cross_domain { 0.2 } else { 0.0 };
 
                 (
-                    (consistency + bonus).min(1.0) * agent.bid_bias,
+                    (consistency + bonus).min(1.0) * finite_or(agent.bid_bias, 1.0),
                     BidRationale::PatternConsistency(consistency),
                 )
             }
@@ -445,7 +475,10 @@ impl ConsensusEngine {
                     })
                     .count() as f64;
 
-                let avg_coherence = associations.iter().map(|a| a.coherence_delta).sum::<f64>()
+                let avg_coherence = associations
+                    .iter()
+                    .map(|a| finite_or(a.coherence_delta, 0.0))
+                    .sum::<f64>()
                     / associations.len().max(1) as f64;
 
                 let coherence_penalty = if avg_coherence < 0.0 {
@@ -456,7 +489,8 @@ impl ConsensusEngine {
 
                 let evidence = (risk_count * 0.3 / associations.len().max(1) as f64).min(0.8);
                 let base = 0.4 + evidence;
-                let value = (base - coherence_penalty).clamp(0.1, 0.9) * agent.bid_bias;
+                let value =
+                    (base - coherence_penalty).clamp(0.1, 0.9) * finite_or(agent.bid_bias, 1.0);
                 (value, BidRationale::RiskConcern(coherence_penalty))
             }
             Role::Explorer => {
@@ -471,7 +505,10 @@ impl ConsensusEngine {
                     })
                     .count() as f64;
 
-                let novelty_avg = associations.iter().map(|a| a.novelty_score).sum::<f64>()
+                let novelty_avg = associations
+                    .iter()
+                    .map(|a| finite_unit_or(a.novelty_score, 0.0))
+                    .sum::<f64>()
                     / associations.len().max(1) as f64;
 
                 let unique_vertices = associations
@@ -495,7 +532,7 @@ impl ConsensusEngine {
                     + type_diversity * 0.3)
                     .min(1.0);
                 (
-                    combined * agent.bid_bias,
+                    combined * finite_or(agent.bid_bias, 1.0),
                     BidRationale::DiversityProbe(type_diversity),
                 )
             }
@@ -519,7 +556,7 @@ impl ConsensusEngine {
 
                 let combined = clarity_score * 0.5 + structural_value * 0.5;
                 (
-                    combined * agent.bid_bias,
+                    combined * finite_or(agent.bid_bias, 1.0),
                     BidRationale::StructuralImprovement(structural_value),
                 )
             }
@@ -528,7 +565,7 @@ impl ConsensusEngine {
         AgentBid {
             agent_id: agent.id,
             role: agent.role,
-            bid_value: bid_value.clamp(0.0, 1.0),
+            bid_value: finite_unit_or(bid_value, 0.5),
             rationale,
         }
     }
@@ -542,7 +579,10 @@ impl ConsensusEngine {
             return (0.5, 0.0, 0.0);
         }
 
-        let values: Vec<f64> = bids.iter().map(|b| b.bid_value).collect();
+        let values: Vec<f64> = bids
+            .iter()
+            .map(|b| finite_unit_or(b.bid_value, 0.5))
+            .collect();
         let mean = values.iter().sum::<f64>() / values.len() as f64;
 
         // Compute bid variance as a diversity proxy
@@ -561,25 +601,28 @@ impl ConsensusEngine {
         let role_diversity = role_set.len() as f64 / Role::COUNT as f64;
 
         // Diversity factor: combines bid variance + role diversity
-        let diversity_factor = (std_dev * 0.5 + role_diversity * 0.5).max(self.min_diversity);
+        let diversity_factor = finite_unit_or(std_dev * 0.5 + role_diversity * 0.5, 0.0)
+            .max(finite_unit_or(self.min_diversity, 0.0));
 
         // Pairwise bid correlation (cosine similarity proxy)
         // High correlation = all bids clustered near mean = low spread
         let correlation = Self::bid_correlation(&values);
 
         // Correlation-based diversity penalty (the core ACPO enhancement)
-        let correlation_penalty = correlation * self.correlation_lambda;
+        let correlation_penalty = correlation * finite_unit_or(self.correlation_lambda, 0.0);
 
         // Legacy anti-correlation penalty for very low variance
         let groupthink_penalty = if std_dev < 0.1 && bids.len() > 2 {
-            self.anti_correlation_penalty
+            finite_unit_or(self.anti_correlation_penalty, 0.0)
         } else {
             0.0
         };
 
         // Final utility: mean * diversity * (1 - correlation_penalty) - groupthink_penalty
-        let utility = (mean * diversity_factor * (1.0 - correlation_penalty) - groupthink_penalty)
-            .clamp(0.0, 1.0);
+        let utility = finite_unit_or(
+            mean * diversity_factor * (1.0 - correlation_penalty) - groupthink_penalty,
+            0.5,
+        );
 
         (utility, diversity_factor, correlation)
     }
@@ -594,7 +637,7 @@ impl ConsensusEngine {
             return 0.0;
         }
 
-        let _mean = values.iter().sum::<f64>() / values.len() as f64;
+        let values: Vec<f64> = values.iter().map(|v| finite_unit_or(*v, 0.5)).collect();
 
         // Pairwise absolute difference (lower = more correlated)
         let mut total_diff = 0.0;
@@ -663,21 +706,26 @@ impl ConsensusEngine {
                 continue;
             }
 
-            let trust = trust_map.get(&vote.voter_system).copied().unwrap_or(0.3);
+            let trust = finite_unit_or(
+                trust_map.get(&vote.voter_system).copied().unwrap_or(0.3),
+                0.3,
+            );
+            let confidence = finite_unit_or(vote.confidence, 0.0);
             let vote_value = match vote.verdict {
                 ConsensusVerdict::Promote => 0.85,
                 ConsensusVerdict::Maintain => 0.5,
                 ConsensusVerdict::Suspend => 0.15,
             };
 
-            weighted_sum += vote_value * trust * vote.confidence;
-            weight_total += trust * vote.confidence;
+            weighted_sum += vote_value * trust * confidence;
+            weight_total += trust * confidence;
         }
 
         if weight_total > 0.0 {
             let remote_utility = weighted_sum / weight_total;
             // Blend local (60%) and remote (40%) utility
-            result.utility_score = result.utility_score * 0.6 + remote_utility * 0.4;
+            result.utility_score =
+                finite_unit_or(result.utility_score * 0.6 + remote_utility * 0.4, 0.5);
 
             // Re-evaluate verdict with blended score
             result.verdict = if result.utility_score > self.promote_threshold {
@@ -704,15 +752,20 @@ impl ConsensusEngine {
             return (0.5, 0.0, 0.0);
         }
 
-        let trust_map: std::collections::HashMap<&SystemId, f64> =
-            trust_scores.iter().map(|(s, t)| (s, *t)).collect();
+        let trust_map: std::collections::HashMap<&SystemId, f64> = trust_scores
+            .iter()
+            .map(|(s, t)| (s, finite_unit_or(*t, 0.3)))
+            .collect();
 
         // Collect all bid values (local at full weight, remote trust-discounted)
-        let mut all_values: Vec<f64> = local_bids.iter().map(|b| b.bid_value).collect();
+        let mut all_values: Vec<f64> = local_bids
+            .iter()
+            .map(|b| finite_unit_or(b.bid_value, 0.5))
+            .collect();
 
         for rb in remote_bids {
             let trust = trust_map.get(&rb.system_id).copied().unwrap_or(0.3);
-            all_values.push(rb.bid_value * trust);
+            all_values.push(finite_unit_or(rb.bid_value, 0.5) * trust);
         }
 
         if all_values.is_empty() {
@@ -735,13 +788,13 @@ impl ConsensusEngine {
             remote_bids.iter().map(|b| &b.system_id).collect();
         let system_diversity_bonus = (unique_systems.len() as f64 * 0.05).min(0.2);
 
-        let diversity_factor =
-            (std_dev * 0.4 + system_diversity_bonus + 0.3).max(self.min_diversity);
+        let diversity_factor = finite_unit_or(std_dev * 0.4 + system_diversity_bonus + 0.3, 0.3)
+            .max(finite_unit_or(self.min_diversity, 0.0));
 
         let correlation = Self::bid_correlation(&all_values);
-        let correlation_penalty = correlation * self.correlation_lambda;
+        let correlation_penalty = correlation * finite_unit_or(self.correlation_lambda, 0.0);
 
-        let utility = (mean * diversity_factor * (1.0 - correlation_penalty)).clamp(0.0, 1.0);
+        let utility = finite_unit_or(mean * diversity_factor * (1.0 - correlation_penalty), 0.5);
 
         (utility, diversity_factor, correlation)
     }
@@ -763,6 +816,7 @@ impl ConsensusEngine {
             match result.verdict {
                 ConsensusVerdict::Promote => {
                     if let Some(skill) = skill_bank.get_skill_mut(&result.skill_id) {
+                        skill.confidence = finite_unit_or(skill.confidence, 0.5);
                         skill.confidence = (skill.confidence + 0.1).min(0.99);
                         skill.status = SkillStatus::Advanced;
                         promoted += 1;
@@ -778,13 +832,13 @@ impl ConsensusEngine {
                                 if *revival_attempts >= 3 {
                                     // After 3 failed revival attempts, actually deprecate
                                     skill.status = SkillStatus::Deprecated;
-                                    skill.confidence *= 0.3;
+                                    skill.confidence = finite_unit_or(skill.confidence, 0.5) * 0.3;
                                 } else {
                                     skill.status = SkillStatus::Suspended {
                                         suspended_at_tick: current_tick,
                                         revival_attempts: revival_attempts + 1,
                                     };
-                                    skill.confidence *= 0.7;
+                                    skill.confidence = finite_unit_or(skill.confidence, 0.5) * 0.7;
                                 }
                             }
                             _ => {
@@ -792,7 +846,7 @@ impl ConsensusEngine {
                                     suspended_at_tick: current_tick,
                                     revival_attempts: 0,
                                 };
-                                skill.confidence *= 0.8;
+                                skill.confidence = finite_unit_or(skill.confidence, 0.5) * 0.8;
                             }
                         }
                         suspended += 1;
@@ -1023,8 +1077,8 @@ impl CorrelationMonitor {
         Self {
             history: VecDeque::new(),
             window_size,
-            threshold,
-            recovery_threshold: recovery,
+            threshold: finite_unit_or(threshold, 0.80),
+            recovery_threshold: finite_unit_or(recovery, 0.60),
             in_respec: false,
         }
     }
@@ -1032,6 +1086,10 @@ impl CorrelationMonitor {
     /// Update with a new correlation observation from a consensus round.
     /// Returns a RespecAction if a state transition occurs.
     pub fn update(&mut self, correlation: f64) -> Option<RespecAction> {
+        if !correlation.is_finite() {
+            return None;
+        }
+        let correlation = correlation.clamp(0.0, 1.0);
         self.history.push_back(correlation);
         if self.history.len() > self.window_size {
             self.history.pop_front();
@@ -1041,7 +1099,7 @@ impl CorrelationMonitor {
             return None;
         }
 
-        let avg = self.history.iter().sum::<f64>() / self.history.len() as f64;
+        let avg = self.rolling_average();
 
         if avg > self.threshold && !self.in_respec {
             self.in_respec = true;
@@ -1059,7 +1117,16 @@ impl CorrelationMonitor {
         if self.history.is_empty() {
             return 0.0;
         }
-        self.history.iter().sum::<f64>() / self.history.len() as f64
+        let finite: Vec<f64> = self
+            .history
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .collect();
+        if finite.is_empty() {
+            return 0.0;
+        }
+        finite.iter().sum::<f64>() / finite.len() as f64
     }
 
     /// Apply re-specialization actions to agents.
@@ -1069,7 +1136,7 @@ impl CorrelationMonitor {
         for agent in agents.iter_mut() {
             // Inject diversity noise into bid_bias
             let noise = (rand::random::<f64>() - 0.5) * 0.4;
-            agent.bid_bias = (agent.bid_bias + noise).clamp(0.3, 3.0);
+            agent.bid_bias = (finite_or(agent.bid_bias, 1.0) + noise).clamp(0.3, 3.0);
         }
     }
 }
@@ -1180,6 +1247,9 @@ impl GuardianCritic {
     ) -> VetoCheck {
         let mut violations = Vec::new();
         let mut score = 1.0;
+        let coherence = finite_unit_or(coherence, 0.0);
+        let coherence_delta = finite_or(coherence_delta, -self.max_coherence_drop * 2.0);
+        let skill_confidence = finite_unit_or(skill_confidence, 0.0);
 
         // Check coherence floor
         if coherence < self.min_coherence {
@@ -1222,5 +1292,170 @@ impl GuardianCritic {
             score,
             violations,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Drives;
+    use crate::skill::{SkillCuration, SkillLevel, SkillScope, SkillSource};
+
+    fn test_skill() -> Skill {
+        Skill {
+            id: "skill-a".to_string(),
+            title: "Skill A".to_string(),
+            principle: "Test principle".to_string(),
+            when_to_apply: vec![],
+            level: SkillLevel::General,
+            source: SkillSource::Seeded,
+            confidence: f64::NAN,
+            usage_count: 1,
+            success_count: 1,
+            failure_count: 0,
+            embedding: None,
+            created_at: 0,
+            last_evolved: 0,
+            status: SkillStatus::Active,
+            bayesian: BayesianConfidence::default(),
+            credit_ema: 0.0,
+            credit_count: 0,
+            last_credit_tick: 0,
+            curation: SkillCuration::default(),
+            scope: SkillScope::default(),
+            delegation_ema: 0.0,
+            delegation_count: 0,
+            hired_count: 0,
+        }
+    }
+
+    fn test_agent(id: u64, role: Role, bid_bias: f64) -> Agent {
+        Agent {
+            id,
+            drives: Drives {
+                curiosity: 0.5,
+                harmony: 0.5,
+                growth: 0.5,
+                transcendence: 0.5,
+            },
+            learning_rate: 0.1,
+            description: String::new(),
+            role,
+            bid_bias,
+            jw: 0.0,
+        }
+    }
+
+    #[test]
+    fn bayesian_confidence_rejects_non_finite_priors() {
+        let confidence = BayesianConfidence::new(f64::NAN, f64::INFINITY);
+
+        assert!(confidence.alpha.is_finite());
+        assert!(confidence.beta.is_finite());
+        assert!(confidence.mean().is_finite());
+        assert!(confidence.variance().is_finite());
+    }
+
+    #[test]
+    fn consensus_aggregation_neutralizes_non_finite_bids() {
+        let engine = ConsensusEngine::default();
+        let bids = vec![
+            AgentBid {
+                agent_id: 1,
+                role: Role::Architect,
+                bid_value: f64::NAN,
+                rationale: BidRationale::PatternConsistency(0.0),
+            },
+            AgentBid {
+                agent_id: 2,
+                role: Role::Critic,
+                bid_value: f64::INFINITY,
+                rationale: BidRationale::RiskConcern(0.0),
+            },
+        ];
+
+        let (utility, diversity, correlation) = engine.acpo_aggregate(&bids);
+
+        assert!(utility.is_finite());
+        assert!(diversity.is_finite());
+        assert!(correlation.is_finite());
+        assert!((0.0..=1.0).contains(&utility));
+    }
+
+    #[test]
+    fn cross_system_acpo_neutralizes_non_finite_remote_values() {
+        let engine = ConsensusEngine::default();
+        let local_bids = vec![AgentBid {
+            agent_id: 1,
+            role: Role::Architect,
+            bid_value: f64::NAN,
+            rationale: BidRationale::PatternConsistency(0.0),
+        }];
+        let remote_bids = vec![RemoteAgentBid {
+            system_id: "remote".to_string(),
+            role: "critic".to_string(),
+            bid_value: f64::INFINITY,
+            confidence: f64::NAN,
+        }];
+        let trust_scores = vec![("remote".to_string(), f64::INFINITY)];
+
+        let (utility, diversity, correlation) =
+            engine.cross_system_acpo_aggregate(&local_bids, &remote_bids, &trust_scores);
+
+        assert!(utility.is_finite());
+        assert!(diversity.is_finite());
+        assert!(correlation.is_finite());
+    }
+
+    #[test]
+    fn evaluate_skill_handles_non_finite_inputs() {
+        let engine = ConsensusEngine::default();
+        let skill = test_skill();
+        let associations = vec![EmergentAssociation {
+            skill_id: skill.id.clone(),
+            association_type: AssociationType::BridgeFormation {
+                from_cluster: 1,
+                to_cluster: 2,
+            },
+            vertices_involved: vec![1, 2],
+            coherence_delta: f64::NAN,
+            novelty_score: f64::INFINITY,
+            detected_at_tick: 0,
+        }];
+        let agents = vec![
+            test_agent(1, Role::Architect, f64::NAN),
+            test_agent(2, Role::Critic, f64::INFINITY),
+        ];
+
+        let result = engine.evaluate_skill(&skill, &associations, &agents, f64::NAN);
+
+        assert!(result.utility_score.is_finite());
+        assert!(result.diversity_factor.is_finite());
+        assert!(result.bid_correlation.is_finite());
+        assert!(result
+            .agent_bids
+            .iter()
+            .all(|bid| bid.bid_value.is_finite()));
+    }
+
+    #[test]
+    fn correlation_monitor_rejects_non_finite_history() {
+        let mut monitor = CorrelationMonitor::new(3, 0.8, 0.6);
+
+        assert_eq!(monitor.update(f64::NAN), None);
+        assert!(monitor.history.is_empty());
+        assert_eq!(monitor.update(0.9), Some(RespecAction::Trigger));
+        assert!(monitor.rolling_average().is_finite());
+    }
+
+    #[test]
+    fn guardian_check_handles_non_finite_scores() {
+        let critic = GuardianCritic::default();
+
+        let check = critic.check(f64::NAN, f64::INFINITY, 0, f64::NAN);
+
+        assert!(check.score.is_finite());
+        assert!(!check.approved);
+        assert!(!check.violations.is_empty());
     }
 }

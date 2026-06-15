@@ -20,6 +20,19 @@ export const maxDuration = 360;
 
 /** Maximum notes per request — prevents memory exhaustion via oversized payloads. */
 const MAX_NOTES = 500;
+const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
+const MAX_NOTE_TEXT_CHARS = 20_000;
+
+function requestBodyTooLarge(req: NextRequest): boolean {
+  const raw = req.headers.get("content-length");
+  if (!raw) return false;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > MAX_REQUEST_BYTES;
+}
+
+function notesWithinBounds(notes: AgentChatRequestBody["notes"]): boolean {
+  return notes.every((note) => typeof note?.text === "string" && note.text.length <= MAX_NOTE_TEXT_CHARS);
+}
 
 function parseBody(raw: unknown): AgentChatRequestBody | null {
   const bodyObj = asObject(raw);
@@ -29,6 +42,7 @@ function parseBody(raw: unknown): AgentChatRequestBody | null {
   if (!taskId || !persona) return null;
   const notes = Array.isArray(bodyObj.notes) ? (bodyObj.notes as AgentChatRequestBody["notes"]) : [];
   if (notes.length > MAX_NOTES) return null;
+  if (!notesWithinBounds(notes)) return null;
   return {
     taskId,
     persona,
@@ -55,6 +69,15 @@ export async function POST(req: NextRequest) {
         },
       );
     }
+  }
+  if (requestBodyTooLarge(req)) {
+    return new Response(
+      JSON.stringify({ type: "error", message: `request body exceeds maximum size (${MAX_REQUEST_BYTES} bytes)` }) + "\n",
+      {
+        status: 413,
+        headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+      },
+    );
   }
   const bodyRaw = await req.json().catch(() => null);
   const body = parseBody(bodyRaw);

@@ -16,6 +16,9 @@ use hyper_stigmergy::eval::autoreason::{run_autoreason, AutoreasonConfig};
 use hyper_stigmergy::eval::init_eval_env;
 use hyper_stigmergy::llm::client::LlmClient;
 
+const MAX_PROMPT_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_JSONL_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Parser, Debug)]
 #[command(name = "hsm-autoreason")]
 #[command(
@@ -118,10 +121,10 @@ async fn main() -> anyhow::Result<()> {
         jobs.push(p.clone());
     }
     if let Some(ref path) = cli.prompt_file {
-        jobs.push(std::fs::read_to_string(path)?);
+        jobs.push(read_text_file_limited(path, MAX_PROMPT_FILE_BYTES)?);
     }
     if let Some(ref path) = cli.jsonl {
-        let text = std::fs::read_to_string(path)?;
+        let text = read_text_file_limited(path, MAX_JSONL_BYTES)?;
         for line in text.lines().take(cli.jsonl_limit) {
             let line = line.trim();
             if line.is_empty() {
@@ -178,4 +181,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn read_text_file_limited(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }

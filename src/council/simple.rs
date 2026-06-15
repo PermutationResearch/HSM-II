@@ -10,6 +10,22 @@ use super::{
 use crate::agent::{AgentId, Role};
 use serde::{Deserialize, Serialize};
 
+fn finite_unit_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback.clamp(0.0, 1.0)
+    }
+}
+
+fn finite_weight_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        fallback.max(0.0)
+    }
+}
+
 /// A council operating in simple mode
 pub struct SimpleCouncil {
     council_id: CouncilId,
@@ -141,19 +157,21 @@ impl SimpleCouncil {
         };
 
         if let Some(context) = &proposal.stigmergic_context {
+            let context_confidence = finite_unit_or(context.confidence, 0.0);
             if context.require_council_review {
                 approval_probability *= 0.9;
             }
             if Some(member.agent_id) == context.preferred_agent {
-                approval_probability = (approval_probability + 0.15 * context.confidence).min(0.98);
-            } else if context.preferred_agent.is_some() && context.confidence > 0.65 {
-                approval_probability = (approval_probability - 0.05 * context.confidence).max(0.05);
+                approval_probability = (approval_probability + 0.15 * context_confidence).min(0.98);
+            } else if context.preferred_agent.is_some() && context_confidence > 0.65 {
+                approval_probability = (approval_probability - 0.05 * context_confidence).max(0.05);
             }
         }
 
         // Add some randomness based on expertise (experts more certain)
-        let certainty = member.expertise_score;
-        let final_prob = approval_probability * certainty + 0.5 * (1.0 - certainty);
+        let certainty = finite_unit_or(member.expertise_score, 0.5);
+        let final_prob =
+            finite_unit_or(approval_probability, 0.5) * certainty + 0.5 * (1.0 - certainty);
 
         let value = if final_prob > 0.5 {
             VoteValue::Approve
@@ -164,7 +182,7 @@ impl SimpleCouncil {
         Vote {
             agent_id: member.agent_id,
             value,
-            weight: member.participation_weight,
+            weight: finite_weight_or(member.participation_weight, 1.0),
             reasoning: format!("{:?} vote based on role expertise", member.role),
         }
     }
@@ -175,10 +193,11 @@ impl SimpleCouncil {
         let mut total_weight = 0.0;
 
         for vote in &self.votes {
-            total_weight += vote.weight;
+            let weight = finite_weight_or(vote.weight, 0.0);
+            total_weight += weight;
             match vote.value {
-                VoteValue::Approve => approve_weight += vote.weight,
-                VoteValue::Reject => _reject_weight += vote.weight,
+                VoteValue::Approve => approve_weight += weight,
+                VoteValue::Reject => _reject_weight += weight,
                 VoteValue::Abstain => {}
             }
         }
@@ -255,4 +274,48 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::council::{CouncilMode, StigmergicCouncilContext};
+
+    #[tokio::test]
+    async fn simple_council_ignores_non_finite_vote_inputs() {
+        let members = vec![
+            CouncilMember {
+                agent_id: 1,
+                role: Role::Architect,
+                expertise_score: f64::NAN,
+                participation_weight: f64::INFINITY,
+            },
+            CouncilMember {
+                agent_id: 2,
+                role: Role::Critic,
+                expertise_score: f64::INFINITY,
+                participation_weight: f64::NAN,
+            },
+        ];
+        let mut proposal = Proposal::new("p1", "Implement tool", "implement code tool", 1);
+        proposal.stigmergic_context = Some(StigmergicCouncilContext {
+            preferred_agent: Some(1),
+            preferred_tool: None,
+            confidence: f64::NAN,
+            require_council_review: true,
+            rationale: "test".to_string(),
+            evidence: vec![],
+            graph_snapshot_bullets: vec![],
+            graph_queries: vec![],
+        });
+        let mut council = SimpleCouncil::new(uuid::Uuid::new_v4(), members);
+
+        let decision = council
+            .evaluate(&proposal, CouncilMode::Simple)
+            .await
+            .expect("simple council should evaluate");
+
+        assert!(decision.confidence.is_finite());
+        assert!(council.votes.iter().all(|vote| vote.weight.is_finite()));
+    }
 }

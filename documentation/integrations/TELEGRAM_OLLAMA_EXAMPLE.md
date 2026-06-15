@@ -142,9 +142,13 @@ Ollama might not be running or is bound to localhost only:
 # Check if Ollama is running
 ps aux | grep ollama
 
-# Bind to all interfaces (if needed)
-OLLAMA_HOST=0.0.0.0 ollama serve
+# Prefer localhost for a single-machine assistant
+OLLAMA_HOST=127.0.0.1 ollama serve
 ```
+
+Only bind Ollama to `0.0.0.0` on a private network behind a firewall or reverse
+proxy with authentication. A public Ollama port gives anyone who can reach it a
+model execution endpoint on your machine.
 
 ### Telegram bot not responding
 

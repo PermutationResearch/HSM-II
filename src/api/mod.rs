@@ -28,8 +28,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::path::Path as StdPath;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::sync::RwLock;
 
 use crate::architecture_blueprint::{
@@ -308,6 +310,9 @@ pub struct SkillSummary {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
+const MAX_HONCHO_PEER_JSON_BYTES: u64 = 512 * 1024;
+const MAX_HONCHO_CONTEXT_BUDGET: usize = 32_000;
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 fn require_world(
@@ -333,6 +338,38 @@ fn now_ts() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn finite_unit_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+async fn read_json_file_capped(path: &StdPath, max_bytes: u64) -> Result<Vec<u8>, StatusCode> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if metadata.len() > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut out = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if out.len() as u64 > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(out)
 }
 
 fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
@@ -581,7 +618,7 @@ async fn create_belief(
 
     let id = world.add_belief_with_extras(
         &req.content,
-        req.confidence.clamp(0.0, 1.0),
+        finite_unit_or(req.confidence, default_confidence()),
         BeliefSource::UserProvided,
         AddBeliefExtras {
             owner_namespace: req.owner_namespace,
@@ -623,7 +660,7 @@ async fn list_skills(State(state): State<ApiState>) -> ApiResult<Vec<SkillSummar
             id: s.id.clone(),
             title: s.title.clone(),
             principle: s.principle.clone(),
-            confidence: s.confidence,
+            confidence: finite_unit_or(s.confidence, 0.5),
             usage_count: s.usage_count,
         })
         .collect();
@@ -643,9 +680,13 @@ async fn get_skill(State(state): State<ApiState>, Path(id): Path<String>) -> Api
         .ok_or((StatusCode::NOT_FOUND, format!("Skill {} not found", id)))
 }
 
-async fn create_skill(State(state): State<ApiState>, Json(skill): Json<Skill>) -> ApiResult<Skill> {
+async fn create_skill(
+    State(state): State<ApiState>,
+    Json(mut skill): Json<Skill>,
+) -> ApiResult<Skill> {
     let mut guard = state.inner.write().await;
     let world = require_world_mut(&mut guard.world)?;
+    skill.confidence = finite_unit_or(skill.confidence, 0.5);
     let returned = skill.clone();
     world.skill_bank.general_skills.push(skill);
     Ok(Json(returned))
@@ -677,7 +718,7 @@ async fn rank_context(
                 .count() as f64;
             let union = (query_words.len() + content_words.len()) as f64 - intersection;
             let relevance = if union > 0.0 {
-                (intersection / union) * b.confidence
+                (intersection / union) * finite_unit_or(b.confidence, 0.0)
             } else {
                 0.0
             };
@@ -787,7 +828,7 @@ async fn upsert_trust(
             last_interaction: ts,
         });
 
-    edge.score = req.score.clamp(0.0, 1.0);
+    edge.score = finite_unit_or(req.score, 0.0);
     edge.last_interaction = ts;
 
     let resp = TrustEdgeResponse {
@@ -818,8 +859,8 @@ async fn council_propose(
 
     let proposal_id = uuid::Uuid::new_v4().to_string();
     let mut proposal = Proposal::new(&proposal_id, &req.title, &req.description, req.proposer_id);
-    proposal.complexity = req.complexity.clamp(0.0, 1.0);
-    proposal.urgency = req.urgency.clamp(0.0, 1.0);
+    proposal.complexity = finite_unit_or(req.complexity, default_complexity());
+    proposal.urgency = finite_unit_or(req.urgency, default_urgency());
 
     // Accept the proposal for asynchronous council deliberation.
     // Full deliberation would be driven by the council engine in the main loop.
@@ -888,8 +929,10 @@ async fn honcho_list_peers(
     if let Ok(mut dir) = tokio::fs::read_dir(&peers_dir).await {
         while let Ok(Some(entry)) = dir.next_entry().await {
             if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Ok(raw) = tokio::fs::read_to_string(entry.path()).await {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Ok(raw) =
+                    read_json_file_capped(&entry.path(), MAX_HONCHO_PEER_JSON_BYTES).await
+                {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
                         peers.push(v);
                     }
                 }
@@ -907,9 +950,13 @@ async fn honcho_get_peer(
     Path(peer_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     use crate::honcho::user_representation::UserRepresentation;
-    let repr = UserRepresentation::load(&hs.honcho_home, &peer_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let path = UserRepresentation::file_path(&hs.honcho_home, &peer_id);
+    let repr = match read_json_file_capped(&path, MAX_HONCHO_PEER_JSON_BYTES).await {
+        Ok(raw) => serde_json::from_slice::<UserRepresentation>(&raw)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        Err(StatusCode::NOT_FOUND) => UserRepresentation::empty(peer_id),
+        Err(status) => return Err(status),
+    };
     Ok(Json(serde_json::to_value(repr).unwrap_or_default()))
 }
 
@@ -932,13 +979,19 @@ async fn honcho_packed_context(
     use crate::honcho::context_packer::{ContextBudget, PackedContextBuilder};
     use crate::honcho::user_representation::UserRepresentation;
 
-    let repr = UserRepresentation::load(&hs.honcho_home, &peer_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let path = UserRepresentation::file_path(&hs.honcho_home, &peer_id);
+    let repr = match read_json_file_capped(&path, MAX_HONCHO_PEER_JSON_BYTES).await {
+        Ok(raw) => serde_json::from_slice::<UserRepresentation>(&raw)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        Err(StatusCode::NOT_FOUND) => UserRepresentation::empty(peer_id),
+        Err(status) => return Err(status),
+    };
 
-    let packed = PackedContextBuilder::new(ContextBudget::from_total(q.budget))
-        .with_peer_representation(repr)
-        .build();
+    let packed = PackedContextBuilder::new(ContextBudget::from_total(
+        q.budget.clamp(256, MAX_HONCHO_CONTEXT_BUDGET),
+    ))
+    .with_peer_representation(repr)
+    .build();
 
     Ok(Json(serde_json::to_value(packed).unwrap_or_default()))
 }
@@ -1229,7 +1282,7 @@ async fn paperclip_emit_signal(
         kind,
         source: "api".into(),
         description: req.description,
-        severity: req.severity,
+        severity: finite_unit_or(req.severity, default_severity()),
         timestamp: now_ts(),
         metadata: req.metadata,
     };

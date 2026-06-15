@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use super::env_flags;
 
@@ -300,35 +301,68 @@ fn with_temp_input<F>(bytes: &[u8], suffix: &str, f: F) -> Result<String, String
 where
     F: FnOnce(&Path) -> Result<String, String>,
 {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!(
-        "hsm-doc-parse-{}-{}{suffix}",
-        std::process::id(),
-        stamp
-    ));
-    {
-        let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().ok();
-    }
-    let result = f(&path);
-    let _ = std::fs::remove_file(&path);
-    result
+    let mut file = tempfile::Builder::new()
+        .prefix("hsm-doc-parse-")
+        .suffix(suffix)
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    let path = file.path().to_path_buf();
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.as_file_mut().sync_all().ok();
+    f(&path)
+}
+
+fn parser_timeout() -> Duration {
+    let secs = std::env::var("HSM_DOCUMENT_PARSER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60)
+        .clamp(5, 600);
+    Duration::from_secs(secs)
 }
 
 fn run_capture(cmd: &mut Command) -> Result<String, String> {
-    let output = cmd
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("spawn {}: {e}", cmd.get_program().to_string_lossy()))?;
-    decode_output(output)
+    let timeout = parser_timeout();
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| format!("wait {}: {e}", cmd.get_program().to_string_lossy()))?;
+                return decode_output(output);
+            }
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{} timed out after {}s",
+                    cmd.get_program().to_string_lossy(),
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                return Err(format!("wait {}: {e}", cmd.get_program().to_string_lossy()));
+            }
+        }
+    }
 }
 
 fn decode_output(output: Output) -> Result<String, String> {
+    const MAX_PARSER_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+    if output.stdout.len() > MAX_PARSER_OUTPUT_BYTES
+        || output.stderr.len() > MAX_PARSER_OUTPUT_BYTES
+    {
+        return Err(format!(
+            "parser output too large (max {MAX_PARSER_OUTPUT_BYTES} bytes)"
+        ));
+    }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);

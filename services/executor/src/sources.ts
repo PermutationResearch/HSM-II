@@ -15,6 +15,27 @@ const SOURCES_PATH = join(homedir(), '.hsm', 'executor-sources.json');
 // In-memory cache
 let sourcesCache: ToolSource[] | null = null;
 
+async function responseJsonLimited(res: Response, maxBytes = 1_048_576): Promise<unknown> {
+  if (!res.body) return {};
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`response exceeds ${maxBytes} bytes`);
+    }
+  }
+  text += decoder.decode();
+  return text.trim() ? JSON.parse(text) : {};
+}
+
 export async function loadSources(): Promise<ToolSource[]> {
   if (sourcesCache !== null) return sourcesCache;
   try {
@@ -98,7 +119,7 @@ async function fetchOpenApiTools(source: ToolSource): Promise<ToolDescriptor[]> 
   });
   if (!res.ok) return [];
 
-  const spec = (await res.json()) as {
+  const spec = (await responseJsonLimited(res)) as {
     paths?: Record<string, Record<string, { summary?: string; operationId?: string; requestBody?: unknown }>>;
   };
 
@@ -123,7 +144,7 @@ async function fetchMcpTools(source: ToolSource): Promise<ToolDescriptor[]> {
       signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return [];
-    const data = (await res.json()) as { tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> };
+    const data = (await responseJsonLimited(res)) as { tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> };
     return (data.tools ?? []).map((t) => ({
       name: t.name,
       source: source.name,
@@ -184,7 +205,7 @@ async function callToolOnSource(
         signal: AbortSignal.timeout(30_000),
       });
       if (!res.ok) throw new Error(`MCP call failed: ${res.status}`);
-      return res.json();
+      return responseJsonLimited(res);
     }
     case 'rest': {
       const res = await fetch(source.endpoint, {
@@ -194,7 +215,7 @@ async function callToolOnSource(
         signal: AbortSignal.timeout(30_000),
       });
       if (!res.ok) throw new Error(`REST call failed: ${res.status}`);
-      return res.json();
+      return responseJsonLimited(res);
     }
     default:
       throw new Error(`Unsupported source type: ${source.type}`);

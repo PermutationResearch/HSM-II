@@ -438,8 +438,8 @@ impl JobScheduler {
                             let job = {
                                 let mut q = queue.write().await;
                                 if !q.is_empty() {
-                                    // Sort by priority (highest first)
-                                    q.sort_by(|a, b| b.priority.as_i32().cmp(&a.priority.as_i32()));
+                                    // Sort by priority (lowest first) so pop() takes the highest.
+                                    q.sort_by(|a, b| a.priority.as_i32().cmp(&b.priority.as_i32()));
                                     q.pop()
                                 } else {
                                     None
@@ -520,5 +520,70 @@ mod tests {
         assert_eq!(job.name, "test_job");
         assert!(job.enabled);
         assert!(job.next_run.is_some());
+    }
+
+    #[tokio::test]
+    async fn worker_dequeues_highest_priority_first() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingHandler(Arc<Mutex<Vec<JobPriority>>>);
+
+        #[async_trait::async_trait]
+        impl JobHandler for RecordingHandler {
+            async fn handle_job(&self, job: &Job) -> JobResult {
+                self.0.lock().unwrap().push(job.priority.clone());
+                JobResult::success("recorded")
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handler = Arc::new(RecordingHandler(seen.clone()));
+        let mut scheduler = JobScheduler::new(
+            SchedulerConfig {
+                worker_count: 1,
+                ..SchedulerConfig::default()
+            },
+            handler,
+        );
+        scheduler.start().await.unwrap();
+
+        scheduler
+            .schedule(
+                Job::new(
+                    JobType::Heartbeat,
+                    &TestPayload {
+                        message: "low".to_string(),
+                    },
+                )
+                .unwrap()
+                .with_priority(JobPriority::Low),
+            )
+            .await
+            .unwrap();
+        scheduler
+            .schedule(
+                Job::new(
+                    JobType::Heartbeat,
+                    &TestPayload {
+                        message: "critical".to_string(),
+                    },
+                )
+                .unwrap()
+                .with_priority(JobPriority::Critical),
+            )
+            .await
+            .unwrap();
+
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if seen.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
+        }
+        scheduler.shutdown().await.unwrap();
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.first(), Some(&JobPriority::Critical));
     }
 }

@@ -162,10 +162,11 @@ pub fn generate_query_id() -> String {
 
 /// Helper to truncate output for LLM consumption
 pub fn truncate_for_llm(output: &str, max_len: usize) -> String {
-    if output.len() <= max_len {
+    if output.chars().count() <= max_len {
         output.to_string()
     } else {
-        let truncated = &output[..max_len.saturating_sub(100)];
+        let keep_chars = max_len.saturating_sub(100);
+        let truncated = output.chars().take(keep_chars).collect::<String>();
         format!(
             "{}\n\n[... {} bytes truncated ...]",
             truncated,
@@ -210,4 +211,16 @@ Respond with a JSON action:
 Be efficient. Use parallel sub-queries for independent questions."#,
         config.max_iterations, config.max_sub_queries
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_for_llm_is_unicode_safe() {
+        let input = "é".repeat(200);
+        let out = truncate_for_llm(&input, 120);
+        assert!(out.contains("truncated"));
+    }
 }

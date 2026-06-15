@@ -4,6 +4,14 @@
 
 use hyper_stigmergy::batch_runner::{BatchConfig, BatchRunner};
 
+fn parse_finite_f64(value: &str) -> Option<f64> {
+    value.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_unit_f64(value: &str) -> Option<f64> {
+    parse_finite_f64(value).map(|v| v.clamp(0.0, 1.0))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Parse command line arguments first
@@ -123,7 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 if i + 1 < args.len() {
                     let parts: Vec<f64> = args[i + 1]
                         .split(',')
-                        .filter_map(|v| v.trim().parse().ok())
+                        .filter_map(|v| parse_finite_f64(v.trim()))
                         .collect();
                     if parts.len() == 4 {
                         credit_weights = Some([parts[0], parts[1], parts[2], parts[3]]);
@@ -135,7 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--credit-skills-scale" => {
                 if i + 1 < args.len() {
-                    credit_skills_scale = args[i + 1].parse().ok();
+                    credit_skills_scale = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -155,7 +163,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-k" => {
                 if i + 1 < args.len() {
-                    kuramoto_k = args[i + 1].parse().ok();
+                    kuramoto_k = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -163,7 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-council" => {
                 if i + 1 < args.len() {
-                    kuramoto_council = args[i + 1].parse().ok();
+                    kuramoto_council = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -171,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-disp" => {
                 if i + 1 < args.len() {
-                    kuramoto_disp = args[i + 1].parse().ok();
+                    kuramoto_disp = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -179,7 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-dt" => {
                 if i + 1 < args.len() {
-                    kuramoto_dt = args[i + 1].parse().ok();
+                    kuramoto_dt = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -187,7 +195,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-noise" => {
                 if i + 1 < args.len() {
-                    kuramoto_noise = args[i + 1].parse().ok();
+                    kuramoto_noise = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -195,7 +203,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-gain" => {
                 if i + 1 < args.len() {
-                    kuramoto_gain = args[i + 1].parse().ok();
+                    kuramoto_gain = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -211,7 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-pf-growth" => {
                 if i + 1 < args.len() {
-                    kuramoto_pf_growth = args[i + 1].parse().ok();
+                    kuramoto_pf_growth = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -219,7 +227,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-pf-hyper" => {
                 if i + 1 < args.len() {
-                    kuramoto_pf_hyper = args[i + 1].parse().ok();
+                    kuramoto_pf_hyper = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -227,7 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-pf-disp" => {
                 if i + 1 < args.len() {
-                    kuramoto_pf_disp = args[i + 1].parse().ok();
+                    kuramoto_pf_disp = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -243,7 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-cap-k" => {
                 if i + 1 < args.len() {
-                    kuramoto_cap_k = args[i + 1].parse().ok();
+                    kuramoto_cap_k = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -251,7 +259,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-cap-c" => {
                 if i + 1 < args.len() {
-                    kuramoto_cap_c = args[i + 1].parse().ok();
+                    kuramoto_cap_c = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -259,7 +267,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-lcc-gate" => {
                 if i + 1 < args.len() {
-                    kuramoto_lcc_gate = args[i + 1].parse().ok();
+                    kuramoto_lcc_gate = parse_unit_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -271,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-gain-min" => {
                 if i + 1 < args.len() {
-                    kuramoto_gain_min = args[i + 1].parse().ok();
+                    kuramoto_gain_min = parse_unit_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -279,7 +287,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-entropy-floor" => {
                 if i + 1 < args.len() {
-                    kuramoto_entropy_floor = args[i + 1].parse().ok();
+                    kuramoto_entropy_floor = parse_unit_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;
@@ -287,7 +295,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--kuramoto-entropy-boost" => {
                 if i + 1 < args.len() {
-                    kuramoto_entropy_boost = args[i + 1].parse().ok();
+                    kuramoto_entropy_boost = parse_finite_f64(&args[i + 1]);
                     i += 2;
                 } else {
                     i += 1;

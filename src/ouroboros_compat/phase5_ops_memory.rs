@@ -2,6 +2,10 @@ use crate::federation::{SystemId, TrustGraph, TrustPolicy};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+fn finite_unit_or_invalid(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeThresholds {
     pub coherence_min: f64,
@@ -43,38 +47,72 @@ pub fn evaluate_runtime_slos(
     thresholds: &RuntimeThresholds,
 ) -> RuntimeSloReport {
     let mut failed_checks = Vec::new();
+    let thresholds = RuntimeThresholds {
+        coherence_min: finite_unit_or_invalid(thresholds.coherence_min).unwrap_or(1.0),
+        stability_min: finite_unit_or_invalid(thresholds.stability_min).unwrap_or(1.0),
+        mean_trust_min: finite_unit_or_invalid(thresholds.mean_trust_min).unwrap_or(1.0),
+        council_confidence_min: finite_unit_or_invalid(thresholds.council_confidence_min)
+            .unwrap_or(1.0),
+        evidence_coverage_min: finite_unit_or_invalid(thresholds.evidence_coverage_min)
+            .unwrap_or(1.0),
+    };
+    let coherence = finite_unit_or_invalid(snapshot.coherence);
+    let stability = finite_unit_or_invalid(snapshot.stability);
+    let mean_trust = finite_unit_or_invalid(snapshot.mean_trust);
 
-    if snapshot.coherence < thresholds.coherence_min {
+    if coherence
+        .map(|value| value < thresholds.coherence_min)
+        .unwrap_or(true)
+    {
         failed_checks.push(format!(
             "coherence below threshold: {:.3} < {:.3}",
-            snapshot.coherence, thresholds.coherence_min
+            coherence.unwrap_or(0.0),
+            thresholds.coherence_min
         ));
     }
-    if snapshot.stability < thresholds.stability_min {
+    if stability
+        .map(|value| value < thresholds.stability_min)
+        .unwrap_or(true)
+    {
         failed_checks.push(format!(
             "stability below threshold: {:.3} < {:.3}",
-            snapshot.stability, thresholds.stability_min
+            stability.unwrap_or(0.0),
+            thresholds.stability_min
         ));
     }
-    if snapshot.mean_trust < thresholds.mean_trust_min {
+    if mean_trust
+        .map(|value| value < thresholds.mean_trust_min)
+        .unwrap_or(true)
+    {
         failed_checks.push(format!(
             "mean trust below threshold: {:.3} < {:.3}",
-            snapshot.mean_trust, thresholds.mean_trust_min
+            mean_trust.unwrap_or(0.0),
+            thresholds.mean_trust_min
         ));
     }
     if let Some(conf) = snapshot.council_confidence {
-        if conf < thresholds.council_confidence_min {
+        let conf = finite_unit_or_invalid(conf);
+        if conf
+            .map(|value| value < thresholds.council_confidence_min)
+            .unwrap_or(true)
+        {
             failed_checks.push(format!(
                 "council confidence below threshold: {:.3} < {:.3}",
-                conf, thresholds.council_confidence_min
+                conf.unwrap_or(0.0),
+                thresholds.council_confidence_min
             ));
         }
     }
     if let Some(cov) = snapshot.evidence_coverage {
-        if cov < thresholds.evidence_coverage_min {
+        let cov = finite_unit_or_invalid(cov);
+        if cov
+            .map(|value| value < thresholds.evidence_coverage_min)
+            .unwrap_or(true)
+        {
             failed_checks.push(format!(
                 "evidence coverage below threshold: {:.3} < {:.3}",
-                cov, thresholds.evidence_coverage_min
+                cov.unwrap_or(0.0),
+                thresholds.evidence_coverage_min
             ));
         }
     }
@@ -288,5 +326,22 @@ mod tests {
             memory.cache.positive_experience_count
         );
         assert_eq!(replayed.beliefs.get("k").copied(), Some(0.8));
+    }
+
+    #[test]
+    fn evaluates_non_finite_slos_as_failures() {
+        let report = evaluate_runtime_slos(
+            &RuntimeSnapshot {
+                coherence: f64::NAN,
+                stability: f64::INFINITY,
+                mean_trust: 0.9,
+                council_confidence: Some(f64::NAN),
+                evidence_coverage: Some(f64::INFINITY),
+            },
+            &RuntimeThresholds::default(),
+        );
+
+        assert!(!report.healthy);
+        assert!(report.failed_checks.len() >= 4);
     }
 }

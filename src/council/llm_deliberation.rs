@@ -15,9 +15,12 @@ use crate::council::{
     CouncilDecision, CouncilDecisionMetadata, CouncilEvidence, CouncilId, CouncilMember,
     CouncilMode, CouncilStatus, Decision, ExecutionPlan, ExecutionStep, Proposal,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+const MAX_LLM_DELIBERATION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Cache for LLM debate arguments to avoid redundant LLM calls
 ///
@@ -661,13 +664,23 @@ impl LLMDebateCouncil {
         use reqwest::Client;
         use serde_json::json;
 
+        let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+        if self.config.timeout_secs > 0 {
+            builder = builder.timeout(std::time::Duration::from_secs(self.config.timeout_secs));
+        }
+        let client = builder.build()?;
+
         // Auto-detect model if set to "auto"
         let fallback = crate::ollama_client::resolve_model_from_env("llama3.2");
         let model = if self.config.model == "auto" {
-            let tags_url = format!("{}/api/tags", self.config.endpoint);
-            match reqwest::get(&tags_url).await {
+            let tags_url = ollama_url(&self.config.endpoint, "/api/tags")?;
+            match client.get(tags_url).send().await {
                 Ok(resp) => {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Ok(body) =
+                        read_response_text_capped(resp, MAX_LLM_DELIBERATION_RESPONSE_BYTES).await
+                    {
+                        let json = serde_json::from_str::<serde_json::Value>(&body)
+                            .unwrap_or(serde_json::Value::Null);
                         json.get("models")
                             .and_then(|m| m.as_array())
                             .and_then(|arr| arr.first())
@@ -685,13 +698,7 @@ impl LLMDebateCouncil {
             self.config.model.clone()
         };
 
-        let mut builder = Client::builder();
-        if self.config.timeout_secs > 0 {
-            builder = builder.timeout(std::time::Duration::from_secs(self.config.timeout_secs));
-        }
-        let client = builder.build()?;
-
-        let url = format!("{}/api/generate", self.config.endpoint);
+        let url = ollama_url(&self.config.endpoint, "/api/generate")?;
 
         let request_body = json!({
             "model": model,
@@ -703,14 +710,16 @@ impl LLMDebateCouncil {
             }
         });
 
-        let response = client.post(&url).json(&request_body).send().await?;
+        let response = client.post(url).json(&request_body).send().await?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await?;
+            let error_text =
+                read_response_text_capped(response, MAX_LLM_DELIBERATION_RESPONSE_BYTES).await?;
             anyhow::bail!("LLM API error: {}", error_text);
         }
 
-        let response_json: serde_json::Value = response.json().await?;
+        let body = read_response_text_capped(response, MAX_LLM_DELIBERATION_RESPONSE_BYTES).await?;
+        let response_json: serde_json::Value = serde_json::from_str(&body)?;
 
         let generated_text = response_json
             .get("response")
@@ -961,6 +970,34 @@ impl LLMDebateCouncil {
     }
 }
 
+fn ollama_url(endpoint: &str, path: &str) -> anyhow::Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(endpoint.trim_end_matches('/'))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        _ => anyhow::bail!("LLM endpoint must use http or https"),
+    }
+    url.set_path(path.trim_start_matches('/'));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+async fn read_response_text_capped(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> anyhow::Result<String> {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            anyhow::bail!("LLM response body exceeds {} bytes", max_bytes);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(out)?)
+}
+
 struct DecisionResult {
     decision: Decision,
     confidence: f64,
@@ -1114,5 +1151,12 @@ REASONING: Strong arguments for with minimal risks.
         assert!(evidence
             .iter()
             .any(|item| item.id == "directive:compile_code"));
+    }
+
+    #[test]
+    fn ollama_url_rejects_non_http_schemes() {
+        let result = ollama_url("file:///tmp/ollama.sock", "/api/generate");
+
+        assert!(result.is_err());
     }
 }

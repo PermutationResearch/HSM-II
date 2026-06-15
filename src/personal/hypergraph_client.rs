@@ -4,10 +4,16 @@
 //! hypergraphd/hyper-stigmergy backend for advanced coordination.
 
 use anyhow::{anyhow, Result};
+use futures_util::StreamExt;
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing::{info, warn};
+
+use crate::tools::security::validate_outbound_url;
+
+const MAX_HYPERGRAPH_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Client for connecting to running HSM-II backend
 pub struct HypergraphClient {
@@ -20,6 +26,7 @@ impl HypergraphClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("Failed to create HTTP client");
 
@@ -29,14 +36,41 @@ impl HypergraphClient {
         }
     }
 
+    fn endpoint(&self, path: &str) -> Result<reqwest::Url> {
+        let base = self.base_url.trim_end_matches('/');
+        let path = path.trim_start_matches('/');
+        validate_outbound_url(&format!("{base}/{path}")).map_err(anyhow::Error::msg)
+    }
+
+    async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String> {
+        if let Some(len) = resp.content_length() {
+            if len > max as u64 {
+                anyhow::bail!("response body exceeds {max} bytes");
+            }
+        }
+        let mut stream = resp.bytes_stream();
+        let mut buf = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if buf.len().saturating_add(chunk.len()) > max {
+                anyhow::bail!("response body exceeds {max} bytes");
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    async fn read_json_limited<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
+        let body = Self::response_text_limited(resp, MAX_HYPERGRAPH_BODY_BYTES).await?;
+        serde_json::from_str(&body).map_err(anyhow::Error::from)
+    }
+
     /// Check if backend is available
     pub async fn is_available(&self) -> bool {
-        match self
-            .client
-            .get(format!("{}/api/status", self.base_url))
-            .send()
-            .await
-        {
+        let Ok(url) = self.endpoint("/api/status") else {
+            return false;
+        };
+        match self.client.get(url).send().await {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }
@@ -44,17 +78,13 @@ impl HypergraphClient {
 
     /// Get current hypergraph state
     pub async fn get_state(&self) -> Result<HypergraphState> {
-        let resp = self
-            .client
-            .get(format!("{}/api/state", self.base_url))
-            .send()
-            .await?;
+        let resp = self.client.get(self.endpoint("/api/state")?).send().await?;
 
         if !resp.status().is_success() {
             return Err(anyhow!("Failed to get state: {}", resp.status()));
         }
 
-        let state: HypergraphState = resp.json().await?;
+        let state: HypergraphState = Self::read_json_limited(resp).await?;
         Ok(state)
     }
 
@@ -68,7 +98,7 @@ impl HypergraphClient {
     pub async fn inject_event(&self, event: HyperStigmergicEvent) -> Result<()> {
         let resp = self
             .client
-            .post(format!("{}/api/events", self.base_url))
+            .post(self.endpoint("/api/events")?)
             .json(&event)
             .send()
             .await?;
@@ -84,7 +114,7 @@ impl HypergraphClient {
     pub async fn get_dks_stats(&self) -> Result<DKSStats> {
         let resp = self
             .client
-            .get(format!("{}/api/dks/stats", self.base_url))
+            .get(self.endpoint("/api/dks/stats")?)
             .send()
             .await?;
 
@@ -92,7 +122,7 @@ impl HypergraphClient {
             return Err(anyhow!("Failed to get DKS stats: {}", resp.status()));
         }
 
-        let stats: DKSStats = resp.json().await?;
+        let stats: DKSStats = Self::read_json_limited(resp).await?;
         Ok(stats)
     }
 
@@ -100,7 +130,7 @@ impl HypergraphClient {
     pub async fn council_deliberate(&self, proposal: CouncilProposal) -> Result<CouncilDecision> {
         let resp = self
             .client
-            .post(format!("{}/api/council/deliberate", self.base_url))
+            .post(self.endpoint("/api/council/deliberate")?)
             .json(&proposal)
             .send()
             .await?;
@@ -109,7 +139,7 @@ impl HypergraphClient {
             return Err(anyhow!("Council deliberation failed: {}", resp.status()));
         }
 
-        let decision: CouncilDecision = resp.json().await?;
+        let decision: CouncilDecision = Self::read_json_limited(resp).await?;
         Ok(decision)
     }
 
@@ -117,7 +147,7 @@ impl HypergraphClient {
     pub async fn spawn_agent(&self, config: AgentConfig) -> Result<AgentId> {
         let resp = self
             .client
-            .post(format!("{}/api/dks/spawn", self.base_url))
+            .post(self.endpoint("/api/dks/spawn")?)
             .json(&config)
             .send()
             .await?;
@@ -126,7 +156,7 @@ impl HypergraphClient {
             return Err(anyhow!("Failed to spawn agent: {}", resp.status()));
         }
 
-        let result: SpawnResult = resp.json().await?;
+        let result: SpawnResult = Self::read_json_limited(resp).await?;
         Ok(result.agent_id)
     }
 }

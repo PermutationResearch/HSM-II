@@ -611,7 +611,9 @@ async fn build_company_graph_fallback(
         let owner_node = if assigned_lc.is_empty() {
             None
         } else {
-            agent_lookup.get(&(company_id, assigned_lc.clone())).cloned()
+            agent_lookup
+                .get(&(company_id, assigned_lc.clone()))
+                .cloned()
         };
         if let Some(ref want_agent) = agent_filter_node {
             if owner_node.as_deref() != Some(want_agent.as_str()) {

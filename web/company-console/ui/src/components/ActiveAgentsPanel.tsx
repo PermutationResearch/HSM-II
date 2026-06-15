@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { HsmTask } from "../hooks/useHsmCompanyDashboard";
 import { cn, relativeTime } from "../lib/utils";
@@ -43,7 +44,7 @@ export function selectAgentFeedTasks(
   tasks: HsmTask[],
   maxItems: number,
   recentHorizonMs: number = DEFAULT_FEED_HORIZON_MS,
-  nowMs: number = Date.now(),
+  nowMs: number = 0,
 ): HsmTask[] {
   const chosen = new Set<string>();
   const out: HsmTask[] = [];
@@ -63,7 +64,7 @@ export function selectAgentFeedTasks(
       const st = t.run?.status;
       if (st !== "success" && st !== "error") return false;
       const ts = runFeedTimestamp(t);
-      return ts > 0 && nowMs - ts <= recentHorizonMs;
+      return ts > 0 && nowMs > 0 && nowMs >= ts && nowMs - ts <= recentHorizonMs;
     })
     .sort((a, b) => runFeedTimestamp(b) - runFeedTimestamp(a));
   for (const t of recentDone) push(t);
@@ -74,7 +75,7 @@ export function selectAgentFeedTasks(
       const r = t.run;
       if (!r || r.status !== "idle") return false;
       const ts = r.updated_at ? Date.parse(r.updated_at) : 0;
-      if (!Number.isFinite(ts) || nowMs - ts > recentHorizonMs) return false;
+      if (!Number.isFinite(ts) || nowMs <= 0 || nowMs < ts || nowMs - ts > recentHorizonMs) return false;
       return r.tool_calls > 0 || !!(r.log_tail && r.log_tail.trim());
     })
     .sort((a, b) => {
@@ -113,7 +114,13 @@ export function ActiveAgentsPanel({
   recentHorizonHours?: number;
 }) {
   const horizonMs = recentHorizonHours * 60 * 60 * 1000;
-  const runs = selectAgentFeedTasks(tasks, maxFeedItems, horizonMs);
+  const [nowMs, setNowMs] = useState(0);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
+
+  const runs = selectAgentFeedTasks(tasks, maxFeedItems, horizonMs, nowMs);
 
   return (
     <div className="space-y-3">
@@ -165,6 +172,7 @@ export function ActiveAgentsPanel({
               agentRegistry={agentRegistry}
               issueKeyPrefix={issueKeyPrefix}
               onTaskClick={onTaskClick}
+              nowMs={nowMs}
             />
           ))}
         </div>
@@ -179,12 +187,14 @@ function AgentRunCard({
   agentRegistry,
   issueKeyPrefix,
   onTaskClick,
+  nowMs,
 }: {
   task: HsmTask;
   layout?: "nothing" | "admin";
   agentRegistry: Record<string, { title?: string; role?: string }>;
   issueKeyPrefix?: string | null;
   onTaskClick?: (taskId: string) => void;
+  nowMs: number;
 }) {
   const persona = task.owner_persona ?? task.checked_out_by ?? "";
   const reg = persona ? agentRegistry[persona] : undefined;
@@ -202,6 +212,7 @@ function AgentRunCard({
   const logTail = (task.run?.log_tail ?? "").trim();
   const toolCalls = typeof task.run?.tool_calls === "number" ? task.run.tool_calls : 0;
   const finishedAt = task.run?.finished_at ?? null;
+  const formatRelative = (iso: string) => (nowMs > 0 ? relativeTime(iso, nowMs) : "recently");
   const shell = cn(
     "rounded-2xl p-4 text-left text-card-foreground transition-colors duration-200 ease-out",
     layout === "admin" ? "bg-[#0a0a0a]" : "border border-border bg-card",
@@ -249,26 +260,26 @@ function AgentRunCard({
           </span>
         ) : runFailed ? (
           <span className="text-[#F85149]">
-            Failed {finishedAt ? `· ${relativeTime(finishedAt)}` : task.due_at ? `· ${relativeTime(task.due_at)}` : ""}
+            Failed {finishedAt ? `· ${formatRelative(finishedAt)}` : task.due_at ? `· ${formatRelative(task.due_at)}` : ""}
           </span>
         ) : runSucceeded ? (
           <span className="text-[#8B949E]">
             Succeeded
             {finishedAt
-              ? ` · ${relativeTime(finishedAt)}`
+              ? ` · ${formatRelative(finishedAt)}`
               : task.run?.updated_at
-                ? ` · ${relativeTime(task.run.updated_at)}`
+                ? ` · ${formatRelative(task.run.updated_at)}`
                 : ""}
           </span>
         ) : (
           <span>
             Updated{" "}
             {task.run?.updated_at
-              ? relativeTime(task.run.updated_at)
+              ? formatRelative(task.run.updated_at)
               : finishedAt
-                ? relativeTime(finishedAt)
+                ? formatRelative(finishedAt)
                 : task.due_at
-                  ? relativeTime(task.due_at)
+                  ? formatRelative(task.due_at)
                   : "recently"}
           </span>
         )}

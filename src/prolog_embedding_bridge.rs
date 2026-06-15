@@ -104,6 +104,9 @@ impl FactEmbeddingIndex {
 
     /// Add a fact to the index
     pub fn add_fact(&mut self, fact: EmbeddedFact) {
+        if !fact.embedding.iter().all(|v| v.is_finite()) || !fact.confidence.is_finite() {
+            return;
+        }
         let idx = self.facts.len();
 
         // Index by category
@@ -134,10 +137,11 @@ impl FactEmbeddingIndex {
                 let similarity = cosine_similarity(query_embedding, &fact.embedding);
                 (similarity, fact)
             })
+            .filter(|(similarity, _)| similarity.is_finite())
             .collect();
 
         // Sort by similarity (highest first)
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         scored.truncate(top_k);
         scored
     }
@@ -468,16 +472,24 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() {
         return 0.0;
     }
+    if !a.iter().all(|x| x.is_finite()) || !b.iter().all(|x| x.is_finite()) {
+        return 0.0;
+    }
 
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
 
-    if norm_a == 0.0 || norm_b == 0.0 {
+    if !norm_a.is_finite() || !norm_b.is_finite() || norm_a == 0.0 || norm_b == 0.0 {
         return 0.0;
     }
 
-    (dot / (norm_a * norm_b)) as f64
+    let similarity = dot / (norm_a * norm_b);
+    if similarity.is_finite() {
+        similarity as f64
+    } else {
+        0.0
+    }
 }
 
 fn current_timestamp() -> u64 {
@@ -566,5 +578,38 @@ mod tests {
         // Search by predicate
         let agent_preds = index.search_by_predicate("agent");
         assert_eq!(agent_preds.len(), 2);
+    }
+
+    #[test]
+    fn search_ignores_non_finite_embeddings() {
+        let mut index = FactEmbeddingIndex::new();
+
+        index.add_fact(EmbeddedFact {
+            fact_text: "bad".to_string(),
+            predicate: "agent".to_string(),
+            args: vec![],
+            embedding: vec![f32::NAN, 0.0, 0.0],
+            category: FactCategory::Agent,
+            confidence: 1.0,
+            embedded_at: 0,
+        });
+        index.add_fact(EmbeddedFact {
+            fact_text: "good".to_string(),
+            predicate: "agent".to_string(),
+            args: vec![],
+            embedding: vec![1.0, 0.0, 0.0],
+            category: FactCategory::Agent,
+            confidence: 1.0,
+            embedded_at: 0,
+        });
+
+        let hits = index.search_similar(&[1.0, 0.0, 0.0], 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1.fact_text, "good");
+    }
+
+    #[test]
+    fn cosine_similarity_rejects_non_finite_query() {
+        assert_eq!(cosine_similarity(&[f32::NAN], &[1.0]), 0.0);
     }
 }

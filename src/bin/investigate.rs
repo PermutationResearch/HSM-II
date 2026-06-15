@@ -205,8 +205,9 @@ async fn cmd_list(workspace: &PathBuf, detailed: bool) -> anyhow::Result<()> {
         println!("{:<36} {:<20} {:<10} Status", "ID", "Title", "Findings");
         println!("{}", "-".repeat(80));
         for session in sessions {
-            let title = if session.title.len() > 18 {
-                format!("{}...", &session.title[..15])
+            let mut title_chars = session.title.chars();
+            let title = if session.title.chars().count() > 18 {
+                format!("{}...", title_chars.by_ref().take(15).collect::<String>())
             } else {
                 session.title.clone()
             };

@@ -27,6 +27,7 @@ tokio-stream = "0.1"
 futures = "0.3"
 futures-util = "0.3"
 async-stream = "0.3"
+tempfile = "3.27.0"
 # Structured concurrency runtime candidate for Company OS owned regions.
 # Optional because asupersync 0.3.x currently uses unstable Rust features and
 # must not raise the default Company OS build/runtime floor until the gated
@@ -139,7 +140,6 @@ asupersync-runtime = ["dep:asupersync"]
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
-tempfile = "3.27.0"
 tokio-test = "0.4"
 tower = { version = "0.4", features = ["util"] }
 wat = "1"

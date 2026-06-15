@@ -43,6 +43,7 @@ pub async fn upsert_memory(
     let id = memory_id.to_string();
     let cid = company_id.to_string();
     let net = tql_str(network);
+    let importance = finite_unit(importance);
     let summary = tql_str(content_summary);
 
     let valid_from_clause = tql_datetime(valid_from)
@@ -90,6 +91,7 @@ pub async fn upsert_memory_link(
     let fid = from_id.to_string();
     let tid = to_id.to_string();
     let kind = tql_str(relation_kind);
+    let confidence = finite_unit(confidence);
 
     client
         .write(|tx| async move {
@@ -181,7 +183,7 @@ pub async fn query_linked_memories(
                         for row in &rows {
                             let tid = str_col(row, "tid").unwrap_or_default();
                             let kind = str_col(row, "kind").unwrap_or_default();
-                            let conf = dbl_col(row, "conf").unwrap_or(0.5);
+                            let conf = finite_unit(dbl_col(row, "conf").unwrap_or(0.5));
                             out.push(MemoryLinkResult {
                                 from_id: cur.clone(),
                                 to_id: tid,
@@ -282,7 +284,7 @@ pub async fn query_memories_by_network(
                 .iter()
                 .map(|row| {
                     let mid = str_col(row, "mid").unwrap_or_default();
-                    let imp = dbl_col(row, "imp").unwrap_or(0.0);
+                    let imp = finite_unit(dbl_col(row, "imp").unwrap_or(0.0));
                     (mid, imp)
                 })
                 .collect())
@@ -300,4 +302,25 @@ fn dbl_col(row: &typedb_driver::answer::ConceptRow, var: &str) -> Option<f64> {
     let c = row.get(var).ok()??;
     c.try_get_double()
         .or_else(|| c.try_get_integer().map(|i| i as f64))
+}
+
+fn finite_unit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_unit_rejects_non_finite_memory_scores() {
+        assert_eq!(finite_unit(f64::NAN), 0.0);
+        assert_eq!(finite_unit(f64::INFINITY), 0.0);
+        assert_eq!(finite_unit(-0.5), 0.0);
+        assert_eq!(finite_unit(1.5), 1.0);
+    }
 }

@@ -27,6 +27,14 @@ const DEFAULT_TIMEOUT_MS = Math.min(
   Math.max(Number.parseInt(process.env['HSM_AGENT_CHAT_HARNESS_TIMEOUT_MS'] ?? '600000', 10) || 600000, 30_000),
   3_600_000,
 );
+const MAX_RESPONSE_TEXT_BYTES = Math.max(
+  1024,
+  Number.parseInt(process.env['HSM_AGENT_CHAT_HARNESS_MAX_RESPONSE_TEXT_BYTES'] ?? '65536', 10) || 65_536,
+);
+const MAX_RAW_LINES = Math.max(
+  100,
+  Number.parseInt(process.env['HSM_AGENT_CHAT_HARNESS_MAX_RAW_LINES'] ?? '3000', 10) || 3000,
+);
 
 function sanitizeRunKey(runId: string): string {
   return runId
@@ -74,6 +82,32 @@ export function parseNdjsonLines(rawLines: string[]): ConsoleNdjsonLine[] {
       return { type: 'raw' as const, text: line };
     }
   });
+}
+
+async function responseTextLimited(res: Response, maxBytes = MAX_RESPONSE_TEXT_BYTES): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      text += '\n[truncated]';
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  return text + decoder.decode();
+}
+
+function pushRawLine(rawLines: string[], line: string): void {
+  rawLines.push(line);
+  if (rawLines.length > MAX_RAW_LINES) rawLines.splice(0, rawLines.length - MAX_RAW_LINES);
 }
 
 // ─── Turn summarizer (TypeScript port of evaluate_turn.py:score_turn) ────────
@@ -239,15 +273,15 @@ export async function streamAgentChatRun(
     });
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
+      const errText = await responseTextLimited(res).catch(() => '');
       fetchError = `HTTP ${res.status} ${errText.slice(0, 2000)}`;
       const line = JSON.stringify({ type: 'error', message: fetchError }) + '\n';
-      rawLines.push(line.trimEnd());
+      pushRawLine(rawLines, line.trimEnd());
       await onLine(line);
     } else if (!res.body) {
       fetchError = 'empty response body';
       const line = JSON.stringify({ type: 'error', message: fetchError }) + '\n';
-      rawLines.push(line.trimEnd());
+      pushRawLine(rawLines, line.trimEnd());
       await onLine(line);
     } else {
       const reader = res.body.getReader();
@@ -263,13 +297,13 @@ export async function streamAgentChatRun(
         for (const part of parts) {
           const line = part.trimEnd();
           if (!line) continue;
-          rawLines.push(line);
+          pushRawLine(rawLines, line);
           await onLine(line + '\n');
         }
       }
       if (buf.trim()) {
         const line = buf.trimEnd();
-        rawLines.push(line);
+        pushRawLine(rawLines, line);
         await onLine(line + '\n');
       }
     }
@@ -277,7 +311,7 @@ export async function streamAgentChatRun(
     const msg = e instanceof Error ? e.message : String(e);
     fetchError = msg;
     const line = JSON.stringify({ type: 'error', message: msg }) + '\n';
-    rawLines.push(line.trimEnd());
+    pushRawLine(rawLines, line.trimEnd());
     await onLine(line);
   } finally {
     clearTimeout(t);

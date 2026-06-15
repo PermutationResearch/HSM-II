@@ -46,7 +46,10 @@ impl Population {
 
     /// Total energy in population
     pub fn total_energy(&self) -> f64 {
-        self.entities.iter().map(|e| e.energy()).sum()
+        self.entities
+            .iter()
+            .map(|e| finite_non_negative(e.energy()))
+            .sum()
     }
 
     /// Average persistence score
@@ -56,7 +59,7 @@ impl Population {
         }
         self.entities
             .iter()
-            .map(|e| e.persistence_score())
+            .map(|e| finite_non_negative(e.persistence_score()))
             .sum::<f64>()
             / self.entities.len() as f64
     }
@@ -99,9 +102,8 @@ impl Population {
         if self.entities.len() > max_population {
             // Sort by persistence, keep top max_population
             self.entities.sort_by(|a, b| {
-                b.persistence_score()
-                    .partial_cmp(&a.persistence_score())
-                    .unwrap()
+                finite_non_negative(b.persistence_score())
+                    .total_cmp(&finite_non_negative(a.persistence_score()))
             });
             self.entities.truncate(max_population);
         }
@@ -126,16 +128,28 @@ impl Population {
             return PopulationStats::default();
         }
 
-        let total_energy: f64 = self.entities.iter().map(|e| e.energy()).sum();
-        let total_persistence: f64 = self.entities.iter().map(|e| e.persistence_score()).sum();
+        let total_energy: f64 = self
+            .entities
+            .iter()
+            .map(|e| finite_non_negative(e.energy()))
+            .sum();
+        let total_persistence: f64 = self
+            .entities
+            .iter()
+            .map(|e| finite_non_negative(e.persistence_score()))
+            .sum();
         let avg_replication: f64 = self
             .entities
             .iter()
-            .map(|e| e.replication_rate())
+            .map(|e| finite_unit(e.replication_rate(), 0.0))
             .sum::<f64>()
             / self.entities.len() as f64;
-        let avg_decay: f64 =
-            self.entities.iter().map(|e| e.decay_rate()).sum::<f64>() / self.entities.len() as f64;
+        let avg_decay: f64 = self
+            .entities
+            .iter()
+            .map(|e| finite_unit(e.decay_rate(), 0.0))
+            .sum::<f64>()
+            / self.entities.len() as f64;
 
         // Count by generation
         let mut generation_counts: std::collections::HashMap<u64, usize> =
@@ -159,6 +173,22 @@ impl Population {
                 .max()
                 .unwrap_or(0),
         }
+    }
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
     }
 }
 

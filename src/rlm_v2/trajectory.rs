@@ -9,7 +9,10 @@
 use super::{RlmAction, RlmStats};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use tokio::io::AsyncReadExt;
+
+const MAX_TRAJECTORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A complete RLM execution trajectory
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,14 +191,22 @@ impl TrajectoryStore {
 
     /// Save a trajectory
     pub async fn save(&mut self, trajectory: &Trajectory) -> Result<(), super::RlmError> {
+        let path = self.trajectory_path(&trajectory.id)?;
+
         // Store in memory
         self.trajectories
             .insert(trajectory.id.clone(), trajectory.clone());
 
         // Persist to disk
-        let path = self.base_path.join(format!("{}.json", trajectory.id));
         let json = serde_json::to_string_pretty(trajectory)
             .map_err(|e| super::RlmError::StorageError(e.to_string()))?;
+        if json.len() as u64 > MAX_TRAJECTORY_FILE_BYTES {
+            return Err(super::RlmError::StorageError(format!(
+                "trajectory file too large: {} bytes (max: {})",
+                json.len(),
+                MAX_TRAJECTORY_FILE_BYTES
+            )));
+        }
 
         tokio::fs::write(&path, json).await.map_err(|e| {
             super::RlmError::StorageError(format!("Failed to write trajectory: {}", e))
@@ -212,14 +223,12 @@ impl TrajectoryStore {
         }
 
         // Load from disk
-        let path = self.base_path.join(format!("{}.json", id));
+        let path = self.trajectory_path(id)?;
         if !path.exists() {
             return Ok(None);
         }
 
-        let json = tokio::fs::read_to_string(&path).await.map_err(|e| {
-            super::RlmError::StorageError(format!("Failed to read trajectory: {}", e))
-        })?;
+        let json = read_trajectory_file(&path).await?;
 
         let trajectory: Trajectory = serde_json::from_str(&json).map_err(|e| {
             super::RlmError::StorageError(format!("Failed to parse trajectory: {}", e))
@@ -239,7 +248,7 @@ impl TrajectoryStore {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "json") {
-                if let Ok(json) = tokio::fs::read_to_string(&path).await {
+                if let Ok(json) = read_trajectory_file(&path).await {
                     if let Ok(traj) = serde_json::from_str::<Trajectory>(&json) {
                         summaries.push(TrajectorySummary::from(&traj));
                     }
@@ -263,7 +272,7 @@ impl TrajectoryStore {
     pub async fn delete(&mut self, id: &str) -> Result<bool, super::RlmError> {
         self.trajectories.remove(id);
 
-        let path = self.base_path.join(format!("{}.json", id));
+        let path = self.trajectory_path(id)?;
         if path.exists() {
             tokio::fs::remove_file(&path)
                 .await
@@ -273,6 +282,67 @@ impl TrajectoryStore {
             Ok(false)
         }
     }
+
+    fn trajectory_path(&self, id: &str) -> Result<PathBuf, super::RlmError> {
+        validate_trajectory_id(id)?;
+        Ok(self.base_path.join(format!("{id}.json")))
+    }
+}
+
+fn validate_trajectory_id(id: &str) -> Result<(), super::RlmError> {
+    let valid = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if valid {
+        Ok(())
+    } else {
+        Err(super::RlmError::StorageError(
+            "invalid trajectory id".to_string(),
+        ))
+    }
+}
+
+async fn read_trajectory_file(path: &Path) -> Result<String, super::RlmError> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|e| super::RlmError::StorageError(format!("Failed to stat trajectory: {e}")))?;
+    if metadata.file_type().is_symlink() {
+        return Err(super::RlmError::StorageError(
+            "trajectory file must not be a symlink".to_string(),
+        ));
+    }
+    if !metadata.file_type().is_file() {
+        return Err(super::RlmError::StorageError(
+            "trajectory path is not a regular file".to_string(),
+        ));
+    }
+    if metadata.len() > MAX_TRAJECTORY_FILE_BYTES {
+        return Err(super::RlmError::StorageError(format!(
+            "trajectory file too large: {} bytes (max: {})",
+            metadata.len(),
+            MAX_TRAJECTORY_FILE_BYTES
+        )));
+    }
+
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| super::RlmError::StorageError(format!("Failed to read trajectory: {e}")))?;
+    let mut limited = file.take(MAX_TRAJECTORY_FILE_BYTES + 1);
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_TRAJECTORY_FILE_BYTES) as usize);
+    limited
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| super::RlmError::StorageError(format!("Failed to read trajectory: {e}")))?;
+    if bytes.len() as u64 > MAX_TRAJECTORY_FILE_BYTES {
+        return Err(super::RlmError::StorageError(format!(
+            "trajectory file too large: more than {MAX_TRAJECTORY_FILE_BYTES} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|e| {
+        super::RlmError::StorageError(format!("trajectory file is not valid UTF-8: {e}"))
+    })
 }
 
 /// Summary of a trajectory for listing
@@ -353,5 +423,37 @@ impl TrajectoryViewer {
         }
 
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn trajectory_store_rejects_traversal_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrajectoryStore::new(dir.path());
+
+        let err = store.delete("../outside").await.unwrap_err();
+        assert!(err.to_string().contains("invalid trajectory id"));
+
+        let err = store.load("../outside").await.unwrap_err();
+        assert!(err.to_string().contains("invalid trajectory id"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn trajectory_store_rejects_symlinked_json() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), "{}").unwrap();
+        symlink(outside.path(), dir.path().join("traj_link.json")).unwrap();
+
+        let store = TrajectoryStore::new(dir.path());
+        let err = store.load("traj_link").await.unwrap_err();
+        assert!(err.to_string().contains("symlink"));
     }
 }

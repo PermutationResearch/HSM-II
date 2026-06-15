@@ -25,6 +25,8 @@ use crate::skill_markdown::{enumerate_skill_md_under_root, external_skill_dir_ro
 use super::no_db;
 use super::{db_err, verify_company};
 
+const MAX_SKILL_PROPOSAL_BYTES: u64 = 1 * 1024 * 1024;
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -1075,6 +1077,64 @@ fn clamp_slug(raw: &str) -> String {
         .collect::<String>()
 }
 
+fn read_workspace_proposal_markdown(
+    company_home: &str,
+    raw_path: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let requested = raw_path.trim();
+    if requested.is_empty() || requested.starts_with('/') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path must be relative to company hsmii_home" })),
+        ));
+    }
+    let base = std::fs::canonicalize(company_home).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "company hsmii_home is invalid" })),
+        )
+    })?;
+    let joined = PathBuf::from(company_home).join(requested);
+    let resolved = std::fs::canonicalize(&joined).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path unreadable" })),
+        )
+    })?;
+    if !resolved.starts_with(&base) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path escapes company workspace" })),
+        ));
+    }
+    if resolved.extension().and_then(|e| e.to_str()) != Some("md") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path must point to a markdown file" })),
+        ));
+    }
+    let meta = std::fs::metadata(&resolved).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path unreadable" })),
+        )
+    })?;
+    if meta.len() > MAX_SKILL_PROPOSAL_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "error": format!("proposal_path larger than {MAX_SKILL_PROPOSAL_BYTES} bytes") }),
+            ),
+        ));
+    }
+    std::fs::read_to_string(&resolved).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "proposal_path unreadable" })),
+        )
+    })
+}
+
 async fn promote_skill_proposal_governed(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1098,6 +1158,12 @@ async fn promote_skill_proposal_governed(
         .filter(|s| !s.is_empty())
         .unwrap_or("operator");
     let min_runs = body.min_runs.unwrap_or(3).clamp(1, 50);
+    let company_home =
+        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| db_err("promote_skill_proposal_company_home", &e))?;
 
     let proposal_markdown = if let Some(md) = body
         .proposal_markdown
@@ -1112,12 +1178,17 @@ async fn promote_skill_proposal_governed(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        std::fs::read_to_string(path).map_err(|_| {
-            (
+        let Some(home) = company_home
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "proposal_path unreadable" })),
-            )
-        })?
+                Json(json!({ "error": "proposal_path requires company hsmii_home" })),
+            ));
+        };
+        read_workspace_proposal_markdown(home, path)?
     } else {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1254,12 +1325,6 @@ async fn promote_skill_proposal_governed(
     .fetch_optional(pool)
     .await
     .map_err(|e| db_err("promote_skill_proposal_existing", &e))?;
-    let company_home =
-        sqlx::query_scalar::<_, Option<String>>("SELECT hsmii_home FROM companies WHERE id = $1")
-            .bind(company_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| db_err("promote_skill_proposal_company_home", &e))?;
     let mut rollback_path: Option<String> = None;
     if let (Some((Some(old_body), _old_path)), Some(home)) =
         (existing.clone(), company_home.clone())

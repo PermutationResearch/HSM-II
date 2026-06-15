@@ -30,7 +30,7 @@ impl MessageEnvelope {
             .as_secs();
 
         Self {
-            id: format!("msg_{}_{}", sender, timestamp),
+            id: format!("msg_{}_{}_{}", sender, timestamp, uuid::Uuid::new_v4()),
             sender,
             recipient,
             content: message.content,
@@ -110,4 +110,25 @@ pub enum DeliveryGuarantee {
     AtMostOnce,
     /// Exactly-once delivery
     ExactlyOnce,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::communication::{Message, MessageType};
+
+    #[test]
+    fn message_ids_are_unique_for_same_sender_burst() {
+        let a = MessageEnvelope::new(
+            7,
+            Message::new(MessageType::Info, "one"),
+            crate::communication::Target::Broadcast,
+        );
+        let b = MessageEnvelope::new(
+            7,
+            Message::new(MessageType::Info, "two"),
+            crate::communication::Target::Broadcast,
+        );
+        assert_ne!(a.id, b.id);
+    }
 }

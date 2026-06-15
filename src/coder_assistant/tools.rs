@@ -20,12 +20,18 @@ use crate::ouroboros_compat::phase5_ops_memory::{
 };
 use crate::ouroboros_compat::{ActionKind as OuroActionKind, ProposedAction};
 use crate::ToolCallRecord;
+use futures_util::StreamExt;
 use serde_json::json;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
+
+const MAX_TOOL_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MCP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Tool execution context
 #[derive(Clone, Debug)]
@@ -134,6 +140,8 @@ pub struct ToolExecutionPolicy {
     pub secret_boundary: SecretBoundary,
     pub network_boundary: NetworkBoundary,
     pub exfiltration_policy: ExfiltrationPolicy,
+    #[serde(default = "default_max_read_bytes")]
+    pub max_read_bytes: usize,
     pub max_write_bytes: usize,
     pub max_edit_bytes: usize,
 }
@@ -146,10 +154,15 @@ impl Default for ToolExecutionPolicy {
             secret_boundary: SecretBoundary::default(),
             network_boundary: NetworkBoundary::default(),
             exfiltration_policy: ExfiltrationPolicy::default(),
+            max_read_bytes: MAX_TOOL_FILE_READ_BYTES as usize,
             max_write_bytes: 256 * 1024,
             max_edit_bytes: 256 * 1024,
         }
     }
+}
+
+fn default_max_read_bytes() -> usize {
+    MAX_TOOL_FILE_READ_BYTES as usize
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -747,7 +760,11 @@ impl ToolExecutor {
         })?;
         self.enforce_endpoint_allowed(endpoint)?;
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(self.context.timeout_ms))
+            .build()
+            .map_err(|e| ToolError::IoError(format!("MCP client build failed: {}", e)))?;
         let request_body = json!({
             "jsonrpc": "2.0",
             "id": format!("tool-{}-{}", tool_name, unix_now()),
@@ -767,10 +784,7 @@ impl ToolExecutor {
         .map_err(|e| ToolError::IoError(format!("MCP request failed: {}", e)))?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| ToolError::IoError(format!("MCP response read failed: {}", e)))?;
+        let body = read_response_text_capped(response, MAX_MCP_RESPONSE_BYTES).await?;
 
         if !status.is_success() {
             return Err(ToolError::CommandFailed {
@@ -790,16 +804,7 @@ impl ToolExecutor {
         entrypoint: &str,
         capabilities: &[WasmCapability],
     ) -> Result<String, ToolError> {
-        let module_path = if std::path::Path::new(module_path).is_absolute() {
-            std::path::PathBuf::from(module_path)
-        } else {
-            self.context.cwd.join(module_path)
-        };
-        if !self.is_path_allowed(&module_path) {
-            return Err(ToolError::SecurityViolation(
-                "WASM module path outside project directory".to_string(),
-            ));
-        }
+        let module_path = self.resolve_existing_workspace_path(module_path)?;
 
         let engine = wasmtime::Engine::default();
         let module = wasmtime::Module::from_file(&engine, &module_path)
@@ -896,11 +901,11 @@ impl ToolExecutor {
 
     fn sanitize_output(&self, output: &str) -> Result<(String, bool, Vec<String>), ToolError> {
         let policy = &self.context.execution_policy.exfiltration_policy;
-        let mut sanitized = if output.len() > policy.max_output_chars {
+        let mut sanitized = if output.chars().count() > policy.max_output_chars {
             format!(
                 "{}... [truncated, total: {} chars]",
-                &output[..policy.max_output_chars],
-                output.len()
+                truncate_chars(output, policy.max_output_chars),
+                output.chars().count()
             )
         } else {
             output.to_string()
@@ -1071,6 +1076,7 @@ impl ToolExecutor {
             .arg(command)
             .current_dir(&self.context.cwd);
         self.apply_curated_environment(&mut process);
+        process.kill_on_drop(true);
         timeout(Duration::from_secs(timeout_secs), process.output())
             .await
             .map_err(|_| ToolError::Timeout)?
@@ -1097,6 +1103,7 @@ impl ToolExecutor {
             .arg(command)
             .current_dir(&self.context.cwd);
         self.apply_curated_environment(&mut process);
+        process.kill_on_drop(true);
         timeout(Duration::from_secs(timeout_secs), process.output())
             .await
             .map_err(|_| ToolError::Timeout)?
@@ -1140,18 +1147,11 @@ impl ToolExecutor {
 
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000) as usize;
 
-        let full_path = self.context.cwd.join(path);
-
-        // Security check
-        if !self.is_path_allowed(&full_path) {
-            return Err(ToolError::SecurityViolation(
-                "Path outside project directory".to_string(),
-            ));
-        }
-
-        let content = tokio::fs::read_to_string(&full_path)
-            .await
-            .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
+        let full_path = self.resolve_existing_workspace_path(path)?;
+        let content =
+            read_text_file_capped(&full_path, self.context.execution_policy.max_read_bytes)
+                .await
+                .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
@@ -1187,13 +1187,7 @@ impl ToolExecutor {
             .and_then(|v| v.as_str())
             .ok_or(ToolError::MissingArgument("content".to_string()))?;
 
-        let full_path = self.context.cwd.join(path);
-
-        if !self.is_path_allowed(&full_path) {
-            return Err(ToolError::SecurityViolation(
-                "Path outside project directory".to_string(),
-            ));
-        }
+        let full_path = self.resolve_writable_workspace_path(path)?;
 
         // Create parent directories
         if let Some(parent) = full_path.parent() {
@@ -1230,17 +1224,11 @@ impl ToolExecutor {
             .and_then(|v| v.as_str())
             .ok_or(ToolError::MissingArgument("newText".to_string()))?;
 
-        let full_path = self.context.cwd.join(path);
-
-        if !self.is_path_allowed(&full_path) {
-            return Err(ToolError::SecurityViolation(
-                "Path outside project directory".to_string(),
-            ));
-        }
-
-        let content = tokio::fs::read_to_string(&full_path)
-            .await
-            .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
+        let full_path = self.resolve_existing_workspace_path(path)?;
+        let content =
+            read_text_file_capped(&full_path, self.context.execution_policy.max_read_bytes)
+                .await
+                .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
 
         if !content.contains(old_text) {
             return Err(ToolError::ValidationError(format!(
@@ -1320,11 +1308,11 @@ impl ToolExecutor {
         };
 
         // Truncate if too long
-        let truncated = if result.len() > 10000 {
+        let truncated = if result.chars().count() > 10000 {
             format!(
                 "{}... [truncated, total: {} chars]",
-                &result[..10000],
-                result.len()
+                truncate_chars(&result, 10000),
+                result.chars().count()
             )
         } else {
             result
@@ -1352,13 +1340,7 @@ impl ToolExecutor {
 
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
 
-        let full_path = self.context.cwd.join(path);
-
-        if !self.is_path_allowed(&full_path) {
-            return Err(ToolError::SecurityViolation(
-                "Path outside project directory".to_string(),
-            ));
-        }
+        let full_path = self.resolve_existing_workspace_path(path)?;
 
         // Use ripgrep if available, otherwise grep
         let output = Command::new("rg")
@@ -1412,13 +1394,7 @@ impl ToolExecutor {
     async fn execute_ls(&self, args: &serde_json::Value) -> Result<String, ToolError> {
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
 
-        let full_path = self.context.cwd.join(path);
-
-        if !self.is_path_allowed(&full_path) {
-            return Err(ToolError::SecurityViolation(
-                "Path outside project directory".to_string(),
-            ));
-        }
+        let full_path = self.resolve_existing_workspace_path(path)?;
 
         let mut entries = tokio::fs::read_dir(&full_path)
             .await
@@ -1462,17 +1438,57 @@ impl ToolExecutor {
         Ok(output)
     }
 
-    /// Check if path is within allowed directory
-    fn is_path_allowed(&self, path: &std::path::Path) -> bool {
-        // Resolve to absolute path
-        let abs_path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.context.cwd.join(path)
-        };
+    fn canonical_cwd(&self) -> Result<PathBuf, ToolError> {
+        self.context
+            .cwd
+            .canonicalize()
+            .map_err(|e| ToolError::IoError(format!("Cannot resolve project directory: {}", e)))
+    }
 
-        // Check if within cwd
-        abs_path.starts_with(&self.context.cwd)
+    fn resolve_existing_workspace_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        let candidate = resolve_workspace_candidate(&self.context.cwd, raw)?;
+        let canonical_cwd = self.canonical_cwd()?;
+        let canonical = candidate.canonicalize().map_err(|e| {
+            ToolError::IoError(format!("Cannot resolve workspace path `{raw}`: {}", e))
+        })?;
+        if !canonical.starts_with(&canonical_cwd) {
+            return Err(ToolError::SecurityViolation(
+                "Path outside project directory".to_string(),
+            ));
+        }
+        Ok(canonical)
+    }
+
+    fn resolve_writable_workspace_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        let candidate = resolve_workspace_candidate(&self.context.cwd, raw)?;
+        let canonical_cwd = self.canonical_cwd()?;
+        let parent = candidate.parent().ok_or_else(|| {
+            ToolError::InvalidArguments("path has no parent directory".to_string())
+        })?;
+        let canonical_parent = if parent.exists() {
+            parent.canonicalize().map_err(|e| {
+                ToolError::IoError(format!(
+                    "Cannot resolve parent directory `{}`: {}",
+                    parent.display(),
+                    e
+                ))
+            })?
+        } else {
+            let existing = nearest_existing_parent(parent)?;
+            existing.canonicalize().map_err(|e| {
+                ToolError::IoError(format!(
+                    "Cannot resolve parent directory `{}`: {}",
+                    existing.display(),
+                    e
+                ))
+            })?
+        };
+        if !canonical_parent.starts_with(&canonical_cwd) {
+            return Err(ToolError::SecurityViolation(
+                "Path outside project directory".to_string(),
+            ));
+        }
+        Ok(candidate)
     }
 }
 
@@ -1481,6 +1497,101 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+fn resolve_workspace_candidate(cwd: &Path, raw: &str) -> Result<PathBuf, ToolError> {
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() {
+        return Err(ToolError::SecurityViolation(
+            "Path must be relative to project directory".to_string(),
+        ));
+    }
+    if raw_path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(ToolError::SecurityViolation(
+            "Path must not contain parent directory components".to_string(),
+        ));
+    }
+    Ok(cwd.join(raw_path))
+}
+
+fn nearest_existing_parent(path: &Path) -> Result<PathBuf, ToolError> {
+    let mut current = path;
+    loop {
+        if current.exists() {
+            return Ok(current.to_path_buf());
+        }
+        current = current.parent().ok_or_else(|| {
+            ToolError::IoError(format!(
+                "Cannot find existing parent directory for {}",
+                path.display()
+            ))
+        })?;
+    }
+}
+
+async fn read_text_file_capped(path: &Path, max_bytes: usize) -> Result<String, ToolError> {
+    let metadata = tokio::fs::symlink_metadata(path).await?;
+    if metadata.file_type().is_symlink() {
+        return Err(ToolError::SecurityViolation(format!(
+            "Refusing to read symlinked file: {}",
+            path.display()
+        )));
+    }
+    if !metadata.is_file() {
+        return Err(ToolError::InvalidArguments(format!(
+            "Path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    if metadata.len() > max_bytes as u64 {
+        return Err(ToolError::ValidationError(format!(
+            "File exceeds {} bytes: {}",
+            max_bytes,
+            path.display()
+        )));
+    }
+    let file = tokio::fs::File::open(path).await?;
+    let mut out = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut out)
+        .await?;
+    if out.len() > max_bytes {
+        return Err(ToolError::ValidationError(format!(
+            "File exceeds {} bytes: {}",
+            max_bytes,
+            path.display()
+        )));
+    }
+    String::from_utf8(out)
+        .map_err(|e| ToolError::ValidationError(format!("File is not valid UTF-8: {}", e)))
+}
+
+async fn read_response_text_capped(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, ToolError> {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| ToolError::IoError(format!("MCP response read failed: {}", e)))?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ToolError::ValidationError(format!(
+                "MCP response body exceeds {} bytes",
+                max_bytes
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    String::from_utf8(out)
+        .map_err(|e| ToolError::ValidationError(format!("MCP response is not UTF-8: {}", e)))
 }
 
 fn decode_external_tool_response(body: &str) -> Result<String, ToolError> {
@@ -1985,6 +2096,77 @@ mod tests {
 
         assert_eq!(output, "mail: latest status");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn blocks_workspace_path_traversal() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("inside.txt"), "inside").expect("inside file");
+        let outside = tempfile::NamedTempFile::new().expect("outside file");
+        std::fs::write(outside.path(), "outside").expect("outside content");
+
+        let context = ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            ..ToolContext::default()
+        };
+        let executor = ToolExecutor::with_context(context);
+
+        let inside = executor
+            .execute("read", &json!({ "path": "inside.txt" }))
+            .await
+            .expect("inside workspace read should pass");
+        assert_eq!(inside, "inside");
+
+        let outside_name = outside
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("outside file name");
+        let escaped = format!("../{outside_name}");
+        let result = executor.execute("read", &json!({ "path": escaped })).await;
+
+        assert!(matches!(result, Err(ToolError::SecurityViolation(_))));
+    }
+
+    #[tokio::test]
+    async fn capped_file_reads_reject_oversized_files() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("large.txt"), "abcdef").expect("large file");
+
+        let mut context = ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            ..ToolContext::default()
+        };
+        context.execution_policy.max_read_bytes = 3;
+        let executor = ToolExecutor::with_context(context);
+
+        let result = executor
+            .execute("read", &json!({ "path": "large.txt" }))
+            .await;
+
+        assert!(matches!(result, Err(ToolError::IoError(_))));
+    }
+
+    #[tokio::test]
+    async fn output_truncation_is_utf8_safe() {
+        let context = ToolContext {
+            execution_policy: ToolExecutionPolicy {
+                exfiltration_policy: ExfiltrationPolicy {
+                    max_output_chars: 3,
+                    ..ExfiltrationPolicy::default()
+                },
+                ..ToolExecutionPolicy::default()
+            },
+            ..ToolContext::default()
+        };
+        let executor = ToolExecutor::with_context(context);
+
+        let (output, _, _) = executor
+            .sanitize_output("éééé")
+            .expect("unicode truncation should not panic");
+
+        assert!(output.starts_with("ééé"));
+        assert!(output.contains("truncated"));
     }
 
     #[tokio::test]

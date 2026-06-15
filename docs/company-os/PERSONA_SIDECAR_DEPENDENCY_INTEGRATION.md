@@ -13,7 +13,7 @@ dependencies are introduced.
 | `beads_viewer` / `bv` | Graph triage, priority, dependency plans, robot-mode recommendations, agent briefs. | Required external CLI consuming the same `.beads` workspace. | `bv -robot-next -format json` must succeed in the target repo. |
 | `cass_memory_system` / `cm` | Durable episodic/procedural memory, confidence, anti-pattern learning. | Required external CLI or sidecar service after command/API contract is pinned. | `cm doctor --json`, `cm quickstart --json`, and `cm context … --json` must succeed without degraded memory context. Current in-repo `src/cass` is not the same dependency. |
 | `cass` | Underlying searchable coding-agent history index used by `cm` for context/history evidence. | Required external CLI for local memory search evidence. | `cass health`, `cass status --robot`, `cass capabilities --robot`, and a quoted `cass search "<query>" --robot` must succeed. A stale-index warning is reported separately when search still works. |
-| `asupersync` | Region-owned workflow execution, structured cancellation, deterministic replay. | Optional Cargo dependency behind `asupersync-runtime`; default Company OS runtime remains Tokio. | `cargo check --features asupersync-runtime` must pass, then cancellation/replay tests must pass, before making it the default runtime. As of `asupersync 0.3.4`, stable Rust is blocked by upstream `try_trait_v2` feature gates. |
+| `asupersync` | Region-owned workflow execution, structured cancellation, deterministic replay. | Company OS defaults to stable owned-region semantics; the upstream crate is promoted as the concrete executor when `asupersync-runtime` is compiled on nightly. | Stable gates: `owned_region_replay_is_deterministic`, `cancellation_refuses_new_steps_and_reports_lossless_state`, and `structured_runtime_declares_owned_region_default_and_replay_gates` must pass. Upstream crate gate: `cargo +nightly check --features asupersync-runtime` must pass because upstream `asupersync 0.3.x` still uses `try_trait_v2`. |
 
 ## Required Evidence
 
@@ -52,9 +52,9 @@ The persona evidence pack generator now writes:
    while `cass search` is unavailable because of index or filesystem permission
    issues; evidence packs must expose that state instead of calling memory
    ready.
-6. Keep `asupersync` behind `asupersync-runtime`, then replace the current
-   Tokio-default region adapter only after the feature compiles on the selected
-   toolchain and cancellation/replay tests pass.
+6. Keep the stable Company OS owned-region runtime as the default execution
+   semantics. Promote the upstream `asupersync` crate as the concrete executor
+   only in the `asupersync-runtime` feature lane after nightly compile proof.
 
 ## Claim Policy
 
@@ -64,6 +64,10 @@ Allowed today:
 - “`br` and `bv` can be detected and their workspace readiness can be reported.”
 - “`cm` and `cass` are verified as separate memory controls: procedural-memory
   command health and underlying search/index health.”
+- “Company OS uses owned-region structured execution by default, with
+  cancellation and replay regressions.”
+- “The upstream `asupersync` crate is promoted to the concrete default executor
+  when the `asupersync-runtime` feature is compiled.”
 - “Evidence packs identify missing dependency proof with explicit
   `unavailable_reason` fields.”
 
@@ -72,4 +76,5 @@ Blocked until dependency gates pass:
 - “Company OS uses beads as its task ledger.”
 - “Company OS uses beads_viewer for ready-work triage.”
 - “Company OS uses external cass_memory_system memory.”
-- “Company OS runs on asupersync-owned regions by default.”
+- “Stable Rust directly links upstream `asupersync` without the nightly
+  `asupersync-runtime` feature.”

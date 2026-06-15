@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -708,18 +709,32 @@ pub async fn train_and_activate_from_export(
         .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
         .unwrap_or_else(|_| ".".into());
     let train_script = format!("{root}/scripts/trace-router/train_router.py");
-    let policy_path = std::env::temp_dir().join(format!("trace-router-{company_id}.json"));
-    let out = Command::new("python3")
-        .args([
-            &train_script,
-            export_path,
-            "-o",
-            policy_path
-                .to_str()
-                .unwrap_or("/tmp/trace-router-policy.json"),
-        ])
-        .output()
-        .map_err(|e| format!("train spawn: {e}"))?;
+    let allowed_root = export_root().join(company_id.to_string());
+    let export_canon =
+        std::fs::canonicalize(export_path).map_err(|e| format!("canonicalize export path: {e}"))?;
+    let allowed_canon = std::fs::canonicalize(&allowed_root)
+        .map_err(|e| format!("canonicalize export root: {e}"))?;
+    if !export_canon.starts_with(&allowed_canon) {
+        return Err("trace-router export path is outside the company export root".to_string());
+    }
+    let policy_file = tempfile::Builder::new()
+        .prefix("trace-router-policy-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|e| format!("policy tempfile: {e}"))?;
+    let policy_path = policy_file.path().to_path_buf();
+    let mut cmd = Command::new("python3");
+    cmd.args([
+        &train_script,
+        export_canon
+            .to_str()
+            .ok_or_else(|| "export path is not valid UTF-8".to_string())?,
+        "-o",
+        policy_path
+            .to_str()
+            .unwrap_or("/tmp/trace-router-policy.json"),
+    ]);
+    let out = run_trace_router_train(&mut cmd)?;
     if !out.status.success() {
         return Err(format!(
             "train failed: {}",
@@ -744,6 +759,49 @@ pub async fn train_and_activate_from_export(
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+fn run_trace_router_train(cmd: &mut std::process::Command) -> Result<std::process::Output, String> {
+    const MAX_TRAIN_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+    let timeout = trace_router_train_timeout();
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("train spawn: {e}"))?;
+    let started = Instant::now();
+    let output = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                break child
+                    .wait_with_output()
+                    .map_err(|e| format!("train wait: {e}"))?
+            }
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("train timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("train wait: {e}")),
+        }
+    };
+    if output.stdout.len() > MAX_TRAIN_OUTPUT_BYTES || output.stderr.len() > MAX_TRAIN_OUTPUT_BYTES
+    {
+        return Err(format!(
+            "train output too large (max {MAX_TRAIN_OUTPUT_BYTES} bytes)"
+        ));
+    }
+    Ok(output)
+}
+
+fn trace_router_train_timeout() -> Duration {
+    let secs = std::env::var("HSM_TRACE_ROUTER_TRAIN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120)
+        .clamp(10, 1800);
+    Duration::from_secs(secs)
 }
 
 pub async fn activate_policy_version(

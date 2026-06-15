@@ -7,6 +7,14 @@
 
 use super::{CrystallizedPattern, DreamConfig};
 
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Result of survival pressure application.
 #[derive(Clone, Debug, Default)]
 pub struct SurvivalResult {
@@ -34,26 +42,28 @@ pub fn apply_survival_pressure(
         if pattern.last_reinforced_generation < current_generation {
             // Not reinforced this generation → decay
             let generations_since = current_generation - pattern.last_reinforced_generation;
-            let decay = config.pattern_decay_rate * generations_since as f64;
-            pattern.persistence_score -= decay;
+            let decay = finite_non_negative(config.pattern_decay_rate) * generations_since as f64;
+            pattern.persistence_score = finite_non_negative(pattern.persistence_score) - decay;
             decayed += 1;
         }
 
         // Additional decay based on low confidence
-        if pattern.confidence < 0.3 {
-            pattern.persistence_score -= config.pattern_decay_rate * 0.5;
+        if finite_non_negative(pattern.confidence) < 0.3 {
+            pattern.persistence_score -= finite_non_negative(config.pattern_decay_rate) * 0.5;
         }
 
         // Additional decay for inconsistent patterns (high variance implies unreliable)
         // We use a heuristic: low observation count with moderate confidence = uncertain
-        if pattern.observation_count < config.min_observations * 2 && pattern.confidence < 0.5 {
-            pattern.persistence_score -= config.pattern_decay_rate * 0.3;
+        if pattern.observation_count < config.min_observations * 2
+            && finite_non_negative(pattern.confidence) < 0.5
+        {
+            pattern.persistence_score -= finite_non_negative(config.pattern_decay_rate) * 0.3;
         }
     }
 
     // Step 2: Prune patterns with non-positive persistence
     let before_prune = patterns.len();
-    patterns.retain(|p| p.persistence_score > 0.0);
+    patterns.retain(|p| finite_non_negative(p.persistence_score) > 0.0);
     let pruned_by_decay = before_prune - patterns.len();
 
     // Step 3: Enforce max_patterns cap
@@ -61,9 +71,8 @@ pub fn apply_survival_pressure(
     if patterns.len() > config.max_patterns {
         // Sort by persistence_score descending, keep top max_patterns
         patterns.sort_by(|a, b| {
-            b.persistence_score
-                .partial_cmp(&a.persistence_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            finite_non_negative(b.persistence_score)
+                .total_cmp(&finite_non_negative(a.persistence_score))
         });
         pruned_by_cap = patterns.len() - config.max_patterns;
         patterns.truncate(config.max_patterns);
@@ -81,12 +90,18 @@ pub fn apply_survival_pressure(
 /// Higher is better. Combines persistence, confidence, observation count,
 /// and valence magnitude.
 pub fn pattern_fitness(pattern: &CrystallizedPattern) -> f64 {
-    let persistence = pattern.persistence_score;
-    let confidence = pattern.confidence;
+    let persistence = finite_non_negative(pattern.persistence_score);
+    let confidence = finite_non_negative(pattern.confidence);
     let observation_factor = (pattern.observation_count as f64).ln().max(0.0) / 5.0; // log scale
-    let valence_factor = pattern.valence.abs(); // magnitude, not sign
+    let valence_factor = if pattern.valence.is_finite() {
+        pattern.valence.abs()
+    } else {
+        0.0
+    }; // magnitude, not sign
 
-    persistence * 0.4 + confidence * 0.3 + observation_factor * 0.2 + valence_factor * 0.1
+    finite_non_negative(
+        persistence * 0.4 + confidence * 0.3 + observation_factor * 0.2 + valence_factor * 0.1,
+    )
 }
 
 #[cfg(test)]

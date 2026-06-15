@@ -15,7 +15,9 @@
 use anyhow::Context;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use tokio::io::AsyncReadExt;
 
 /// Only `1` is accepted until a migration story exists for newer schemas.
 pub const SUPPORTED_SCHEMA_VERSION: u32 = 1;
@@ -121,6 +123,20 @@ fn path_safe_rel(rel: &str) -> bool {
     !t.is_empty() && !t.contains("..") && !Path::new(t).is_absolute()
 }
 
+fn resolve_pack_file(pack_root: &Path, rel: &str) -> Option<PathBuf> {
+    if !path_safe_rel(rel) {
+        return None;
+    }
+    let root = pack_root.canonicalize().ok()?;
+    let path = pack_root.join(rel);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    canonical.starts_with(&root).then_some(path)
+}
+
 impl BusinessPack {
     /// Resolve `business/pack.yaml` or `business_pack.yaml` under `agent_home`.
     pub fn resolve_yaml_path(agent_home: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -191,10 +207,9 @@ impl BusinessPack {
                     .push(format!("policy_files: unsafe or empty path {:?}", rel));
                 continue;
             }
-            let p = self.pack_root.join(rel);
-            if !p.is_file() {
+            if resolve_pack_file(&self.pack_root, rel).is_none() {
                 r.warnings
-                    .push(format!("policy_files: missing file {}", p.display()));
+                    .push(format!("policy_files: missing or unsafe file {}", rel));
             }
         }
 
@@ -204,10 +219,9 @@ impl BusinessPack {
                     .push(format!("knowledge_files: unsafe or empty path {:?}", rel));
                 continue;
             }
-            let p = self.pack_root.join(rel);
-            if !p.is_file() {
+            if resolve_pack_file(&self.pack_root, rel).is_none() {
                 r.warnings
-                    .push(format!("knowledge_files: missing file {}", p.display()));
+                    .push(format!("knowledge_files: missing or unsafe file {}", rel));
             }
         }
 
@@ -232,12 +246,10 @@ impl BusinessPack {
                     ));
                     continue;
                 }
-                let p = self.pack_root.join(rel);
-                if !p.is_file() {
+                if resolve_pack_file(&self.pack_root, rel).is_none() {
                     r.warnings.push(format!(
-                        "persona {:?} extra_files: missing file {}",
-                        pid,
-                        p.display()
+                        "persona {:?} extra_files: missing or unsafe file {}",
+                        pid, rel
                     ));
                 }
             }
@@ -286,23 +298,13 @@ impl BusinessPack {
 
     async fn load_attached_files(&mut self, pack_root: &Path) -> anyhow::Result<()> {
         for rel in &self.policy_files.clone() {
-            if !path_safe_rel(rel) {
-                continue;
-            }
-            if let Some(text) =
-                Self::read_capped(pack_root.join(rel), MAX_POLICY_FILE_BYTES).await?
-            {
+            if let Some(text) = Self::read_capped(pack_root, rel, MAX_POLICY_FILE_BYTES).await? {
                 self.loaded_policy_text
                     .push(format!("### policy file: {rel}\n{text}"));
             }
         }
         for rel in &self.knowledge_files.clone() {
-            if !path_safe_rel(rel) {
-                continue;
-            }
-            if let Some(text) =
-                Self::read_capped(pack_root.join(rel), MAX_KNOWLEDGE_FILE_BYTES).await?
-            {
+            if let Some(text) = Self::read_capped(pack_root, rel, MAX_KNOWLEDGE_FILE_BYTES).await? {
                 self.loaded_knowledge_text
                     .push(format!("### knowledge: {rel}\n{text}"));
             }
@@ -310,12 +312,20 @@ impl BusinessPack {
         Ok(())
     }
 
-    async fn read_capped(path: PathBuf, max: usize) -> anyhow::Result<Option<String>> {
-        if !path.is_file() {
-            tracing::warn!(path = %path.display(), "business pack referenced file missing");
+    async fn read_capped(
+        pack_root: &Path,
+        rel: &str,
+        max: usize,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(path) = resolve_pack_file(pack_root, rel) else {
+            tracing::warn!(path = %rel, "business pack referenced file missing or unsafe");
             return Ok(None);
-        }
-        let bytes = tokio::fs::read(&path).await?;
+        };
+        let file = tokio::fs::File::open(&path).await?;
+        let mut bytes = Vec::with_capacity(max.saturating_add(1));
+        file.take(max.saturating_add(1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
         let slice = if bytes.len() > max {
             tracing::warn!(
                 path = %path.display(),
@@ -329,6 +339,20 @@ impl BusinessPack {
         };
         let text = String::from_utf8_lossy(slice).to_string();
         Ok(Some(text))
+    }
+
+    fn read_capped_sync(pack_root: &Path, rel: &str, max: usize) -> Option<String> {
+        let path = resolve_pack_file(pack_root, rel)?;
+        let mut file = std::fs::File::open(&path).ok()?;
+        let mut bytes = Vec::with_capacity(max.saturating_add(1));
+        file.by_ref()
+            .take(max.saturating_add(1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > max {
+            bytes.truncate(max);
+        }
+        Some(String::from_utf8_lossy(&bytes).to_string())
     }
 
     /// Markdown-ish block for system prompt injection.
@@ -408,14 +432,12 @@ impl BusinessPack {
                 if !p.extra_files.is_empty() {
                     out.push_str("\n**Attached notes (this persona):**\n");
                     for rel in &p.extra_files {
-                        let path = self.pack_root.join(rel);
-                        match std::fs::read(&path) {
-                            Ok(bytes) => {
-                                let n = bytes.len().min(MAX_KNOWLEDGE_FILE_BYTES);
-                                let text = String::from_utf8_lossy(&bytes[..n]);
+                        match Self::read_capped_sync(&self.pack_root, rel, MAX_KNOWLEDGE_FILE_BYTES)
+                        {
+                            Some(text) => {
                                 out.push_str(&format!("--- `{rel}` ---\n{text}\n"));
                             }
-                            Err(_) => {
+                            None => {
                                 out.push_str(&format!("- _(missing file `{rel}`)_\n"));
                             }
                         }
@@ -509,5 +531,34 @@ personas: {}
         p.pack_root = PathBuf::from("/tmp");
         let v = p.validate();
         assert!(!v.ok());
+    }
+
+    #[tokio::test]
+    async fn read_capped_does_not_follow_symlinked_pack_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            symlink(outside.path(), tmp.path().join("linked.md")).unwrap();
+            let got = BusinessPack::read_capped(tmp.path(), "linked.md", 8)
+                .await
+                .unwrap();
+            assert!(got.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn read_capped_limits_bytes_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("big.md"), "abcdefghijk").unwrap();
+
+        let got = BusinessPack::read_capped(tmp.path(), "big.md", 4)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, "abcd");
     }
 }

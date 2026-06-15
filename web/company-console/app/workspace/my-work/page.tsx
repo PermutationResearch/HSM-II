@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, UserCheck } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -113,6 +113,11 @@ export default function MyWorkPage() {
 
   const { data: tasks = [], isLoading: tasksLoading } = useCompanyTasks(apiBase, companyId);
   const { data: agents = [], isLoading: agentsLoading } = useCompanyAgents(apiBase, companyId);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
 
   // "My" agents: all active agents in this company act as "me" in a shared workspace.
   // When personal identity is available (e.g. auth), filter to just the current user's agents.
@@ -131,7 +136,8 @@ export default function MyWorkPage() {
 
   // "Recently touched" = tasks that have a run with a recent updated_at / finished_at, or checked out now
   const recentlyTouched = useMemo(() => {
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000; // last 24 hours
+    if (nowMs == null) return [];
+    const cutoff = nowMs - 24 * 60 * 60 * 1000; // last 24 hours
     return tasks
       .filter((t) => {
         const ts =
@@ -140,7 +146,7 @@ export default function MyWorkPage() {
         return new Date(ts).getTime() > cutoff;
       })
       .slice(0, 20);
-  }, [tasks]);
+  }, [nowMs, tasks]);
 
   function handleSelect(t: HsmTaskRow, label: string) {
     setPropertiesSelection({ kind: "task", id: t.id, title: label });

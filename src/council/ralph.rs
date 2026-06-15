@@ -24,8 +24,11 @@ use crate::ollama_client::{
     resolve_model_from_env, try_cloud_chat_env, OllamaClient, OllamaConfig,
 };
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tokio::fs;
+
+const PROMPT_STATE_FILE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Result of a Ralph Loop iteration
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -474,12 +477,12 @@ impl RalphCouncil {
             .replace("{STATE_DIR}", &self.state_dir.to_string_lossy());
 
         // Add actual task content
-        if let Ok(task) = std::fs::read_to_string(&task_path) {
+        if let Ok(task) = read_prompt_state_file(&task_path) {
             prompt = prompt.replace("{TASK_CONTENT}", &task);
         }
 
         // Add feedback if exists
-        if let Ok(feedback) = std::fs::read_to_string(&feedback_path) {
+        if let Ok(feedback) = read_prompt_state_file(&feedback_path) {
             if !feedback.trim().is_empty() {
                 prompt.push_str("\n\n## PREVIOUS REVIEW FEEDBACK\n");
                 prompt.push_str(&feedback);
@@ -502,10 +505,10 @@ impl RalphCouncil {
             .replace("{STATE_DIR}", &self.state_dir.to_string_lossy());
 
         // Add actual content
-        if let Ok(task) = std::fs::read_to_string(&task_path) {
+        if let Ok(task) = read_prompt_state_file(&task_path) {
             prompt = prompt.replace("{TASK_CONTENT}", &task);
         }
-        if let Ok(summary) = std::fs::read_to_string(&work_summary_path) {
+        if let Ok(summary) = read_prompt_state_file(&work_summary_path) {
             prompt = prompt.replace("{WORK_SUMMARY}", &summary);
         }
 
@@ -714,6 +717,26 @@ fn current_timestamp() -> u64 {
         .as_secs()
 }
 
+fn read_prompt_state_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    let mut reader = file.by_ref().take(PROMPT_STATE_FILE_MAX_BYTES + 1);
+    reader.read_to_end(&mut bytes)?;
+    let truncated = bytes.len() as u64 > PROMPT_STATE_FILE_MAX_BYTES;
+    if truncated {
+        bytes.truncate(PROMPT_STATE_FILE_MAX_BYTES as usize);
+    }
+
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        while !text.is_char_boundary(text.len()) {
+            text.pop();
+        }
+        text.push_str("\n\n[truncated: Ralph prompt state file exceeded 1048576 bytes]");
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,5 +755,21 @@ mod tests {
         let config = RalphConfig::default();
         assert_eq!(config.max_iterations, 10);
         assert!(config.cross_model_review);
+    }
+
+    #[test]
+    fn prompt_state_file_read_is_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("task.md");
+        std::fs::write(
+            &path,
+            "a".repeat(PROMPT_STATE_FILE_MAX_BYTES as usize + 128),
+        )
+        .unwrap();
+
+        let content = read_prompt_state_file(&path).unwrap();
+
+        assert!(content.len() < PROMPT_STATE_FILE_MAX_BYTES as usize + 256);
+        assert!(content.contains("[truncated: Ralph prompt state file exceeded"));
     }
 }

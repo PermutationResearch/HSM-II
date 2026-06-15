@@ -17,12 +17,21 @@ from typing import Any
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO / "runs" / "company_os_training"
 SHARD_SCHEMA = "hsm.company_os_rollout_shard.v1"
+MAX_TURNS_JSONL_BYTES = 64 * 1024 * 1024
+MAX_TURNS_JSONL_LINE_BYTES = 1 * 1024 * 1024
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_TURNS_JSONL_BYTES:
+        raise ValueError(f"turns JSONL too large: {path} ({st.st_size} bytes)")
     rows: list[dict[str, Any]] = []
     with path.open(encoding="utf-8") as f:
         for line in f:
+            if len(line.encode("utf-8")) > MAX_TURNS_JSONL_LINE_BYTES:
+                raise ValueError(f"turns JSONL line too large in {path}")
             line = line.strip()
             if not line:
                 continue

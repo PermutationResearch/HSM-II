@@ -2,7 +2,12 @@
 
 use super::{Message, ModelConfig};
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use serde_json::json;
+use std::time::Duration;
+
+const MAX_PROXY_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn normalize_tool_name(raw: &str) -> Option<String> {
     let lowered = raw.trim().to_ascii_lowercase();
@@ -211,7 +216,13 @@ impl Transport for ProxyTransport {
         messages: &[Message],
         config: &ModelConfig,
     ) -> Result<TransportResponse, TransportError> {
-        let client = reqwest::Client::new();
+        let proxy_url = crate::tools::security::validate_outbound_url(&self.proxy_url)
+            .map_err(TransportError::ConnectionError)?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(PROXY_REQUEST_TIMEOUT)
+            .build()
+            .map_err(|e| TransportError::ConnectionError(e.to_string()))?;
         let req_messages: Vec<serde_json::Value> = messages
             .iter()
             .map(|m| {
@@ -236,7 +247,7 @@ impl Transport for ProxyTransport {
             "stream": false
         });
 
-        let mut req = client.post(&self.proxy_url).json(&body);
+        let mut req = client.post(proxy_url).json(&body);
         if let Some(api_key) = &config.api_key {
             req = req.bearer_auth(api_key);
         }
@@ -246,10 +257,12 @@ impl Transport for ProxyTransport {
             .await
             .map_err(|e| TransportError::ConnectionError(e.to_string()))?;
         let status = resp.status();
-        let value: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| TransportError::SerializationError(e.to_string()))?;
+        if status.is_redirection() {
+            return Err(TransportError::ConnectionError(format!(
+                "proxy redirect blocked by outbound policy: HTTP {status}"
+            )));
+        }
+        let value = read_json_capped(resp).await?;
 
         if !status.is_success() {
             let msg = value
@@ -299,4 +312,21 @@ impl Transport for ProxyTransport {
             usage,
         })
     }
+}
+
+async fn read_json_capped(
+    response: reqwest::Response,
+) -> Result<serde_json::Value, TransportError> {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| TransportError::ConnectionError(e.to_string()))?;
+        if out.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+            return Err(TransportError::SerializationError(format!(
+                "proxy response body exceeds {MAX_PROXY_RESPONSE_BYTES} bytes"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&out).map_err(|e| TransportError::SerializationError(e.to_string()))
 }

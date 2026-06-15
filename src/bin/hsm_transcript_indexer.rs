@@ -28,7 +28,7 @@
 //!     timeless
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::Parser;
@@ -40,6 +40,8 @@ use hyper_stigmergy::eval::memory_graph::{
     BipartiteMemoryGraph, Incidence, MemoryEntity, MemoryLayer, ReifiedFact, TemporalRange,
 };
 use hyper_stigmergy::eval::memory_graph_sqlite::{init_schema, upsert_bipartite_graph};
+
+const MAX_TRANSCRIPT_INDEX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(name = "hsm-transcript-indexer")]
@@ -120,7 +122,7 @@ fn main() -> anyhow::Result<()> {
 
             if fname.ends_with("_close.json") {
                 // Close record
-                let text = std::fs::read_to_string(&path)
+                let text = read_text_file_limited(&path, MAX_TRANSCRIPT_INDEX_RECORD_BYTES)
                     .with_context(|| format!("reading {}", path.display()))?;
                 match serde_json::from_str::<CloseRecord>(&text) {
                     Ok(cr) => {
@@ -134,7 +136,7 @@ fn main() -> anyhow::Result<()> {
                 // Skip status logs (append-only telemetry).
             } else {
                 // Main DelegationRecord
-                let text = std::fs::read_to_string(&path)
+                let text = read_text_file_limited(&path, MAX_TRANSCRIPT_INDEX_RECORD_BYTES)
                     .with_context(|| format!("reading {}", path.display()))?;
                 match serde_json::from_str::<DelegationRecord>(&text) {
                     Ok(dr) => delegations.push(dr),
@@ -162,7 +164,7 @@ fn main() -> anyhow::Result<()> {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path)
+            let text = read_text_file_limited(&path, MAX_TRANSCRIPT_INDEX_RECORD_BYTES)
                 .with_context(|| format!("reading {}", path.display()))?;
             match serde_json::from_str::<Value>(&text) {
                 Ok(v) => {
@@ -422,4 +424,15 @@ fn upsert_entity(
             properties,
         });
     }
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }

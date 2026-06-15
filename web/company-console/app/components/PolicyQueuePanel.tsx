@@ -95,6 +95,12 @@ function leftBorderColor(kind: ReturnType<typeof itemKind>) {
 
 const OTHER_VIEWS: QueueView[] = ["all", "overdue", "atrisk", "waiting_admin", "pending_approvals", "blocked"];
 
+function formatDueDateUtc(input: string): string {
+  const millis = Date.parse(input);
+  if (!Number.isFinite(millis)) return input;
+  return new Date(millis).toISOString().slice(0, 10);
+}
+
 export function PolicyQueuePanel(props: Props) {
   const {
     api,
@@ -292,7 +298,7 @@ export function PolicyQueuePanel(props: Props) {
                       {t.due_at && (
                         <>
                           <span>·</span>
-                          <span className="text-amber-500/80">due {new Date(t.due_at).toLocaleDateString()}</span>
+                          <span className="text-amber-500/80">due {formatDueDateUtc(t.due_at)}</span>
                         </>
                       )}
                     </div>

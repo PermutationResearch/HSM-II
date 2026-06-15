@@ -143,6 +143,10 @@ impl UsageTracker {
 
         let counters = self.counters.read().await;
         for (tenant_id, usage) in counters.iter() {
+            if !valid_usage_tenant_id(tenant_id) {
+                tracing::warn!(tenant_id = %tenant_id, "skipping usage flush for invalid tenant id");
+                continue;
+            }
             let path = usage_dir.join(format!("{}.json", tenant_id));
             let json = serde_json::to_string_pretty(usage)?;
             std::fs::write(path, json)?;
@@ -186,9 +190,16 @@ impl UsageTracker {
         let mut map = HashMap::new();
         for entry in std::fs::read_dir(&usage_dir)? {
             let entry = entry?;
+            let file_type = entry.file_type()?;
+            if !file_type.is_file() {
+                continue;
+            }
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "json") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !valid_usage_tenant_id(stem) {
+                        continue;
+                    }
                     let data = std::fs::read_to_string(&path)?;
                     if let Ok(usage) = serde_json::from_str::<TenantUsage>(&data) {
                         map.insert(stem.to_string(), usage);
@@ -211,6 +222,15 @@ fn today_key() -> String {
 
 fn month_prefix() -> String {
     Utc::now().format("%Y-%m").to_string()
+}
+
+fn valid_usage_tenant_id(tenant_id: &str) -> bool {
+    let len = tenant_id.len();
+    len > 0
+        && len <= 128
+        && tenant_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -317,5 +337,18 @@ mod tests {
         usage.prune(30); // keep only last 30 days
         assert_eq!(usage.api_calls.len(), 1); // old entry pruned
         assert_eq!(*usage.api_calls.get(&today_key()).unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn flush_skips_path_like_tenant_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tracker = UsageTracker::new(tmp.path());
+
+        tracker.record_api_call("../escape").await;
+        tracker.record_api_call("tenant-ok").await;
+        tracker.flush().await.unwrap();
+
+        assert!(!tmp.path().join("escape.json").exists());
+        assert!(tmp.path().join("usage").join("tenant-ok.json").exists());
     }
 }

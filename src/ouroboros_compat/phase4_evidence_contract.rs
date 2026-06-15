@@ -1,6 +1,10 @@
 use crate::investigation_tools::ToolCallRecord;
 use serde::{Deserialize, Serialize};
 
+fn finite_unit_or_invalid(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EvidenceBundle {
     pub investigation_session_id: Option<String>,
@@ -91,10 +95,13 @@ impl EvidenceContract {
             ));
         }
 
-        if bundle.coverage < self.requirements.min_coverage {
+        let coverage = finite_unit_or_invalid(bundle.coverage);
+        let min_coverage = finite_unit_or_invalid(self.requirements.min_coverage).unwrap_or(1.0);
+        if coverage.map(|v| v < min_coverage).unwrap_or(true) {
             reasons.push(format!(
                 "insufficient evidence coverage: {:.2} < {:.2}",
-                bundle.coverage, self.requirements.min_coverage
+                coverage.unwrap_or(0.0),
+                min_coverage
             ));
         }
 
@@ -149,5 +156,24 @@ mod tests {
             coverage: 1.5,
         });
         assert!(out.ok);
+    }
+
+    #[test]
+    fn rejects_non_finite_coverage() {
+        let c = EvidenceContract::new(EvidenceRequirements::default());
+        let out = c.validate(&EvidenceBundle {
+            investigation_session_id: Some("sess".to_string()),
+            tool_calls: vec![sample_call()],
+            evidence_chain_count: 1,
+            claim_count: 1,
+            evidence_count: 2,
+            coverage: f64::NAN,
+        });
+
+        assert!(!out.ok);
+        assert!(out
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("evidence coverage")));
     }
 }

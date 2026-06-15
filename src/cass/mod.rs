@@ -99,7 +99,8 @@ impl CASS {
         }
 
         // Sort by score and take top_k
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scored.retain(|(_, score)| score.is_finite());
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         scored
             .into_iter()
@@ -211,13 +212,15 @@ impl CASS {
     pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
         // Persist embedding cache
         for (skill_id, embedding) in &self.embedding_cache {
+            let skill_id_sql = sql_string_literal(skill_id);
+            let embedding_sql = sql_string_literal(&serde_json::to_string(&embedding.vector)?);
             let sql = format!(
                 "INSERT INTO cass_embeddings (skill_id, embedding, updated_at) 
-                 VALUES ('{}', '{}', {})
+                 VALUES ({}, {}, {})
                  ON DUPLICATE KEY UPDATE 
                  embedding = VALUES(embedding), updated_at = VALUES(updated_at)",
-                skill_id,
-                serde_json::to_string(&embedding.vector)?,
+                skill_id_sql,
+                embedding_sql,
                 current_timestamp()
             );
             db.execute(&sql).await?;
@@ -282,10 +285,28 @@ pub struct RelatedSkill {
     pub strength: f64,
 }
 
+pub(crate) fn sql_string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+}
+
 fn current_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sql_string_literal;
+
+    #[test]
+    fn sql_string_literal_escapes_quotes_and_backslashes() {
+        assert_eq!(sql_string_literal("plain"), "'plain'");
+        assert_eq!(
+            sql_string_literal("skill 'alpha' \\ beta"),
+            "'skill ''alpha'' \\\\ beta'"
+        );
+    }
 }

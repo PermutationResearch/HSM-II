@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { HsmTask } from "../hooks/useHsmCompanyDashboard";
 
 const DAY_BUCKET_COUNT = 14;
@@ -20,8 +20,8 @@ function startOfLocalDay(input: Date): Date {
   return new Date(input.getFullYear(), input.getMonth(), input.getDate());
 }
 
-function buildRecentDayBuckets(count: number = DAY_BUCKET_COUNT): DayBucket[] {
-  const today = startOfLocalDay(new Date());
+function buildRecentDayBuckets(count: number = DAY_BUCKET_COUNT, nowMs: number = 0): DayBucket[] {
+  const today = startOfLocalDay(new Date(nowMs));
   const buckets: DayBucket[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
     const start = new Date(today);
@@ -30,13 +30,21 @@ function buildRecentDayBuckets(count: number = DAY_BUCKET_COUNT): DayBucket[] {
     end.setDate(start.getDate() + 1);
     buckets.push({
       key: start.toISOString().slice(0, 10),
-      shortLabel: start.toLocaleDateString(undefined, { month: "short", day: "numeric" }),
-      longLabel: start.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }),
+      shortLabel: start.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      longLabel: start.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
       startMs: start.getTime(),
       endMs: end.getTime(),
     });
   }
   return buckets;
+}
+
+function useHydratedDayBuckets(): DayBucket[] {
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
+  return useMemo(() => (nowMs == null ? [] : buildRecentDayBuckets(DAY_BUCKET_COUNT, nowMs)), [nowMs]);
 }
 
 function bucketIndexFromTimestamp(timestampMs: number, buckets: DayBucket[]): number {
@@ -166,8 +174,8 @@ function MiniBars({
   );
 }
 
-export function tasksInRunActivityDayBucket(tasks: HsmTask[], dayIndex: number): HsmTask[] {
-  const buckets = buildRecentDayBuckets();
+export function tasksInRunActivityDayBucket(tasks: HsmTask[], dayIndex: number, nowMs: number = 0): HsmTask[] {
+  const buckets = buildRecentDayBuckets(DAY_BUCKET_COUNT, nowMs);
   const target = buckets[dayIndex];
   if (!target) return [];
   return tasks.filter((t) => {
@@ -191,7 +199,7 @@ export function RunActivityChart({
   variant?: "nothing" | "admin";
   onDayClick?: (dayIndex: number) => void;
 }) {
-  const buckets = useMemo(() => buildRecentDayBuckets(), []);
+  const buckets = useHydratedDayBuckets();
   const v = useMemo(() => {
     const values = Array.from({ length: buckets.length }, () => 0);
     for (const task of tasks) {
@@ -312,7 +320,7 @@ export function SuccessRateChart({
   tasks: HsmTask[];
   onCompletedClick?: () => void;
 }) {
-  const buckets = useMemo(() => buildRecentDayBuckets(), []);
+  const buckets = useHydratedDayBuckets();
   const daily = useMemo(() => {
     const rows = buckets.map((bucket) => ({
       bucket,

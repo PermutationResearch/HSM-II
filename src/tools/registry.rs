@@ -954,6 +954,86 @@ mod tests {
             registry.has(super::super::EXECUTE_TOOLS_BATCH),
             "execute_tools_batch missing"
         );
+        assert!(
+            registry.has("finalize_response"),
+            "finalize_response missing"
+        );
+        assert!(
+            registry.has("company_persona_sidecar_status"),
+            "company_persona_sidecar_status missing"
+        );
+        assert!(
+            registry.has("company_uri_resolve"),
+            "company_uri_resolve missing"
+        );
+        assert!(
+            registry.has("lsp_bridge_request"),
+            "lsp_bridge_request missing"
+        );
+        assert!(
+            registry.has("dap_bridge_request"),
+            "dap_bridge_request missing"
+        );
+        assert!(
+            registry.has("worktree_swarm_plan"),
+            "worktree_swarm_plan missing"
+        );
+        assert!(
+            registry.has("edit_preview_create"),
+            "edit_preview_create missing"
+        );
+        assert!(
+            registry.has("edit_resolve_apply"),
+            "edit_resolve_apply missing"
+        );
+        assert!(
+            registry.has("memory_checkpoint_action"),
+            "memory_checkpoint_action missing"
+        );
+        let schemas = serde_json::to_string(&registry.get_schemas()).unwrap();
+        assert!(schemas.contains("expected_sha256"));
+        assert!(schemas.contains("stale edit anchor") || schemas.contains("hash-anchored"));
+        assert!(schemas
+            .contains("preview_only_until_edit_resolve_apply_receives_matching_expected_sha256"));
+    }
+
+    #[tokio::test]
+    async fn test_finalize_response_tool_accepts_message_and_answer_alias() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        super::super::register_all_tools(&mut registry);
+
+        let result = registry
+            .execute(ToolCall {
+                name: "finalize_response".to_string(),
+                parameters: json!({"message": "done from message"}),
+                call_id: "test_finalize_message".to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+        assert!(result.output.success, "{:?}", result.output.error);
+        assert_eq!(result.output.result, "done from message");
+        assert_eq!(
+            result
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("finalized"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let alias = registry
+            .execute(ToolCall {
+                name: "finalize_response".to_string(),
+                parameters: json!({"answer": "done from answer"}),
+                call_id: "test_finalize_answer".to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+        assert!(alias.output.success, "{:?}", alias.output.error);
+        assert_eq!(alias.output.result, "done from answer");
     }
 
     #[tokio::test]

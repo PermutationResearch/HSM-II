@@ -40,10 +40,10 @@ pub mod skill;
 pub mod skill_markdown;
 pub mod trace2skill;
 pub mod transaction_layer;
+pub mod worker_intent;
 pub mod workflow;
 pub mod world_controller;
 pub mod world_guardrails;
-pub mod worker_intent;
 
 // New modules
 pub mod agent_core;

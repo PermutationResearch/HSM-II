@@ -3,6 +3,7 @@
 //! Does not replace env-based security gates; extends them for operators who want file-based config.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -11,6 +12,7 @@ use serde::Deserialize;
 use crate::context_manifest::ContextTier;
 
 static POLICY: OnceLock<LoadedPolicy> = OnceLock::new();
+const MAX_POLICY_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Call after `dotenv` so `HSM_POLICY_FILE` is visible.
 pub fn ensure_loaded() {
@@ -76,19 +78,19 @@ impl LoadedPolicy {
         let Some(ref p) = path else {
             return Self::default_builtins();
         };
-        let p = Path::new(p);
-        if !p.is_file() {
-            tracing::warn!(
-                target: "hsm.policy",
-                path = %p.display(),
-                "HSM_POLICY_FILE set but file missing — using built-in tier map"
-            );
-            return Self::default_builtins();
-        }
-        match std::fs::read_to_string(p) {
-            Ok(s) => Self::parse_yaml(&s, Some(p.display().to_string())),
+        Self::from_file(Path::new(p))
+    }
+
+    fn from_file(path: &Path) -> Self {
+        match read_policy_file(path) {
+            Ok(s) => Self::parse_yaml(&s, Some(path.display().to_string())),
             Err(e) => {
-                tracing::warn!(target: "hsm.policy", error = %e, "failed to read policy file");
+                tracing::warn!(
+                    target: "hsm.policy",
+                    path = %path.display(),
+                    error = %e,
+                    "failed to load HSM_POLICY_FILE — using built-in tier map"
+                );
                 Self::default_builtins()
             }
         }
@@ -192,6 +194,38 @@ impl LoadedPolicy {
     }
 }
 
+fn read_policy_file(path: &Path) -> Result<String, String> {
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|e| format!("cannot stat policy file: {e}"))?;
+    if metadata.file_type().is_symlink() {
+        return Err("policy file must not be a symlink".to_string());
+    }
+    if !metadata.file_type().is_file() {
+        return Err("policy file must be a regular file".to_string());
+    }
+    if metadata.len() > MAX_POLICY_FILE_BYTES {
+        return Err(format!(
+            "policy file too large: {} bytes (max: {})",
+            metadata.len(),
+            MAX_POLICY_FILE_BYTES
+        ));
+    }
+
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("cannot open policy file: {e}"))?;
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_POLICY_FILE_BYTES) as usize);
+    file.by_ref()
+        .take(MAX_POLICY_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read policy file: {e}"))?;
+    if bytes.len() as u64 > MAX_POLICY_FILE_BYTES {
+        return Err(format!(
+            "policy file too large: more than {MAX_POLICY_FILE_BYTES} bytes"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("policy file is not valid UTF-8: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +259,30 @@ company_llm_context_tiers:
             p.tier_for_company_llm_section("shared_memory"),
             ContextTier::Cold
         );
+    }
+
+    #[test]
+    fn policy_file_rejects_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.yml");
+        std::fs::write(&path, vec![b'a'; MAX_POLICY_FILE_BYTES as usize + 1]).unwrap();
+
+        let err = read_policy_file(&path).unwrap_err();
+        assert!(err.contains("too large"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_file_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.yml");
+        let link = dir.path().join("link.yml");
+        std::fs::write(&real, "tools:\n  deny: [danger]\n").unwrap();
+        symlink(&real, &link).unwrap();
+
+        let err = read_policy_file(&link).unwrap_err();
+        assert!(err.contains("symlink"));
     }
 }

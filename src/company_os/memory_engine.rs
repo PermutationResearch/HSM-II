@@ -47,6 +47,7 @@ use super::no_db;
 const DEFAULT_CHUNK_CHARS: usize = 1_600;
 const DEFAULT_CHUNK_OVERLAP: usize = 180;
 const MAX_INGEST_TEXT_CHARS: usize = 250_000;
+const MAX_WEB_INGEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RETRIES: i32 = 3;
 
 static MEMORY_INGEST_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -906,9 +907,19 @@ async fn set_artifact_status(
 
 async fn extract_text_from_web(url: &str) -> anyhow::Result<(Vec<u8>, String)> {
     let safe_url = validate_outbound_url(url).map_err(anyhow::Error::msg)?;
-    let resp = reqwest::Client::new().get(safe_url).send().await?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let resp = client.get(safe_url).send().await?;
+    if resp.status().is_redirection() {
+        anyhow::bail!("web ingest redirects are blocked by outbound policy");
+    }
     if !resp.status().is_success() {
         anyhow::bail!("web ingest fetch failed with {}", resp.status());
+    }
+    if resp.content_length().unwrap_or(0) as usize > MAX_WEB_INGEST_BYTES {
+        anyhow::bail!("web ingest response too large (max {MAX_WEB_INGEST_BYTES} bytes)");
     }
     let content_type = resp
         .headers()
@@ -917,6 +928,9 @@ async fn extract_text_from_web(url: &str) -> anyhow::Result<(Vec<u8>, String)> {
         .unwrap_or("")
         .to_ascii_lowercase();
     let bytes = resp.bytes().await?.to_vec();
+    if bytes.len() > MAX_WEB_INGEST_BYTES {
+        anyhow::bail!("web ingest response too large (max {MAX_WEB_INGEST_BYTES} bytes)");
+    }
     let raw_text = String::from_utf8_lossy(&bytes).to_string();
     let text = if content_type.contains("html") {
         strip_html_tags(&raw_text)

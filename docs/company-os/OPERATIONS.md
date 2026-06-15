@@ -35,11 +35,12 @@ application rollout:
 
 ```bash
 HSM_COMPANY_OS_DATABASE_URL=postgres://... hsm_console --migrate-only
-HSM_COMPANY_OS_AUTO_MIGRATE=0 HSM_COMPANY_OS_DATABASE_URL=postgres://... hsm_console --host 0.0.0.0 --port 3847
+HSM_COMPANY_OS_AUTO_MIGRATE=0 HSM_COMPANY_OS_DATABASE_URL=postgres://... hsm_console --host 127.0.0.1 --port 3847
 ```
 
 Fly uses this pattern through its release command. Migrations are forward-only; take a database
 backup before rollout. Runtime-policy and promotion rollback do not replace database restore.
+Bind to `0.0.0.0` only behind a production ingress layer that terminates TLS and enforces auth.
 
 ## Smoke safety
 

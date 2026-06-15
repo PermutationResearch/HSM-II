@@ -16,7 +16,7 @@ pub struct Flux {
 impl Flux {
     pub fn new(rate: f64) -> Self {
         Self {
-            rate: rate.clamp(0.0, 1.0),
+            rate: finite_unit(rate, 0.0),
             current_cycle: 0,
         }
     }
@@ -73,6 +73,9 @@ impl FluxType {
         match self {
             FluxType::Constant { rate } => *rate,
             FluxType::Periodic { amplitude, period } => {
+                if *period == 0 {
+                    return 0.0;
+                }
                 let phase = (t % period) as f64 / *period as f64;
                 amplitude * (phase * 2.0 * std::f64::consts::PI).sin()
             }
@@ -81,7 +84,7 @@ impl FluxType {
                 let noise =
                     ((t.wrapping_mul(1103515245).wrapping_add(12345) % 1000) as f64 / 1000.0 - 0.5)
                         * 2.0;
-                mean + noise * variance.sqrt()
+                mean + noise * finite_non_negative(*variance).sqrt()
             }
             FluxType::Punctuated {
                 base_rate,
@@ -138,24 +141,26 @@ impl Environment {
             }
         }
 
-        total * self.temperature // Temperature affects availability
+        finite_non_negative(total * finite_non_negative(self.temperature))
     }
 
     /// Consume resources
     pub fn consume_resources(&mut self, resource: &Resource, amount: f64) {
         if let Some(available) = self.resources.get_mut(resource) {
-            *available = (*available - amount).max(0.0);
+            *available = finite_non_negative(*available - finite_non_negative(amount));
         }
     }
 
     /// Add energy to environment
     pub fn add_energy(&mut self, amount: f64) {
-        self.available_energy += amount;
+        self.available_energy =
+            finite_non_negative(self.available_energy + finite_non_negative(amount));
     }
 
     /// Distribute resource into environment
     pub fn distribute_resource(&mut self, resource: Resource, amount: f64) {
-        *self.resources.entry(resource).or_insert(0.0) += amount;
+        let entry = self.resources.entry(resource).or_insert(0.0);
+        *entry = finite_non_negative(*entry + finite_non_negative(amount));
     }
 
     /// Apply environmental perturbation
@@ -177,7 +182,10 @@ impl Environment {
 
     /// Get total available resources
     pub fn total_resources(&self) -> f64 {
-        self.resources.values().sum()
+        self.resources
+            .values()
+            .map(|v| finite_non_negative(*v))
+            .sum()
     }
 
     pub fn temperature(&self) -> f64 {
@@ -185,5 +193,21 @@ impl Environment {
     }
     pub fn perturbation_level(&self) -> f64 {
         self.perturbation_level
+    }
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
     }
 }

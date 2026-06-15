@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
 type MessageHandler = Box<dyn Fn(&MessageEnvelope) + Send>;
+const MAX_OUTGOING_QUEUE: usize = 10_000;
 
 /// Gossip protocol implementation
 pub struct GossipProtocol {
@@ -116,6 +117,7 @@ impl GossipProtocol {
 
         // Queue for immediate forwarding
         self.outgoing.push_back(message);
+        self.trim_outgoing();
         self.stats.messages_sent += 1;
     }
 
@@ -214,6 +216,7 @@ impl GossipProtocol {
             .collect();
 
         for id in to_process {
+            let mut queued = false;
             if let Some(state) = self.rumors.get_mut(&id) {
                 // Check if should demote to cold
                 if state.forward_count >= self.config.hot_process_interval {
@@ -222,10 +225,14 @@ impl GossipProtocol {
                 } else {
                     // Forward to more peers
                     self.outgoing.push_back(state.message.clone());
+                    queued = true;
                     state.forward_count += 1;
                     state.last_forwarded = Some(now);
                     self.stats.messages_sent += 1;
                 }
+            }
+            if queued {
+                self.trim_outgoing();
             }
 
             // Remove from hot if now cold
@@ -237,12 +244,18 @@ impl GossipProtocol {
     fn process_cold_rumors(&mut self) {
         let now = current_timestamp();
 
-        for id in &self.cold_rumors {
+        let cold_ids: Vec<MessageId> = self.cold_rumors.clone();
+        for id in cold_ids {
             if rand::random::<f64>() < self.config.cold_forward_probability {
-                if let Some(state) = self.rumors.get_mut(id) {
+                let mut queued = false;
+                if let Some(state) = self.rumors.get_mut(&id) {
                     self.outgoing.push_back(state.message.clone());
+                    queued = true;
                     state.last_forwarded = Some(now);
                     self.stats.messages_sent += 1;
+                }
+                if queued {
+                    self.trim_outgoing();
                 }
             }
         }
@@ -256,6 +269,12 @@ impl GossipProtocol {
             }
             self.cold_rumors.push(id);
             self.hot_rumors.remove(0);
+        }
+    }
+
+    fn trim_outgoing(&mut self) {
+        while self.outgoing.len() > MAX_OUTGOING_QUEUE {
+            self.outgoing.pop_front();
         }
     }
 

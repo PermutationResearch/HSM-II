@@ -27,6 +27,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -103,11 +106,16 @@ impl Vault {
             bail!("vault already exists at {}", path.display());
         }
         if let Some(parent) = path.parent() {
+            let parent_existed = parent.exists();
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create vault directory {}", parent.display()))?;
+            if !parent_existed {
+                set_private_dir_permissions(parent)?;
+            }
         }
         let conn = open_conn(path)?;
         ensure_schema(&conn)?;
+        set_private_file_permissions(path)?;
 
         // Generate and persist a fresh salt.
         let mut salt = [0u8; 16];
@@ -364,6 +372,32 @@ fn open_conn(path: &Path) -> Result<Connection> {
     Connection::open(path).with_context(|| format!("open vault DB at {}", path.display()))
 }
 
+#[cfg(unix)]
+fn set_private_dir_permissions(path: &Path) -> Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).with_context(|| {
+        format!(
+            "set private vault directory permissions on {}",
+            path.display()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn set_private_dir_permissions(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_private_file_permissions(path: &Path) -> Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("set private vault DB permissions on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_private_file_permissions(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
 fn ensure_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -446,4 +480,29 @@ fn parse_dt(s: &str) -> Result<DateTime<Utc>> {
 
 fn dirs_home() -> Option<PathBuf> {
     std::env::var("HOME").ok().map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_creates_private_vault_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault").join("credentials.db");
+
+        let _vault = Vault::init(&path, "correct horse battery staple").unwrap();
+
+        #[cfg(unix)]
+        {
+            let db_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(db_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
+    }
 }

@@ -18,11 +18,11 @@ pub use cache::{CacheManager, KvCache};
 pub use client::{
     LlmClient, LlmProvider, LlmRequest, LlmResponse, Message, MetricsSnapshot, RetryConfig, Usage,
 };
+pub use engine::{GenerationParams, InferenceConfig, LlmEngine};
 pub use eval_cache::{
     compute_key as eval_cache_key, provider_label as eval_cache_provider_label, CacheRecord,
     EvalCache, EvalCacheStats,
 };
-pub use engine::{GenerationParams, InferenceConfig, LlmEngine};
 pub use model::{ModelLoader, ModelType, Quantization};
 pub use policy::{http_timeout, http_timeout_secs, retry_config_from_env};
 pub use streaming::LlmStreamEvent;

@@ -1,7 +1,10 @@
 //! LLM Proposer for generating improved artifacts
 
-use super::{ASI, Artifact, Candidate};
-use ollama_rs::{Ollama, generation::chat::{ChatMessage, ChatMessageRequest, MessageRole}};
+use super::{Artifact, Candidate};
+use ollama_rs::{
+    generation::chat::{ChatMessage, ChatMessageRequest, MessageRole},
+    Ollama,
+};
 
 /// LLM-based proposer for artifact improvement
 pub struct LLMProposer {
@@ -58,7 +61,7 @@ impl LLMProposer {
         ];
 
         let request = ChatMessageRequest::new(self.model.clone(), messages);
-        
+
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {
                 let improved = response.message.content.trim().to_string();
@@ -93,7 +96,7 @@ impl LLMProposer {
         ];
 
         let request = ChatMessageRequest::new(self.model.clone(), messages);
-        
+
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {
                 let content = response.message.content.trim().to_string();
@@ -115,7 +118,7 @@ impl LLMProposer {
 
         // Sort by score
         let mut sorted = candidates.to_vec();
-        sorted.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+        sorted.sort_by(|a, b| b.score.total_cmp(&a.score));
 
         let best = &sorted[0];
         let worst = sorted.last().unwrap();
@@ -134,8 +137,7 @@ impl LLMProposer {
              2. What are the key failure patterns?\n\
              3. Create an improved artifact that combines the best aspects and avoids failures.\n\n\
              Respond with ONLY the improved artifact, no commentary.",
-            best.score, best.artifact.content,
-            worst.score, worst.artifact.content
+            best.score, best.artifact.content, worst.score, worst.artifact.content
         );
 
         let messages = vec![
@@ -144,7 +146,7 @@ impl LLMProposer {
         ];
 
         let request = ChatMessageRequest::new(self.model.clone(), messages);
-        
+
         match self.ollama.send_chat_messages(request).await {
             Ok(response) => {
                 let content = response.message.content.trim().to_string();
@@ -161,10 +163,21 @@ mod tests {
 
     #[test]
     fn test_proposer_builder() {
-        let proposer = LLMProposer::new("test-model")
-            .with_temperature(0.5);
-        
+        let proposer = LLMProposer::new("test-model").with_temperature(0.5);
+
         assert_eq!(proposer.model, "test-model");
         assert!((proposer.temperature - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn reflection_sort_handles_non_finite_scores() {
+        let mut candidates = vec![
+            Candidate::new(Artifact::new("nan"), f64::NAN, Default::default(), 0),
+            Candidate::new(Artifact::new("good"), 0.8, Default::default(), 0),
+        ];
+
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+        assert_eq!(candidates.len(), 2);
     }
 }

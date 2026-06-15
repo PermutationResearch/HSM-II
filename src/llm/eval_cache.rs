@@ -290,7 +290,10 @@ impl EvalCache {
                 Ok(_) => {
                     self.inner.stats.errors.fetch_add(1, Ordering::Relaxed);
                     self.inner.stats.misses.fetch_add(1, Ordering::Relaxed);
-                    warn!(?path, "eval cache record version/key mismatch — treating as miss");
+                    warn!(
+                        ?path,
+                        "eval cache record version/key mismatch — treating as miss"
+                    );
                     None
                 }
                 Err(e) => {
@@ -320,12 +323,18 @@ impl EvalCache {
         }
         let path = self.path_for(&record.key);
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.context("mkdir shard")?;
+            tokio::fs::create_dir_all(parent)
+                .await
+                .context("mkdir shard")?;
         }
         let tmp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(record).context("serialize cache record")?;
-        tokio::fs::write(&tmp, &bytes).await.context("write tempfile")?;
-        tokio::fs::rename(&tmp, &path).await.context("rename into place")?;
+        tokio::fs::write(&tmp, &bytes)
+            .await
+            .context("write tempfile")?;
+        tokio::fs::rename(&tmp, &path)
+            .await
+            .context("rename into place")?;
         self.inner.stats.stores.fetch_add(1, Ordering::Relaxed);
         debug!(key = %record.key, bytes = bytes.len(), "eval cache stored");
         Ok(())
@@ -346,7 +355,12 @@ impl EvalCache {
     /// Best-effort lookup when the caller doesn't know which provider previously
     /// served this request. Tries each known label; returns the first hit.
     pub async fn lookup_any(&self, model: &str, req: &LlmRequest) -> Option<LlmResponse> {
-        for label in ["openai_compat", "anthropic", "ollama", "gemini_openai_compat"] {
+        for label in [
+            "openai_compat",
+            "anthropic",
+            "ollama",
+            "gemini_openai_compat",
+        ] {
             if let Some(resp) = self.lookup_with_provider(label, model, req).await {
                 return Some(resp);
             }

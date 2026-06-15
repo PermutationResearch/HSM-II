@@ -9,8 +9,39 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::hyper_stigmergy::{Belief, BeliefSource};
+
+const MAX_EMAIL_JSON_BYTES: u64 = 2 * 1024 * 1024;
+
+fn safe_segment(value: &str, label: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        anyhow::bail!("invalid email {label} path segment");
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn read_email_json_capped(path: &Path) -> Result<String> {
+    let meta = tokio::fs::metadata(path).await?;
+    if !meta.is_file() {
+        anyhow::bail!("email path is not a regular file: {}", path.display());
+    }
+    if meta.len() > MAX_EMAIL_JSON_BYTES {
+        anyhow::bail!(
+            "email JSON exceeds {} bytes: {}",
+            MAX_EMAIL_JSON_BYTES,
+            path.display()
+        );
+    }
+    Ok(tokio::fs::read_to_string(path).await?)
+}
 
 /// Email stored as a LadybugDB belief with vector embedding
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,6 +126,17 @@ impl LadybugEmailStorage {
         }
     }
 
+    fn emails_dir(&self) -> PathBuf {
+        self.base_path.join("emails")
+    }
+
+    fn email_path(&self, folder: &str, email_id: &str) -> Result<PathBuf> {
+        Ok(self
+            .emails_dir()
+            .join(safe_segment(folder, "folder")?)
+            .join(format!("{}.json", safe_segment(email_id, "id")?)))
+    }
+
     /// Store an email in LadybugDB
     pub async fn store_email(&self, email: &StoredEmail) -> Result<()> {
         // Convert email to a belief for storage
@@ -141,11 +183,7 @@ impl LadybugEmailStorage {
         };
 
         // Store as serialized JSON in the email folder
-        let email_path = self
-            .base_path
-            .join("emails")
-            .join(&email.folder)
-            .join(format!("{}.json", email.id));
+        let email_path = self.email_path(&email.folder, &email.id)?;
 
         tokio::fs::create_dir_all(email_path.parent().unwrap()).await?;
         let json = serde_json::to_string_pretty(email)?;
@@ -157,7 +195,8 @@ impl LadybugEmailStorage {
     /// Retrieve email by ID
     pub async fn get_email(&self, email_id: &str) -> Result<Option<StoredEmail>> {
         // Search in all folders
-        let emails_dir = self.base_path.join("emails");
+        let safe_id = safe_segment(email_id, "id")?;
+        let emails_dir = self.emails_dir();
 
         if !emails_dir.exists() {
             return Ok(None);
@@ -167,9 +206,9 @@ impl LadybugEmailStorage {
 
         while let Some(entry) = entries.next_entry().await? {
             if entry.file_type().await?.is_dir() {
-                let email_path = entry.path().join(format!("{}.json", email_id));
+                let email_path = entry.path().join(format!("{safe_id}.json"));
                 if email_path.exists() {
-                    let content = tokio::fs::read_to_string(email_path).await?;
+                    let content = read_email_json_capped(&email_path).await?;
                     let email: StoredEmail = serde_json::from_str(&content)?;
                     return Ok(Some(email));
                 }
@@ -183,7 +222,7 @@ impl LadybugEmailStorage {
     pub async fn semantic_search(&self, query: &str, limit: usize) -> Result<Vec<StoredEmail>> {
         // For now, simple keyword search
         // In production, this would use the embedding index
-        let emails_dir = self.base_path.join("emails");
+        let emails_dir = self.emails_dir();
 
         if !emails_dir.exists() {
             return Ok(vec![]);
@@ -201,7 +240,7 @@ impl LadybugEmailStorage {
 
                 while let Some(file) = files.next_entry().await? {
                     if file.file_type().await?.is_file() {
-                        let content = tokio::fs::read_to_string(file.path()).await?;
+                        let content = read_email_json_capped(&file.path()).await?;
                         if let Ok(email) = serde_json::from_str::<StoredEmail>(&content) {
                             let searchable =
                                 format!("{} {} {}", email.subject, email.from, email.body_text)
@@ -231,7 +270,7 @@ impl LadybugEmailStorage {
         folder: &str,
         limit: usize,
     ) -> Result<Vec<StoredEmail>> {
-        let folder_path = self.base_path.join("emails").join(folder);
+        let folder_path = self.emails_dir().join(safe_segment(folder, "folder")?);
 
         if !folder_path.exists() {
             return Ok(vec![]);
@@ -242,7 +281,7 @@ impl LadybugEmailStorage {
 
         while let Some(entry) = entries.next_entry().await? {
             if entry.file_type().await?.is_file() {
-                let content = tokio::fs::read_to_string(entry.path()).await?;
+                let content = read_email_json_capped(&entry.path()).await?;
                 if let Ok(email) = serde_json::from_str::<StoredEmail>(&content) {
                     results.push(email);
                     if results.len() >= limit {
@@ -260,7 +299,7 @@ impl LadybugEmailStorage {
 
     /// Get thread by ID
     pub async fn get_thread(&self, thread_id: &str) -> Result<Vec<StoredEmail>> {
-        let emails_dir = self.base_path.join("emails");
+        let emails_dir = self.emails_dir();
         let mut thread = Vec::new();
 
         if !emails_dir.exists() {
@@ -275,7 +314,7 @@ impl LadybugEmailStorage {
 
                 while let Some(file) = files.next_entry().await? {
                     if file.file_type().await?.is_file() {
-                        let content = tokio::fs::read_to_string(file.path()).await?;
+                        let content = read_email_json_capped(&file.path()).await?;
                         if let Ok(email) = serde_json::from_str::<StoredEmail>(&content) {
                             if email.thread_id == thread_id {
                                 thread.push(email);
@@ -307,7 +346,7 @@ impl LadybugEmailStorage {
 
     /// Get storage statistics
     pub async fn get_stats(&self) -> Result<StorageStats> {
-        let emails_dir = self.base_path.join("emails");
+        let emails_dir = self.emails_dir();
 
         if !emails_dir.exists() {
             return Ok(StorageStats::default());
@@ -331,7 +370,7 @@ impl LadybugEmailStorage {
                         total_emails += 1;
 
                         // Check if classified
-                        let content = tokio::fs::read_to_string(file.path()).await?;
+                        let content = read_email_json_capped(&file.path()).await?;
                         if let Ok(email) = serde_json::from_str::<StoredEmail>(&content) {
                             if email.classification.is_some() {
                                 classified += 1;
@@ -353,7 +392,7 @@ impl LadybugEmailStorage {
 
     /// Vacuum and compact storage (remove duplicates, clean up)
     pub async fn vacuum(&self) -> Result<VacuumResult> {
-        let emails_dir = self.base_path.join("emails");
+        let emails_dir = self.emails_dir();
 
         if !emails_dir.exists() {
             return Ok(VacuumResult::default());
@@ -373,7 +412,7 @@ impl LadybugEmailStorage {
 
                 while let Some(file) = files.next_entry().await? {
                     if file.file_type().await?.is_file() {
-                        let content = match tokio::fs::read_to_string(file.path()).await {
+                        let content = match read_email_json_capped(&file.path()).await {
                             Ok(c) => c,
                             Err(_) => {
                                 // Remove corrupted file
@@ -482,5 +521,39 @@ mod tests {
 
         let results = storage.semantic_search("keyword", 10).await.unwrap();
         assert_eq!(results.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn rejects_path_shaped_folder_on_store() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let storage = LadybugEmailStorage::new(temp_dir.path());
+
+        let email = StoredEmail {
+            id: "test-123".to_string(),
+            thread_id: "thread-456".to_string(),
+            from: "sender@example.com".to_string(),
+            to: vec!["recipient@example.com".to_string()],
+            cc: vec![],
+            subject: "Test Email".to_string(),
+            body_text: "This is a test email.".to_string(),
+            body_html: None,
+            timestamp: 1234567890,
+            folder: "../outside".to_string(),
+            flags: vec![],
+            classification: None,
+            embedding: None,
+            in_reply_to: None,
+            references: vec![],
+        };
+
+        assert!(storage.store_email(&email).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_path_shaped_email_id_on_lookup() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let storage = LadybugEmailStorage::new(temp_dir.path());
+
+        assert!(storage.get_email("../secret").await.is_err());
     }
 }

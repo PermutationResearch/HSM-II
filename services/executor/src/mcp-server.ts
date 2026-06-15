@@ -18,6 +18,27 @@ const EXECUTOR_URL = (process.env['HSM_EXECUTOR_URL'] ?? 'http://127.0.0.1:3849'
   '',
 );
 
+async function responseJsonLimited(res: Response, maxBytes = 1_048_576): Promise<unknown> {
+  if (!res.body) return {};
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      await reader.cancel().catch(() => {});
+      return { status: 'error', error: `executor response exceeds ${maxBytes} bytes` };
+    }
+  }
+  text += decoder.decode();
+  return text.trim() ? JSON.parse(text) : {};
+}
+
 async function callExecutor(path: string, body: unknown): Promise<unknown> {
   const res = await fetch(`${EXECUTOR_URL}${path}`, {
     method: 'POST',
@@ -25,7 +46,7 @@ async function callExecutor(path: string, body: unknown): Promise<unknown> {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000), // 2 min max per tool call
   });
-  return res.json();
+  return responseJsonLimited(res);
 }
 
 const server = new McpServer({

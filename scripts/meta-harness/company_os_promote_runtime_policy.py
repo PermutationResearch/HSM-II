@@ -23,8 +23,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+MAX_JSON_BYTES = 4 * 1024 * 1024
+
 
 def read_json(path: Path) -> Any:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_JSON_BYTES:
+        raise ValueError(f"JSON file too large: {path} ({st.st_size} bytes)")
     with path.open(encoding="utf-8") as f:
         return json.load(f)
 

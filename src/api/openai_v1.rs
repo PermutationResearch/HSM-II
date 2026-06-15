@@ -183,7 +183,11 @@ fn check_auth(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     // Constant-time comparison per allowed token to blunt timing attacks.
     let presented_bytes = presented.as_bytes();
     let mut any_match = false;
-    for token in allow_list.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
+    for token in allow_list
+        .split(',')
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+    {
         let tb = token.as_bytes();
         if constant_time_eq(presented_bytes, tb) {
             any_match = true;
@@ -226,8 +230,13 @@ pub async fn chat_completions(
         ));
     }
 
-    let client = LlmClient::new()
-        .map_err(|e| err_json(StatusCode::SERVICE_UNAVAILABLE, &e.to_string(), "server_error"))?;
+    let client = LlmClient::new().map_err(|e| {
+        err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &e.to_string(),
+            "server_error",
+        )
+    })?;
 
     let model = body
         .model
@@ -350,7 +359,9 @@ async fn stream_response(
                 });
                 vec![Ok(Event::default().data(chunk.to_string()))]
             }
-            Ok(LlmStreamEvent::Done { model: m, usage, .. }) => {
+            Ok(LlmStreamEvent::Done {
+                model: m, usage, ..
+            }) => {
                 let final_chunk = json!({
                     "id": id,
                     "object": "chat.completion.chunk",
@@ -399,8 +410,13 @@ pub async fn list_models(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers)?;
-    let client = LlmClient::new()
-        .map_err(|e| err_json(StatusCode::SERVICE_UNAVAILABLE, &e.to_string(), "server_error"))?;
+    let client = LlmClient::new().map_err(|e| {
+        err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &e.to_string(),
+            "server_error",
+        )
+    })?;
 
     // The model list is a deliberately tiny enumeration:
     //   1. The current default model (whatever LlmClient resolves)

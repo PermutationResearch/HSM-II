@@ -11,13 +11,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const docsSiteRoot = path.join(__dirname, "..");
 const dist = path.join(docsSiteRoot, ".vitepress", "dist");
 const target = path.join(docsSiteRoot, "..", "web_interface", "docs");
+const webInterfaceRoot = path.resolve(docsSiteRoot, "..", "web_interface");
+
+function assertInside(root, candidate, label) {
+  const rel = path.relative(root, candidate);
+  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+    return candidate;
+  }
+  throw new Error(`${label} escapes ${root}: ${candidate}`);
+}
 
 if (!fs.existsSync(dist)) {
   console.error("copy-to-web-interface: missing dist — run vitepress build first (with VITEPRESS_BASE=/docs/).");
   process.exit(1);
 }
 
-fs.rmSync(target, { recursive: true, force: true });
-fs.mkdirSync(path.dirname(target), { recursive: true });
-fs.cpSync(dist, target, { recursive: true });
-console.log("copy-to-web-interface:", target);
+const safeTarget = assertInside(webInterfaceRoot, path.resolve(target), "copy-to-web-interface target");
+fs.rmSync(safeTarget, { recursive: true, force: true });
+fs.mkdirSync(path.dirname(safeTarget), { recursive: true });
+fs.cpSync(dist, safeTarget, { recursive: true });
+console.log("copy-to-web-interface:", safeTarget);

@@ -9,8 +9,8 @@
 //! available cloud providers are tried first, then Ollama (always included by default).
 
 use anyhow::{anyhow, Result};
-use futures_util::Stream;
-use reqwest::{Client, Response};
+use futures_util::{Stream, StreamExt};
+use reqwest::{redirect::Policy as RedirectPolicy, Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::pin::Pin;
@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
 use tracing::{debug, error, info, instrument, warn};
+
+const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// HTTP error from a provider response (used for retry / failover policy).
 #[derive(Debug)]
@@ -590,6 +592,7 @@ impl LlmClient {
 
         let http = Client::builder()
             .timeout(crate::llm::policy::http_timeout())
+            .redirect(RedirectPolicy::none())
             .pool_max_idle_per_host(10)
             .build()?;
 
@@ -599,6 +602,7 @@ impl LlmClient {
             .unwrap_or(600);
         let http_stream = Client::builder()
             .timeout(Duration::from_secs(stream_secs.max(30)))
+            .redirect(RedirectPolicy::none())
             .pool_max_idle_per_host(10)
             .build()?;
 
@@ -822,7 +826,9 @@ impl LlmClient {
                 Ok(response) => {
                     let status = response.status();
                     if !status.is_success() {
-                        let body = response.text().await.unwrap_or_default();
+                        let body = read_response_text_limited(response)
+                            .await
+                            .unwrap_or_default();
                         warn!(
                             provider = %slot.label,
                             status = %status,
@@ -1303,14 +1309,17 @@ impl LlmClient {
         let status = response.status();
 
         if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
+            let error_text = read_response_text_limited(response)
+                .await
+                .unwrap_or_default();
             return Err(anyhow::Error::new(LlmHttpError {
                 status: status.as_u16(),
                 body: error_text,
             }));
         }
 
-        let json: Value = response.json().await?;
+        let body = read_response_text_limited(response).await?;
+        let json: Value = serde_json::from_str(&body)?;
 
         match provider {
             LlmProvider::OpenAi | LlmProvider::Gemini => self.parse_openai_response(json, provider),
@@ -1536,14 +1545,15 @@ impl LlmClient {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
+                let text = read_response_text_limited(resp).await.unwrap_or_default();
                 return Err(anyhow!("embed_texts HTTP {status}: {text}"));
             }
 
-            let val: Value = resp
-                .json()
+            let body = read_response_text_limited(resp)
                 .await
-                .map_err(|e| anyhow!("embed_texts parse error: {e}"))?;
+                .map_err(|e| anyhow!("embed_texts read error: {e}"))?;
+            let val: Value =
+                serde_json::from_str(&body).map_err(|e| anyhow!("embed_texts parse error: {e}"))?;
 
             let data = val["data"]
                 .as_array()
@@ -1569,6 +1579,22 @@ impl LlmClient {
             .map(|(i, v)| v.ok_or_else(|| anyhow!("embed_texts: missing embedding for index {i}")))
             .collect()
     }
+}
+
+async fn read_response_text_limited(response: Response) -> Result<String> {
+    let mut out = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if out.len().saturating_add(chunk.len()) > MAX_LLM_RESPONSE_BYTES {
+            return Err(anyhow!(
+                "LLM response body exceeded {} bytes",
+                MAX_LLM_RESPONSE_BYTES
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 #[cfg(test)]

@@ -20,9 +20,13 @@ use super::harness::PlaybookHarness;
 use super::storage::AutoContextStore;
 use super::validation::{ValidationPipeline, ValidationResult};
 use super::{
-    current_timestamp, Generation, Hint, KnowledgeBase, Playbook, RunRecord, Step, Strategy,
-    StrategySource,
+    current_timestamp, finite_unit_or, Generation, Hint, KnowledgeBase, Playbook, RunRecord, Step,
+    Strategy, StrategySource,
 };
+
+fn preview_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
@@ -192,14 +196,13 @@ impl AutoContextLoop {
 
         // Sort by composite score (best first)
         run_records.sort_by(|a, b| {
-            b.composite_score
-                .partial_cmp(&a.composite_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            finite_unit_or(b.composite_score, 0.0)
+                .total_cmp(&finite_unit_or(a.composite_score, 0.0))
         });
 
         let best_score = run_records
             .first()
-            .map(|r| r.composite_score)
+            .map(|r| finite_unit_or(r.composite_score, 0.0))
             .unwrap_or(0.0);
         let evaluated_count = run_records.len();
         info!(
@@ -226,14 +229,13 @@ impl AutoContextLoop {
 
         // Re-sort after adding coached results
         run_records.sort_by(|a, b| {
-            b.composite_score
-                .partial_cmp(&a.composite_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            finite_unit_or(b.composite_score, 0.0)
+                .total_cmp(&finite_unit_or(a.composite_score, 0.0))
         });
 
         let best_score = run_records
             .first()
-            .map(|r| r.composite_score)
+            .map(|r| finite_unit_or(r.composite_score, 0.0))
             .unwrap_or(0.0);
         generation.best_score = best_score;
         generation.run_records = run_records;
@@ -437,7 +439,10 @@ impl AutoContextLoop {
         let winners: Vec<RunRecord> = generation
             .run_records
             .iter()
-            .filter(|r| r.composite_score >= self.config.success_threshold)
+            .filter(|r| {
+                finite_unit_or(r.composite_score, 0.0)
+                    >= finite_unit_or(self.config.success_threshold, 1.0)
+            })
             .cloned()
             .collect();
 
@@ -452,7 +457,7 @@ impl AutoContextLoop {
                 &scenario,
             )
             .with_steps(winner.strategy.steps.clone());
-            pb.quality_score = winner.composite_score;
+            pb.quality_score = finite_unit_or(winner.composite_score, 0.0);
             pb.origin_generation = gen_id;
 
             // Validate through pipeline
@@ -493,7 +498,9 @@ impl AutoContextLoop {
         // Extract hints from ALL runs (even failures have lessons)
         for run in &generation.run_records {
             if let Some(hint) = self.extract_hint(run, &scenario) {
-                if hint.confidence >= self.config.hint_confidence_threshold {
+                if finite_unit_or(hint.confidence, 0.0)
+                    >= finite_unit_or(self.config.hint_confidence_threshold, 1.0)
+                {
                     self.knowledge_base.upsert_hint(hint);
                     hints_created += 1;
                 }
@@ -658,7 +665,7 @@ impl AutoContextLoop {
             .iter()
             .take(3)
             .map(|a| {
-                let preview = &a.content[..a.content.len().min(100)];
+                let preview = preview_chars(&a.content, 100);
                 format!("[{}] {}", a.step_index, preview)
             })
             .collect::<Vec<_>>()
@@ -696,11 +703,13 @@ impl AutoContextLoop {
             return None;
         }
 
-        let confidence = if run.composite_score > self.config.success_threshold {
-            0.7 + (run.composite_score - self.config.success_threshold) * 0.5
+        let composite_score = finite_unit_or(run.composite_score, 0.0);
+        let success_threshold = finite_unit_or(self.config.success_threshold, 1.0);
+        let confidence = if composite_score > success_threshold {
+            0.7 + (composite_score - success_threshold) * 0.5
         } else {
             // Failure hints are less confident but still useful
-            0.3 + run.composite_score * 0.3
+            0.3 + composite_score * 0.3
         };
 
         Some(Hint::new(&run.feedback, scenario, confidence.min(1.0)))
@@ -770,9 +779,7 @@ impl AutoContextLoop {
 
         // Sort matching by quality (best first)
         matching.sort_by(|a, b| {
-            b.quality_score
-                .partial_cmp(&a.quality_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            finite_unit_or(b.quality_score, 0.0).total_cmp(&finite_unit_or(a.quality_score, 0.0))
         });
 
         // Keep top N

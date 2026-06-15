@@ -2,12 +2,13 @@
 
 use crate::harness::{append_session_event, load_recent_session_events};
 use axum::{
-    extract::{Multipart, Path, Query, State},
+    extract::{multipart::Field, Multipart, Path, Query, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
 use base64::Engine as _;
+use futures_util::StreamExt;
 use rand::RngCore;
 use serde::Serialize;
 use serde_json::json;
@@ -18,6 +19,13 @@ use zip::ZipArchive;
 
 use super::ApiState;
 use crate::harness::{ensure_thread_workspace_on_disk, sanitize_thread_id, workspace_dirs};
+
+const MAX_PKCE_TOKEN_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SKILL_ZIP_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SKILL_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SKILL_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SKILL_FILES: usize = 512;
 
 pub fn routes() -> Router<ApiState> {
     Router::new()
@@ -122,6 +130,41 @@ fn pkce_s256(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
+fn validate_browser_oauth_url(raw: &str) -> Result<(), StatusCode> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    match url.scheme() {
+        "http" | "https" => Ok(()),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn read_response_text_limited(
+    resp: reqwest::Response,
+    max: usize,
+) -> Result<String, StatusCode> {
+    let mut stream = resp.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        if out.len().saturating_add(chunk.len()) > max {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    String::from_utf8(out).map_err(|_| StatusCode::BAD_GATEWAY)
+}
+
+async fn read_field_limited(mut field: Field<'_>, max: usize) -> Result<Vec<u8>, StatusCode> {
+    let mut out = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        if out.len().saturating_add(chunk.len()) > max {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 fn pkce_state_dir(home: &StdPath) -> std::path::PathBuf {
     home.join("mcp").join("oauth").join("pkce")
 }
@@ -164,6 +207,10 @@ async fn mcp_oauth_pkce_start(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    validate_browser_oauth_url(&body.auth_url)?;
+    crate::tools::security::validate_outbound_url(&body.token_url)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    validate_browser_oauth_url(&body.redirect_uri)?;
     let now = chrono::Utc::now().timestamp_millis();
     let ttl_ms = std::env::var("HSM_MCP_PKCE_STATE_TTL_SECS")
         .ok()
@@ -314,9 +361,12 @@ async fn mcp_oauth_pkce_exchange(
         .or_else(|| persisted.callback_code.clone())
         .ok_or(StatusCode::BAD_REQUEST)?;
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token_url = crate::tools::security::validate_outbound_url(persisted.token_url.trim())
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
     let form = [
         ("grant_type", "authorization_code"),
         ("client_id", persisted.client_id.trim()),
@@ -325,13 +375,20 @@ async fn mcp_oauth_pkce_exchange(
         ("code_verifier", persisted.code_verifier.trim()),
     ];
     let resp = client
-        .post(persisted.token_url.trim())
+        .post(token_url)
         .form(&form)
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if status.is_redirection() {
+        return Ok(Json(json!({
+            "ok": false,
+            "status": status.as_u16(),
+            "error": "token endpoint redirect blocked by outbound policy",
+        })));
+    }
+    let text = read_response_text_limited(resp, MAX_PKCE_TOKEN_RESPONSE_BYTES).await?;
     if !status.is_success() {
         return Ok(Json(json!({
             "ok": false,
@@ -570,7 +627,7 @@ async fn upload_file(
             .unwrap_or_else(|| "upload.bin".to_string());
         let safe_name = sanitize_thread_id(&filename);
         let dest = uploads.join(safe_name);
-        let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let data = read_field_limited(field, MAX_UPLOAD_BYTES).await?;
         tokio::fs::write(&dest, &data)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -586,7 +643,13 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
     std::fs::create_dir_all(dest_root).map_err(|e| e.to_string())?;
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    if archive.len() > MAX_SKILL_FILES {
+        return Err(format!(
+            "skill zip contains more than {MAX_SKILL_FILES} files"
+        ));
+    }
     let mut n = 0usize;
+    let mut total_unpacked = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = file.enclosed_name() else {
@@ -599,6 +662,20 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
         if (*file.name()).ends_with('/') {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         } else {
+            if file.size() > MAX_SKILL_FILE_BYTES {
+                return Err(format!(
+                    "skill zip entry exceeds {MAX_SKILL_FILE_BYTES} bytes: {}",
+                    file.name()
+                ));
+            }
+            total_unpacked = total_unpacked
+                .checked_add(file.size())
+                .ok_or_else(|| "skill zip unpacked size overflow".to_string())?;
+            if total_unpacked > MAX_SKILL_UNPACKED_BYTES {
+                return Err(format!(
+                    "skill zip unpacked size exceeds {MAX_SKILL_UNPACKED_BYTES} bytes"
+                ));
+            }
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
             }
@@ -623,7 +700,7 @@ async fn install_skill_zip(
         if field.name() != Some("file") {
             continue;
         }
-        let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let data = read_field_limited(field, MAX_SKILL_ZIP_BYTES).await?;
         let dest = dest_root.clone();
         let skills_root_display = dest_root.to_string_lossy().into_owned();
         let files_written =

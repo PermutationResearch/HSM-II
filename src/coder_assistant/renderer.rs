@@ -216,20 +216,20 @@ impl SynchronizedOutput {
 
     /// Write output (thread-safe)
     pub fn write(&self, text: &str) {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         // In real implementation, this would write to terminal
         print!("{}", text);
     }
 
     /// Write line (thread-safe)
     pub fn writeln(&self, text: &str) {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         println!("{}", text);
     }
 
     /// Flush output
     pub fn flush(&self) {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         std::io::Write::flush(&mut std::io::stdout()).ok();
     }
 }

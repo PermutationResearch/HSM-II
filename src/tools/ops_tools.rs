@@ -1,6 +1,6 @@
 //! Personal-agent tools: `read_operations`, `list_tickets` (see `personal::ops_config`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -67,7 +67,11 @@ impl Tool for ReadOperationsTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let path = param_path(&params).unwrap_or_else(|| resolve_ops_config_path(&self.home));
+        let path = match param_path(&self.home, &params) {
+            Ok(Some(path)) => path,
+            Ok(None) => resolve_ops_config_path(&self.home),
+            Err(e) => return ToolOutput::error(e),
+        };
         let include_tickets = params
             .get("include_tickets")
             .and_then(|v| v.as_bool())
@@ -139,7 +143,11 @@ impl Tool for ListTicketsTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let path = param_path(&params).unwrap_or_else(|| resolve_ops_config_path(&self.home));
+        let path = match param_path(&self.home, &params) {
+            Ok(Some(path)) => path,
+            Ok(None) => resolve_ops_config_path(&self.home),
+            Err(e) => return ToolOutput::error(e),
+        };
         let state_filter = params
             .get("state")
             .and_then(|v| v.as_str())
@@ -188,11 +196,68 @@ impl Tool for ListTicketsTool {
     }
 }
 
-fn param_path(params: &Value) -> Option<PathBuf> {
-    params
+fn param_path(home: &Path, params: &Value) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = params
         .get("path")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+
+    let requested = PathBuf::from(raw);
+    let candidate = if requested.is_absolute() {
+        requested
+    } else {
+        home.join(requested)
+    };
+    let home = home
+        .canonicalize()
+        .map_err(|e| format!("agent home not accessible: {e}"))?;
+    let candidate = candidate
+        .canonicalize()
+        .map_err(|e| format!("operations config path not accessible: {e}"))?;
+    if !candidate.starts_with(&home) {
+        return Err(format!(
+            "operations config path must stay under agent home {}",
+            home.display()
+        ));
+    }
+    Ok(Some(candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::param_path;
+    use serde_json::json;
+
+    #[test]
+    fn param_path_allows_files_under_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config = config_dir.join("operations.yaml");
+        std::fs::write(&config, "schema_version: 1\ncompany_id: x\n").unwrap();
+
+        let resolved = param_path(tmp.path(), &json!({"path": "config/operations.yaml"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved, config.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn param_path_rejects_files_outside_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+
+        let err = param_path(
+            tmp.path(),
+            &json!({
+                "path": outside.path().to_string_lossy()
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("must stay under agent home"));
+    }
 }

@@ -42,6 +42,10 @@ import type {
 const PORT = parseInt(process.env['HSM_EXECUTOR_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_EXECUTOR_HOST'] ?? '127.0.0.1';
 const BASE_URL = `http://${HOST}:${PORT}`;
+const MAX_REQUEST_BODY_BYTES = Math.max(
+  1024,
+  parseInt(process.env['HSM_EXECUTOR_MAX_BODY_BYTES'] ?? '1048576', 10) || 1_048_576,
+);
 
 /** Callback URL on the harness to notify about elicitation events. */
 const ELICITATION_CALLBACK = process.env['HSM_ELICITATION_CALLBACK_URL'] ?? '';
@@ -52,7 +56,16 @@ const pendingReruns = new Map<string, ExecuteRequest & { code: string }>();
 async function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
+    let total = 0;
+    req.on('data', (c: Buffer) => {
+      total += c.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        reject(new Error(`request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
     req.on('error', reject);
   });

@@ -31,11 +31,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use futures_util::StreamExt;
 use hsm_api_contract::{
     CheckoutTaskRequest, DeregisterDaemonRequest, HeartbeatDaemonRequest, PatchTaskStateRequest,
     RegisterDaemonRequest, ReleaseTaskRequest, StigmergicNoteRequest,
 };
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -43,11 +45,10 @@ use tokio::process::Command;
 use tracing::{debug, error, info, warn};
 
 const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_CLI_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
-fn with_api_auth<'a>(
-    cfg: &'a Config,
-    req: reqwest::RequestBuilder,
-) -> reqwest::RequestBuilder {
+fn with_api_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     if let Some(ref token) = cfg.api_bearer {
         req.bearer_auth(token)
     } else {
@@ -128,8 +129,8 @@ impl Config {
             .or_else(|| std::env::var("HSM_COMPANY_API_TOKEN").ok())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let company_id = std::env::var("HSM_COMPANY_ID")
-            .context("HSM_COMPANY_ID is required (UUID)")?;
+        let company_id =
+            std::env::var("HSM_COMPANY_ID").context("HSM_COMPANY_ID is required (UUID)")?;
         let agent_ref = std::env::var("HSM_DAEMON_AGENT_REF")
             .context("HSM_DAEMON_AGENT_REF is required (owner_persona to claim)")?;
         let cli = std::env::var("HSM_DAEMON_CLI").unwrap_or_else(|_| "claude".into());
@@ -149,7 +150,8 @@ impl Config {
         let dry_run = std::env::var("HSM_DAEMON_DRY_RUN")
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
-        let device_id = std::env::var("HSM_DAEMON_DEVICE_ID").unwrap_or_else(|_| machine_device_id());
+        let device_id =
+            std::env::var("HSM_DAEMON_DEVICE_ID").unwrap_or_else(|_| machine_device_id());
         let host = std::env::var("HSM_DAEMON_HOST").unwrap_or_else(|_| {
             hostname::get()
                 .ok()
@@ -202,10 +204,14 @@ async fn list_open_tasks(client: &Client, cfg: &Config) -> Result<Vec<TaskRow>> 
         .context("list_open_tasks: request failed")?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         bail!("list_open_tasks: {} — {}", status, body);
     }
-    let body: Value = resp.json().await.context("list_open_tasks: parse")?;
+    let body: Value = response_json_limited(resp, MAX_API_RESPONSE_BYTES)
+        .await
+        .context("list_open_tasks: parse")?;
     let rows: Vec<TaskRow> = serde_json::from_value(body["tasks"].clone())
         .context("list_open_tasks: deserialize tasks")?;
     Ok(rows)
@@ -217,27 +223,21 @@ async fn checkout_task(client: &Client, cfg: &Config, task_id: &str) -> Result<(
         agent_ref: cfg.agent_ref.clone(),
         ttl_sec: 3600,
     };
-    let resp = with_api_auth(
-        cfg,
-        client.post(&url).json(&body),
-    )
-    .send()
-    .await
-    .context("checkout_task: request")?;
+    let resp = with_api_auth(cfg, client.post(&url).json(&body))
+        .send()
+        .await
+        .context("checkout_task: request")?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         bail!("checkout_task {task_id}: {} — {body}", status);
     }
     Ok(())
 }
 
-async fn move_task_state(
-    client: &Client,
-    cfg: &Config,
-    task_id: &str,
-    state: &str,
-) -> Result<()> {
+async fn move_task_state(client: &Client, cfg: &Config, task_id: &str, state: &str) -> Result<()> {
     let url = format!("{}/api/company/tasks/{}/state", cfg.api_base, task_id);
     let body = PatchTaskStateRequest {
         state: state.to_string(),
@@ -248,7 +248,9 @@ async fn move_task_state(
         .await
         .context("move_task_state: request")?;
     if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         warn!("move_task_state {task_id} → {state}: {body}");
     }
     Ok(())
@@ -293,8 +295,7 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
         "{}/api/company/companies/{}/runtime/daemons/register",
         cfg.api_base, cfg.company_id
     );
-    let mesh_role = std::env::var("HSM_DAEMON_MESH_ROLE")
-        .unwrap_or_else(|_| "orchestrator".into());
+    let mesh_role = std::env::var("HSM_DAEMON_MESH_ROLE").unwrap_or_else(|_| "orchestrator".into());
     let gpu = std::env::var("HSM_DAEMON_GPU")
         .map(|v| {
             let s = v.trim().to_ascii_lowercase();
@@ -315,8 +316,12 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
             "mesh_role": mesh_role,
             "capabilities": { "gpu": gpu },
         }),
-        execution_backend: std::env::var("HSM_DAEMON_EXECUTION_BACKEND").ok().filter(|s| !s.is_empty()),
-        execution_endpoint: std::env::var("HSM_DAEMON_EXECUTION_ENDPOINT").ok().filter(|s| !s.is_empty()),
+        execution_backend: std::env::var("HSM_DAEMON_EXECUTION_BACKEND")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        execution_endpoint: std::env::var("HSM_DAEMON_EXECUTION_ENDPOINT")
+            .ok()
+            .filter(|s| !s.is_empty()),
     };
     let resp = with_api_auth(cfg, client.post(&url).json(&body))
         .send()
@@ -324,7 +329,9 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
         .context("register")?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         bail!("register {}: {body}", status);
     }
     Ok(())
@@ -372,7 +379,10 @@ fn build_prompt(task: &TaskRow, agent_ref: &str) -> String {
         .display_number
         .map(|n| format!("#{n} "))
         .unwrap_or_default();
-    let spec = task.specification.as_deref().unwrap_or("(no specification)");
+    let spec = task
+        .specification
+        .as_deref()
+        .unwrap_or("(no specification)");
     format!(
         "You are acting as `{agent_ref}` in the Company OS.\n\
          \n\
@@ -424,6 +434,7 @@ async fn run_cli(cli: &str, prompt: &str) -> Result<String> {
     let mut err_lines = BufReader::new(stderr).lines();
 
     let mut output = String::new();
+    let mut output_bytes = 0usize;
 
     // Drain both streams concurrently
     loop {
@@ -432,6 +443,11 @@ async fn run_cli(cli: &str, prompt: &str) -> Result<String> {
                 match line {
                     Ok(Some(l)) => {
                         println!("  [cli] {l}");
+                        output_bytes = output_bytes.saturating_add(l.len()).saturating_add(1);
+                        if output_bytes > MAX_CLI_OUTPUT_BYTES {
+                            let _ = child.kill().await;
+                            bail!("cli output exceeds {MAX_CLI_OUTPUT_BYTES} bytes");
+                        }
                         output.push_str(&l);
                         output.push('\n');
                     }
@@ -442,6 +458,11 @@ async fn run_cli(cli: &str, prompt: &str) -> Result<String> {
             line = err_lines.next_line() => {
                 if let Ok(Some(l)) = line {
                     eprintln!("  [cli/err] {l}");
+                    output_bytes = output_bytes.saturating_add(l.len()).saturating_add(1);
+                    if output_bytes > MAX_CLI_OUTPUT_BYTES {
+                        let _ = child.kill().await;
+                        bail!("cli output exceeds {MAX_CLI_OUTPUT_BYTES} bytes");
+                    }
                 }
             }
         }
@@ -476,7 +497,11 @@ async fn execute_task(client: &Client, cfg: &Config, task: &TaskRow) -> Result<(
     let prompt = build_prompt(task, &cfg.agent_ref);
 
     if cfg.dry_run {
-        info!("[dry_run] would run: {} -p \"{}...\"", cfg.cli, &prompt[..prompt.len().min(80)]);
+        info!(
+            "[dry_run] would run: {} -p \"{}...\"",
+            cfg.cli,
+            &prompt[..prompt.len().min(80)]
+        );
         post_stigmergic_note(client, cfg, &task.id, "[dry_run] daemon picked up task").await?;
         move_task_state(client, cfg, &task.id, "open").await?;
         return Ok(());
@@ -491,7 +516,11 @@ async fn execute_task(client: &Client, cfg: &Config, task: &TaskRow) -> Result<(
                 "**Agent `{}` completed task via `{}`**\n\n{}",
                 cfg.agent_ref,
                 cfg.cli,
-                if output.is_empty() { "(no output)" } else { &output }
+                if output.is_empty() {
+                    "(no output)"
+                } else {
+                    &output
+                }
             );
             post_stigmergic_note(client, cfg, &task.id, &note).await?;
 
@@ -592,6 +621,7 @@ async fn main() -> Result<()> {
 
     let client = Client::builder()
         .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
     // Health check
@@ -640,4 +670,36 @@ async fn main() -> Result<()> {
             }
         }
     }
+}
+
+async fn response_json_limited<T: DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T> {
+    let bytes = response_bytes_limited(resp, max_bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn response_text_limited(resp: reqwest::Response, max_bytes: usize) -> Result<String> {
+    let bytes = response_bytes_limited(resp, max_bytes).await?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+async fn response_bytes_limited(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            bail!("response body exceeds {max_bytes} bytes");
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        let n = chunk.len();
+        if out.len().saturating_add(n) > max_bytes {
+            bail!("stream exceeds {max_bytes} bytes");
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }

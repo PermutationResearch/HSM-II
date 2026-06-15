@@ -180,6 +180,45 @@ def test_artifact_io_resolves_inline():
     print("  ✅ inline reference resolved")
 
 
+def test_artifact_io_rejects_oversized_file_ref():
+    from artifact_io import resolve_artifact
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".txt", delete=False, encoding="utf-8"
+    ) as f:
+        f.write("x" * 128)
+        tmp_path = f.name
+
+    old_limit = os.environ.get("GEPA_MAX_ARTIFACT_BYTES")
+    os.environ["GEPA_MAX_ARTIFACT_BYTES"] = "16"
+    try:
+        import artifact_io
+        artifact_io.MAX_ARTIFACT_BYTES = 16
+        try:
+            resolve_artifact(f"file:{tmp_path}")
+            raise AssertionError("Expected oversized file reference to be rejected")
+        except ValueError as e:
+            assert "exceeds" in str(e)
+        print("  ✅ oversized file reference rejected")
+    finally:
+        if old_limit is None:
+            os.environ.pop("GEPA_MAX_ARTIFACT_BYTES", None)
+        else:
+            os.environ["GEPA_MAX_ARTIFACT_BYTES"] = old_limit
+        os.unlink(tmp_path)
+
+
+def test_artifact_io_rejects_traversal_skill_ref():
+    from artifact_io import resolve_artifact
+
+    try:
+        resolve_artifact("skill:../gepa-optimize-anything")
+        raise AssertionError("Expected traversal skill reference to be rejected")
+    except ValueError as e:
+        assert "Invalid skill slug" in str(e)
+    print("  ✅ traversal skill reference rejected")
+
+
 def test_artifact_io_detects_skill_type():
     from artifact_io import detect_artifact_type
 
@@ -259,6 +298,8 @@ if __name__ == "__main__":
     tests = [
         test_artifact_io_resolves_file_ref,
         test_artifact_io_resolves_inline,
+        test_artifact_io_rejects_oversized_file_ref,
+        test_artifact_io_rejects_traversal_skill_ref,
         test_artifact_io_detects_skill_type,
         test_artifact_io_detects_agent_type,
         test_persist_writes_skill_proposal,

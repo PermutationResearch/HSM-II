@@ -1,12 +1,34 @@
 //! Signal gateway transport with media + receipts + reaction events.
 
 use anyhow::Result;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
 use crate::personal::gateway::sanitize_media_url;
 use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
+use crate::tools::security::validate_outbound_url;
+
+const MAX_GATEWAY_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SignalConfig {
@@ -50,7 +72,10 @@ impl RealSignalBot {
         Self {
             config,
             handler: None,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("signal reqwest client"),
         }
     }
 
@@ -104,6 +129,7 @@ impl RealSignalBot {
             "message": content,
         });
         let url = format!("{}/v2/send", base);
+        let url = validate_outbound_url(&url).map_err(anyhow::Error::msg)?;
         let resp = self
             .client
             .post(url)
@@ -113,7 +139,9 @@ impl RealSignalBot {
             .await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text_limited(resp, MAX_GATEWAY_ERROR_BODY_BYTES)
+                .await
+                .unwrap_or_default();
             anyhow::bail!("signal send_message failed ({}): {}", status.as_u16(), body);
         }
         Ok(())

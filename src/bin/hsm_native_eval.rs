@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
@@ -12,6 +12,8 @@ use hyper_stigmergy::eval::{
     HsmTurnTrace,
 };
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
+
+const MAX_NATIVE_EVAL_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Variant {
@@ -151,8 +153,8 @@ async fn call_hsm(
 
 fn load_tasks(cli: &Cli) -> anyhow::Result<Vec<HsmNativeTask>> {
     let mut tasks = if let Some(path) = &cli.input {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let text = read_text_file_limited(path, MAX_NATIVE_EVAL_INPUT_BYTES)
+            .with_context(|| format!("read {}", path.display()))?;
         serde_json::from_str::<Vec<HsmNativeTask>>(&text)
             .with_context(|| format!("parse {}", path.display()))?
     } else {
@@ -165,6 +167,17 @@ fn load_tasks(cli: &Cli) -> anyhow::Result<Vec<HsmNativeTask>> {
         tasks.truncate(limit);
     }
     Ok(tasks)
+}
+
+fn read_text_file_limited(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }
 
 async fn run_variant(

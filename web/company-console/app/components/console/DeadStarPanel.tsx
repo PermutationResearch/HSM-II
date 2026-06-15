@@ -145,21 +145,15 @@ function useSettleEvent(apiBase: string) {
 
 function formatDate(s: string | null): string {
   if (!s) return "—";
-  return new Date(s).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  const millis = Date.parse(s);
+  if (!Number.isFinite(millis)) return s;
+  return new Date(millis).toISOString().slice(0, 10);
 }
 
 function fmtUsd(s: string): string {
   const n = Number(s);
   if (!Number.isFinite(n)) return s;
-  return n.toLocaleString(undefined, {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 2,
-  });
+  return `$${n.toFixed(2)}`;
 }
 
 function VerdictBadge({ verdict }: { verdict: string | null }) {

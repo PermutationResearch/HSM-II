@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,9 +16,17 @@ use hyper_stigmergy::harness::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
+
+const MAX_ID_SEGMENT_LEN: usize = 128;
+const MAX_CAPABILITIES_BYTES: u64 = 512 * 1024;
+const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+const MAX_STATUS_LINE_BYTES: usize = 64 * 1024;
+const MAX_STATUS_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_HERMES_STREAM_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "hsm_a2a_adapter")]
@@ -273,12 +282,7 @@ async fn discover_capabilities(state: &AppState, params: &Value) -> anyhow::Resu
         })
         .collect();
 
-    cands.sort_by(|a, b| {
-        b.reputation
-            .unwrap_or(0.5)
-            .partial_cmp(&a.reputation.unwrap_or(0.5))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    cands.sort_by(|a, b| finite_unit(b.reputation, 0.5).total_cmp(&finite_unit(a.reputation, 0.5)));
     cands.truncate(max_candidates);
 
     Ok(json!({
@@ -293,6 +297,8 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
     let from_agent = required_str(params, "from_agent")?;
     let to_agent = required_str(params, "to_agent")?;
     let objective = required_str(params, "objective")?;
+    let delegation_file_id = safe_id_segment(delegation_id, "delegation_id")?;
+    let task_file_id = safe_id_segment(task_id, "task_id")?;
 
     let resume_id = {
         let sessions = state.sessions.lock().await;
@@ -324,17 +330,17 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
         .cli
         .state_dir
         .join("transcripts")
-        .join(format!("{}_{}.md", task_id, ts));
+        .join(format!("{}_{}.md", task_file_id, ts));
     let stdout_path = state
         .cli
         .state_dir
         .join("delegations")
-        .join(format!("{}_stdout.txt", delegation_id));
+        .join(format!("{}_stdout.txt", delegation_file_id));
     let stderr_path = state
         .cli
         .state_dir
         .join("delegations")
-        .join(format!("{}_stderr.txt", delegation_id));
+        .join(format!("{}_stderr.txt", delegation_file_id));
     fs::write(&transcript_path, transcript_md)?;
     fs::write(&stdout_path, &exec.stdout)?;
     fs::write(&stderr_path, &exec.stderr)?;
@@ -365,7 +371,7 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
         .cli
         .state_dir
         .join("delegations")
-        .join(format!("{}.json", delegation_id));
+        .join(format!("{}.json", delegation_file_id));
     fs::write(record_path, serde_json::to_vec_pretty(&record)?)?;
 
     Ok(json!({
@@ -471,19 +477,29 @@ async fn heartbeat_tick(state: &AppState, params: &Value) -> anyhow::Result<Valu
 
 async fn status_update(state: &AppState, params: &Value) -> anyhow::Result<Value> {
     let delegation_id = required_str(params, "delegation_id")?;
+    let delegation_file_id = safe_id_segment(delegation_id, "delegation_id")?;
     let path = state
         .cli
         .state_dir
         .join("delegations")
-        .join(format!("{}_status.jsonl", delegation_id));
+        .join(format!("{}_status.jsonl", delegation_file_id));
     let line = serde_json::to_string(params)?;
-    let mut content = String::new();
-    if path.exists() {
-        content = fs::read_to_string(&path).unwrap_or_default();
+    if line.len() > MAX_STATUS_LINE_BYTES {
+        anyhow::bail!("status update exceeds {MAX_STATUS_LINE_BYTES} bytes");
     }
-    content.push_str(&line);
-    content.push('\n');
-    fs::write(path, content)?;
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            anyhow::bail!("status path is not a regular file");
+        }
+        if meta.len() > MAX_STATUS_LOG_BYTES {
+            anyhow::bail!("status log exceeds {MAX_STATUS_LOG_BYTES} bytes");
+        }
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{line}")?;
     Ok(json!({"received": true, "delegation_id": delegation_id}))
 }
 
@@ -496,6 +512,11 @@ async fn handoff_artifact(state: &AppState, params: &Value) -> anyhow::Result<Va
         .get("artifact_id")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("artifact.artifact_id missing"))?;
+    let artifact_file_id = safe_id_segment(artifact_id, "artifact.artifact_id")?;
+    let artifact_bytes = serde_json::to_vec_pretty(&artifact)?;
+    if artifact_bytes.len() > MAX_ARTIFACT_BYTES {
+        anyhow::bail!("artifact exceeds {MAX_ARTIFACT_BYTES} bytes");
+    }
 
     {
         let mut artifacts = state.artifacts.lock().await;
@@ -505,8 +526,8 @@ async fn handoff_artifact(state: &AppState, params: &Value) -> anyhow::Result<Va
         .cli
         .state_dir
         .join("artifacts")
-        .join(format!("{}.json", artifact_id));
-    fs::write(p, serde_json::to_vec_pretty(&artifact)?)?;
+        .join(format!("{}.json", artifact_file_id));
+    fs::write(p, artifact_bytes)?;
 
     Ok(json!({"received": true, "artifact_id": artifact_id}))
 }
@@ -515,12 +536,17 @@ async fn close_task(state: &AppState, params: &Value) -> anyhow::Result<Value> {
     let task_id = required_str(params, "task_id")?;
     let delegation_id = required_str(params, "delegation_id")?;
     let outcome = required_str(params, "outcome")?;
+    let delegation_file_id = safe_id_segment(delegation_id, "delegation_id")?;
     let p = state
         .cli
         .state_dir
         .join("delegations")
-        .join(format!("{}_close.json", delegation_id));
-    fs::write(&p, serde_json::to_vec_pretty(params)?)?;
+        .join(format!("{}_close.json", delegation_file_id));
+    let close_bytes = serde_json::to_vec_pretty(params)?;
+    if close_bytes.len() > MAX_ARTIFACT_BYTES {
+        anyhow::bail!("close payload exceeds {MAX_ARTIFACT_BYTES} bytes");
+    }
+    fs::write(&p, close_bytes)?;
 
     if matches!(outcome, "accepted" | "rejected" | "cancelled") {
         let mut sessions = state.sessions.lock().await;
@@ -557,16 +583,32 @@ async fn run_hermes_single_query(
     if let Some(r) = resume_id {
         cmd.arg("--resume").arg(r);
     }
-    let fut = cmd.output();
-    let out = tokio::time::timeout(timeout, fut)
-        .await
-        .context("hermes execution timeout")??;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().context("spawn hermes")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("hermes stdout unavailable"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("hermes stderr unavailable"))?;
+    let stdout_task = tokio::spawn(read_stream_limited(stdout, MAX_HERMES_STREAM_BYTES));
+    let stderr_task = tokio::spawn(read_stream_limited(stderr, MAX_HERMES_STREAM_BYTES));
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(waited) => waited.context("wait hermes")?,
+        Err(err) => {
+            let _ = child.kill().await;
+            return Err(err).context("hermes execution timeout");
+        }
+    };
+    let stdout = stdout_task.await.context("join hermes stdout reader")??;
+    let stderr = stderr_task.await.context("join hermes stderr reader")??;
     Ok(HermesExec {
         stdout,
         stderr,
-        exit_code: out.status.code(),
+        exit_code: status.code(),
         resume_id: resume_id.map(|s| s.to_string()),
     })
 }
@@ -656,16 +698,9 @@ async fn peer_direct(State(state): State<AppState>, Json(req): Json<Value>) -> J
 
     // Sort by reputation descending, then load ascending (prefer less-loaded peers).
     peers.sort_by(|a, b| {
-        b.reputation
-            .unwrap_or(0.5)
-            .partial_cmp(&a.reputation.unwrap_or(0.5))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                a.load
-                    .unwrap_or(0.5)
-                    .partial_cmp(&b.load.unwrap_or(0.5))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+        finite_unit(b.reputation, 0.5)
+            .total_cmp(&finite_unit(a.reputation, 0.5))
+            .then_with(|| finite_unit(a.load, 0.5).total_cmp(&finite_unit(b.load, 0.5)))
     });
     peers.truncate(max_results);
 
@@ -679,7 +714,7 @@ async fn peer_direct(State(state): State<AppState>, Json(req): Json<Value>) -> J
 
 fn load_capabilities(cli: &Cli) -> anyhow::Result<Vec<AgentCapability>> {
     if let Some(ref p) = cli.capabilities_file {
-        let txt = fs::read_to_string(p)
+        let txt = read_text_file_limited(p, MAX_CAPABILITIES_BYTES)
             .with_context(|| format!("read capabilities file {}", p.display()))?;
         let caps = serde_json::from_str::<Vec<AgentCapability>>(&txt)
             .context("parse capabilities JSON")?;
@@ -714,4 +749,55 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn safe_id_segment(value: &str, field: &str) -> anyhow::Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ID_SEGMENT_LEN {
+        anyhow::bail!("{field} must be 1..={MAX_ID_SEGMENT_LEN} bytes");
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        anyhow::bail!("{field} contains unsafe filename characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn finite_unit(value: Option<f64>, fallback: f64) -> f64 {
+    match value {
+        Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
+        _ => fallback.clamp(0.0, 1.0),
+    }
+}
+
+fn read_text_file_limited(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(fs::read_to_string(path)?)
+}
+
+async fn read_stream_limited<R>(mut reader: R, max_bytes: usize) -> anyhow::Result<String>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > max_bytes {
+            anyhow::bail!("process output exceeds {max_bytes} bytes");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
 }

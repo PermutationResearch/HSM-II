@@ -14,7 +14,7 @@ services:
     
     ports:
       - "8080:8080"  # HTTP API
-      - "9000:9000"  # Metrics
+      - "127.0.0.1:9000:9000"  # Metrics (local scrape/reverse-proxy only)
     
     environment:
       # LLM Configuration (required)
@@ -74,7 +74,7 @@ services:
     container_name: hsm-ollama
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama-data:/root/.ollama
     networks:
@@ -111,9 +111,9 @@ services:
     container_name: hsm-grafana
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD before starting Grafana}
     volumes:
       - grafana-data:/var/lib/grafana
       - ./infrastructure/config/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro

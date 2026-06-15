@@ -173,9 +173,7 @@ impl CompoundingReport {
             "\nCompounding curve — {} epochs × {} tasks ({} turns/epoch), model {}\n",
             self.epochs, self.task_count, self.turns_per_epoch, self.model
         ));
-        s.push_str(
-            "epoch  keyword  recall   tokens   calls  latency_ms  err   beliefs  skills\n",
-        );
+        s.push_str("epoch  keyword  recall   tokens   calls  latency_ms  err   beliefs  skills\n");
         for e in &self.series {
             s.push_str(&format!(
                 "{:>5}  {:>7.3}  {:>6.3}  {:>7}  {:>5}  {:>10.0}  {:>4.2}  {:>7}  {:>6}\n",
@@ -234,10 +232,7 @@ impl CompoundingReport {
         ));
         s.push_str(&format!(
             "  beliefs : {:.0} → {:.0}   skills : {:.0} → {:.0}\n",
-            t.belief_growth.first,
-            t.belief_growth.last,
-            t.skill_growth.first,
-            t.skill_growth.last
+            t.belief_growth.first, t.belief_growth.last, t.skill_growth.first, t.skill_growth.last
         ));
         s
     }
@@ -341,9 +336,7 @@ pub async fn run_compounding_agent(
                 let result = agent.handle_message(msg).await;
                 latency_sum_ms += t0.elapsed().as_millis() as u64;
                 let score = match result {
-                    Ok(resp) => {
-                        super::metrics::score_keywords(&resp, &turn.expected_keywords)
-                    }
+                    Ok(resp) => super::metrics::score_keywords(&resp, &turn.expected_keywords),
                     Err(e) => {
                         tracing::warn!(target: "hsm_eval", epoch, error = %e, "agent turn failed");
                         errors += 1;

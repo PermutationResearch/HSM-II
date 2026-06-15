@@ -4,7 +4,7 @@
  * @see config/FREEFLOW_COMPANY_OS.md
  */
 
-import { UPSTREAM, safeFetch } from "@/app/lib/agent-chat-server";
+import { UPSTREAM, readTextCapped, safeFetch } from "@/app/lib/agent-chat-server";
 
 /** Adapted from zachlatta/freeflow PostProcessingService.defaultSystemPrompt (MIT). */
 export const FREEFLOW_DICTATION_SYSTEM_PROMPT = `You are a literal dictation cleanup layer for operator chat messages, task notes, and agent prompts.
@@ -152,7 +152,7 @@ export async function cleanupDictationTranscript(params: {
   });
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => "");
+    const detail = await readTextCapped(res).catch(() => "");
     throw new Error(`Ollama dictation cleanup failed (${res.status}): ${detail.slice(0, 200)}`);
   }
 
@@ -213,7 +213,7 @@ export async function transcribeAudioWithGroq(params: {
   });
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => "");
+    const detail = await readTextCapped(res).catch(() => "");
     throw new Error(`Groq transcription failed (${res.status}): ${detail.slice(0, 200)}`);
   }
 

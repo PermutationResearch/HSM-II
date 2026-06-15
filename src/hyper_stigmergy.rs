@@ -2632,6 +2632,11 @@ impl HyperStigmergicMorphogenesis {
         use rand::distributions::WeightedIndex;
         use rand::thread_rng;
 
+        let architect_bias = finite_nonnegative_or(config.architect_bias, 1.0);
+        let catalyst_bias = finite_nonnegative_or(config.catalyst_bias, 1.0);
+        let chronicler_bias = finite_nonnegative_or(config.chronicler_bias, 1.0);
+        let exploration_temperature = finite_nonnegative_or(config.exploration_temperature, 0.1);
+
         let roles = vec![
             Role::Architect,
             Role::Catalyst,
@@ -2646,15 +2651,15 @@ impl HyperStigmergicMorphogenesis {
             let base_score = match role {
                 Role::Architect => {
                     let coherence = self.global_coherence();
-                    (1.5 - coherence).max(0.1) * config.architect_bias
+                    (1.5 - coherence).max(0.1) * architect_bias
                 }
                 Role::Catalyst => {
                     let stagnation = self.detect_stagnation_score();
-                    stagnation * config.catalyst_bias
+                    stagnation * catalyst_bias
                 }
                 Role::Chronicler => {
                     let history_factor = (self.improvement_history.len() as f64 / 100.0).min(1.0);
-                    history_factor * config.chronicler_bias
+                    history_factor * chronicler_bias
                 }
                 Role::Critic => {
                     // Critic activates more when there are unresolved belief conflicts
@@ -2684,7 +2689,7 @@ impl HyperStigmergicMorphogenesis {
             };
 
             let skill_bias = self.skill_role_bias(role);
-            let noise: f64 = rand::random::<f64>() * config.exploration_temperature;
+            let noise: f64 = rand::random::<f64>() * exploration_temperature;
             bids.push((base_score * skill_bias) + noise);
         }
 
@@ -2692,9 +2697,17 @@ impl HyperStigmergicMorphogenesis {
         let max_bid = bids.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let exp_bids: Vec<f64> = bids.iter().map(|b| (b - max_bid).exp()).collect();
         let sum_exp: f64 = exp_bids.iter().sum();
-        let probs: Vec<f64> = exp_bids.iter().map(|e| e / sum_exp).collect();
+        if !sum_exp.is_finite() || sum_exp <= 0.0 {
+            return Role::Architect;
+        }
+        let probs: Vec<f64> = exp_bids
+            .iter()
+            .map(|e| if e.is_finite() { e / sum_exp } else { 0.0 })
+            .collect();
 
-        let dist = WeightedIndex::new(&probs).unwrap();
+        let Ok(dist) = WeightedIndex::new(&probs) else {
+            return Role::Architect;
+        };
         let mut rng = thread_rng();
         roles[Distribution::sample(&dist, &mut rng)]
     }
@@ -3141,11 +3154,19 @@ impl HyperStigmergicMorphogenesis {
                 if let Some((&agent_id, edges)) = self.adjacency.iter().max_by_key(|(_, e)| e.len())
                 {
                     if edges.len() > 3 {
-                        let new_id = self.agents.len() as u64;
-                        let mut new_agent =
-                            Agent::new(new_id, self.agents[agent_id as usize].drives.clone(), 0.05);
-                        new_agent.role = Role::Catalyst;
-                        self.agents.push(new_agent);
+                        if let Some(source_agent) = self.agents.iter().find(|a| a.id == agent_id) {
+                            let new_id = self
+                                .agents
+                                .iter()
+                                .map(|agent| agent.id)
+                                .max()
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            let mut new_agent =
+                                Agent::new(new_id, source_agent.drives.clone(), 0.05);
+                            new_agent.role = Role::Catalyst;
+                            self.agents.push(new_agent);
+                        }
                     }
                 }
             }
@@ -3878,7 +3899,7 @@ impl HyperStigmergicMorphogenesis {
     /// Get top beliefs by confidence
     pub fn top_beliefs(&self, k: usize) -> Vec<&Belief> {
         let mut sorted: Vec<&Belief> = self.beliefs.iter().collect();
-        sorted.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
+        sorted.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         sorted.into_iter().take(k).collect()
     }
 
@@ -4024,7 +4045,7 @@ impl HyperStigmergicMorphogenesis {
             let max_idx = scores
                 .iter()
                 .enumerate()
-                .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
                 .map(|(i, _)| i)
                 .unwrap_or(0);
             front[max_idx]
@@ -4426,6 +4447,14 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (norm_a * norm_b)
 }
 
+fn finite_nonnegative_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        fallback
+    }
+}
+
 #[cfg(test)]
 mod collective_jw_tests {
     use super::*;
@@ -4754,5 +4783,84 @@ mod collective_jw_tests {
             Some(agent_id),
             "Edge should record its creator"
         );
+    }
+
+    #[test]
+    fn test_vertex_splitting_handles_sparse_agent_ids() {
+        let mut world = make_world(0);
+        let source = Agent::new(
+            42,
+            Drives {
+                curiosity: 0.7,
+                harmony: 0.6,
+                growth: 0.8,
+                transcendence: 0.2,
+            },
+            0.05,
+        );
+        world.agents.push(source);
+        world.adjacency.insert(42, vec![0, 1, 2, 3]);
+
+        world.apply_mutation(&MutationType::VertexSplitting);
+
+        assert_eq!(world.agents.len(), 2);
+        assert_eq!(world.agents[1].id, 43);
+        assert_eq!(world.agents[1].role, Role::Catalyst);
+    }
+
+    #[test]
+    fn test_bad_bidding_config_does_not_panic() {
+        let world = make_world(4);
+        let config = BidConfig {
+            architect_bias: f64::NAN,
+            catalyst_bias: f64::INFINITY,
+            chronicler_bias: -1.0,
+            exploration_temperature: f64::NAN,
+        };
+
+        let _role = world.select_role_via_bidding(&config);
+        let (_role, candidates) = world.select_role_pareto(&config);
+        assert!(!candidates.is_empty());
+    }
+
+    #[test]
+    fn test_top_beliefs_tolerates_non_finite_confidence() {
+        let mut world = make_world(1);
+        world.beliefs.push(Belief {
+            id: 0,
+            content: "bad upstream confidence".to_string(),
+            abstract_l0: None,
+            overview_l1: None,
+            confidence: f64::NAN,
+            source: BeliefSource::Observation,
+            supporting_evidence: Vec::new(),
+            contradicting_evidence: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+            update_count: 0,
+            owner_namespace: None,
+            supersedes_belief_id: None,
+            evidence_belief_ids: Vec::new(),
+            human_committed: false,
+        });
+        world.beliefs.push(Belief {
+            id: 1,
+            content: "good confidence".to_string(),
+            abstract_l0: None,
+            overview_l1: None,
+            confidence: 0.8,
+            source: BeliefSource::Observation,
+            supporting_evidence: Vec::new(),
+            contradicting_evidence: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+            update_count: 0,
+            owner_namespace: None,
+            supersedes_belief_id: None,
+            evidence_belief_ids: Vec::new(),
+            human_committed: false,
+        });
+
+        assert_eq!(world.top_beliefs(2).len(), 2);
     }
 }

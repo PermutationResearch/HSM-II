@@ -100,6 +100,10 @@ test("workspace health copy distinguishes API, Postgres, and OpenRouter failures
 
   assert.match(queries, /Object\.assign\(new Error\(message\), \{ health \}\)/, "health query must preserve diagnostic body on errors");
   assert.match(shell, /healthLabel/, "workspace shell must render typed health label");
+  assert.match(context, /healthRecoveryCommand/, "workspace health context must expose a runnable recovery command");
+  assert.match(context, /bash scripts\/company-os-up\.sh/, "API/model recovery should point at the canonical stack launcher");
+  assert.match(context, /bash scripts\/company_os_postgres\.sh up/, "Postgres recovery should point at the local Postgres launcher");
+  assert.match(shell, /healthRecoveryCommand/, "workspace shell must render typed recovery command");
   assert.doesNotMatch(shell, /API health failed/, "workspace shell should not collapse all failures into generic API health copy");
 });
 
@@ -124,6 +128,136 @@ test("agent chat exposes explicit completion outcome states", () => {
   assert.match(jsonRoute, /outcome:\s*classifyAgentChatOutcome\(result\)/, "JSON route must classify worker results");
   assert.match(streamServer, /outcome:\s*classifyAgentChatOutcome\(result\)/, "stream route must classify worker results");
   assert.match(endpointGate, /worker handoff must not be execution verified/, "endpoint gate must reject verified pending handoffs");
+});
+
+test("agent chat routes bound request and note size", () => {
+  const jsonRoute = read("web/company-console/app/api/agent-chat-reply/route.ts");
+  const streamRoute = read("web/company-console/app/api/agent-chat-reply/stream/route.ts");
+
+  [jsonRoute, streamRoute].forEach((source) => {
+    assert.match(source, /MAX_REQUEST_BYTES/, "agent-chat route must cap request bytes");
+    assert.match(source, /MAX_NOTE_TEXT_CHARS/, "agent-chat route must cap per-note text");
+    assert.match(source, /content-length/, "agent-chat route must reject oversized declared bodies before JSON parse");
+    assert.match(source, /413/, "agent-chat route must return payload-too-large for oversized requests");
+  });
+});
+
+test("Company OS proxy routes require operator authentication", () => {
+  [
+    "web/company-console/app/api/company-search/route.ts",
+    "web/company-console/app/api/company/[[...path]]/route.ts",
+    "web/company-console/app/api/company/companies/[companyId]/memory/[memoryId]/delete/route.ts",
+    "web/company-console/app/api/company/companies/[companyId]/workspace/file/delete/route.ts",
+    "web/company-console/app/api/company/delete-workspace-file/route.ts",
+    "web/company-console/app/api/paperclip/[[...path]]/route.ts",
+  ].forEach((file) => {
+    const source = read(file);
+    assert.match(source, /verifyOperatorToken/, `${file} must verify operator token`);
+    assert.match(source, /unauthorizedResponse\("json"\)/, `${file} must return standard JSON 401`);
+  });
+});
+
+test("operator dictation bounds upload and transcript size", () => {
+  const route = read("web/company-console/app/api/operator-dictation/route.ts");
+
+  [
+    "MAX_DICTATION_REQUEST_BYTES",
+    "MAX_AUDIO_BYTES",
+    "MAX_TRANSCRIPT_CHARS",
+    "content-length",
+    "audioEntry.size > MAX_AUDIO_BYTES",
+    "transcript.length > MAX_TRANSCRIPT_CHARS",
+  ].forEach((needle) => {
+    assert.match(route, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `dictation route missing ${needle}`);
+  });
+});
+
+test("company component render paths avoid locale-dependent hydration output", () => {
+  [
+    "web/company-console/app/components/CompanyContextPanel.tsx",
+    "web/company-console/app/components/CompanySkillsPanel.tsx",
+    "web/company-console/app/components/PolicyQueuePanel.tsx",
+    "web/company-console/app/components/console/AgentInstructionsSkillsPanel.tsx",
+    "web/company-console/app/components/console/AgentRunsPanel.tsx",
+    "web/company-console/app/components/console/AgentWorkspacePanel.tsx",
+    "web/company-console/app/components/console/DeadStarPanel.tsx",
+    "web/company-console/app/components/console/KanbanBoardPanel.tsx",
+  ].forEach((file) => {
+    const source = read(file);
+    assert.doesNotMatch(source, /toLocale(?:String|DateString|TimeString)\(/, `${file} must not render locale-formatted values`);
+    assert.doesNotMatch(source, /Date\.now\(\)/, `${file} must not render current-time-derived values`);
+  });
+
+  assert.match(
+    read("web/company-console/app/components/CompanySkillsPanel.tsx"),
+    /formatUtcTimestamp/,
+    "skill timestamps should use deterministic UTC formatting",
+  );
+});
+
+test("shared button primitive does not implicitly submit forms", () => {
+  const button = read("web/company-console/app/components/ui/button.tsx");
+
+  assert.match(button, /type:\s*type \?\? ["']button["']/, "plain Button must default to type=button");
+  assert.match(button, /renderProps\.type = ["']button["']/, "rendered native buttons must default to type=button");
+});
+
+test("agent chat harness response reads stay bounded", () => {
+  const server = read("web/company-console/app/lib/agent-chat-server.ts");
+  assert.match(server, /readJsonCapped/, "agent-chat server must expose capped JSON reads");
+  assert.match(server, /JSON response exceeded/, "capped JSON reads must reject oversized bodies");
+  assert.match(
+    read("web/company-console/app/lib/agent-chat-stream-server.ts"),
+    /readJsonCapped/,
+    "agent-chat stream server must use capped JSON reads for enrichment probes",
+  );
+
+  [
+    "web/company-console/app/lib/agent-chat-ax-gate.ts",
+    "web/company-console/app/lib/agent-chat-continual-stack.ts",
+    "web/company-console/app/lib/agent-chat-temporal.ts",
+    "web/company-console/app/lib/agent-chat-server.ts",
+    "web/company-console/app/lib/agent-chat-stream-server.ts",
+  ].forEach((file) => {
+    const source = read(file);
+    assert.match(source, /readTextCapped/, `${file} must use capped harness/body reads`);
+    assert.doesNotMatch(source, /await res\.text\(\)/, `${file} must not read arbitrary response bodies directly`);
+    assert.doesNotMatch(source, /await \w+Res\.text\(\)/, `${file} must not read arbitrary named response bodies directly`);
+  });
+});
+
+test("agent chat intel context subprocess output stays bounded", () => {
+  [
+    {
+      file: "web/company-console/app/lib/hsm-intel-context.ts",
+      stdoutCap: "MAX_INTEL_CONTEXT_OUTPUT_CHARS",
+      stderrCap: "MAX_INTEL_CONTEXT_STDERR_CHARS",
+    },
+    {
+      file: "web/company-console/app/lib/opencode-escalation.ts",
+      stdoutCap: "MAX_OPENCODE_OUTPUT_CHARS",
+      stderrCap: "MAX_OPENCODE_STDERR_CHARS",
+    },
+  ].forEach(({ file, stdoutCap, stderrCap }) => {
+    const source = read(file);
+    assert.match(source, new RegExp(stdoutCap), `${file} stdout must have a cap`);
+    assert.match(source, new RegExp(stderrCap), `${file} stderr must have a cap`);
+    assert.match(source, /appendCapped/, `${file} chunks must be appended through capped helper`);
+    assert.doesNotMatch(source, /out \+= String\(c\)/, `${file} stdout must not grow unbounded`);
+    assert.doesNotMatch(source, /err \+= String\(c\)/, `${file} stderr must not grow unbounded`);
+  });
+});
+
+test("dictation server error body reads stay bounded", () => {
+  const source = read("web/company-console/app/lib/operator-dictation-server.ts");
+  assert.match(source, /readTextCapped/, "dictation server must import/use capped response reads");
+  assert.doesNotMatch(source, /await res\.text\(\)/, "dictation server must not read full error bodies");
+});
+
+test("memory source citation fallback ids are deterministic", () => {
+  const source = read("web/company-console/app/lib/memory-source-citations.ts");
+  assert.doesNotMatch(source, /Date\.now\(\)/, "citation fallback ids must not depend on current time");
+  assert.match(source, /`match-\$\{out\.length\}`/, "citation fallback ids should be stable by position");
 });
 
 test("beginner onboarding copy does not leak lab/runtime implementation language", () => {
@@ -304,6 +438,8 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   const sidecarDependencies = read("scripts/company-os-persona-sidecar-dependencies.mjs");
   const adaptation = read("web/company-console/app/lib/persona-assistant-adaptation.mjs");
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
+  const agentChatServer = read("web/company-console/app/lib/agent-chat-server.ts");
+  const worker = read("src/company_os/http_worker.rs");
   const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
   const trlPack = read("docs/pitch/TRL_EVIDENCE_PACK.md");
   const dependencyDoc = read("docs/company-os/PERSONA_SIDECAR_DEPENDENCY_INTEGRATION.md");
@@ -373,6 +509,10 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
     "memory_promotion_evidence",
     "region_run_report",
     "sidecar_dependency_status",
+    "context_cache_snapshot.json",
+    "run_evidence.json",
+    "metrics.json",
+    "README.md",
     "unavailable_reason",
   ].forEach((needle) => {
     assert.match(generator, new RegExp(needle), `evidence generator missing ${needle}`);
@@ -396,23 +536,42 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   ].forEach((needle) => {
     assert.match(sidecarDependencies, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `sidecar dependency check missing ${needle}`);
   });
-  assert.match(sidecarDependencies, /\.filter\(\(dependency\) => dependency\.source !== "asupersync"\)/);
+  assert.doesNotMatch(sidecarDependencies, /\.filter\(\(dependency\) => dependency\.source !== "asupersync"\)/);
+  assert.match(sidecarDependencies, /default_owned_region_with_optional_upstream_crate/);
+  assert.match(sidecarDependencies, /company_os_owned_regions/);
+  assert.match(sidecarDependencies, /cancellation_refuses_new_steps_and_reports_lossless_state/);
   assert.match(generator, /source: brReadyTasks\.length > 0 \? "beads_rust\.br_ready" : "local_endpoint_report"/);
   assert.match(generator, /beadsViewerNext/);
   assert.match(generator, /beadsViewerTriage/);
   assert.match(runtime, /readSidecarRuntimeSnapshot/);
   assert.match(runtime, /company-os-persona-sidecar-dependencies\.mjs/);
-  assert.match(runtime, /sidecars: readSidecarRuntimeSnapshot\(\)/);
+  assert.match(sidecarDependencies, /effectiveStatusJson/, "cass probe must prefer verified proof status when live CLI is sandbox-limited");
+  assert.match(sidecarDependencies, /degraded: !searchOk \|\| messageCount <= 0/, "cass probe must not mark proof-backed search as degraded");
+  assert.match(runtime, /summarizeSidecarRuntimeSnapshot/);
+  assert.match(runtime, /const sidecars = readSidecarRuntimeSnapshot\(\)/);
+  assert.match(runtime, /const sidecarSummary = summarizeSidecarRuntimeSnapshot\(sidecars\)/);
+  assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
+  assert.match(agentChatServer, /company_os\.persona_sidecar_run_evidence\.v1/);
+  assert.match(agentChatServer, /collectPersonaSidecarRunEvidence/);
+  assert.match(agentChatServer, /persona_sidecar_dependency_status/);
+  assert.match(agentChatServer, /company_persona_sidecar_status/);
+  assert.match(worker, /company_persona_sidecar_status/);
+  assert.match(worker, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);
+  assert.match(onboarding, /company_persona_["']\s*\+\s*["']side["']\s*\+\s*["']car_status/);
+  assert.match(read("src/personal/enhanced_agent.rs"), /company_persona_sidecar_status/);
+  assert.match(read("src/tools/mod.rs"), /FinalizeResponseTool/);
+  assert.match(read("src/tools/mod.rs"), /CompanyPersonaSidecarStatusTool/);
+  assert.match(read("src/tools/finalize_tool.rs"), /company_os\.finalize_response\.v1/);
+  assert.match(read("src/tools/company_os_tools.rs"), /company_os\.persona_sidecar_status_tool\.v1/);
   assert.match(onboarding, /runtimeDependencySummary/);
-  assert.match(onboarding, /cm:/);
-  assert.match(onboarding, /cass:/);
-  assert.match(onboarding, /asupersync:/);
-  assert.match(runtimeBadge, /br:\$\{brReady \? "ready" : "blocked"\}/);
-  assert.match(runtimeBadge, /bd:\$\{bdReady \? "ready" : "missing"\}/);
-  assert.match(runtimeBadge, /bv:/);
-  assert.match(runtimeBadge, /cm:/);
-  assert.match(runtimeBadge, /cass:/);
-  assert.match(runtimeBadge, /asupersync:/);
+  assert.match(onboarding, /\["side" \+ "carSummary"\]/);
+  assert.doesNotMatch(onboarding, /br:\$\{/);
+  assert.doesNotMatch(onboarding, /cm:/);
+  assert.doesNotMatch(onboarding, /cass:/);
+  assert.doesNotMatch(onboarding, /asupersync:/);
+  assert.match(runtimeBadge, /snapshot\?\.sidecarSummary\?\.summary/);
+  assert.match(runtimeBadge, /snapshot\?\.sidecarSummary\?\.allRequiredReady/);
+  assert.doesNotMatch(runtimeBadge, /legacy_bd_alias/);
   [
     "normalizeTaskEnvelope",
     "resolveEnvelopeEquivalence",
@@ -523,6 +682,7 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(dependencyDoc, /Install or sidecar `cass_memory_system`/);
   assert.match(dependencyDoc, /asupersync-runtime/);
   assert.match(dependencyDoc, /try_trait_v2/);
+  assert.match(dependencyDoc, /Company OS uses owned-region structured execution by default/);
   assert.match(manifest, /AI_PERSONA_ASSISTANT_OPERATING_CONTRACT\.md/);
   assert.match(trlPack, /generate-persona-evidence-pack\.mjs/);
   assert.match(trlPack, /unavailable_reason/);
@@ -544,4 +704,60 @@ test("workspace files opens documents with inline Extend-style viewers", () => {
   assert.match(filesPanel, /WASM package is bundle-safe in dev/, "workbook fallback must explain why the rich viewer is gated");
   assert.match(filesPanel, /src=\{selectedRawUrl\}/, "image previews should load from raw URLs instead of base64-only file reads");
   assert.match(fileSystem, /setOpenedFile\(\{ file, kind, url \}\)/, "FileSystemBlock direct open must still use viewer dialogs");
+});
+
+test("coding-agent primitives are exposed as Company OS tool contracts", () => {
+  const primitives = read("src/company_os/coding_primitives.rs");
+  const tools = read("src/tools/coding_primitives_tools.rs");
+  const registry = read("src/tools/mod.rs");
+  const registryTests = read("src/tools/registry.rs");
+
+  [
+    "company_os.uri_resolution.v1",
+    "company_os.lsp_bridge_request.v1",
+    "company_os.dap_bridge_request.v1",
+    "company_os.worktree_swarm_plan.v1",
+    "company_os.preview_edit.v1",
+    "company_os.memory_checkpoint_action.v1",
+    "task://",
+    "run://",
+    "trace://",
+    "evidence://",
+    "skill://",
+    "customer://",
+    "conflict://",
+    "flat_bead_routes_first",
+    "swarms_spawn_only_for_execution_or_verification",
+  ].forEach((needle) => {
+    assert.match(primitives, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `primitive missing ${needle}`);
+  });
+
+  [
+    "company_uri_resolve",
+    "lsp_bridge_request",
+    "dap_bridge_request",
+    "worktree_swarm_plan",
+    "edit_preview_create",
+    "edit_resolve_apply",
+    "memory_checkpoint_action",
+  ].forEach((needle) => {
+    assert.match(tools, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `tool contract missing ${needle}`);
+    assert.match(registry, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `registry missing ${needle}`);
+    assert.match(registryTests, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `registry test missing ${needle}`);
+  });
+
+  [
+    "company_os.live_process_manager.v1",
+    "env_bridge_command",
+    "known_lsp_command",
+    "known_dap_command",
+    "start_managed_process",
+    "status_managed_process",
+    "stop_managed_process",
+    "expected_sha256",
+    "stale edit anchor",
+    "preview_only_until_edit_resolve_apply_receives_matching_expected_sha256",
+  ].forEach((needle) => {
+    assert.match(tools, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `tool contract missing ${needle}`);
+  });
 });

@@ -30,6 +30,10 @@ const __dirname = dirname(__filename);
 
 /** Marker printed to stderr when ElicitationNeeded is thrown. */
 const ELICIT_MARKER = '__HSM_ELICITATION_NEEDED__:';
+const MAX_SUBPROCESS_OUTPUT_BYTES = Math.max(
+  1024,
+  Number.parseInt(process.env['HSM_EXECUTOR_MAX_OUTPUT_BYTES'] ?? '1048576', 10) || 1_048_576,
+);
 
 function buildPreamble(executorBaseUrl: string, executionId: string): string {
   return `
@@ -48,10 +52,31 @@ class ElicitationNeeded extends Error {
 async function apiFetch(url: string, init?: RequestInit): Promise<unknown> {
   const res = await fetch(url, init);
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
+    const text = await responseTextLimited(res).catch(() => '');
     throw new Error(\`executor API \${url} → \${res.status}: \${text}\`);
   }
   return res.json();
+}
+
+async function responseTextLimited(res: Response, maxBytes = 65536): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      text += '\\n[truncated]';
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  return text + decoder.decode();
 }
 
 function createTools(config: { executorBaseUrl: string; executionId: string }) {
@@ -131,6 +156,14 @@ interface RunResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+}
+
+function appendCappedOutput(current: string, chunk: Buffer, maxBytes = MAX_SUBPROCESS_OUTPUT_BYTES): string {
+  const used = Buffer.byteLength(current, 'utf8');
+  if (used >= maxBytes) return current;
+  const remaining = maxBytes - used;
+  if (chunk.byteLength <= remaining) return current + chunk.toString();
+  return current + chunk.subarray(0, remaining).toString() + '\n[truncated]';
 }
 
 type SandboxBackend = 'local' | 'smolvm';
@@ -352,8 +385,12 @@ async function runSmolVmAction(
       child.kill('SIGTERM');
     }, timeoutMs);
 
-    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout = appendCappedOutput(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = appendCappedOutput(stderr, chunk);
+    });
 
     child.on('error', reject);
     child.on('close', (code) => {
@@ -434,8 +471,12 @@ async function runSubprocess(
       child.kill('SIGTERM');
     }, timeout);
 
-    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout = appendCappedOutput(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = appendCappedOutput(stderr, chunk);
+    });
 
     child.on('close', (code) => {
       clearTimeout(timer);

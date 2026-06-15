@@ -257,6 +257,7 @@ fn company_worker_exec_identity_markdown_with_risk(
          - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
          - `company_schema_catalog` / `company_schema_search` / `company_schema_describe` / `company_sql_query` / `company_schema_evolution` — Postgres schema + safe read-only SQL\n\
          - `company_memory_ingest_file` / `company_memory_ingest_web` / `company_memory_list_artifacts` + `company_memory_search` — document sources (NotebookLM-style)\n\
+         - `company_persona_sidecar_status` — runtime proof for br/bd/beads, bv, cm/cass, and asupersync; call this before claiming those sidecars are ready, degraded, linked, or unavailable\n\
          - `company_tools_batch` — fan out multiple independent company tool calls in one round-trip (parallel by default)\n\
          - `execute_tools_batch` — fan out multiple **any** registered tools in one round-trip (parallel by default; use for read/grep/memory combos)\n\n\
          ## Task patterns → required tool sequence\n\
@@ -1030,11 +1031,12 @@ pub async fn execute_worker_inner(
             Ok(p) => p,
             Err(_) => {
                 tracing::warn!(target: "hsm_llm_gateway", "execute-worker: LLM concurrency semaphore unavailable");
-                let _ =
-                    sqlx::query("UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1")
-                        .bind(run_id)
-                        .execute(&pool_bg)
-                        .await;
+                let _ = sqlx::query(
+                    "UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1",
+                )
+                .bind(run_id)
+                .execute(&pool_bg)
+                .await;
                 return;
             }
         };
@@ -1256,11 +1258,12 @@ pub async fn execute_worker_inner(
                     }),
                 )
                 .await;
-                let _ =
-                    sqlx::query("UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1")
-                        .bind(run_id)
-                        .execute(&pool_bg)
-                        .await;
+                let _ = sqlx::query(
+                    "UPDATE agent_runs SET status = 'error', finished_at = now() WHERE id = $1",
+                )
+                .bind(run_id)
+                .execute(&pool_bg)
+                .await;
                 let _ = super::http_tasks::release_task(
                     State(st_bg),
                     Path(task_id),

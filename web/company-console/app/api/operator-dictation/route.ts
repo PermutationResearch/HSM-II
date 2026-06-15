@@ -14,6 +14,17 @@ import { rateLimitFromRequest } from "@/app/lib/strict-security";
 
 export const maxDuration = 60;
 
+const MAX_DICTATION_REQUEST_BYTES = 32 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const MAX_TRANSCRIPT_CHARS = 50_000;
+
+function requestBodyTooLarge(req: NextRequest): boolean {
+  const raw = req.headers.get("content-length");
+  if (!raw) return false;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > MAX_DICTATION_REQUEST_BYTES;
+}
+
 async function readJsonBody(req: NextRequest) {
   return (await req.json().catch(() => ({}))) as Record<string, unknown>;
 }
@@ -24,6 +35,13 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimitFromRequest(req, "operator-dictation");
   if (!rl.ok) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
+  }
+
+  if (requestBodyTooLarge(req)) {
+    return NextResponse.json(
+      { error: `request body exceeds maximum size (${MAX_DICTATION_REQUEST_BYTES} bytes)` },
+      { status: 413 },
+    );
   }
 
   const contentType = req.headers.get("content-type") ?? "";
@@ -39,6 +57,12 @@ export async function POST(req: NextRequest) {
       const audioEntry = form.get("audio");
       if (!(audioEntry instanceof Blob) || audioEntry.size === 0) {
         return NextResponse.json({ error: "audio file required" }, { status: 400 });
+      }
+      if (audioEntry.size > MAX_AUDIO_BYTES) {
+        return NextResponse.json(
+          { error: `audio file exceeds maximum size (${MAX_AUDIO_BYTES} bytes)` },
+          { status: 413 },
+        );
       }
 
       const buffer = Buffer.from(await audioEntry.arrayBuffer());
@@ -63,6 +87,12 @@ export async function POST(req: NextRequest) {
     }
 
     const transcript = typeof body.transcript === "string" ? body.transcript : "";
+    if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+      return NextResponse.json(
+        { error: `transcript exceeds maximum length (${MAX_TRANSCRIPT_CHARS} characters)` },
+        { status: 413 },
+      );
+    }
     const skipCleanup = body.skipCleanup === true;
 
     const result = await processOperatorDictation({

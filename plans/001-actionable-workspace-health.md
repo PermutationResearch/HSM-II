@@ -96,12 +96,12 @@ Keep detailed raw error text in the `title` tooltip, not the visible label. The 
 
 ## Done criteria
 
-- [ ] Missing health data no longer maps to "Postgres not configured".
-- [ ] The visible sidebar label distinguishes Rust API unreachable, missing DB URL, DB down, and missing model key.
-- [ ] Raw proxy details remain available only as a tooltip/developer detail.
-- [ ] `npx tsc -p web/company-console/tsconfig.json --noEmit` exits 0.
-- [ ] Focused contract tests exit 0.
-- [ ] `plans/README.md` status row updated.
+- [x] Missing health data no longer maps to "Postgres not configured".
+- [x] The visible sidebar label distinguishes Rust API unreachable, missing DB URL, DB down, and missing model key.
+- [x] Raw proxy details remain available only as a tooltip/developer detail.
+- [x] `npx tsc -p web/company-console/tsconfig.json --noEmit` exits 0.
+- [x] Focused contract tests exit 0.
+- [x] `plans/README.md` status row updated.
 
 ## STOP conditions
 

@@ -18,6 +18,9 @@ use crate::console::ConsoleState;
 use crate::tools::security::validate_outbound_url;
 
 use super::agents;
+use super::flat_intake::{
+    append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
+};
 use super::http_api::{emit_task_event, enforce_runtime_budget_stop, register_idempotency};
 use super::http_goals::compute_goal_ancestry;
 use super::http_governance::normalize_decision;
@@ -583,6 +586,23 @@ struct CreateTaskBody {
     /// Links to skills, SOPs, tools, packs, or agent templates: strings or `{ "kind", "ref" }`.
     #[serde(default)]
     capability_refs: Option<Vec<Value>>,
+    /// Normalized flat-intake hints. All channels collapse to one TaskEnvelope before bead routing.
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    source_ref: Option<String>,
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    project_hint: Option<String>,
+    #[serde(default)]
+    customer_hint: Option<String>,
+    #[serde(default)]
+    evidence_refs: Option<Vec<String>>,
+    #[serde(default)]
+    dedupe_keys: Option<Vec<String>>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
     #[serde(default)]
     primary_goal_id: Option<Uuid>,
     #[serde(default)]
@@ -778,7 +798,28 @@ async fn create_task(
             )
         })?;
     let ws_json = workspace_attachment_paths_json(body.workspace_attachment_paths.clone());
-    let caps_json = normalize_capability_refs(body.capability_refs.clone())
+    let flat_intake = flat_intake_artifacts(
+        TaskEnvelopeInput {
+            source: body.source.clone(),
+            source_ref: body.source_ref.clone(),
+            intent: body.intent.clone().or_else(|| Some(title.clone())),
+            priority: body.priority,
+            project_hint: body
+                .project_hint
+                .clone()
+                .or_else(|| project_uuid.map(|id| id.to_string())),
+            customer_hint: body.customer_hint.clone(),
+            evidence_refs: body
+                .evidence_refs
+                .clone()
+                .unwrap_or_else(|| body.workspace_attachment_paths.clone().unwrap_or_default()),
+            dedupe_keys: body.dedupe_keys.clone().unwrap_or_default(),
+            tags: body.tags.clone().unwrap_or_default(),
+        },
+        &[],
+    );
+    let flat_refs = append_flat_bead_capability_refs(body.capability_refs.clone(), &flat_intake);
+    let caps_json = normalize_capability_refs(Some(flat_refs))
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     let priority_val = body.priority.unwrap_or(0).clamp(-1000, 1000);
 
@@ -871,6 +912,7 @@ async fn create_task(
         "parent_task_id": row.parent_task_id,
         "display_number": row.display_number,
         "capability_refs": row.capability_refs.0,
+        "flat_intake": flat_intake.clone(),
     })))
     .execute(pool)
     .await;
@@ -885,7 +927,10 @@ async fn create_task(
     )
     .await;
 
-    Ok((StatusCode::CREATED, Json(json!({ "task": row }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "task": row, "flat_intake": flat_intake })),
+    ))
 }
 
 #[derive(Deserialize, Default)]

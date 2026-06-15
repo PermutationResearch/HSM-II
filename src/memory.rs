@@ -332,7 +332,7 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
             .find(['.', '!', '?'])
             .map(|i| i + 1)
             .unwrap_or(trimmed.len());
-        let end = first_sentence_end.min(80).min(trimmed.len());
+        let end = char_boundary_at_or_before(trimmed, first_sentence_end.min(80));
         let mut s = trimmed[..end].to_string();
         if end < trimmed.len() && !s.ends_with('.') && !s.ends_with('!') && !s.ends_with('?') {
             s.push('…');
@@ -360,7 +360,7 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
         }
         // If no sentence breaks found, take up to 500 chars
         if sentences.is_empty() {
-            let end = trimmed.len().min(500);
+            let end = char_boundary_at_or_before(trimmed, 500);
             let mut s = trimmed[..end].to_string();
             if end < trimmed.len() {
                 s.push('…');
@@ -369,7 +369,8 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
         } else {
             let mut overview = sentences.join(" ").trim().to_string();
             if overview.len() > 500 {
-                overview.truncate(500);
+                let end = char_boundary_at_or_before(&overview, 500);
+                overview.truncate(end);
                 overview.push('…');
             }
             overview
@@ -382,6 +383,30 @@ pub fn derive_hierarchy(content: &str) -> (String, String) {
 /// Estimate token count (rough: ~4 chars per token for English)
 fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
+}
+
+fn char_boundary_at_or_before(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
+    }
+    s.char_indices()
+        .map(|(idx, _)| idx)
+        .take_while(|idx| *idx <= max_bytes)
+        .last()
+        .unwrap_or(0)
+}
+
+fn truncate_to_budget(s: &str, budget_tokens: usize) -> String {
+    let end = char_boundary_at_or_before(s, budget_tokens.saturating_mul(4));
+    s[..end].to_string()
+}
+
+fn finite_score(score: f64) -> f64 {
+    if score.is_finite() {
+        score
+    } else {
+        0.0
+    }
 }
 
 // ── Hybrid Memory Store ───────────────────────────────────────────────
@@ -681,8 +706,10 @@ impl HybridMemory {
                     return (l0.clone(), ContextLevel::L0);
                 }
                 // Last resort: truncate
-                let end = (budget_tokens * 4).min(entry.content.len());
-                (entry.content[..end].to_string(), ContextLevel::L2)
+                (
+                    truncate_to_budget(&entry.content, budget_tokens),
+                    ContextLevel::L2,
+                )
             }
             ContextLevel::L1 => {
                 if let Some(ref l1) = entry.overview_l1 {
@@ -696,8 +723,10 @@ impl HybridMemory {
                     return (l0.clone(), ContextLevel::L0);
                 }
                 // Fallback: truncate content
-                let end = (budget_tokens * 4).min(entry.content.len());
-                (entry.content[..end].to_string(), ContextLevel::L1)
+                (
+                    truncate_to_budget(&entry.content, budget_tokens),
+                    ContextLevel::L1,
+                )
             }
             ContextLevel::L0 => {
                 if let Some(ref l0) = entry.abstract_l0 {
@@ -793,7 +822,7 @@ impl HybridMemory {
             .filter(|(_, score)| *score > 0.0)
             .collect();
 
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         scores.into_iter().take(k).collect()
     }
 
@@ -837,7 +866,7 @@ impl HybridMemory {
         }
 
         let mut results: Vec<(usize, f64)> = scores.into_iter().collect();
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        results.sort_by(|a, b| b.1.total_cmp(&a.1));
         results.into_iter().take(k).collect()
     }
 
@@ -855,7 +884,7 @@ impl HybridMemory {
             })
             .collect();
 
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(k).collect()
     }
 
@@ -869,11 +898,11 @@ impl HybridMemory {
             .map(|entry| {
                 let base = network_claim_match(intent, &entry.network);
                 let overlap = entity_overlap_factor(&q_entities, entry);
-                let s = (base * overlap).min(1.0);
+                let s = finite_score((base * overlap).min(1.0));
                 (entry.id, s)
             })
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(k).collect()
     }
 
@@ -904,35 +933,35 @@ impl HybridMemory {
             let entry = fused_scores
                 .entry(*id)
                 .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.0 = *score;
+            entry.0 = finite_score(*score);
             entry.5 += weights[0] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in keyword.iter().enumerate() {
             let entry = fused_scores
                 .entry(*id)
                 .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.1 = *score;
+            entry.1 = finite_score(*score);
             entry.5 += weights[1] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in graph.iter().enumerate() {
             let entry = fused_scores
                 .entry(*id)
                 .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.2 = *score;
+            entry.2 = finite_score(*score);
             entry.5 += weights[2] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in temporal.iter().enumerate() {
             let entry = fused_scores
                 .entry(*id)
                 .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.3 = *score;
+            entry.3 = finite_score(*score);
             entry.5 += weights[3] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in claim_typed.iter().enumerate() {
             let entry = fused_scores
                 .entry(*id)
                 .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.4 = *score;
+            entry.4 = finite_score(*score);
             entry.5 += weights[4] / (rrf_k + rank as f64 + 1.0);
         }
 
@@ -944,20 +973,20 @@ impl HybridMemory {
                     .find(|e| e.id == id)
                     .map(|entry| RecallResult {
                         entry: entry.clone(),
-                        score: fused,
+                        score: finite_score(fused),
                         strategy_scores: StrategyScores {
                             semantic: sem,
                             keyword: kw,
                             graph: gr,
                             temporal: temp,
                             claim_typed: claim,
-                            fused,
+                            fused: finite_score(fused),
                         },
                     })
             })
             .collect();
 
-        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
         results.into_iter().take(k).collect()
     }
 
@@ -1274,5 +1303,57 @@ mod typed_claim_tests {
             network_claim_match(i, &MemoryNetwork::Experience)
                 > network_claim_match(i, &MemoryNetwork::WorldFact)
         );
+    }
+
+    #[test]
+    fn hierarchy_derivation_respects_utf8_boundaries() {
+        let content = "é".repeat(300);
+        let (l0, l1) = derive_hierarchy(&content);
+
+        assert!(l0.is_char_boundary(l0.len()));
+        assert!(l1.is_char_boundary(l1.len()));
+    }
+
+    #[test]
+    fn progressive_render_truncates_unicode_safely() {
+        let content = "é".repeat(300);
+        let entry = MemoryEntry {
+            id: 1,
+            content,
+            abstract_l0: None,
+            overview_l1: None,
+            network: MemoryNetwork::Experience,
+            entities: Vec::new(),
+            tags: Vec::new(),
+            timestamp: 0,
+            tick: 0,
+            access_count: 0,
+            last_accessed: 0,
+            importance: 0.7,
+            embedding: None,
+        };
+
+        let (rendered, level) = HybridMemory::render_at_level(&entry, &ContextLevel::L2, 5);
+
+        assert_eq!(level, ContextLevel::L2);
+        assert!(rendered.is_char_boundary(rendered.len()));
+    }
+
+    #[test]
+    fn recall_with_non_finite_query_embedding_does_not_panic() {
+        let mut memory = HybridMemory::new();
+        memory.retain(
+            "Acme invoice review happened yesterday.",
+            MemoryNetwork::Experience,
+            vec!["Acme".to_string()],
+            vec!["invoice".to_string()],
+            1,
+            vec![1.0; EMBEDDING_DIM],
+        );
+
+        let results = memory.recall("Acme", &vec![f32::NAN; EMBEDDING_DIM], 5, 2);
+
+        assert!(!results.is_empty());
+        assert!(results.iter().all(|r| r.score.is_finite()));
     }
 }

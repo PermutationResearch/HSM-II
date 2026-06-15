@@ -29,6 +29,12 @@ impl Default for MapConfig {
     }
 }
 
+impl MapConfig {
+    fn effective_concurrency(&self) -> usize {
+        self.concurrency.max(1)
+    }
+}
+
 /// Result of a map operation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapResult {
@@ -73,14 +79,17 @@ impl LlmMap {
         output_schema: &Value,
         model: &str,
     ) -> Vec<MapResult> {
-        let (tx, mut rx) = mpsc::channel(self.config.concurrency);
+        let concurrency = self.config.effective_concurrency();
+        let (tx, mut rx) = mpsc::channel(concurrency);
         let mut handles = Vec::new();
 
         // Spawn worker tasks limited by concurrency
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(self.config.concurrency));
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
 
         for (index, input) in inputs.into_iter().enumerate() {
-            let permit = semaphore.clone().acquire_owned().await.unwrap();
+            let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                break;
+            };
             let tx = tx.clone();
             let prompt = prompt_template.replace("{input}", &input.to_string());
             let schema = output_schema.clone();
@@ -96,12 +105,16 @@ impl LlmMap {
                         .await;
 
                 let duration_ms = start.elapsed().as_millis() as u64;
+                let (success, output, error) = match result {
+                    Ok(value) => (true, Some(value), None),
+                    Err(error) => (false, None, Some(error)),
+                };
 
                 let map_result = MapResult {
                     index,
-                    success: result.is_ok(),
-                    output: result.ok(),
-                    error: None,
+                    success,
+                    output,
+                    error,
                     retries: 0, // Would track actual retries
                     duration_ms,
                 };
@@ -179,13 +192,16 @@ impl AgenticMap {
         read_only: bool,
         _tools: Vec<String>,
     ) -> Vec<MapResult> {
-        let (tx, mut rx) = mpsc::channel(self.config.concurrency);
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(self.config.concurrency));
+        let concurrency = self.config.effective_concurrency();
+        let (tx, mut rx) = mpsc::channel(concurrency);
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
 
         let mut handles = Vec::new();
 
         for (index, input) in inputs.into_iter().enumerate() {
-            let permit = semaphore.clone().acquire_owned().await.unwrap();
+            let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                break;
+            };
             let tx = tx.clone();
             let prompt = prompt_template.replace("{input}", &input.to_string());
             let schema = output_schema.clone();
@@ -206,12 +222,16 @@ impl AgenticMap {
                 .await;
 
                 let duration_ms = start.elapsed().as_millis() as u64;
+                let (success, output, error) = match result {
+                    Ok(value) => (true, Some(value), None),
+                    Err(error) => (false, None, Some(error)),
+                };
 
                 let map_result = MapResult {
                     index,
-                    success: result.is_ok(),
-                    output: result.ok(),
-                    error: None,
+                    success,
+                    output,
+                    error,
                     retries: 0,
                     duration_ms,
                 };
@@ -382,13 +402,16 @@ pub struct ParallelTasks;
 impl ParallelTasks {
     /// Execute multiple tasks in parallel
     pub async fn execute(tasks: Vec<TaskSpec>, config: MapConfig) -> Vec<TaskResult> {
-        let (tx, mut rx) = mpsc::channel(config.concurrency);
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(config.concurrency));
+        let concurrency = config.effective_concurrency();
+        let (tx, mut rx) = mpsc::channel(concurrency);
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
 
         let mut handles = Vec::new();
 
         for (index, task) in tasks.into_iter().enumerate() {
-            let permit = semaphore.clone().acquire_owned().await.unwrap();
+            let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                break;
+            };
             let tx = tx.clone();
 
             let handle = tokio::spawn(async move {
@@ -434,4 +457,74 @@ pub struct TaskSpec {
     pub prompt: String,
     pub subagent_type: String,
     pub read_only: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn llm_map_treats_zero_concurrency_as_one() {
+        let mapper = LlmMap::new(MapConfig {
+            concurrency: 0,
+            max_retries: 0,
+            timeout_secs: 1,
+        });
+
+        let results = mapper
+            .execute(
+                vec![json!({"item": 1})],
+                "process {input}",
+                &json!({}),
+                "stub",
+            )
+            .await;
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success);
+    }
+
+    #[tokio::test]
+    async fn agentic_map_treats_zero_concurrency_as_one() {
+        let mapper = AgenticMap::new(MapConfig {
+            concurrency: 0,
+            max_retries: 0,
+            timeout_secs: 1,
+        });
+
+        let results = mapper
+            .execute(
+                vec![json!({"item": 1})],
+                "process {input}",
+                &json!({}),
+                true,
+                Vec::new(),
+            )
+            .await;
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success);
+    }
+
+    #[tokio::test]
+    async fn parallel_tasks_treats_zero_concurrency_as_one() {
+        let tasks = vec![TaskSpec {
+            prompt: "do it".to_string(),
+            subagent_type: "stub".to_string(),
+            read_only: true,
+        }];
+
+        let results = ParallelTasks::execute(
+            tasks,
+            MapConfig {
+                concurrency: 0,
+                max_retries: 0,
+                timeout_secs: 1,
+            },
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+    }
 }

@@ -1,11 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use regex::Regex;
 use serde_json::json;
 use walkdir::WalkDir;
+
+const MAX_VAULT_NOTE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_EXPORT_GRAPH_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct VaultMergeStats {
@@ -163,8 +167,8 @@ fn parse_frontmatter(
 }
 
 fn parse_note(path: &Path) -> anyhow::Result<ParsedNote> {
-    let content =
-        fs::read_to_string(path).with_context(|| format!("read vault note {}", path.display()))?;
+    let content = read_text_capped(path, MAX_VAULT_NOTE_BYTES)
+        .with_context(|| format!("read vault note {}", path.display()))?;
     let (lists, scalars, body) = parse_frontmatter(&content);
 
     let filename = path
@@ -458,7 +462,7 @@ pub fn merge_vault_into_export(
         }
     }
 
-    let json_str = fs::read_to_string(export_path)
+    let json_str = read_text_capped(export_path, MAX_EXPORT_GRAPH_BYTES)
         .with_context(|| format!("read export graph {}", export_path.display()))?;
     let mut export_value: serde_json::Value = serde_json::from_str(&json_str)?;
     let nodes_array = export_value
@@ -532,4 +536,59 @@ pub fn merge_vault_into_export(
         stubs: stub_nodes.len(),
         links: vault_links.len(),
     })
+}
+
+fn read_text_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("refusing to read symlinked vault file");
+    }
+    if !meta.file_type().is_file() {
+        anyhow::bail!("vault path is not a regular file");
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!(
+            "vault file too large: {} bytes (max: {})",
+            meta.len(),
+            max_bytes
+        );
+    }
+    let mut file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("vault file too large: more than {max_bytes} bytes");
+    }
+    String::from_utf8(bytes).context("vault file is not valid UTF-8")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_text_capped_rejects_oversized_vault_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("big.md");
+        fs::write(&p, "abcdef").unwrap();
+
+        assert!(read_text_capped(&p, 5).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_text_capped_rejects_symlinked_vault_file() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target.md");
+        let link = tmp.path().join("link.md");
+        fs::write(&target, "# target").unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(read_text_capped(&link, MAX_VAULT_NOTE_BYTES).is_err());
+    }
 }

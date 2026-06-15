@@ -95,6 +95,17 @@ impl super::Tool for CreateFlagTool {
         if key.is_empty() {
             return super::ToolOutput::error("Flag key is required");
         }
+        if !initial_rollout.is_finite() || !(0.0..=100.0).contains(&initial_rollout) {
+            return super::ToolOutput::error(
+                "Initial rollout percentage must be between 0 and 100",
+            );
+        }
+        if error_threshold
+            .map(|t| !t.is_finite() || !(0.0..=1.0).contains(&t))
+            .unwrap_or(false)
+        {
+            return super::ToolOutput::error("Error threshold must be between 0.0 and 1.0");
+        }
 
         // Build targeting rules if cohorts specified
         let targeting_rules: Vec<TargetingRule> =
@@ -303,7 +314,7 @@ impl super::Tool for UpdateRolloutTool {
             return super::ToolOutput::error("Flag key is required");
         }
 
-        if !(0.0..=100.0).contains(&percentage) {
+        if !percentage.is_finite() || !(0.0..=100.0).contains(&percentage) {
             return super::ToolOutput::error("Rollout percentage must be between 0 and 100");
         }
 

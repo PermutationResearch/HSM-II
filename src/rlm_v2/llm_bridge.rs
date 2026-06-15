@@ -4,8 +4,11 @@
 //! with caching and result aggregation.
 
 use super::{RlmError, SubQuery, SubQueryResponse};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Bridge to LLM for sub-query execution
 pub struct LlmBridge {
@@ -132,6 +135,7 @@ impl LlmBridge {
     /// Create new LLM bridge
     pub fn new(config: LlmBridgeConfig) -> Self {
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .build()
             .expect("Failed to build HTTP client");
@@ -170,9 +174,10 @@ impl LlmBridge {
             }
         });
 
+        let url = endpoint_url(&self.endpoint, "/api/generate")?;
         let response = self
             .client
-            .post(format!("{}/api/generate", self.endpoint))
+            .post(url)
             .json(&body)
             .send()
             .await
@@ -185,10 +190,7 @@ impl LlmBridge {
             )));
         }
 
-        let json: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|e| RlmError::LlmQueryFailed(format!("JSON parse error: {}", e)))?;
+        let json = read_json_capped(response).await?;
 
         let result = json["response"]
             .as_str()
@@ -242,8 +244,9 @@ impl LlmBridge {
                     }
                 });
 
+                let url = endpoint_url(&endpoint, "/api/generate")?;
                 let response = client
-                    .post(format!("{}/api/generate", endpoint))
+                    .post(url)
                     .json(&body)
                     .send()
                     .await
@@ -256,10 +259,7 @@ impl LlmBridge {
                     )));
                 }
 
-                let json: serde_json::Value = response
-                    .json()
-                    .await
-                    .map_err(|e| RlmError::LlmQueryFailed(format!("JSON parse error: {}", e)))?;
+                let json = read_json_capped(response).await?;
 
                 let result = json["response"]
                     .as_str()
@@ -327,9 +327,10 @@ impl LlmBridge {
             }
         });
 
+        let url = endpoint_url(&self.endpoint, "/api/generate")?;
         let response = self
             .client
-            .post(format!("{}/api/generate", self.endpoint))
+            .post(url)
             .json(&body)
             .send()
             .await
@@ -342,10 +343,7 @@ impl LlmBridge {
             )));
         }
 
-        let json: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|e| RlmError::LlmQueryFailed(format!("JSON parse error: {}", e)))?;
+        let json = read_json_capped(response).await?;
 
         let result = json["response"]
             .as_str()
@@ -391,15 +389,54 @@ pub fn aggregate_results(results: &[SubQueryResponse]) -> String {
 
 /// Check if Ollama is available
 pub async fn check_ollama_available(endpoint: &str) -> bool {
-    match reqwest::Client::new()
-        .get(format!("{}/api/tags", endpoint))
+    let Ok(url) = endpoint_url(endpoint, "/api/tags") else {
+        return false;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await
-    {
+        .build()
+    else {
+        return false;
+    };
+    match client.get(url).send().await {
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
+}
+
+fn endpoint_url(endpoint: &str, path: &str) -> Result<reqwest::Url, RlmError> {
+    let mut url = reqwest::Url::parse(endpoint.trim())
+        .map_err(|e| RlmError::LlmQueryFailed(format!("Invalid LLM endpoint: {e}")))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        _ => {
+            return Err(RlmError::LlmQueryFailed(
+                "Invalid LLM endpoint: only http/https are allowed".to_string(),
+            ));
+        }
+    }
+    url.set_path(path.trim_start_matches('/'));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+async fn read_json_capped(response: reqwest::Response) -> Result<serde_json::Value, RlmError> {
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| RlmError::LlmQueryFailed(format!("Response read error: {e}")))?;
+        if out.len().saturating_add(chunk.len()) > MAX_LLM_RESPONSE_BYTES {
+            return Err(RlmError::LlmQueryFailed(format!(
+                "LLM response body exceeds {MAX_LLM_RESPONSE_BYTES} bytes"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&out)
+        .map_err(|e| RlmError::LlmQueryFailed(format!("JSON parse error: {e}")))
 }
 
 #[cfg(test)]
@@ -456,5 +493,17 @@ mod tests {
         assert!(aggregated.contains("Found A"));
         assert!(aggregated.contains("Found B"));
         assert!(!aggregated.contains("NO_RELEVANT_INFO"));
+    }
+
+    #[test]
+    fn endpoint_url_rejects_non_http_schemes() {
+        let err = endpoint_url("file:///tmp/ollama.sock", "/api/tags").unwrap_err();
+        assert!(err.to_string().contains("http/https"));
+    }
+
+    #[test]
+    fn endpoint_url_replaces_path_query_and_fragment() {
+        let url = endpoint_url("http://localhost:11434/base?x=1#frag", "/api/generate").unwrap();
+        assert_eq!(url.as_str(), "http://localhost:11434/api/generate");
     }
 }

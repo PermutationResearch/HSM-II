@@ -147,6 +147,9 @@ fn append_log(home: &Path, entry: &HygieneLogEntry) -> Result<()> {
 /// Returns `(rel_path, abs_path)` for every instruction .md file in `home`.
 pub fn instruction_files(home: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
+    let Ok(home_canonical) = home.canonicalize() else {
+        return out;
+    };
 
     // Top-level structural files
     for name in &[
@@ -157,7 +160,7 @@ pub fn instruction_files(home: &Path) -> Vec<(String, PathBuf)> {
         "HEARTBEAT.md",
     ] {
         let p = home.join(name);
-        if p.exists() {
+        if safe_instruction_file(&home_canonical, &p) {
             out.push((name.to_string(), p));
         }
     }
@@ -168,7 +171,10 @@ pub fn instruction_files(home: &Path) -> Vec<(String, PathBuf)> {
         let mut skill_files: Vec<_> = rd
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+            .filter(|p| {
+                p.extension().and_then(|s| s.to_str()) == Some("md")
+                    && safe_instruction_file(&home_canonical, p)
+            })
             .collect();
         skill_files.sort();
         for p in skill_files {
@@ -183,11 +189,11 @@ pub fn instruction_files(home: &Path) -> Vec<(String, PathBuf)> {
     if let Ok(rd) = std::fs::read_dir(&agents_dir) {
         for entry in rd.flatten() {
             let slug_path = entry.path();
-            if !slug_path.is_dir() {
+            if !safe_instruction_dir(&home_canonical, &slug_path) {
                 continue;
             }
             let briefing = slug_path.join("AGENTS.md");
-            if briefing.exists() {
+            if safe_instruction_file(&home_canonical, &briefing) {
                 let rel = format!(
                     "agents/{}/AGENTS.md",
                     slug_path.file_name().unwrap_or_default().to_string_lossy()
@@ -198,6 +204,30 @@ pub fn instruction_files(home: &Path) -> Vec<(String, PathBuf)> {
     }
 
     out
+}
+
+fn safe_instruction_file(home_canonical: &Path, path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    path.canonicalize()
+        .map(|p| p.starts_with(home_canonical))
+        .unwrap_or(false)
+}
+
+fn safe_instruction_dir(home_canonical: &Path, path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    path.canonicalize()
+        .map(|p| p.starts_with(home_canonical))
+        .unwrap_or(false)
 }
 
 /// Measure total instruction bytes currently on disk.
@@ -604,5 +634,32 @@ mod tests {
         let repeated = "IF funds < payroll * 3: ENTER SURVIVAL MODE.\n".repeat(20);
         // Both are similar size but repeated has duplicate n-grams
         assert!(noise_score(&repeated) >= noise_score(&unique));
+    }
+
+    #[test]
+    fn instruction_files_ignore_symlinked_markdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("AGENTS.md"), "# Safe").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            symlink(outside.path(), tmp.path().join("VISION.md")).unwrap();
+
+            let skills = tmp.path().join("skills");
+            std::fs::create_dir_all(&skills).unwrap();
+            symlink(outside.path(), skills.join("linked.md")).unwrap();
+        }
+
+        let files = instruction_files(tmp.path())
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect::<Vec<_>>();
+
+        assert!(files.contains(&"AGENTS.md".to_string()));
+        assert!(!files.contains(&"VISION.md".to_string()));
+        assert!(!files.contains(&"skills/linked.md".to_string()));
     }
 }

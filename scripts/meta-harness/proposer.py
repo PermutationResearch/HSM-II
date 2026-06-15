@@ -50,6 +50,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
+MAX_HARNESS_FILE_BYTES = 2 * 1024 * 1024
+
 
 # ── Mutation types ───────────────────────────────────────────────────────────
 
@@ -653,16 +655,26 @@ async def propose_with_llm(
 
 def apply_mutation(mutation: Mutation, harness_dir: Path) -> bool:
     """Apply a mutation to the harness file. Returns True if successful."""
-    target = harness_dir / mutation.target_file
-    if not target.exists():
-        print(f"[proposer] Target file not found: {target}", file=sys.stderr)
+    try:
+        root = harness_dir.resolve()
+        target = (root / mutation.target_file).resolve()
+        target.relative_to(root)
+    except ValueError:
+        print(f"[proposer] Refusing target outside harness dir: {mutation.target_file}", file=sys.stderr)
         return False
 
-    content = target.read_text()
+    if not target.exists() or not target.is_file():
+        print(f"[proposer] Target file not found: {target}", file=sys.stderr)
+        return False
+    if target.stat().st_size > MAX_HARNESS_FILE_BYTES:
+        print(f"[proposer] Target file too large: {target}", file=sys.stderr)
+        return False
+
+    content = target.read_text(encoding="utf-8")
 
     if mutation.old_text and mutation.old_text in content:
         new_content = content.replace(mutation.old_text, mutation.new_text, 1)
-        target.write_text(new_content)
+        target.write_text(new_content, encoding="utf-8")
         print(f"[proposer] Applied mutation: {mutation.description}")
         print(f"[proposer] File: {target}")
         return True
@@ -676,8 +688,9 @@ def apply_mutation(mutation: Mutation, harness_dir: Path) -> bool:
                 if first_line in line:
                     print(f"[proposer] Fuzzy match at line {i+1}", file=sys.stderr)
                     # Apply at this location
-                    new_content = content[:content.find(line)] + mutation.new_text + content[content.find(line) + len(line):]
-                    target.write_text(new_content)
+                    start = content.find(line)
+                    new_content = content[:start] + mutation.new_text + content[start + len(line):]
+                    target.write_text(new_content, encoding="utf-8")
                     print(f"[proposer] Applied mutation (fuzzy): {mutation.description}")
                     return True
         print(f"[proposer] Could not find old_text in {target.name}", file=sys.stderr)
@@ -685,7 +698,7 @@ def apply_mutation(mutation: Mutation, harness_dir: Path) -> bool:
     else:
         # No old_text means append
         content += f"\n\n// [PROPOSER gen={mutation.failure_type}]\n{mutation.new_text}\n"
-        target.write_text(content)
+        target.write_text(content, encoding="utf-8")
         print(f"[proposer] Appended mutation: {mutation.description}")
         return True
 

@@ -44,7 +44,10 @@ impl CodeIndex {
 
     /// Build topic model using simple k-means clustering
     pub fn build_topics(&mut self, num_topics: usize) {
-        if self.units.is_empty() {
+        self.units_by_topic.clear();
+        self.topics.clear();
+
+        if self.units.is_empty() || num_topics == 0 {
             return;
         }
 
@@ -57,7 +60,16 @@ impl CodeIndex {
 
         // Assign topics
         for (unit_id, unit) in &mut self.units {
-            let topic = model.assign_topic(unit.embedding.as_ref().unwrap());
+            let Some(embedding) = unit.embedding.as_ref() else {
+                unit.topic = None;
+                continue;
+            };
+            if embedding.is_empty() || embedding.iter().any(|v| !v.is_finite()) {
+                unit.topic = None;
+                continue;
+            }
+
+            let topic = model.assign_topic(embedding);
             unit.topic = Some(topic);
 
             self.units_by_topic
@@ -115,7 +127,7 @@ impl CodeIndex {
                     .as_ref()
                     .map(|e| cosine_similarity(e, embedding))
                     .unwrap_or(0.0);
-                sim_b.partial_cmp(&sim_a).unwrap()
+                sim_b.total_cmp(&sim_a)
             });
         }
 
@@ -213,10 +225,18 @@ impl TopicModel {
 
     pub fn fit(&mut self, units: &HashMap<String, ParsedUnit>) {
         // Collect embeddings
-        let embeddings: Vec<Vec<f32>> =
-            units.values().filter_map(|u| u.embedding.clone()).collect();
+        let embeddings: Vec<Vec<f32>> = units
+            .values()
+            .filter_map(|u| {
+                let embedding = u.embedding.as_ref()?;
+                if embedding.is_empty() || embedding.iter().any(|v| !v.is_finite()) {
+                    return None;
+                }
+                Some(embedding.clone())
+            })
+            .collect();
 
-        if embeddings.len() < self.num_topics {
+        if self.num_topics == 0 || embeddings.len() < self.num_topics {
             return;
         }
 
@@ -285,10 +305,16 @@ fn compute_centroid(points: &[Vec<f32>]) -> Vec<f32> {
     }
 
     let dim = points[0].len();
+    if dim == 0 {
+        return Vec::new();
+    }
     let mut centroid = vec![0.0f32; dim];
 
     for point in points {
-        for (i, &val) in point.iter().enumerate() {
+        for (i, &val) in point.iter().take(dim).enumerate() {
+            if !val.is_finite() {
+                continue;
+            }
             centroid[i] += val;
         }
     }
@@ -341,11 +367,21 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
 
-    if norm_a == 0.0 || norm_b == 0.0 {
+    if norm_a == 0.0
+        || norm_b == 0.0
+        || !dot.is_finite()
+        || !norm_a.is_finite()
+        || !norm_b.is_finite()
+    {
         return 0.0;
     }
 
-    (dot / (norm_a * norm_b)) as f64
+    let similarity = dot / (norm_a * norm_b);
+    if similarity.is_finite() {
+        similarity as f64
+    } else {
+        0.0
+    }
 }
 
 /// Convert text to embedding vector
@@ -382,4 +418,51 @@ fn text_to_embedding(text: &str) -> Vec<f32> {
 fn extract_keywords_from_centroid(_centroid: &[f32]) -> Vec<String> {
     // In production, would extract meaningful keywords from centroid
     vec!["topic".to_string()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::navigation::parser::{Language, UnitType};
+
+    fn parsed_unit(id: &str, embedding: Option<Vec<f32>>) -> ParsedUnit {
+        ParsedUnit {
+            id: id.to_string(),
+            name: id.to_string(),
+            unit_type: UnitType::Function,
+            language: Language::Rust,
+            file_path: "src/lib.rs".to_string(),
+            line_start: 1,
+            line_end: 1,
+            content: "fn demo() {}".to_string(),
+            documentation: None,
+            signature: "fn demo()".to_string(),
+            dependencies: Vec::new(),
+            embedding,
+            topic: None,
+        }
+    }
+
+    #[test]
+    fn build_topics_zero_count_does_not_panic() {
+        let mut index = CodeIndex::new();
+        index.add_unit(parsed_unit("demo", None));
+
+        index.build_topics(0);
+
+        assert_eq!(index.topic_count(), 0);
+        assert!(index.get_unit("demo").and_then(|u| u.topic).is_none());
+    }
+
+    #[test]
+    fn semantic_index_ignores_non_finite_similarity_for_sorting() {
+        let mut index = SemanticIndex::new(2);
+        index.add("bad".to_string(), vec![f32::NAN, 1.0]);
+        index.add("good".to_string(), vec![1.0, 0.0]);
+
+        let results = index.search(&[1.0, 0.0], 2);
+
+        assert_eq!(results[0].0, "good");
+        assert!(results.iter().all(|(_, score)| score.is_finite()));
+    }
 }

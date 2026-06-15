@@ -4,6 +4,7 @@
 
 use axum::{extract::State, http::StatusCode, response::Json, Router};
 use prometheus::{Counter, Encoder, Gauge, Histogram, Registry, TextEncoder};
+use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
@@ -357,7 +358,11 @@ impl AlertManager {
     }
 
     async fn send_to_webhook(&self, webhook: &str, alert: &Alert) -> anyhow::Result<()> {
-        let client = reqwest::Client::new();
+        let webhook = validate_alert_webhook_url(webhook)?;
+        let client = reqwest::Client::builder()
+            .redirect(RedirectPolicy::none())
+            .timeout(Duration::from_secs(10))
+            .build()?;
         let payload = json!({
             "severity": format!("{:?}", alert.severity),
             "title": alert.title,
@@ -369,6 +374,10 @@ impl AlertManager {
         client.post(webhook).json(&payload).send().await?;
         Ok(())
     }
+}
+
+fn validate_alert_webhook_url(raw: &str) -> anyhow::Result<reqwest::Url> {
+    crate::tools::security::validate_outbound_url(raw).map_err(anyhow::Error::msg)
 }
 
 #[derive(Clone, Debug)]
@@ -501,5 +510,11 @@ mod tests {
     fn parses_portable_df_available_percent() {
         let output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk1 100 91 9 91% /\n";
         assert_eq!(parse_df_available_percent(output).unwrap(), 9.0);
+    }
+
+    #[test]
+    fn alert_webhook_rejects_non_http_urls() {
+        let err = validate_alert_webhook_url("file:///tmp/alert").unwrap_err();
+        assert!(err.to_string().contains("only http/https URLs"));
     }
 }

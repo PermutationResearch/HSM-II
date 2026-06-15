@@ -6,11 +6,14 @@
 //!
 //! The tool executes a high-level task and returns provider JSON.
 
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::Value;
 
 use super::{object_schema, Tool, ToolOutput};
 use crate::tools::security::validate_outbound_url;
+
+const MAX_BROWSER_USE_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 fn browser_use_base() -> String {
     std::env::var("BROWSER_USE_API_BASE")
@@ -29,9 +32,11 @@ pub struct BrowserUseRunTool {
 
 impl BrowserUseRunTool {
     pub fn new() -> Self {
+        let base = browser_use_base();
         Self {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent("HSM-II/0.1 (BrowserUse tool)")
                 .build()
                 .unwrap_or_else(|e| {
@@ -41,9 +46,27 @@ impl BrowserUseRunTool {
             api_key: std::env::var("BROWSER_USE_API_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            base: browser_use_base(),
+            base,
         }
     }
+}
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            return Err(format!("response body exceeds {} bytes", max));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            return Err(format!("response body exceeds {} bytes", max));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
 #[async_trait::async_trait]
@@ -90,6 +113,12 @@ impl Tool for BrowserUseRunTool {
         }
 
         let endpoint = format!("{}/tasks/run", self.base);
+        let endpoint = match validate_outbound_url(&endpoint) {
+            Ok(url) => url,
+            Err(e) => {
+                return ToolOutput::error(format!("Browser Use base blocked by SSRF guard: {e}"))
+            }
+        };
         let mut body = serde_json::json!({ "task": task });
         if let Some(url) = params.get("start_url").and_then(|v| v.as_str()) {
             let u = url.trim();
@@ -109,7 +138,7 @@ impl Tool for BrowserUseRunTool {
 
         let resp = match self
             .client
-            .post(&endpoint)
+            .post(endpoint.clone())
             .header("Authorization", format!("Bearer {api_key}"))
             .header("Content-Type", "application/json")
             .json(&body)
@@ -120,7 +149,13 @@ impl Tool for BrowserUseRunTool {
             Err(e) => return ToolOutput::error(format!("Browser Use request failed: {e}")),
         };
         let status = resp.status();
-        let text = match resp.text().await {
+        if status.is_redirection() {
+            return ToolOutput::error(format!(
+                "Browser Use redirect blocked by outbound policy: HTTP {}",
+                status.as_u16()
+            ));
+        }
+        let text = match response_text_limited(resp, MAX_BROWSER_USE_BODY_BYTES).await {
             Ok(t) => t,
             Err(e) => return ToolOutput::error(format!("Browser Use read body failed: {e}")),
         };
@@ -145,7 +180,7 @@ impl Tool for BrowserUseRunTool {
         )
         .with_metadata(serde_json::json!({
             "provider": "browser_use",
-            "base": self.base,
+            "base": endpoint.origin().ascii_serialization(),
         }))
     }
 }

@@ -6,15 +6,20 @@
 //! - Request batching for efficiency
 //! - Latency budget enforcement with fallback
 
+use futures_util::StreamExt;
 use ollama_rs::generation::chat::request::ChatMessageRequest;
 use ollama_rs::generation::chat::{ChatMessage, MessageRole};
 use ollama_rs::generation::completion::request::GenerationRequest;
 use ollama_rs::Ollama;
+use reqwest::redirect::Policy as RedirectPolicy;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::{timeout, Duration, Instant};
+
+const CLOUD_CHAT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const CLOUD_CHAT_TIMEOUT_SECS: u64 = 120;
 
 /// Configuration for Ollama client
 #[derive(Clone, Debug)]
@@ -436,7 +441,10 @@ async fn call_cloud_chat(
     use std::time::Instant;
     let start = Instant::now();
 
-    let url = format!("{}/chat/completions", config.base_url);
+    let url = crate::tools::security::validate_outbound_url(&format!(
+        "{}/chat/completions",
+        config.base_url
+    ))?;
     let body = json!({
         "model": config.model_id,
         "messages": messages,
@@ -444,9 +452,13 @@ async fn call_cloud_chat(
         "max_tokens": max_tokens,
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .redirect(RedirectPolicy::none())
+        .timeout(Duration::from_secs(CLOUD_CHAT_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| e.to_string())?;
     let response = client
-        .post(&url)
+        .post(url)
         .header("Authorization", format!("Bearer {}", config.api_key))
         .header("Content-Type", "application/json")
         .json(&body)
@@ -456,11 +468,14 @@ async fn call_cloud_chat(
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let text = read_response_capped(response, CLOUD_CHAT_MAX_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         return Err(format!("HTTP {}: {}", status, text));
     }
 
-    let json: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let body = read_response_capped(response, CLOUD_CHAT_MAX_RESPONSE_BYTES).await?;
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let content = json["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
@@ -489,6 +504,22 @@ async fn call_cloud_chat(
     })
 }
 
+async fn read_response_capped(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut stream = response.bytes_stream();
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response body exceeds {max_bytes} bytes"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    String::from_utf8(out).map_err(|e| e.to_string())
+}
+
 /// Try OpenRouter/OpenAI-compatible chat via env configuration.
 /// Returns `None` when cloud env is not configured or request fails.
 pub async fn try_cloud_chat_env(
@@ -510,7 +541,8 @@ pub async fn try_cloud_chat_env(
     let cloud_hint = if is_cloud_model(&model_hint) {
         model_hint.clone()
     } else {
-        std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| "openrouter/elephant-alpha".to_string())
+        std::env::var("DEFAULT_LLM_MODEL")
+            .unwrap_or_else(|_| "openrouter/elephant-alpha".to_string())
     };
 
     let mut cfg = get_cloud_config(&cloud_hint).or_else(|| {
@@ -804,13 +836,10 @@ impl OllamaClient {
         let ollama = self.ollama.clone();
         let budget = Duration::from_millis(self.config.latency_budget_ms.max(5_000));
 
-        let result = match timeout(
-            budget,
-            async move {
-                let ollama = ollama.lock().await;
-                ollama.send_chat_messages(request).await
-            },
-        )
+        let result = match timeout(budget, async move {
+            let ollama = ollama.lock().await;
+            ollama.send_chat_messages(request).await
+        })
         .await
         {
             Ok(Ok(response)) => {
@@ -1178,5 +1207,20 @@ mod tests {
         assert_eq!(CouncilPromptBuilder::parse_decision("Reject"), "Reject");
         assert_eq!(CouncilPromptBuilder::parse_decision("Defer"), "Defer");
         assert_eq!(CouncilPromptBuilder::parse_decision("unknown"), "Defer");
+    }
+
+    #[tokio::test]
+    async fn cloud_chat_rejects_non_http_base_url_before_request() {
+        let cfg = CloudConfig {
+            base_url: "file:///tmp/openai".to_string(),
+            api_key: "test-key".to_string(),
+            model_id: "test-model".to_string(),
+        };
+
+        let err = call_cloud_chat(&cfg, Vec::new(), 0.0, 16)
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("only http/https URLs"));
     }
 }

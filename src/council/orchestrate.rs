@@ -9,6 +9,7 @@ use super::{
 };
 use crate::agent::{AgentId, Role};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 /// A council operating in orchestrate mode
 pub struct OrchestratorCouncil {
@@ -110,11 +111,11 @@ impl OrchestratorCouncil {
         members
             .iter()
             .filter(|m| matches!(m.role, Role::Architect))
-            .max_by(|a, b| a.expertise_score.partial_cmp(&b.expertise_score).unwrap())
+            .max_by(|a, b| cmp_f64(a.expertise_score, b.expertise_score))
             .or_else(|| {
                 members
                     .iter()
-                    .max_by(|a, b| a.expertise_score.partial_cmp(&b.expertise_score).unwrap())
+                    .max_by(|a, b| cmp_f64(a.expertise_score, b.expertise_score))
             })
             .map(|m| m.agent_id)
             .unwrap_or(members[0].agent_id)
@@ -186,7 +187,7 @@ impl OrchestratorCouncil {
             let best_match = members
                 .iter()
                 .filter(|m| m.role == subtask.required_role)
-                .max_by(|a, b| a.expertise_score.partial_cmp(&b.expertise_score).unwrap());
+                .max_by(|a, b| cmp_f64(a.expertise_score, b.expertise_score));
 
             if let Some(agent) = best_match {
                 subtask.assigned_agent = Some(agent.agent_id);
@@ -234,6 +235,18 @@ impl OrchestratorCouncil {
     }
 }
 
+fn finite_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn cmp_f64(a: f64, b: f64) -> Ordering {
+    finite_f64(a).total_cmp(&finite_f64(b))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubTask {
     pub id: String,
@@ -267,4 +280,34 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commander_selection_ignores_non_finite_expertise() {
+        let council = OrchestratorCouncil::new(
+            uuid::Uuid::new_v4(),
+            vec![
+                CouncilMember {
+                    agent_id: 1,
+                    role: Role::Architect,
+                    expertise_score: f64::NAN,
+                    participation_weight: 1.0,
+                },
+                CouncilMember {
+                    agent_id: 2,
+                    role: Role::Architect,
+                    expertise_score: 0.8,
+                    participation_weight: 1.0,
+                },
+            ],
+        );
+
+        let selected = council.select_commander_id(&council.members);
+
+        assert_eq!(selected, 2);
+    }
 }

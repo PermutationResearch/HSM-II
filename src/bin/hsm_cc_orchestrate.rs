@@ -15,6 +15,9 @@ use serde_json::json;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
+const MAX_TASK_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_CONTEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Parser)]
 #[command(name = "hsm_cc_orchestrate")]
 #[command(about = "Dispatch a task to multiple CC-style agents with cross-review (harness layer)")]
@@ -59,7 +62,8 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     let instruction = if let Some(p) = &cli.task_file {
-        std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?
+        read_text_file_limited(p, MAX_TASK_FILE_BYTES)
+            .with_context(|| format!("read {}", p.display()))?
     } else if let Some(t) = &cli.task {
         t.clone()
     } else {
@@ -67,9 +71,10 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let context = match &cli.context_file {
-        Some(p) => {
-            Some(std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?)
-        }
+        Some(p) => Some(
+            read_text_file_limited(p, MAX_CONTEXT_FILE_BYTES)
+                .with_context(|| format!("read {}", p.display()))?,
+        ),
         None => None,
     };
 
@@ -140,4 +145,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn read_text_file_limited(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {max_bytes} bytes", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
 }

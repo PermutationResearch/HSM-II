@@ -124,12 +124,13 @@ fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
             ("enabled", "OpenCode escalation is active")
         }
         "opencode" => ("off", "Opt-in escalation lane"),
-        "asupersync" if env_flag_enabled("HSM_ASUPERSYNC_RUNTIME") => {
-            ("experimental", "asupersync runtime adapter requested")
-        }
+        "asupersync" if cfg!(feature = "asupersync-runtime") => (
+            "default",
+            "Upstream asupersync feature-linked as the structured executor",
+        ),
         "asupersync" => (
-            "off",
-            "Optional future structured-concurrency lane; default remains Tokio/native ReAct",
+            "default",
+            "Company OS owned-region structured runtime is default; upstream asupersync crate is feature-gated",
         ),
         "gepa_service" if env_present("HSM_GEPA_SERVICE_URL") => {
             ("enabled", "GEPA optimizer service configured")
@@ -181,8 +182,8 @@ fn optional_lanes_json() -> Vec<Value> {
         ("opencode", "OpenCode", "Optional escalation"),
         (
             "asupersync",
-            "asupersync",
-            "Experimental structured concurrency",
+            "Owned regions",
+            "Default structured execution",
         ),
         ("gepa_service", "GEPA service", "Optional optimizer service"),
         (

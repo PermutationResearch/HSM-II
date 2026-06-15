@@ -51,7 +51,7 @@ function parseRetrievalMatches(block: unknown): MemorySourceCitation[] {
     const row = asRecord(m);
     if (!row) continue;
     const id =
-      typeof row.id === "string" ? row.id : `match-${out.length}-${Date.now()}`;
+      typeof row.id === "string" ? row.id : `match-${out.length}`;
     const chunks = Array.isArray(row.supporting_chunks) ? row.supporting_chunks : [];
     const first = asRecord(chunks[0]);
     const text = typeof first?.text === "string" ? first.text : "";

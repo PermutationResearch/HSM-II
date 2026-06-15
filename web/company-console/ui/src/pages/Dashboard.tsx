@@ -114,7 +114,7 @@ function taskToIssue(t: HsmTask, issueKeyPrefix: string | null | undefined): Iss
     id: t.id,
     title: t.title,
     status: t.state,
-    updatedAt: t.due_at ?? new Date().toISOString(),
+    updatedAt: t.run?.updated_at ?? t.run?.finished_at ?? t.checked_out_until ?? t.due_at ?? "",
     identifier: taskIdentifier(t, issueKeyPrefix),
     assigneeAgentId: t.owner_persona ?? t.checked_out_by ?? null,
   };
@@ -263,6 +263,7 @@ export function Dashboard({
   const seenActivityIdsRef = useRef<Set<string>>(new Set());
   const hydratedActivityRef = useRef(false);
   const activityAnimationTimersRef = useRef<number[]>([]);
+  const [nowMs, setNowMs] = useState<number | null>(null);
 
   const DRAG_HANDLE_CLASS = "dashboard-drag-handle";
   /** Avoid initialWidth 1280 (hook default) stretching the grid wider than the canvas before measure. */
@@ -278,6 +279,10 @@ export function Dashboard({
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
+  }, []);
+
+  useEffect(() => {
+    setNowMs(Date.now());
   }, []);
 
   useEffect(() => {
@@ -696,7 +701,7 @@ export function Dashboard({
                       ? (dayIndex) =>
                           drill({
                             type: "filter_task_ids",
-                            ids: tasksInRunActivityDayBucket(runs, dayIndex).map((t) => t.id),
+                            ids: tasksInRunActivityDayBucket(runs, dayIndex, nowMs ?? 0).map((t) => t.id),
                           })
                       : undefined
                   }
@@ -821,7 +826,7 @@ export function Dashboard({
                                 })()}
                               <span className="text-xs text-muted-foreground sm:hidden">&middot;</span>
                               <span className="shrink-0 text-xs text-muted-foreground sm:order-last">
-                                {timeAgo(issue.updatedAt)}
+                                {nowMs == null || !issue.updatedAt ? "—" : timeAgo(issue.updatedAt, nowMs)}
                               </span>
                             </span>
                           </span>
@@ -859,7 +864,7 @@ export function Dashboard({
                                 })()}
                               <span className="text-xs text-muted-foreground sm:hidden">&middot;</span>
                               <span className="shrink-0 text-xs text-muted-foreground sm:order-last">
-                                {timeAgo(issue.updatedAt)}
+                                {nowMs == null || !issue.updatedAt ? "—" : timeAgo(issue.updatedAt, nowMs)}
                               </span>
                             </span>
                           </span>

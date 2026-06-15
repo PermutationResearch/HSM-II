@@ -4,9 +4,14 @@
 //! Uses atomic writes (temp file + rename) for crash safety.
 
 use std::path::{Path, PathBuf};
+use tokio::io::AsyncReadExt;
 use tracing::{debug, info, warn};
 
 use super::{Generation, KnowledgeBase};
+
+const MAX_KB_JSON_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_GENERATION_JSON_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TRAINING_EXPORT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Configuration for autocontext storage.
 #[derive(Clone, Debug)]
@@ -92,7 +97,7 @@ impl AutoContextStore {
         // Load playbooks
         let playbooks_path = self.config.base_path.join("playbooks.json");
         if playbooks_path.exists() {
-            let data = tokio::fs::read_to_string(&playbooks_path).await?;
+            let data = read_text_capped(&playbooks_path, MAX_KB_JSON_BYTES).await?;
             kb.playbooks = serde_json::from_str(&data).unwrap_or_else(|e| {
                 warn!("Failed to parse playbooks.json: {}, starting fresh", e);
                 vec![]
@@ -102,7 +107,7 @@ impl AutoContextStore {
         // Load hints
         let hints_path = self.config.base_path.join("hints.json");
         if hints_path.exists() {
-            let data = tokio::fs::read_to_string(&hints_path).await?;
+            let data = read_text_capped(&hints_path, MAX_KB_JSON_BYTES).await?;
             kb.hints = serde_json::from_str(&data).unwrap_or_else(|e| {
                 warn!("Failed to parse hints.json: {}, starting fresh", e);
                 vec![]
@@ -165,7 +170,7 @@ impl AutoContextStore {
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                match tokio::fs::read_to_string(&path).await {
+                match read_text_capped(&path, MAX_GENERATION_JSON_BYTES).await {
                     Ok(data) => match serde_json::from_str::<Generation>(&data) {
                         Ok(gen) => generations.push(gen),
                         Err(e) => warn!("Failed to parse {:?}: {}", path, e),
@@ -202,6 +207,12 @@ impl AutoContextStore {
         for example in examples {
             content.push_str(&serde_json::to_string(example)?);
             content.push('\n');
+            if content.len() > MAX_TRAINING_EXPORT_BYTES {
+                anyhow::bail!(
+                    "training export exceeds {} bytes",
+                    MAX_TRAINING_EXPORT_BYTES
+                );
+            }
         }
         tokio::fs::write(&path, content).await?;
 
@@ -218,11 +229,47 @@ impl AutoContextStore {
     /// Atomic write: serialize to temp file, then rename.
     async fn atomic_write<T: serde::Serialize>(&self, path: &Path, data: &T) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(data)?;
+        if json.len() as u64 > MAX_KB_JSON_BYTES {
+            anyhow::bail!("autocontext JSON exceeds {} bytes", MAX_KB_JSON_BYTES);
+        }
         let tmp_path = path.with_extension("json.tmp");
         tokio::fs::write(&tmp_path, &json).await?;
         tokio::fs::rename(&tmp_path, path).await?;
         Ok(())
     }
+}
+
+async fn read_text_capped(path: &Path, max_bytes: u64) -> anyhow::Result<String> {
+    let metadata = tokio::fs::symlink_metadata(path).await?;
+    if metadata.file_type().is_symlink() {
+        anyhow::bail!(
+            "refusing to read symlinked autocontext file: {}",
+            path.display()
+        );
+    }
+    if !metadata.is_file() {
+        anyhow::bail!("autocontext path is not a regular file: {}", path.display());
+    }
+    if metadata.len() > max_bytes {
+        anyhow::bail!(
+            "autocontext file exceeds {} bytes: {}",
+            max_bytes,
+            path.display()
+        );
+    }
+    let file = tokio::fs::File::open(path).await?;
+    let mut out = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .await?;
+    if out.len() as u64 > max_bytes {
+        anyhow::bail!(
+            "autocontext file exceeds {} bytes: {}",
+            max_bytes,
+            path.display()
+        );
+    }
+    Ok(String::from_utf8(out)?)
 }
 
 #[cfg(test)]

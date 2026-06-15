@@ -6,7 +6,8 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 use crate::ollama_client::{OllamaClient, OllamaConfig};
@@ -126,7 +127,7 @@ pub fn list_memory_markdown_files(home: &Path) -> Vec<MemoryFileEntry> {
         .filter_map(|e| e.ok())
     {
         let p = entry.path();
-        if !p.is_file() {
+        if !entry.file_type().is_file() {
             continue;
         }
         if p.extension().and_then(|s| s.to_str()) != Some("md") {
@@ -195,13 +196,13 @@ pub async fn prefetch_memory_context(
         return Ok(String::new());
     }
 
+    let candidate_paths = candidate_path_map(home, &candidates);
     let mut buf = String::from("\n\n## Prefetched memory (selected)\n\n");
     let mut total = 0usize;
     for rel in paths.into_iter().take(pick_n) {
-        let p = home.join(&rel);
-        if !p.is_file() {
+        let Some(p) = candidate_paths.get(&rel) else {
             continue;
-        }
+        };
         let body = tokio::fs::read_to_string(&p).await.unwrap_or_default();
         let per_cap = prefetch_per_file_cap();
         let mut chunk = body;
@@ -222,6 +223,13 @@ pub async fn prefetch_memory_context(
     }
 
     Ok(buf)
+}
+
+fn candidate_path_map(home: &Path, candidates: &[MemoryFileEntry]) -> HashMap<String, PathBuf> {
+    candidates
+        .iter()
+        .map(|c| (c.rel_path.clone(), home.join(&c.rel_path)))
+        .collect()
 }
 
 fn parse_prefetch_json_paths(text: &str) -> Option<Vec<String>> {
@@ -336,5 +344,37 @@ mod tests {
         let h = r.route("Help with finance tax");
         assert_eq!(h.persona_key.as_deref(), Some("acct"));
         assert!(h.system_block.contains("Be brief"));
+    }
+
+    #[test]
+    fn candidate_path_map_only_exposes_manifest_entries() {
+        let home = PathBuf::from("/agent-home");
+        let candidates = vec![MemoryFileEntry {
+            rel_path: "memory/customer.md".to_string(),
+            snippet: String::new(),
+        }];
+        let map = candidate_path_map(&home, &candidates);
+
+        assert!(map.contains_key("memory/customer.md"));
+        assert!(!map.contains_key("../secrets.md"));
+        assert!(!map.contains_key("memory/missing.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_memory_markdown_files_ignores_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let memory_dir = tmp.path().join("memory");
+        std::fs::create_dir_all(&memory_dir).unwrap();
+        std::fs::write(memory_dir.join("safe.md"), "safe").unwrap();
+        std::fs::write(tmp.path().join("outside.md"), "outside").unwrap();
+        symlink(tmp.path().join("outside.md"), memory_dir.join("linked.md")).unwrap();
+
+        let files = list_memory_markdown_files(tmp.path());
+        let paths = files.into_iter().map(|f| f.rel_path).collect::<Vec<_>>();
+        assert!(paths.contains(&"memory/safe.md".to_string()));
+        assert!(!paths.contains(&"memory/linked.md".to_string()));
     }
 }

@@ -15,6 +15,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+MAX_SHARD_BYTES = 16 * 1024 * 1024
+
+
+def read_json_capped(path: Path) -> Any:
+    st = path.stat()
+    if not path.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    if st.st_size > MAX_SHARD_BYTES:
+        raise ValueError(f"shard too large: {path} ({st.st_size} bytes)")
+    return json.loads(path.read_text(encoding="utf-8"))
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -29,7 +40,7 @@ def main() -> int:
     try:
         for path in args.shard_json:
             p = path.resolve()
-            shard = json.loads(p.read_text(encoding="utf-8"))
+            shard = read_json_capped(p)
             if shard.get("schema") != "hsm.company_os_rollout_shard.v1":
                 print(f"warn: {p.name} schema is not hsm.company_os_rollout_shard.v1", file=sys.stderr)
             wins = shard.get("windows")

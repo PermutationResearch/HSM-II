@@ -43,6 +43,27 @@ export interface ElicitResult {
   content?: unknown;
 }
 
+async function responseTextLimited(res: Response, maxBytes = 65_536): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      text += '\n[truncated]';
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  return text + decoder.decode();
+}
+
 /**
  * Thrown inside the sandbox when elicitation is needed for the first time.
  * The sandbox runner catches this and stores the execution for re-run.
@@ -60,7 +81,7 @@ export class ElicitationNeeded extends Error {
 async function apiFetch(url: string, init?: RequestInit): Promise<unknown> {
   const res = await fetch(url, init);
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
+    const text = await responseTextLimited(res).catch(() => '');
     throw new Error(`executor API ${url} → ${res.status}: ${text}`);
   }
   return res.json();

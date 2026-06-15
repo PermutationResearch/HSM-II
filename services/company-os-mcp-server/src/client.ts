@@ -31,6 +31,11 @@ export type RequestOptions = {
   headers?: Record<string, string>;
 };
 
+const MAX_RESPONSE_BODY_BYTES = Math.max(
+  1024,
+  Number.parseInt(process.env["HSM_COMPANY_MCP_MAX_RESPONSE_BODY_BYTES"] ?? "1048576", 10) || 1_048_576,
+);
+
 export class CompanyOsMcpApiError extends Error {
   readonly status: number;
   readonly body: unknown;
@@ -56,6 +61,36 @@ function firstEnv(env: Env, keys: string[]): string | undefined {
     if (value) return value;
   }
   return undefined;
+}
+
+async function responseTextLimited(res: Response, maxBytes = MAX_RESPONSE_BODY_BYTES): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  while (bytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
+    bytes += take.byteLength;
+    text += decoder.decode(take, { stream: bytes < maxBytes });
+    if (take.byteLength < value.byteLength) {
+      text += "\n[truncated]";
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  return text + decoder.decode();
+}
+
+function parseJsonResponse(text: string): unknown {
+  if (!text) return "";
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: "response body was not valid JSON", body: text };
+  }
 }
 
 export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
@@ -133,7 +168,8 @@ export class CompanyOsMcpClient {
 
     const res = await this.fetchImpl(url, init);
     const contentType = res.headers.get("content-type") ?? "";
-    const parsed = contentType.includes("application/json") ? await res.json() : await res.text();
+    const text = await responseTextLimited(res);
+    const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;
     if (!res.ok) {
       const message =
         typeof parsed === "object" && parsed !== null && "error" in parsed

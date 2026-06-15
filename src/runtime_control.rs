@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
 use tokio::sync::broadcast;
+
+const COMPLETION_CALLBACK_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeActivitySnapshot {
@@ -274,8 +277,22 @@ pub fn publish_completion(event: CompletionEvent) {
     if let Some(url) = callback_url() {
         let url = url.to_string();
         tokio::spawn(async move {
-            let client = reqwest::Client::new();
+            let Ok(url) = crate::tools::security::validate_outbound_url(&url) else {
+                tracing::warn!("completion callback URL rejected by outbound policy");
+                return;
+            };
+            let Ok(client) = completion_callback_client() else {
+                tracing::warn!("failed to build completion callback HTTP client");
+                return;
+            };
             let _ = client.post(url).json(&event).send().await;
         });
     }
+}
+
+fn completion_callback_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(COMPLETION_CALLBACK_TIMEOUT_SECS))
+        .build()
 }

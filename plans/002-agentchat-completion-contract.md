@@ -91,12 +91,12 @@ This preserves the useful live smoke while making ambiguous states visible.
 
 ## Done criteria
 
-- [ ] JSON and stream payloads expose a stable outcome enum.
-- [ ] JSON handoff messages no longer sound like completed work.
-- [ ] Existing clients remain compatible because existing fields are preserved.
-- [ ] Endpoint report separates dispatch receipts from verified completions.
-- [ ] All commands in "Commands you will need" pass.
-- [ ] `plans/README.md` status row updated.
+- [x] JSON and stream payloads expose a stable outcome enum.
+- [x] JSON handoff messages no longer sound like completed work.
+- [x] Existing clients remain compatible because existing fields are preserved.
+- [x] Endpoint report separates dispatch receipts from verified completions.
+- [x] All local commands in "Commands you will need" pass; live endpoint gate remains credential/service dependent.
+- [x] `plans/README.md` status row updated.
 
 ## STOP conditions
 

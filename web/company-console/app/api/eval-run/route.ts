@@ -1,9 +1,42 @@
 import { NextRequest } from "next/server";
 import { spawn } from "child_process";
-import { writeFileSync, unlinkSync, existsSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { repoRootFromCwd, resolveMetaHarnessPython } from "@/app/lib/meta-harness-python";
+
+const LOCAL_PROCESS_CONFIRM_HEADER = "x-company-os-operator-confirm";
+const LOCAL_PROCESS_CONFIRM_VALUE = "run-local-process";
+
+function isLocalHost(host: string | null): boolean {
+  const hostname = (host ?? "").split(":")[0]?.toLowerCase();
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function requireLocalProcessOperatorGate(req: NextRequest): Response | null {
+  if (process.env.HSM_ALLOW_UNGATED_LOCAL_PROCESS_ROUTES === "1") return null;
+  const host = req.headers.get("host");
+  const origin = req.headers.get("origin");
+  if (!isLocalHost(host)) {
+    return new Response("Local process routes require a localhost Host header.", { status: 403 });
+  }
+  if (origin) {
+    try {
+      if (!isLocalHost(new URL(origin).host)) {
+        return new Response("Local process routes require a localhost Origin.", { status: 403 });
+      }
+    } catch {
+      return new Response("Invalid Origin header.", { status: 403 });
+    }
+  }
+  if (req.headers.get(LOCAL_PROCESS_CONFIRM_HEADER) !== LOCAL_PROCESS_CONFIRM_VALUE) {
+    return new Response(
+      `Missing ${LOCAL_PROCESS_CONFIRM_HEADER}: ${LOCAL_PROCESS_CONFIRM_VALUE}`,
+      { status: 428 }
+    );
+  }
+  return null;
+}
 
 // Serialize a pack config object to the YAML the meta-harness expects.
 function packToYaml(pack: PackConfig): string {
@@ -69,6 +102,9 @@ function packToYaml(pack: PackConfig): string {
 }
 
 export async function POST(req: NextRequest) {
+  const gate = requireLocalProcessOperatorGate(req);
+  if (gate) return gate;
+
   let pack: PackConfig;
   try {
     pack = await req.json();
@@ -77,11 +113,13 @@ export async function POST(req: NextRequest) {
   }
 
   const yaml = packToYaml(pack);
-  const tmpFile = join(tmpdir(), `hsm-eval-${Date.now()}.yaml`);
+  const tmpDir = mkdtempSync(join(tmpdir(), "hsm-eval-"));
+  const tmpFile = join(tmpDir, "pack.yaml");
 
   try {
     writeFileSync(tmpFile, yaml, "utf8");
   } catch (e) {
+    rmSync(tmpDir, { recursive: true, force: true });
     return new Response(`Failed to write temp pack: ${e}`, { status: 500 });
   }
 
@@ -129,14 +167,14 @@ export async function POST(req: NextRequest) {
       child.on("close", (code) => {
         send(`[eval] Process exited with code ${code}`);
         send(`__DONE__`);
-        if (existsSync(tmpFile)) unlinkSync(tmpFile);
+        rmSync(tmpDir, { recursive: true, force: true });
         controller.close();
       });
 
       child.on("error", (err) => {
         send(`[eval] Failed to start: ${err.message}`);
         send(`__DONE__`);
-        if (existsSync(tmpFile)) unlinkSync(tmpFile);
+        rmSync(tmpDir, { recursive: true, force: true });
         controller.close();
       });
     },

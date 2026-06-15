@@ -53,6 +53,24 @@ function parseNdjsonLines(text: string): CompletionEvent[] {
   return out;
 }
 
+async function readTextCapped(res: Response, maxChars = 128_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > maxChars) {
+      await reader.cancel().catch(() => undefined);
+      return out.slice(0, maxChars);
+    }
+  }
+  out += decoder.decode();
+  return out.slice(0, maxChars);
+}
+
 /**
  * Run a single Ax typed turn and apply the ship gate.
  * When `ship === 'block'`, returns `ok: false` and `blocked: true`.
@@ -77,7 +95,7 @@ export async function runOperatorAxGateTurn(params: {
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = (await readTextCapped(res, 8_000)) || res.statusText;
     return {
       ran: true,
       ok: false,
@@ -89,7 +107,7 @@ export async function runOperatorAxGateTurn(params: {
     };
   }
 
-  const raw = await res.text();
+  const raw = await readTextCapped(res);
   const events = parseNdjsonLines(raw);
   let answer = "";
   let ship: "approve" | "block" = "block";

@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +24,10 @@ type Body = { companyId?: unknown; path?: unknown };
  * Next.js 404s on deep routes like `.../companies/[id]/workspace/file/delete` in some setups.
  */
 export async function POST(req: NextRequest) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json");
+  }
+
   let parsed: Body;
   try {
     parsed = (await req.json()) as Body;

@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { resolve } from "node:path";
 
-import { classifyAgentChatOutcome } from "../app/lib/agent-chat-outcome.ts";
+const outcomeSource = readFileSync(resolve(import.meta.dirname, "../app/lib/agent-chat-outcome.ts"), "utf8");
+const outcomeModule = await import(
+  `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(outcomeSource)).toString("base64")}`
+);
+const { classifyAgentChatOutcome } = outcomeModule;
 
 test("classifyAgentChatOutcome keeps worker handoff distinct from verified completion", () => {
   assert.equal(

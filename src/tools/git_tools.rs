@@ -1,8 +1,29 @@
 //! Git Tools - Version Control Operations
 
 use serde_json::Value;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use super::{object_schema, Tool, ToolOutput};
+
+const GIT_TIMEOUT_SECS: u64 = 120;
+const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
+
+fn cap_output(mut value: String) -> String {
+    if value.len() > MAX_GIT_OUTPUT_BYTES {
+        value.truncate(MAX_GIT_OUTPUT_BYTES);
+        value.push_str("\n[truncated by HSM-II git tool]");
+    }
+    value
+}
+
+fn resolve_git_working_dir(working_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = working_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let raw = crate::tools::security::sanitize_working_dir_input(raw)?;
+    crate::harness::resolve_tool_fs_path(raw).map(Some)
+}
 
 /// Execute git command and return output
 async fn run_git(
@@ -11,16 +32,19 @@ async fn run_git(
 ) -> anyhow::Result<(String, String, i32)> {
     let mut cmd = tokio::process::Command::new("git");
     crate::tools::subprocess_env::apply_minimal_env_tokio(&mut cmd);
+    cmd.kill_on_drop(true);
     cmd.args(&args);
 
-    if let Some(dir) = working_dir {
+    let resolved_dir = resolve_git_working_dir(working_dir).map_err(anyhow::Error::msg)?;
+    if let Some(dir) = resolved_dir.as_ref() {
         cmd.current_dir(dir);
     }
 
-    let output = cmd.output().await?;
+    let output =
+        tokio::time::timeout(Duration::from_secs(GIT_TIMEOUT_SECS), cmd.output()).await??;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = cap_output(String::from_utf8_lossy(&output.stdout).to_string());
+    let stderr = cap_output(String::from_utf8_lossy(&output.stderr).to_string());
     let code = output.status.code().unwrap_or(-1);
 
     Ok((stdout, stderr, code))

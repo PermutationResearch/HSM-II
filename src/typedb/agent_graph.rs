@@ -146,6 +146,7 @@ pub async fn upsert_agent_skill(
 ) -> anyhow::Result<()> {
     let id = agent_id.to_string();
     let sn = tql_str(skill_name);
+    let proficiency = finite_unit(proficiency);
 
     upsert_skill(client, skill_name).await?;
 
@@ -255,7 +256,7 @@ pub async fn query_agent_skills(
             let mut out = Vec::with_capacity(rows.len());
             for row in &rows {
                 let sn = str_col(&row, "sn").unwrap_or_default();
-                let p = dbl_col(&row, "p").unwrap_or(0.0);
+                let p = finite_unit(dbl_col(&row, "p").unwrap_or(0.0));
                 let ac = int_col(&row, "ac").unwrap_or(0);
                 let sc = int_col(&row, "sc").unwrap_or(0);
                 out.push(AgentSkillProfile {
@@ -343,4 +344,24 @@ fn dbl_col(row: &typedb_driver::answer::ConceptRow, var: &str) -> Option<f64> {
 
 fn int_col(row: &typedb_driver::answer::ConceptRow, var: &str) -> Option<i64> {
     row.get(var).ok()??.try_get_integer()
+}
+
+fn finite_unit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_unit_rejects_non_finite_proficiency() {
+        assert_eq!(finite_unit(f64::NAN), 0.0);
+        assert_eq!(finite_unit(f64::INFINITY), 0.0);
+        assert_eq!(finite_unit(2.0), 1.0);
+    }
 }

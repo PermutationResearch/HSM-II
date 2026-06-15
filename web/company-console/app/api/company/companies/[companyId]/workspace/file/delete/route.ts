@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +21,10 @@ const HOP_BY_HOP = new Set([
  * Dedicated POST proxy so workspace file delete is not dropped by optional catch-all routing (404).
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ companyId: string }> }) {
+  if (!verifyOperatorToken(req)) {
+    return unauthorizedResponse("json");
+  }
+
   const { companyId } = await ctx.params;
   const dest = `${UPSTREAM}/api/company/companies/${companyId}/workspace/file/delete${req.nextUrl.search}`;
   const headers = new Headers();

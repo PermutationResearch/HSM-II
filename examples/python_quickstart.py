@@ -17,7 +17,25 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _is_local_host(hostname: str | None) -> bool:
+    return hostname in {"localhost", "127.0.0.1", "::1"}
+
+
+def validate_base_url(base: str) -> str:
+    parsed = urllib.parse.urlparse(base)
+    if parsed.username or parsed.password:
+        raise ValueError("HSM_COMPANY_API_URL must not include embedded credentials")
+    if parsed.scheme == "https":
+        return base
+    if parsed.scheme == "http" and _is_local_host(parsed.hostname):
+        return base
+    raise ValueError(
+        "HSM_COMPANY_API_URL must be https://..., or http://localhost for local development"
+    )
 
 
 def main() -> int:
@@ -32,6 +50,11 @@ def main() -> int:
             "  python3 examples/python_quickstart.py",
             file=sys.stderr,
         )
+        return 2
+    try:
+        base = validate_base_url(base)
+    except ValueError as e:
+        print(f"Invalid HSM_COMPANY_API_URL: {e}", file=sys.stderr)
         return 2
 
     health_url = f"{base}/api/company/health"

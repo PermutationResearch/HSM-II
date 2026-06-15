@@ -1,6 +1,7 @@
 //! Matrix gateway transport: messages, reactions, receipts, media ingest, room management.
 
 use anyhow::Result;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
@@ -8,6 +9,27 @@ use uuid::Uuid;
 
 use crate::personal::gateway::sanitize_media_url;
 use crate::personal::gateway::{Message as GatewayMessage, MessageHandler, Platform};
+use crate::tools::security::validate_outbound_url;
+
+const MAX_GATEWAY_BODY_BYTES: usize = 64 * 1024;
+
+async fn response_text_limited(resp: reqwest::Response, max: usize) -> Result<String> {
+    if let Some(len) = resp.content_length() {
+        if len > max as u64 {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            anyhow::bail!("response body exceeds {max} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct MatrixConfig {
@@ -51,7 +73,10 @@ impl RealMatrixBot {
         Self {
             config,
             handler: None,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("matrix reqwest client"),
         }
     }
 
@@ -96,16 +121,19 @@ impl RealMatrixBot {
             Self::encode(event_type),
             Self::encode(&txn_id)
         );
+        let url = validate_outbound_url(&url).map_err(anyhow::Error::msg)?;
         let resp = self
             .client
-            .put(&url)
+            .put(url)
             .bearer_auth(token)
             .json(&content)
             .send()
             .await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text_limited(resp, MAX_GATEWAY_BODY_BYTES)
+                .await
+                .unwrap_or_default();
             anyhow::bail!("matrix send event failed ({}): {}", status.as_u16(), body);
         }
         Ok(())
@@ -131,15 +159,18 @@ impl RealMatrixBot {
             Self::encode(event_type),
             Self::encode(&txn_id)
         );
+        let url = validate_outbound_url(&url).map_err(anyhow::Error::msg)?;
         let resp = self
             .client
-            .put(&url)
+            .put(url)
             .bearer_auth(token)
             .json(&content)
             .send()
             .await?;
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = response_text_limited(resp, MAX_GATEWAY_BODY_BYTES)
+            .await
+            .unwrap_or_default();
         if !status.is_success() {
             anyhow::bail!("matrix send event failed ({}): {}", status.as_u16(), body);
         }
@@ -171,6 +202,9 @@ impl RealMatrixBot {
     }
 
     async fn probe_media(&self, url: &str) -> (usize, String) {
+        let Ok(url) = validate_outbound_url(url) else {
+            return (0, "application/octet-stream".to_string());
+        };
         let resp = self.client.head(url).send().await;
         if let Ok(r) = resp {
             let size = r
@@ -244,10 +278,13 @@ impl RealMatrixBot {
             Self::encode(room_id),
             Self::encode(event_id)
         );
+        let url = validate_outbound_url(&url).map_err(anyhow::Error::msg)?;
         let resp = self.client.post(url).bearer_auth(token).send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text_limited(resp, MAX_GATEWAY_BODY_BYTES)
+                .await
+                .unwrap_or_default();
             anyhow::bail!("matrix mark_read failed ({}): {}", status.as_u16(), body);
         }
         Ok(())
@@ -268,6 +305,7 @@ impl RealMatrixBot {
             body["topic"] = serde_json::json!(t);
         }
         let url = format!("{}/_matrix/client/v3/createRoom", base);
+        let url = validate_outbound_url(&url).map_err(anyhow::Error::msg)?;
         let resp = self
             .client
             .post(url)
@@ -276,7 +314,9 @@ impl RealMatrixBot {
             .send()
             .await?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = response_text_limited(resp, MAX_GATEWAY_BODY_BYTES)
+            .await
+            .unwrap_or_default();
         if !status.is_success() {
             anyhow::bail!("matrix create_room failed ({}): {}", status.as_u16(), text);
         }

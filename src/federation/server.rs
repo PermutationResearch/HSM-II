@@ -3,17 +3,18 @@ use tokio::sync::RwLock;
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     response::Json,
     routing::{delete, get, post},
     Router,
 };
 use serde::{Deserialize, Serialize};
-use tower_http::cors::CorsLayer;
 
 use super::types::*;
 use crate::hyper_stigmergy::HyperStigmergicMorphogenesis;
 use crate::meta_graph::MetaGraph;
+use crate::server::cors::build_cors_layer;
+use crate::tools::security::validate_outbound_url;
 
 /// Shared application state for the federation HTTP server.
 #[derive(Clone)]
@@ -38,7 +39,11 @@ impl FederationServer {
             .route("/consensus/vote", post(submit_consensus_vote))
             .route("/trust/{system_id}", get(get_trust_score))
             .route("/meta/layers", get(query_meta_layers))
-            .layer(CorsLayer::permissive())
+            .layer(build_cors_layer(
+                "HSM_FEDERATION_CORS_ORIGINS",
+                &["http://127.0.0.1:3050", "http://localhost:3050"],
+                [Method::GET, Method::POST, Method::DELETE],
+            ))
             .with_state(state)
     }
 
@@ -160,12 +165,23 @@ async fn add_subscription(
     State(state): State<FederationState>,
     Json(req): Json<SubscribeRequest>,
 ) -> StatusCode {
+    let callback_url = match validate_outbound_url(&req.callback_url) {
+        Ok(url) => url,
+        Err(e) => {
+            tracing::warn!(
+                subscriber_system = %req.subscriber_system,
+                error = %e,
+                "Rejected unsafe federation subscription callback URL"
+            );
+            return StatusCode::BAD_REQUEST;
+        }
+    };
     let tick = *state.current_tick.read().await;
     let mut mg = state.meta_graph.write().await;
 
     mg.add_subscription(Subscription {
         subscriber_system: req.subscriber_system,
-        callback_url: req.callback_url,
+        callback_url: callback_url.to_string(),
         filter: req.filter,
         created_at: tick,
     });

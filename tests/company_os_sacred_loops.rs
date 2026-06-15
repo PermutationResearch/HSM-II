@@ -3,9 +3,11 @@
 //! Run: `bash scripts/company-os-sacred-loops.sh`
 //! Requires: `HSM_COMPANY_OS_DATABASE_URL` pointing at a migrated Company OS database.
 
-use hyper_stigmergy::company_os::connect_optional;
-use hyper_stigmergy::company_os::memory_arbitrator::{self, MemoryWriteProvenance, MemoryWriteRequest};
 use hyper_stigmergy::company_os::active_runtime_policy_document;
+use hyper_stigmergy::company_os::connect_optional;
+use hyper_stigmergy::company_os::memory_arbitrator::{
+    self, MemoryWriteProvenance, MemoryWriteRequest,
+};
 use hyper_stigmergy::company_os::runtime_policy_apply;
 use hyper_stigmergy::company_os::trace2skill_bridge;
 use serde_json::json;
@@ -104,13 +106,12 @@ async fn sacred_loop_memory_roundtrip() {
     .await
     .expect("write memory");
 
-    let row: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT body, written_by, source FROM company_memory_entries WHERE id = $1",
-    )
-    .bind(memory_id)
-    .fetch_one(&pool)
-    .await
-    .expect("fetch memory");
+    let row: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT body, written_by, source FROM company_memory_entries WHERE id = $1")
+            .bind(memory_id)
+            .fetch_one(&pool)
+            .await
+            .expect("fetch memory");
     assert!(row.0.contains("integration test"));
     assert_eq!(row.1.as_deref(), Some("sacred_loops_test"));
     assert_eq!(row.2.as_deref(), Some("integration_test"));
@@ -204,13 +205,12 @@ async fn sacred_loop_trace_skill_promotion() {
     .await
     .expect("proposal created");
 
-    let slug_row: Option<String> = sqlx::query_scalar(
-        "SELECT proposed_skill_slug FROM trace_skill_promotions WHERE id = $1",
-    )
-    .bind(promotion_id)
-    .fetch_optional(&pool)
-    .await
-    .expect("fetch promotion");
+    let slug_row: Option<String> =
+        sqlx::query_scalar("SELECT proposed_skill_slug FROM trace_skill_promotions WHERE id = $1")
+            .bind(promotion_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("fetch promotion");
     assert!(slug_row.is_some());
 }
 

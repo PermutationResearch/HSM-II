@@ -39,8 +39,8 @@ impl Replicator {
             id: uuid::Uuid::new_v4(),
             generation: 0,
             energy: 50.0, // Starting energy
-            replication_rate: replication_rate.clamp(0.0, 1.0),
-            decay_rate: decay_rate.clamp(0.0, 1.0),
+            replication_rate: finite_unit(replication_rate, 0.0),
+            decay_rate: finite_unit(decay_rate, 0.0),
             state: ReplicatorState::Active,
             metabolism: Metabolism::default(),
             persistence_score: 0.0,
@@ -76,8 +76,8 @@ impl Replicator {
 
     /// Apply decay (energy loss)
     pub fn decay(&mut self) {
-        let decay_amount = self.energy * self.decay_rate;
-        self.energy -= decay_amount;
+        let decay_amount = finite_non_negative(self.energy) * finite_unit(self.decay_rate, 0.0);
+        self.energy = finite_non_negative(self.energy - decay_amount);
 
         if self.energy <= 0.0 {
             self.energy = 0.0;
@@ -91,12 +91,16 @@ impl Replicator {
             return;
         }
 
-        let metabolic_efficiency = self.metabolism.efficiency;
-        let energy_gained = available_resources * conversion_rate * metabolic_efficiency;
-        self.energy += energy_gained;
+        let metabolic_efficiency = finite_unit(self.metabolism.efficiency, 0.0);
+        let energy_gained = finite_non_negative(available_resources)
+            * finite_non_negative(conversion_rate)
+            * metabolic_efficiency;
+        self.energy = finite_non_negative(self.energy + energy_gained);
 
         // Cap energy at max storage
-        self.energy = self.energy.min(self.metabolism.max_energy_storage);
+        self.energy = self
+            .energy
+            .min(finite_positive(self.metabolism.max_energy_storage, 100.0));
     }
 
     /// Calculate if this entity should replicate this tick
@@ -106,6 +110,7 @@ impl Replicator {
         }
 
         // Need sufficient energy
+        let energy_cost = finite_non_negative(energy_cost);
         if self.energy < energy_cost * 2.0 {
             return false;
         }
@@ -117,19 +122,19 @@ impl Replicator {
 
     /// Deduct replication cost
     pub fn pay_replication_cost(&mut self, cost: f64) {
-        self.energy -= cost;
+        self.energy = finite_non_negative(self.energy - finite_non_negative(cost));
         self.ticks_since_replication = 0;
     }
 
     /// Update persistence score (called each tick)
     pub fn update_persistence(&mut self) {
         if self.state == ReplicatorState::Active {
-            self.persistence_score += 1.0;
+            self.persistence_score = finite_non_negative(self.persistence_score + 1.0);
             self.ticks_since_replication += 1;
 
             // Bonus for maintaining high energy
             if self.energy > 50.0 {
-                self.persistence_score += 0.1;
+                self.persistence_score = finite_non_negative(self.persistence_score + 0.1);
             }
         }
     }
@@ -170,7 +175,31 @@ impl Replicator {
 
     fn mutate_trait(&self, value: f64, rate: f64) -> f64 {
         let mutation: f64 = (rand::random::<f64>() - 0.5) * 2.0 * rate;
-        (value + mutation).clamp(0.01, 1.0)
+        finite_unit(value + mutation, 0.01).max(0.01)
+    }
+}
+
+fn finite_unit(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn finite_positive(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
     }
 }
 

@@ -202,7 +202,7 @@ impl Hint {
             id: format!("hint_{}", uuid::Uuid::new_v4()),
             content: content.into(),
             trigger_pattern: trigger.into(),
-            confidence: confidence.clamp(0.0, 1.0),
+            confidence: finite_unit_or(confidence, 0.5),
             application_count: 0,
             success_rate: 0.0,
             origin_generation: 0,
@@ -376,13 +376,13 @@ impl KnowledgeBase {
             .iter()
             .map(|pb| {
                 let relevance = pb.matches_scenario(query);
-                let quality_boost = pb.quality_score * 0.3;
-                let success_boost = pb.success_rate() * 0.2;
+                let quality_boost = finite_unit_or(pb.quality_score, 0.0) * 0.3;
+                let success_boost = finite_unit_or(pb.success_rate(), 0.0) * 0.2;
                 (pb, relevance + quality_boost + success_boost)
             })
             .filter(|(_, score)| *score > 0.1)
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(top_k).map(|(pb, _)| pb).collect()
     }
 
@@ -393,12 +393,12 @@ impl KnowledgeBase {
             .iter()
             .map(|h| {
                 let relevance = h.matches_trigger(query);
-                let confidence_boost = h.confidence * 0.3;
+                let confidence_boost = finite_unit_or(h.confidence, 0.0) * 0.3;
                 (h, relevance + confidence_boost)
             })
             .filter(|(_, score)| *score > 0.1)
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.into_iter().take(top_k).map(|(h, _)| h).collect()
     }
 
@@ -430,6 +430,14 @@ pub fn current_timestamp() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub(crate) fn finite_unit_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
