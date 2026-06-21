@@ -94,7 +94,7 @@ use hyper_stigmergy::{
     ModeSwitcher, ModelServer, PolicyContext, PolicyDecision, PolicyEngine, PromiseStatus,
     Proposal, ProposedAction, Provenance, RecordAgentDeliveryParams,
     RecordToolExecutionEvidenceParams, ReleaseState, ResolveAgentPromiseParams, RiskGate,
-    RiskGateConfig, Role, RooDb, RooDbConfig, RuntimeSnapshot, RuntimeThresholds, SkillBank,
+    RiskGateConfig, Role, RuntimeSnapshot, RuntimeThresholds, SkillBank,
     StigmergicCouncilContext, SubscriptionFilter, Target, ToolExecutor, ToolRegistry,
     VaultEmbeddingRow, CASS,
 };
@@ -104,6 +104,9 @@ use snapshots::{
     EmailSnapshot, FederationSnapshot, GraphActivityBroadcast, ImprovementSnapshot, LLMSnapshot,
     NavigationSnapshot, SkillInfo, SkillSnapshot, WebApiState as WebApiStateDef, WorldSnapshot,
 };
+
+#[cfg(feature = "legacy-roodb")]
+use hyper_stigmergy::{RooDb, RooDbConfig};
 
 use crate::bg_event::BgEvent;
 
@@ -494,8 +497,10 @@ struct App {
     federation_imported: usize,
     federation_exported: usize,
     federation_conflicts: usize,
-    // RooDB persistence
+    // RooDB persistence (legacy, behind feature flag)
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<std::sync::Arc<RooDb>>,
+    #[cfg(feature = "legacy-roodb")]
     web_roodb: Arc<RwLock<Option<std::sync::Arc<RooDb>>>>,
     roodb_url: String,
     embed_model: String,
