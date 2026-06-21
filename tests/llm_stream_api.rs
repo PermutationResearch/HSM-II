@@ -9,6 +9,9 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn llm_chat_stream_rejects_empty_messages() {
+    let previous_auth = std::env::var_os("HSM_API_REQUIRE_AUTH");
+    std::env::set_var("HSM_API_REQUIRE_AUTH", "0");
+
     let app = api_router(ApiState::new(SharedState::new()));
     let res = app
         .oneshot(
@@ -21,5 +24,12 @@ async fn llm_chat_stream_rejects_empty_messages() {
         )
         .await
         .expect("oneshot");
+
+    if let Some(value) = previous_auth {
+        std::env::set_var("HSM_API_REQUIRE_AUTH", value);
+    } else {
+        std::env::remove_var("HSM_API_REQUIRE_AUTH");
+    }
+
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }

@@ -337,6 +337,20 @@ fn decode_pdf_paren_string(raw: &str) -> String {
                     'n' => s.push('\n'),
                     'r' => s.push('\r'),
                     't' => s.push('\t'),
+                    '0'..='7' => {
+                        let mut octal = String::from(n);
+                        for _ in 0..2 {
+                            if let Some(&d @ '0'..='7') = it.peek() {
+                                octal.push(d);
+                                it.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Ok(value) = u8::from_str_radix(&octal, 8) {
+                            s.push(value as char);
+                        }
+                    }
                     '(' | ')' | '\\' => s.push(n),
                     _ => {
                         s.push('\\');
