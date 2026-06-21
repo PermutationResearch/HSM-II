@@ -102,6 +102,75 @@ impl fmt::Display for TaskState {
     }
 }
 
+// ── Belief ─────────────────────────────────────────────────────────────
+
+/// Source of a belief in the system.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum BeliefSource {
+    Observation,
+    Reflection,
+    Inference,
+    UserProvided,
+    Prediction,
+}
+
+/// A Belief vertex — an opinion the system holds with confidence that evolves.
+/// Supports OpenViking-inspired L0/L1/L2 tiered context:
+///   L0 (abstract_l0): ~50 token summary for quick relevance filtering
+///   L1 (overview_l1): ~500 token overview for navigation/reranking
+///   L2 (content):     full belief text for detailed processing
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Belief {
+    pub id: usize,
+    pub content: String,
+    #[serde(default)]
+    pub abstract_l0: Option<String>,
+    #[serde(default)]
+    pub overview_l1: Option<String>,
+    pub confidence: f64,
+    pub source: BeliefSource,
+    pub supporting_evidence: Vec<String>,
+    pub contradicting_evidence: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub update_count: u32,
+    #[serde(default)]
+    pub owner_namespace: Option<String>,
+    #[serde(default)]
+    pub supersedes_belief_id: Option<usize>,
+    #[serde(default)]
+    pub evidence_belief_ids: Vec<usize>,
+    #[serde(default)]
+    pub human_committed: bool,
+}
+
+// ── Experience ─────────────────────────────────────────────────────────
+
+/// Outcome of an experience in the system.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ExperienceOutcome {
+    Positive { coherence_delta: f64 },
+    Negative { coherence_delta: f64 },
+    Neutral,
+}
+
+/// An Experience — a timestamped record of what happened and the outcome.
+/// Supports OpenViking-inspired L0/L1/L2 tiered context.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Experience {
+    pub id: usize,
+    pub description: String,
+    pub context: String,
+    #[serde(default)]
+    pub abstract_l0: Option<String>,
+    #[serde(default)]
+    pub overview_l1: Option<String>,
+    pub outcome: ExperienceOutcome,
+    pub timestamp: u64,
+    pub tick: u64,
+    pub embedding: Option<Vec<f32>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +206,20 @@ mod tests {
     fn agent_id_is_u64() {
         let id: AgentId = 42;
         assert_eq!(id, 42u64);
+    }
+
+    #[test]
+    fn belief_source_serializes() {
+        let value = serde_json::to_value(BeliefSource::Observation).unwrap();
+        assert_eq!(value, "Observation");
+    }
+
+    #[test]
+    fn experience_outcome_serializes() {
+        let pos = ExperienceOutcome::Positive {
+            coherence_delta: 0.5,
+        };
+        let value = serde_json::to_value(&pos).unwrap();
+        assert!(value.is_object());
     }
 }
