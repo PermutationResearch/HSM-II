@@ -31,7 +31,7 @@
 | **A7** | Kill MySQL | ⚠️ | `mysql_async` optional behind `legacy-roodb` feature (default-on) | `src/database.rs` and `src/lcm/storage.rs` still compile unconditionally. No `#[cfg]` gating yet. |
 | **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | No binaries actually consolidated. Catalog is a plan, not execution. |
 | **A9** | Tower middleware | ❌ | Not started | `validate_outbound_url` still scattered across 14+ modules |
-| **A10** | Document persistence | ❌ | Not started | No ownership documentation |
+| **A10** | Document persistence | ✅ | `ARCHITECTURE_EXTRACTION_LEDGER.md` now has persistence ownership table + data overlap map | Complete. 5 backends documented, overlap identified, resolution plan clear. |
 | **B1** | docker-compose.yml | ✅ | `docker-compose.yml` exists with profiles (infra, company-os, app) | Complete. |
 | **B2** | Health endpoint | ✅ | `/api/health` now checks Postgres + Ollama, returns `degraded` when deps fail | Complete. Dependency checks with status per service. |
 | **B3** | Schema truth | ❌ | Not started | Drizzle and raw SQL still independent |
@@ -72,7 +72,7 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 11/37 fully done (30%). 23/37 have some progress (62%). 13/37 not started (35%).**
+**Completion: 12/37 fully done (32%). 23/37 have some progress (62%). 12/37 not started (32%).**
 
 **Session progress (addthiscodetomain branch):**
 - A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
