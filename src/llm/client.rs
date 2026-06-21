@@ -628,6 +628,7 @@ impl LlmClient {
     /// Send chat completion request with automatic failover
     #[instrument(skip(self, request))]
     pub async fn chat(&self, mut request: LlmRequest) -> Result<LlmResponse> {
+        let _llm_span = crate::harness::llm_chat_span(&request.model, None, None);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -791,6 +792,7 @@ impl LlmClient {
     ) -> Result<
         Pin<Box<dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>> + Send>>,
     > {
+        let _llm_span = crate::harness::llm_chat_span(&request.model, None, None);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

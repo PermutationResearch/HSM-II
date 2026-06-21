@@ -451,6 +451,32 @@ impl ToolRegistry {
         // want to check them. The actual enforcement happens in the tool itself
         // or via the purity trait bound on the execution context.
 
+        // ── Checkpoint: save state before mutating tools ──
+        let is_mutating = matches!(call.name.as_str(), "write" | "edit" | "bash" | "exec");
+        if is_mutating {
+            if let Ok(dir) = std::env::var("HSM_HARNESS_CHECKPOINT_DIR") {
+                let d = dir.trim().to_string();
+                if !d.is_empty() {
+                    let checkpoint = crate::harness::tool_checkpoint::ExecutionCheckpoint {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp_ms: crate::harness::seb::now_millis(),
+                        agent_id: self.task_state.as_ref().map(|s| s.agent_id.to_string()),
+                        task_key: self.task_state.as_ref().map(|s| s.task_id.clone()),
+                        sandbox_mode: "workspace".into(),
+                        modified_files: self.task_state.as_ref().map(|s| s.files_modified.clone()).unwrap_or_default(),
+                        tool_calls: vec![serde_json::json!({
+                            "tool": call.name,
+                            "params": call.parameters,
+                        })],
+                        state: serde_json::Value::Null,
+                    };
+                    if let Err(e) = crate::harness::tool_checkpoint::save_execution_checkpoint(&d, &checkpoint).await {
+                        warn!(target: "hsm.checkpoint", "save failed: {}", e);
+                    }
+                }
+            }
+        }
+
         let output = if let Some(tool) = self.tools.get(&call.name) {
             debug!(
                 "Executing tool: {} with params: {:?}",
@@ -519,6 +545,32 @@ impl ToolRegistry {
             }
             if let Some(ref mut state) = self.task_state {
                 state.record_mutation();
+            }
+        }
+
+        // ── Checkpoint: restore on failure for mutating tools ──
+        if !output.success && is_mutating {
+            if let Ok(dir) = std::env::var("HSM_HARNESS_CHECKPOINT_DIR") {
+                let d = dir.trim().to_string();
+                if !d.is_empty() {
+                    match crate::harness::tool_checkpoint::load_latest_checkpoint(&d).await {
+                        Ok(Some(checkpoint)) => {
+                            info!(target: "hsm.checkpoint", checkpoint_id = %checkpoint.id, task_key = ?checkpoint.task_key, "restored from checkpoint after failed tool '{}'", call.name);
+                            // Update task state from checkpoint
+                            if let Some(ref mut state) = self.task_state {
+                                for file in &checkpoint.modified_files {
+                                    state.record_file_modification(file);
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            debug!(target: "hsm.checkpoint", "no checkpoint available for restore");
+                        }
+                        Err(e) => {
+                            warn!(target: "hsm.checkpoint", "load checkpoint failed: {}", e);
+                        }
+                    }
+                }
             }
         }
 

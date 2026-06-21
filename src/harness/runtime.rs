@@ -104,6 +104,64 @@ impl HarnessRuntime {
         );
     }
 
+    /// Mark waiting for tool execution: `Running -> WaitingTool`.
+    pub fn waiting_tool(&mut self, task_id: &str, turn_index: usize, tool_name: &str) {
+        self.emit(
+            task_id,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Running,
+                to_state: HarnessState::WaitingTool,
+                duration_ms: None,
+                outcome: None,
+                detail: Some(format!("tool={}", tool_name)),
+            },
+        );
+    }
+
+    /// Mark paused (e.g., HITL approval): `Running -> Paused`.
+    pub fn paused(&mut self, task_id: &str, turn_index: usize, reason: &str) {
+        self.emit(
+            task_id,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Running,
+                to_state: HarnessState::Paused,
+                duration_ms: None,
+                outcome: None,
+                detail: Some(reason.to_string()),
+            },
+        );
+    }
+
+    /// Mark resumed from pause: `Paused -> Resumed -> Running`.
+    pub fn resumed(&mut self, task_id: &str, turn_index: usize) {
+        // Emit Resumed first
+        self.emit(
+            task_id,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Paused,
+                to_state: HarnessState::Resumed,
+                duration_ms: None,
+                outcome: None,
+                detail: None,
+            },
+        );
+        // Then transition to Running
+        self.emit(
+            task_id,
+            EmitStep {
+                turn_index,
+                from_state: HarnessState::Resumed,
+                to_state: HarnessState::Running,
+                duration_ms: None,
+                outcome: None,
+                detail: None,
+            },
+        );
+    }
+
     /// Mark end of turn after work finished.
     pub fn turn_end(
         &mut self,

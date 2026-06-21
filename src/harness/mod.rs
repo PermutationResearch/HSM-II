@@ -24,7 +24,7 @@ mod cc_orchestrator;
 pub mod context_repo;
 mod context_tier;
 mod control_plane;
-mod coordinator;
+pub mod coordinator;
 mod council_socratic;
 mod deeplink;
 mod docker_bash;
@@ -45,7 +45,7 @@ pub mod seb;
 mod srt_sandbox;
 mod store;
 mod thread_workspace;
-mod tool_checkpoint;
+pub mod tool_checkpoint;
 pub mod types;
 
 pub use agent_capabilities::baseline_coding_agent_contract;

@@ -180,6 +180,12 @@ impl CcOrchestrator {
     /// Run full pipeline: drafts → reviews → (optional) synthesis.
     #[instrument(skip(self, harness), fields(task_id = %task.id))]
     pub async fn run(&self, task: CcTask, harness: &mut Option<HarnessRuntime>) -> CcRunResult {
+        let _coord_span = crate::harness::coordinator_step_span(
+            &task.id,
+            0,
+            &self.cfg.agents.first().map(|a| a.id.as_str()).unwrap_or("none"),
+            None,
+        );
         let mut errors = Vec::new();
         if self.cfg.agents.is_empty() {
             errors.push("no agent slots configured".into());
@@ -201,6 +207,10 @@ impl CcOrchestrator {
 
         if let Some(h) = harness.as_mut() {
             h.turn_begin(&task.id, 0);
+        }
+        // Emit WaitingTool state: delegating to agents (LLM or HTTP endpoints)
+        if let Some(h) = harness.as_mut() {
+            h.waiting_tool(&task.id, 0, "agent_draft");
         }
         let draft_start = Instant::now();
         let draft_futs: Vec<_> = cfg
@@ -243,6 +253,10 @@ impl CcOrchestrator {
         if drafts.len() >= 2 {
             if let Some(h) = harness.as_mut() {
                 h.turn_begin(&task.id, 1);
+            }
+            // Emit WaitingTool for review phase
+            if let Some(h) = harness.as_mut() {
+                h.waiting_tool(&task.id, 1, "agent_review");
             }
             let rev_start = Instant::now();
             let pairs = review_pairs(cfg.review_mode, cfg.agents.len());
