@@ -7,7 +7,9 @@ use ollama_rs::generation::chat::request::ChatMessageRequest;
 use ollama_rs::generation::chat::ChatMessage as OllamaChatMsg;
 use ollama_rs::Ollama;
 
+#[cfg(feature = "legacy-roodb")]
 use crate::database::{DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow};
+#[cfg(feature = "legacy-roodb")]
 use crate::RooDb;
 
 // ─── Stage 0: Compile-Time Signature Templates (backward compat) ───

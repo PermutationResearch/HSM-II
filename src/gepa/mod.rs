@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "legacy-roodb")]
 use crate::database::{DspyTraceRow, RooDb};
 
 /// Top-level YAML config for local GEPA runs (no network; paths/caps only).

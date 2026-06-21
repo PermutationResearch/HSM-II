@@ -20,10 +20,12 @@
 //! practice. As more callers are added, move the next-most-touched endpoint's
 //! types here.
 
+pub mod gateway;
 pub mod tasks;
 
 pub use hsm_core::{
     AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
     TaskState,
 };
+pub use gateway::{Attachment, Message, Platform};
 pub use tasks::*;

@@ -9,6 +9,7 @@ pub mod columnar_engine;
 pub mod conductor;
 pub mod consensus;
 pub mod cypher_parser;
+#[cfg(feature = "legacy-roodb")]
 pub mod database;
 pub mod delegation;
 pub mod disk_backed_vector_index;
@@ -19,6 +20,7 @@ pub mod embedding_index;
 pub mod experiment;
 pub mod external_connectors;
 pub mod federation;
+#[cfg(feature = "legacy-roodb")]
 pub mod gepa;
 pub mod hyper_stigmergy;
 pub mod hypergraph;
