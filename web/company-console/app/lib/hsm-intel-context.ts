@@ -4,6 +4,9 @@
  */
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { createStructuredLogger } from "@/app/lib/structured-logger";
+
+const log = createStructuredLogger("hsm-intel-context");
 
 function repoRoot(): string {
   const fromEnv = (process.env.HSMII_HOME ?? process.env.HSM_REPO_ROOT ?? "").trim();
@@ -48,7 +51,7 @@ async function runIntelScript(args: string[], timeoutMs: number): Promise<string
       if (code === 0 && out.trim()) resolve(out.trim());
       else {
         if (err.trim() && process.env.HSM_INTEL_CONTEXT_DEBUG === "1") {
-          console.warn("[hsm-intel-context]", err.slice(0, 400));
+          log.warn("intel_prefix_error", { error: err.slice(0, 400) });
         }
         resolve("");
       }

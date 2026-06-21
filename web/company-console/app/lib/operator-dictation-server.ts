@@ -5,6 +5,9 @@
  */
 
 import { UPSTREAM, readTextCapped, safeFetch } from "@/app/lib/agent-chat-server";
+import { createStructuredLogger } from "@/app/lib/structured-logger";
+
+const log = createStructuredLogger("operator-dictation");
 
 /** Adapted from zachlatta/freeflow PostProcessingService.defaultSystemPrompt (MIT). */
 export const FREEFLOW_DICTATION_SYSTEM_PROMPT = `You are a literal dictation cleanup layer for operator chat messages, task notes, and agent prompts.
@@ -281,7 +284,7 @@ export async function processOperatorDictation(params: {
       sttProvider,
     };
   } catch (error) {
-    console.warn("[operator-dictation] cleanup failed, returning raw STT:", error);
+    log.warn("cleanup_failed_returning_raw_stt", { error: String(error) });
     return { transcript: raw, rawTranscript: raw, cleaned: false, sttProvider };
   }
 }
