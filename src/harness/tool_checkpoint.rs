@@ -1,7 +1,11 @@
-//! Optional JSONL checkpoints for each tool step (`HSM_HARNESS_TOOL_CHECKPOINT_DIR`).
+//! JSONL checkpoints for tool steps and execution-state snapshots.
+//!
+//! - `append_tool_checkpoint`: append one tool call record
+//! - `save_execution_checkpoint`: snapshot full execution state for restore
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
@@ -20,4 +24,65 @@ pub async fn append_tool_checkpoint(dir: impl AsRef<Path>, row: &Value) -> std::
     f.write_all(line.as_bytes()).await?;
     f.write_all(b"\n").await?;
     Ok(())
+}
+
+/// A snapshot of execution state that can be saved and restored.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExecutionCheckpoint {
+    /// Unique checkpoint ID
+    pub id: String,
+    /// Unix timestamp (millis)
+    pub timestamp_ms: u64,
+    /// Agent/task identifier
+    pub agent_id: Option<String>,
+    /// Current task key
+    pub task_key: Option<String>,
+    /// Sandbox mode at checkpoint time
+    pub sandbox_mode: String,
+    /// Files modified since last checkpoint
+    pub modified_files: Vec<String>,
+    /// Tool calls since last checkpoint
+    pub tool_calls: Vec<Value>,
+    /// Arbitrary state payload
+    pub state: Value,
+}
+
+/// Save an execution checkpoint to disk.
+pub async fn save_execution_checkpoint(
+    dir: impl AsRef<Path>,
+    checkpoint: &ExecutionCheckpoint,
+) -> std::io::Result<()> {
+    let dir = dir.as_ref();
+    tokio::fs::create_dir_all(dir).await?;
+    let path = dir.join(format!("checkpoint_{}.json", checkpoint.id));
+    let json = serde_json::to_string_pretty(checkpoint)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    tokio::fs::write(&path, json).await?;
+    Ok(())
+}
+
+/// Load the most recent execution checkpoint from a directory.
+pub async fn load_latest_checkpoint(
+    dir: impl AsRef<Path>,
+) -> std::io::Result<Option<ExecutionCheckpoint>> {
+    let dir = dir.as_ref();
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut checkpoints: Vec<String> = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("checkpoint_") && name.ends_with(".json") {
+            checkpoints.push(name);
+        }
+    }
+    checkpoints.sort();
+    checkpoints.reverse();
+    if let Some(latest) = checkpoints.first() {
+        let path = dir.join(latest);
+        let json = tokio::fs::read_to_string(&path).await?;
+        let checkpoint: ExecutionCheckpoint = serde_json::from_str(&json)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(Some(checkpoint))
+    } else {
+        Ok(None)
+    }
 }
