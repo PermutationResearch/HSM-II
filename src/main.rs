@@ -8560,11 +8560,13 @@ async fn run_repl_mode(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
+    #[cfg(feature = "legacy-roodb")]
     if roodb_url.is_none() {
         roodb_url = Some("127.0.0.1:3307".to_string());
         app.log("RooDB auto-connect default: 127.0.0.1:3307 (use --roodb to override)");
     }
 
+    #[cfg(feature = "legacy-roodb")]
     if let Some(ref url) = roodb_url {
         app.roodb_url = url.clone();
         let config = RooDbConfig::from_url(url);
