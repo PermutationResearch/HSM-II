@@ -355,14 +355,23 @@ pub use email::{
     memory::{ConversationThread, EmailMemory},
     responder::{QuickReplyType, ResponseGenerator, ResponseTemplate, Tone},
     Attachment, Email, EmailAction, EmailAgent, EmailConfig, EmailStats, OutgoingEmail,
+#[cfg(feature = "legacy-roodb")]
 };
+#[cfg(feature = "legacy-roodb")]
 
+#[cfg(feature = "legacy-roodb")]
 pub use database::{
+#[cfg(feature = "legacy-roodb")]
     CodeAgentMessageRow, CodeAgentSessionRow, CodeAgentToolCallRow, CouncilClaimRow,
+#[cfg(feature = "legacy-roodb")]
     DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow, MessageRow, OuroborosGateAuditRow,
+#[cfg(feature = "legacy-roodb")]
     OuroborosMemoryEventRow, RecordCodeAgentToolCallParams, RewardLogRow, RooDb, RooDbConfig,
+#[cfg(feature = "legacy-roodb")]
     SkillEvidenceRow, SkillRow, VaultEmbeddingRow,
+#[cfg(feature = "legacy-roodb")]
 };
+#[cfg(feature = "legacy-roodb")]
 
 #[allow(deprecated)]
 pub use persistence::LadybugDb;

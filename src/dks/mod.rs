@@ -217,7 +217,8 @@ impl DKSSystem {
     }
 
     /// Persist current state to database
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
+    #[cfg(feature = "legacy-roodb")]
+pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
         let timestamp = current_timestamp();
 
         // Save population snapshot
@@ -253,7 +254,8 @@ impl DKSSystem {
     }
 
     /// Initialize DKS database schema
-    pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
+    #[cfg(feature = "legacy-roodb")]
+pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
         let sql = r#"
             CREATE TABLE IF NOT EXISTS dks_snapshots (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,

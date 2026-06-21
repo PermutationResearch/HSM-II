@@ -71,7 +71,9 @@ impl ResolvedSignature {
         }
     }
 
+#[cfg(feature = "legacy-roodb")]
     /// Create from a static template + optimized config + demonstrations.
+#[cfg(feature = "legacy-roodb")]
     pub fn from_optimized(
         sig: &DspySignature,
         config: &DspyOptimizedConfigRow,

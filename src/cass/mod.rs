@@ -209,7 +209,8 @@ impl CASS {
     }
 
     /// Persist CASS state to RooDB
-    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
+    #[cfg(feature = "legacy-roodb")]
+pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
         // Persist embedding cache
         for (skill_id, embedding) in &self.embedding_cache {
             let skill_id_sql = sql_string_literal(skill_id);
@@ -233,7 +234,8 @@ impl CASS {
     }
 
     /// Initialize CASS database schema
-    pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
+    #[cfg(feature = "legacy-roodb")]
+pub async fn init_schema(db: &crate::database::RooDb) -> anyhow::Result<()> {
         let sql = r#"
             CREATE TABLE IF NOT EXISTS cass_embeddings (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
