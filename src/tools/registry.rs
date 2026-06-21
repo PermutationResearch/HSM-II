@@ -26,6 +26,12 @@ pub struct ToolRegistry {
     audit_trail: Option<crate::personal::task_trail::TaskTrail>,
     /// Named bundles (metadata; tools must already be registered).
     bundles: HashMap<String, ToolBundle>,
+    /// SEB execution broker for certificate-bound authority.
+    seb: crate::harness::seb::ExecutionBroker,
+    /// Current task state for context-aware sandbox decisions (LedgerAgent).
+    task_state: Option<crate::harness::ledger::TaskState>,
+    /// Current certificate ID for this execution session.
+    active_certificate: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,6 +49,9 @@ impl ToolRegistry {
     }
 
     pub fn new_with_permissions(permissions: ToolPermissionContext) -> Self {
+        let hmac_secret = std::env::var("HSM_HMAC_SECRET")
+            .unwrap_or_else(|_| "default-hmac-secret-change-me".to_string())
+            .into_bytes();
         Self {
             tools: HashMap::new(),
             timeout: Duration::from_secs(60),
@@ -51,12 +60,77 @@ impl ToolRegistry {
             harness_context: None,
             audit_trail: None,
             bundles: HashMap::new(),
+            seb: crate::harness::seb::ExecutionBroker::new(hmac_secret),
+            task_state: None,
+            active_certificate: None,
         }
     }
 
     /// Share the same [`TaskTrail`] as [`crate::personal::EnhancedPersonalAgent`] for unified JSONL audit.
     pub fn set_audit_trail(&mut self, trail: Option<crate::personal::task_trail::TaskTrail>) {
         self.audit_trail = trail;
+    }
+
+    /// Initialize task state for context-aware sandbox decisions (LedgerAgent).
+    pub fn init_task_state(&mut self, task_id: &str, agent_id: u64, max_mutations: u32) {
+        self.task_state = Some(crate::harness::ledger::TaskState::new(
+            task_id.to_string(), agent_id, max_mutations,
+        ));
+    }
+
+    /// Issue a certificate for the current task (SEB).
+    pub async fn issue_certificate(
+        &mut self,
+        agent_id: u64,
+        task_key: &str,
+        scope: crate::harness::seb::CertificateScope,
+    ) -> anyhow::Result<String> {
+        let cert = self.seb.issue_certificate(crate::harness::seb::CertificateRequest {
+            agent_id,
+            task_key: task_key.to_string(),
+            requested_scope: scope,
+            justification: "task execution".into(),
+        }).await?;
+        let id = cert.id.clone();
+        self.active_certificate = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Get context-aware sandbox decision from task state (LedgerAgent).
+    pub fn sandbox_decision(&self) -> crate::harness::ledger::ContextAwareDecision {
+        match &self.task_state {
+            Some(state) => crate::harness::ledger::context_aware_sandbox_decision(state),
+            None => crate::harness::ledger::ContextAwareDecision {
+                sandbox_level: crate::harness::ledger::SandboxRecommendation::FullAccess,
+                risk_score: 0.0,
+                reasons: vec!["no task state initialized".into()],
+                state_summary: crate::harness::ledger::TaskStateSummary {
+                    task_id: String::new(),
+                    agent_id: 0,
+                    fact_count: 0,
+                    active_constraints: 0,
+                    conditions_met: 0,
+                    mutation_count: 0,
+                    max_mutations: 0,
+                    tools_used_count: 0,
+                    files_modified_count: 0,
+                    age_secs: 0,
+                },
+            },
+        }
+    }
+
+    /// Get dynamic permission set for a specific tool call (TinyContainer).
+    pub fn permissions_for_tool(&self, tool_name: &str) -> crate::harness::permissions::PermissionSet {
+        crate::harness::permissions::PermissionSet::for_tool(
+            tool_name,
+            &crate::harness::permissions::ToolCallContext::default(),
+        )
+    }
+
+    /// Get the SEB audit log.
+    pub async fn seb_audit_log(&self) -> Vec<crate::harness::seb::AuditEvent> {
+        self.seb.get_audit_log().await
     }
 
     pub fn permissions(&self) -> &ToolPermissionContext {
@@ -346,6 +420,37 @@ impl ToolRegistry {
             }
         }
 
+        // ── SEB: Certificate verification ──
+        if let Some(ref cert_id) = self.active_certificate.clone() {
+            if let Err(e) = self.seb.verify(cert_id, &call.name, call.parameters.get("path").and_then(|v| v.as_str())).await {
+                warn!(target: "hsm_seb", tool = %call.name, "certificate verification failed: {}", e);
+                crate::runtime_control::mark_runtime_idle();
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(format!("SEB denied: {e}")),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                };
+            }
+        }
+
+        // ── Ledger: Record tool usage in task state ──
+        if let Some(ref mut state) = self.task_state {
+            state.record_tool_usage(&call.name, call.parameters.get("path").and_then(|v| v.as_str()), true);
+            // Record file modifications for write/edit tools
+            if matches!(call.name.as_str(), "write" | "edit") {
+                if let Some(path) = call.parameters.get("path").and_then(|v| v.as_str()) {
+                    state.record_file_modification(path);
+                }
+            }
+        }
+
+        // ── TinyContainer: Dynamic permissions for this call ──
+        let _perm_set = self.permissions_for_tool(&call.name);
+        // Permissions are computed and available for tool implementations that
+        // want to check them. The actual enforcement happens in the tool itself
+        // or via the purity trait bound on the execution context.
+
         let output = if let Some(tool) = self.tools.get(&call.name) {
             debug!(
                 "Executing tool: {} with params: {:?}",
@@ -404,6 +509,18 @@ impl ToolRegistry {
             warn!("Tool not found: {}", call.name);
             ToolOutput::error(format!("Tool '{}' not found", call.name))
         };
+
+        // ── SEB: Record mutation if tool succeeded and was a mutating action ──
+        if output.success && matches!(call.name.as_str(), "write" | "edit" | "bash" | "exec") {
+            if let Some(ref cert_id) = self.active_certificate.clone() {
+                if let Err(e) = self.seb.record_mutation(cert_id).await {
+                    warn!(target: "hsm_seb", "failed to record mutation: {}", e);
+                }
+            }
+            if let Some(ref mut state) = self.task_state {
+                state.record_mutation();
+            }
+        }
 
         if !output.success {
             if let Some(err_txt) = output.error.as_deref() {
