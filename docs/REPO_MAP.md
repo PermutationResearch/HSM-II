@@ -52,7 +52,6 @@ Company OS product path unless a task explicitly says otherwise.
 | Path | Role |
 |------|------|
 | `company-os-sdk/` | Tracked submodule for Python/TypeScript SDKs and OpenAPI contract. |
-| `services/statica/` | Tracked submodule for Statica. Treat as adjacent product/source, not the Company OS backend. |
 | `services/agent-chat-harness/`, `services/claude-harness/`, `services/executor/` | Node services that support harness and executor lanes. |
 
 ## Artifact and generated-output zones

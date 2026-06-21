@@ -404,10 +404,10 @@ the security exhibit.
 These don't gate market-readiness but accumulate compounding interest the
 longer they sit. Schedule one per sprint.
 
-- [ ] **TD-01 — Delete `services/statica/`** — XS
-  - We adapted the ideas. The Go+Next code is dead weight to maintain
-  - Or: clearly document why it stays
-  - Owner: TBD · Depends: none
+- [x] **TD-01 — Delete `services/statica/`** — XS
+  - Ideas harvested into native Company OS board/runtime/dead-star routes
+  - Guarded by `scripts/statica-native-parity-contract.test.mjs`
+  - Owner: Codex · Depends: none
 
 - [ ] **TD-02 — Resolve `pool_live` unused-variable warning** — XS
   - Owner: TBD · Depends: none

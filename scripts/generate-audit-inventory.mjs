@@ -72,8 +72,7 @@ const groups = [
   ],
   ["Company console", (file) => file.startsWith("web/company-console/") && !file.includes("/.next/")],
   ["Desktop console", (file) => file.startsWith("web/company-console-desktop/")],
-  ["Node/TS services", (file) => file.startsWith("services/") && !file.startsWith("services/statica/")],
-  ["Statica service/app", (file) => file.startsWith("services/statica/")],
+  ["Node/TS services", (file) => file.startsWith("services/")],
   ["SDKs", (file) => file.startsWith("company-os-sdk/")],
   ["Scripts", (file) => file.startsWith("scripts/") || file.startsWith("company-os-up.sh")],
   [
@@ -115,14 +114,14 @@ md.push("### Project Understanding");
 md.push("");
 md.push("- Root: `/Users/cno/hyper-stigmergic-morphogenesisII`.");
 md.push(
-  "- Project type: mixed Rust/TypeScript/JavaScript/Python/Go monorepo for HSM-II / Company OS agent runtime, console, SDKs, harnesses, tool execution, schedulers, migrations, and Statica-derived UI/service code.",
+    "- Project type: mixed Rust/TypeScript/JavaScript/Python/Go monorepo for HSM-II / Company OS agent runtime, console, SDKs, harnesses, tool execution, schedulers, migrations, and native board/runtime/dead-star code.",
 );
 md.push("- Main Rust manifests: `Cargo.toml`, `crates/hsm-api-contract/Cargo.toml`, `native/company_os_native/Cargo.toml`.");
 md.push(
-  "- Main JS/TS manifests: `web/package.json`, `web/company-console/package.json`, `web/company-console-desktop/package.json`, `services/*/package.json`, `services/statica/package.json`, `company-os-sdk/typescript/package.json`, `docs-site/package.json`.",
+  "- Main JS/TS manifests: `web/package.json`, `web/company-console/package.json`, `web/company-console-desktop/package.json`, `services/*/package.json`, `company-os-sdk/typescript/package.json`, `docs-site/package.json`.",
 );
 md.push(
-  "- Python/Go manifests: `company-os-sdk/python/pyproject.toml`, `agent_tools/scripts/requirements.txt`, `scripts/meta-harness/requirements.txt`, `services/statica/server/go.mod`.",
+  "- Python/Go manifests: `company-os-sdk/python/pyproject.toml`, `agent_tools/scripts/requirements.txt`, `scripts/meta-harness/requirements.txt`.",
 );
 md.push(
   "- Primary untrusted input surfaces: HTTP/API routes, agent-chat prompts and tool calls, filesystem path parameters, shell/subprocess tools, connector/webhook/API clients, uploaded/attached files, markdown/rendered content, SQL-backed Company OS endpoints, daemon registration/heartbeat APIs, MCP/tool bridges, SDK/server examples, and config-driven schedulers.",
@@ -144,7 +143,7 @@ md.push("1. Auth/authz, credentials, daemon registration, runtime policy, and Co
 md.push("2. Tool execution, filesystem access, subprocess/shell, browser/API/web ingestion, MCP bridges.");
 md.push("3. SQL migrations/data access and concurrency-sensitive task/run state.");
 md.push("4. Next.js/API routes and frontend trust boundaries.");
-md.push("5. Node/TS services, SDKs, desktop app, Statica service/app.");
+md.push("5. Node/TS services, SDKs, desktop app.");
 md.push("6. Scripts/config/templates/skills/operator docs that affect execution.");
 md.push("7. Tests/examples for security assumptions and missing coverage.");
 md.push("");

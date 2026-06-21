@@ -441,7 +441,7 @@ Generated reference: [`ARCHITECTURE.generated.md`](ARCHITECTURE.generated.md) (v
 
 ## Fresh Clone
 
-This repository tracks `company-os-sdk/` and `services/statica/` as submodules. After cloning, initialize them with:
+This repository tracks `company-os-sdk/` as a submodule. After cloning, initialize it with:
 
 ```bash
 git submodule update --init --recursive
@@ -459,24 +459,14 @@ git submodule update --init --recursive
 
 ---
 
-## Statica — Kanban Board & Managed Agents
+## Native Agent Board & Managed Agents
 
-[`services/statica/`](./services/statica/) ships the full **Statica** platform: a Kanban board
-where you assign issues to AI agents and they execute work autonomously.
+The former Statica reference has been harvested into the native Company OS stack:
+Kanban board UX, runtime daemon registry, managed-agent checkout lifecycle, and
+the Dead Star contributor ledger all run through `hsm_console` and
+`web/company-console`.
 
-```bash
-# Start the stack (Postgres + backend + frontend via Docker)
-cd services/statica && make selfhost
-
-# Install CLI and connect the local daemon
-brew install statica-ai/tap/statica
-statica setup self-host
-
-# Open board
-open http://localhost:3000   # login: any email, code 888888
-```
-
-See **[docs/STATICA.md](./docs/STATICA.md)** for the full guide.
+See **[docs/STATICA.md](./docs/STATICA.md)** for the parity map and native routes.
 
 ---
 

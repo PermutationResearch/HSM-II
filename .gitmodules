@@ -1,7 +1,3 @@
 [submodule "company-os-sdk"]
 	path = company-os-sdk
 	url = https://github.com/HSM-II/Company-OS.git
-[submodule "services/statica"]
-	path = services/statica
-	url = https://github.com/statica-ai/statica.git
-	ignore = untracked

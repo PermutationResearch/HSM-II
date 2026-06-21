@@ -1,9 +1,8 @@
 # Statica — Managed Agents Platform (in Rust)
 
-Statica's full feature set has been **adapted to the Company OS Rust stack** — no separate
-Go process required. The original repository remains in
-[`services/statica/`](../services/statica/) as a reference implementation; the working system
-is the Rust modules and Next.js panels listed below.
+Statica's useful feature set has been **adapted to the Company OS Rust stack** — no separate
+Go process or checked-out Statica submodule required. The working system is the Rust
+modules and Next.js panels listed below.
 
 ---
 
@@ -202,9 +201,6 @@ without a heartbeat.
 ## Troubleshooting
 
 ```bash
-# Backend logs (when running via Docker)
-docker compose -f services/statica/docker-compose.selfhost.yml logs backend
-
 # Daemon registration not appearing?
 curl http://localhost:3847/api/company/companies/<id>/runtime/daemons | jq .
 

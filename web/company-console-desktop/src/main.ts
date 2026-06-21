@@ -6,6 +6,8 @@ import * as os from "os";
 import * as path from "path";
 
 const children: ChildProcess[] = [];
+const MAX_HEALTH_RESPONSE_BYTES = 256 * 1024;
+const ALLOWED_LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 function getRepoRoot(): string {
   // dist/ → company-console-desktop → web → repo root (contains Cargo.toml)
@@ -215,12 +217,16 @@ function findFreePort(startPort: number): Promise<number> {
 }
 
 async function waitForOk(url: string, timeoutMs: number): Promise<void> {
+  assertLocalHttpUrl(url);
   const deadline = Date.now() + timeoutMs;
   let lastErr = "";
   while (Date.now() < deadline) {
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(2000) });
-      if (r.ok) return;
+      if (r.ok) {
+        await responseTextLimited(r, MAX_HEALTH_RESPONSE_BYTES);
+        return;
+      }
       lastErr = `${r.status}`;
     } catch (e) {
       lastErr = e instanceof Error ? e.message : String(e);
@@ -228,6 +234,44 @@ async function waitForOk(url: string, timeoutMs: number): Promise<void> {
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`Timeout waiting for ${url} (last: ${lastErr})`);
+}
+
+function assertLocalHttpUrl(rawUrl: string): void {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" || !ALLOWED_LOCAL_HOSTS.has(parsed.hostname)) {
+    throw new Error(`desktop launcher blocked non-local URL: ${parsed.protocol}//${parsed.hostname}`);
+  }
+}
+
+async function responseTextLimited(res: Response, maxBytes: number): Promise<string> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength) {
+    const parsed = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new Error(`response exceeds ${maxBytes} bytes`);
+    }
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`response exceeds ${maxBytes} bytes`);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return text + decoder.decode();
 }
 
 async function assertPortFree(port: number, label: string): Promise<void> {

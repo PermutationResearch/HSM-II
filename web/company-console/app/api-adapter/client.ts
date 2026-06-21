@@ -1,19 +1,111 @@
 import { getConsoleApiBase } from "../lib/console-api-base";
 
 const API_BASE = getConsoleApiBase();
+const MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export class ApiError extends Error {
-  constructor(public status: number, public body: unknown) {
-    super(`API ${status}`);
+  constructor(
+    public status: number,
+    public body: unknown,
+    message = `API ${status}`,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function createRequestId(): string {
+  return `hsm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readCsrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.split("; ").find((c) => c.startsWith("hsm_csrf="));
+  if (!match) return null;
+  return decodeURIComponent(match.split("=").slice(1).join("=")) || null;
+}
+
+async function readLimitedText(res: Response, maxBytes = MAX_JSON_RESPONSE_BYTES): Promise<string> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength) {
+    const parsed = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new Error(`Response body exceeded ${maxBytes} bytes`);
+    }
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error(`Response body exceeded ${maxBytes} bytes`);
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response body exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(body);
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const text = await readLimitedText(res);
+  if (!text.trim()) return null;
+  return JSON.parse(text);
+}
+
+async function parseErrorBody(res: Response): Promise<{ body: unknown; message: string }> {
+  try {
+    const body = await readJson(res);
+    if (body && typeof body === "object" && "error" in body) {
+      const error = (body as { error?: unknown }).error;
+      if (typeof error === "string" && error.trim()) return { body, message: error };
+    }
+    return { body, message: `API ${res.status}` };
+  } catch {
+    return { body: null, message: `API ${res.status}` };
   }
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const opts: RequestInit = { method, headers: { "Content-Type": "application/json" } };
-  if (body) opts.body = JSON.stringify(body);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Request-ID": createRequestId(),
+  };
+  const csrf = readCsrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+
+  const opts: RequestInit = { method, headers, credentials: "include" };
+  if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(`${API_BASE}${path}`, opts);
-  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
-  return res.json();
+  if (!res.ok) {
+    const { body: errorBody, message } = await parseErrorBody(res);
+    throw new ApiError(res.status, errorBody, message);
+  }
+  if (res.status === 204) return undefined as T;
+  return readJson(res) as Promise<T>;
 }
 
 export const api = {
