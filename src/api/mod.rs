@@ -316,7 +316,94 @@ pub struct SkillSummary {
     pub usage_count: u64,
 }
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
+// ── Typed API Errors ───────────────────────────────────────────────────
+
+/// Typed error for API handlers. Replaces `(StatusCode, String)` with
+/// structured errors that carry context and enable compile-time exhaustiveness.
+#[derive(Debug)]
+pub enum ApiError {
+    /// World state not initialized (503)
+    WorldNotReady,
+    /// Request validation failed (400)
+    BadRequest(String),
+    /// Resource not found (404)
+    NotFound(String),
+    /// Unauthorized (401)
+    Unauthorized,
+    /// Rate limit exceeded (429)
+    RateLimited,
+    /// Internal server error (500)
+    Internal(String),
+    /// Payload too large (413)
+    PayloadTooLarge,
+}
+
+impl ApiError {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Self::WorldNotReady => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::WorldNotReady => "World not initialized".into(),
+            Self::BadRequest(msg) => msg.clone(),
+            Self::NotFound(msg) => msg.clone(),
+            Self::Unauthorized => "Unauthorized".into(),
+            Self::RateLimited => "Rate limit exceeded".into(),
+            Self::Internal(msg) => msg.clone(),
+            Self::PayloadTooLarge => "Payload too large".into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl axum::response::IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        let status = self.status_code();
+        let body = Json(serde_json::json!({
+            "error": self.message(),
+            "status": status.as_u16(),
+        }));
+        (status, body).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError::Internal(e.to_string())
+    }
+}
+
+impl From<(StatusCode, String)> for ApiError {
+    fn from((status, msg): (StatusCode, String)) -> Self {
+        match status.as_u16() {
+            400 => ApiError::BadRequest(msg),
+            401 => ApiError::Unauthorized,
+            404 => ApiError::NotFound(msg),
+            429 => ApiError::RateLimited,
+            503 => ApiError::WorldNotReady,
+            413 => ApiError::PayloadTooLarge,
+            _ => ApiError::Internal(msg),
+        }
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
 
 const MAX_HONCHO_PEER_JSON_BYTES: u64 = 512 * 1024;
 const MAX_HONCHO_CONTEXT_BUDGET: usize = 32_000;
@@ -325,20 +412,14 @@ const MAX_HONCHO_CONTEXT_BUDGET: usize = 32_000;
 
 fn require_world(
     world: &Option<HyperStigmergicMorphogenesis>,
-) -> Result<&HyperStigmergicMorphogenesis, (StatusCode, String)> {
-    world.as_ref().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "World not initialized".to_string(),
-    ))
+) -> Result<&HyperStigmergicMorphogenesis, ApiError> {
+    world.as_ref().ok_or(ApiError::WorldNotReady)
 }
 
 fn require_world_mut(
     world: &mut Option<HyperStigmergicMorphogenesis>,
-) -> Result<&mut HyperStigmergicMorphogenesis, (StatusCode, String)> {
-    world.as_mut().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "World not initialized".to_string(),
-    ))
+) -> Result<&mut HyperStigmergicMorphogenesis, ApiError> {
+    world.as_mut().ok_or(ApiError::WorldNotReady)
 }
 
 fn now_ts() -> u64 {
