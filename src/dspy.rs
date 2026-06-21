@@ -148,6 +148,7 @@ impl SignatureStore {
     }
 
     /// Refresh cache from RooDB — load all active optimized configs + their demonstrations.
+    #[cfg(feature = "legacy-roodb")]
     pub async fn refresh_from_db(&mut self, db: &RooDb) {
         let sig_names = match db.list_dspy_signature_names().await {
             Ok(names) => names,
@@ -349,7 +350,7 @@ pub async fn run_signature_traced(
     model: &str,
     sig: &DspySignature,
     ctx: &DspyContext<'_>,
-    roodb: Option<Arc<RooDb>>,
+    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
     store: Option<&SignatureStore>,
 ) -> Result<TraceResult, String> {
     let start = Instant::now();
@@ -361,8 +362,9 @@ pub async fn run_signature_traced(
         ResolvedSignature::from_template(sig)
     };
 
-    // Fetch RooDB context
+    // Fetch RooDB context (only when legacy-roodb feature is enabled)
     let mut roodb_context = String::new();
+    #[cfg(feature = "legacy-roodb")]
     if let (Some(ref db), Some(ref sql)) = (&roodb, &resolved.roodb_query) {
         if !ctx.grounded.trim().is_empty() {
             match db.raw_query(sql).await {
@@ -424,10 +426,13 @@ pub async fn run_signature(
     model: &str,
     sig: &DspySignature,
     ctx: &DspyContext<'_>,
-    roodb: Option<Arc<RooDb>>,
+    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
 ) -> Result<String, String> {
     // Backward compat: call traced version, return just the output string
+    #[cfg(feature = "legacy-roodb")]
     let trace = run_signature_traced(ollama, model, sig, ctx, roodb, None).await?;
+    #[cfg(not(feature = "legacy-roodb"))]
+    let trace = run_signature_traced(ollama, model, sig, ctx, None).await?;
     Ok(trace.output)
 }
 
@@ -494,6 +499,7 @@ pub fn infer_failure_metadata(
 }
 
 /// Persist a trace result to RooDB (fire-and-forget from caller).
+#[cfg(feature = "legacy-roodb")]
 pub async fn persist_trace(db: &RooDb, trace: &TraceResult) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -564,6 +570,7 @@ fn word_overlap(a: &str, b: &str) -> f64 {
 
 /// Bootstrap demonstrations from high-scoring traces.
 /// Selects diverse, high-quality examples for each signature.
+#[cfg(feature = "legacy-roodb")]
 pub async fn bootstrap_demonstrations(
     db: &RooDb,
     signature_name: &str,
@@ -705,6 +712,7 @@ impl DspyMutationStyle {
 ///
 /// When `gepa_mutation_names` is set (from [`crate::gepa::collect_bundle`] / bundle JSON),
 /// mutation order follows failure clusters first instead of a flat `trial % 6` rotation.
+#[cfg(feature = "legacy-roodb")]
 pub async fn optimize_signature(
     ollama: &Ollama,
     model: &str,
@@ -958,6 +966,7 @@ pub async fn optimize_signature(
     })
 }
 
+#[cfg(feature = "legacy-roodb")]
 struct EvaluateConfigParams<'a> {
     ollama: &'a Ollama,
     model: &'a str,
@@ -972,6 +981,7 @@ struct EvaluateConfigParams<'a> {
 /// Evaluate a config variant on the eval set.
 /// Runs the signature with the given system/prompt/demos on each eval trace's question,
 /// then scores outputs by checking if they match the expected format.
+#[cfg(feature = "legacy-roodb")]
 async fn evaluate_config(p: EvaluateConfigParams<'_>) -> f64 {
     let EvaluateConfigParams {
         ollama,
@@ -1230,6 +1240,7 @@ async fn rewrite_prompt_with_bias(
 }
 
 /// Run optimization for ALL signatures that have enough traces.
+#[cfg(feature = "legacy-roodb")]
 pub async fn optimize_all_signatures(
     ollama: &Ollama,
     model: &str,

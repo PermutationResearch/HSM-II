@@ -355,23 +355,15 @@ pub use email::{
     memory::{ConversationThread, EmailMemory},
     responder::{QuickReplyType, ResponseGenerator, ResponseTemplate, Tone},
     Attachment, Email, EmailAction, EmailAgent, EmailConfig, EmailStats, OutgoingEmail,
-#[cfg(feature = "legacy-roodb")]
 };
-#[cfg(feature = "legacy-roodb")]
 
 #[cfg(feature = "legacy-roodb")]
 pub use database::{
-#[cfg(feature = "legacy-roodb")]
     CodeAgentMessageRow, CodeAgentSessionRow, CodeAgentToolCallRow, CouncilClaimRow,
-#[cfg(feature = "legacy-roodb")]
     DspyDemonstrationRow, DspyOptimizedConfigRow, DspyTraceRow, MessageRow, OuroborosGateAuditRow,
-#[cfg(feature = "legacy-roodb")]
     OuroborosMemoryEventRow, RecordCodeAgentToolCallParams, RewardLogRow, RooDb, RooDbConfig,
-#[cfg(feature = "legacy-roodb")]
     SkillEvidenceRow, SkillRow, VaultEmbeddingRow,
-#[cfg(feature = "legacy-roodb")]
 };
-#[cfg(feature = "legacy-roodb")]
 
 #[allow(deprecated)]
 pub use persistence::LadybugDb;
@@ -379,10 +371,13 @@ pub use persistence::{ContextSnapshotRow, CouncilDecisionRow, HsmSqliteStore, Tr
 
 pub use disk_backed_vector_index::DiskBackedVectorIndex;
 pub use dspy::{
-    bootstrap_demonstrations, infer_failure_metadata, optimize_all_signatures, optimize_signature,
-    persist_trace, run_signature, run_signature_traced, Demonstration, DspyContext,
+    infer_failure_metadata, run_signature, run_signature_traced, Demonstration, DspyContext,
     DspyMutationStyle, DspySignature, OptimizationResult, ResolvedSignature, SignatureStore,
     TraceResult,
+};
+#[cfg(feature = "legacy-roodb")]
+pub use dspy::{
+    bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
 };
 pub use dspy_session::{
     DspySession, DspySessionAdapter, OptimizationExample, SessionConfig, SessionSnapshot,
