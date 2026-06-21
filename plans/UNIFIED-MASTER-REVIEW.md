@@ -39,7 +39,7 @@
 | **B5** | ENV.md | ✅ | `ENV.md` exists (82 lines) | Complete. |
 | **B6** | Backup script | ✅ | `scripts/company_os_backup.sh` — pg_dump with Docker fallback | Complete. Supports local pg_dump or Docker container. |
 | **B7** | Crawl limits | ❌ | Not started | No concurrent tab/memory/disk limits |
-| **B8** | Structured logging | ⚠️ | `structured-logger.ts` exists with `createStructuredLogger()` — JSON output with timestamp/level/component/event/fields | 4/9 lib files import it. 5 files still use raw `console.*`. Adoption incomplete. |
+| **B8** | Structured logging | ✅ | `structured-logger.ts` exists. All 9 lib files now use `createStructuredLogger()`. | Complete. No raw `console.*` remaining in lib files. |
 | **C1** | Parent chunks | ⚠️ | Postgres migration `20260621130000` adds `parent_chunk_id`, `chunk_depth`, `tree_path` | Migration exists but Kura SQLite schema not updated (separate project). |
 | **C2** | Chunk adjacency | ⚠️ | Postgres migration `20260621130000` creates `chunk_adjacency` table | Same — Postgres done, Kura separate. |
 | **C3** | Provenance table | ⚠️ | Postgres migration `20260621150000` creates `knowledge_source_chunks` | Same. |
@@ -72,7 +72,7 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 15/37 fully done (41%). 23/37 have some progress (62%). 9/37 not started (24%).**
+**Completion: 16/37 fully done (43%). 22/37 have some progress (59%). 9/37 not started (24%).**
 
 **Session progress (addthiscodetomain branch):**
 - A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
