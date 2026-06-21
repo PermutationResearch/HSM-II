@@ -2233,6 +2233,7 @@ impl App {
     }
 
     /// Connect (or reconnect) to RooDB from chat: `/connect [url]`
+    #[cfg(feature = "legacy-roodb")]
     fn do_connect_roodb(&mut self, url: String) {
         let config = RooDbConfig::from_url(&url);
         let db = RooDb::new(&config);
@@ -3947,6 +3948,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(feature = "legacy-roodb")]
     async fn hydrate_skillbank_from_roodb(&mut self, db: Arc<RooDb>) -> anyhow::Result<()> {
         let rows = db.fetch_skills(200).await.unwrap_or_default();
         let row_count = rows.len();
@@ -8697,6 +8699,7 @@ fn verify_claim_block(
 }
 
 async fn persist_council_claims(
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
     question: &str,
     verification: &VerificationResult,
@@ -9220,6 +9223,7 @@ struct CouncilRunSimpleParams<'a> {
     grounded: &'a str,
     agent_context: &'a str,
     evidence: &'a EvidenceIndex,
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
     council_tx: &'a tokio::sync::broadcast::Sender<String>,
     graph_tx: &'a tokio::sync::broadcast::Sender<String>,
@@ -9237,6 +9241,7 @@ struct CouncilRunDebateParams<'a> {
     grounded: &'a str,
     agent_context: &'a str,
     evidence: &'a EvidenceIndex,
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
     council_tx: &'a tokio::sync::broadcast::Sender<String>,
     graph_tx: &'a tokio::sync::broadcast::Sender<String>,
@@ -9253,6 +9258,7 @@ struct CouncilRunOrchestrateParams<'a> {
     grounded: &'a str,
     agent_context: &'a str,
     evidence: &'a EvidenceIndex,
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
     council_tx: &'a tokio::sync::broadcast::Sender<String>,
     graph_tx: &'a tokio::sync::broadcast::Sender<String>,
@@ -9269,6 +9275,7 @@ struct CouncilRunLlmDeliberationParams<'a> {
     council_tx: &'a tokio::sync::broadcast::Sender<String>,
     graph_tx: &'a tokio::sync::broadcast::Sender<String>,
     bg_tx: &'a mpsc::UnboundedSender<BgEvent>,
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
     agent_count: usize,
     council_session: Arc<Mutex<DspySession<NoopSessionAdapter>>>,
@@ -9544,6 +9551,7 @@ async fn attempt_semantic_repair(
     grounded: &str,
     agent_context: &str,
     prior: &str,
+    #[cfg(feature = "legacy-roodb")]
     roodb: Option<Arc<RooDb>>,
 ) -> Result<String, String> {
     let ctx = DspyContext {
@@ -10953,6 +10961,7 @@ async fn index_vault_embeddings(
     Ok((notes.len(), embedded, skipped, errors))
 }
 
+#[cfg(feature = "legacy-roodb")]
 async fn ensure_roodb(s: &ApiState) -> Result<Arc<RooDb>, String> {
     if let Some(db) = s.roodb.read().await.clone() {
         return Ok(db);
