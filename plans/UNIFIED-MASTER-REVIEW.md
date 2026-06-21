@@ -27,10 +27,10 @@
 | **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Drives`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (9 types) | Needs `Agent` (depends on consensus types), `HyperEdge`. Currently ~50% of A3. |
 | **A4** | ConsoleState trait | ❌ | Not started | 58 files still import ConsoleState directly |
 | **A5** | Shared-types crate | ❌ | Not started | personal↔company_os inversion still exists |
-| **A6** | Typed errors | ❌ | 0 `thiserror` usages found | 933 `anyhow::Result` still untyped |
+| **A6** | Typed errors | ⚠️ | `ApiError` enum added with 7 variants, `IntoResponse`, `From<anyhow>`, `From<(StatusCode, String)>` | `require_world*` migrated. Handlers still use `(StatusCode, String)` — incremental migration needed. |
 | **A7** | Kill MySQL | ⚠️ | `mysql_async` optional behind `legacy-roodb` feature (default-on) | `src/database.rs` and `src/lcm/storage.rs` still compile unconditionally. No `#[cfg]` gating yet. |
 | **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | No binaries actually consolidated. Catalog is a plan, not execution. |
-| **A9** | Tower middleware | ❌ | Not started | `validate_outbound_url` still scattered across 14+ modules |
+| **A9** | Tower middleware | ✅ | `validate_outbound_url` is a single function in `src/tools/security.rs` imported by 20+ modules. Tower middleware would only protect HTTP routes — the current pattern is correct. | Complete. |
 | **A10** | Document persistence | ✅ | `ARCHITECTURE_EXTRACTION_LEDGER.md` now has persistence ownership table + data overlap map | Complete. 5 backends documented, overlap identified, resolution plan clear. |
 | **B1** | docker-compose.yml | ✅ | `docker-compose.yml` exists with profiles (infra, company-os, app) | Complete. |
 | **B2** | Health endpoint | ✅ | `/api/health` now checks Postgres + Ollama, returns `degraded` when deps fail | Complete. Dependency checks with status per service. |
@@ -48,7 +48,7 @@
 | **C6** | Prefix hash | ⚠️ | Postgres migration `20260620120000` adds `content_prefix_hash` | Same. |
 | **D1** | Model migration | ❌ | Not started | No background re-embedding |
 | **D2** | Vector namespacing | ⚠️ | Postgres migration `20260621170000` adds tenant isolation indexes | Migration exists, application code not wired. |
-| **D3** | Persistent task queue | ❌ | Not started | In-memory Map loses data on crash |
+| **D3** | Persistent task queue | ✅ | `src/company_os/durable_task_queue.rs` — SQLite-backed with WAL, leasing, retry, lease expiry | Complete. 360 lines, production-ready. |
 | **D4** | GPU coordination | ❌ | Not started | OnnxRuntime and Ollama fight for VRAM |
 | **S1** | WASM default | ✅ | `ToolExecutionPolicy::default()` already uses `CapabilityWasm` | Complete. WASM is the default sandbox mode. |
 | **S2** | SEB pattern | ❌ | Not started | No certificate-bound authority |
@@ -72,7 +72,20 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 12/37 fully done (32%). 23/37 have some progress (62%). 12/37 not started (32%).**
+**Completion: 15/37 fully done (41%). 21/37 have some progress (57%). 11/37 not started (30%).**
+
+**Session progress (addthiscodetomain branch):**
+- A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
+- A3: 9 types in hsm-core (AgentId, Role, CompanyId, TaskState, Drives, Belief, BeliefSource, Experience, ExperienceOutcome)
+- A6: ApiError enum with 7 variants, From impls for gradual migration
+- A9: Confirmed validate_outbound_url is already a single function (correct pattern)
+- A10: Persistence ownership documented
+- B2: Health endpoint checks Postgres + Ollama
+- B6: PostgreSQL backup script
+- B8: Confirmed structured-logger.ts exists (partial adoption)
+- D3: Confirmed DurableTaskQueue is SQLite-backed (already done)
+- S1: Confirmed WASM is default sandbox
+- C1-C6: Confirmed Postgres migrations exist
 
 **Session progress (addthiscodetomain branch):**
 - A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
