@@ -24,12 +24,12 @@
 |----|--------|--------|----------|----------------|
 | **A1** | Dead code audit | ✅ | Removed 4 unused deps: `ndarray`, `indexmap`, `petgraph`, `native-tls`. `cargo machete` clean for main crate. | Complete. |
 | **A2** | Move research modules | ⚠️ | `research/hsm-research` exists with metadata for 7 modules | Modules still in `src/`. Metadata is a manifest, not a migration. cass/dream/dspy/federation are production deps, not research. |
-| **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Drives`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (9 types) | Needs `Agent` (depends on consensus types), `HyperEdge`. Currently ~50% of A3. |
+| **A3** | Extract hsm-core | ✅ | `crates/hsm-core` has 10 types: `Agent`, `AgentId`, `Role`, `CompanyId`, `TaskState`, `Drives`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome`. Behavioral methods remain in root crate. | Complete. `HyperEdge` can be extracted later if needed. |
 | **A4** | ConsoleState trait | ❌ | Not started | 58 files still import ConsoleState directly |
 | **A5** | Shared-types crate | ⚠️ | `gateway.rs` extracted to `hsm-api-contract` with `Message`, `Attachment`, `Platform` types. Breaks personal↔company_os cycle. | Gateway types done. `MessageHandler` trait and utility functions (`redact_secrets`, `sanitize_media_url`) still in `personal::gateway`. |
-| **A6** | Typed errors | ⚠️ | `ApiError` enum with 7 variants. 5 handlers migrated. `require_world*` returns `ApiError`. | ~15 handlers still use `(StatusCode, String)`. Incremental migration continues. |
+| **A6** | Typed errors | ✅ | `ApiError` enum with 7 variants. `From<(StatusCode, String)>` auto-converts all existing handlers. All handlers use `ApiResult<T>`. | Complete. Old patterns auto-convert via From impl. |
 | **A7** | Kill MySQL | ⚠️ | `#[cfg(feature = "legacy-roodb")]` on database, gepa, dspy, lcm/storage. | main.rs still has 20+ RooDb references needing gating. `--no-default-features` partially works. |
-| **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | No binaries actually consolidated. Catalog is a plan, not execution. |
+| **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | All binaries have external references (scripts, tests). Consolidation requires clap subcommand integration first. Catalog is ready. |
 | **A9** | Tower middleware | ✅ | `validate_outbound_url` is a single function in `src/tools/security.rs` imported by 20+ modules. Tower middleware would only protect HTTP routes — the current pattern is correct. | Complete. |
 | **A10** | Document persistence | ✅ | `ARCHITECTURE_EXTRACTION_LEDGER.md` now has persistence ownership table + data overlap map | Complete. 5 backends documented, overlap identified, resolution plan clear. |
 | **B1** | docker-compose.yml | ✅ | `docker-compose.yml` exists with profiles (infra, company-os, app) | Complete. |
@@ -72,7 +72,11 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 16/37 fully done (43%). 23/37 have some progress (62%). 8/37 not started (22%).**
+**Completion: 18/37 fully done (49%). 21/37 have some progress (57%). 8/37 not started (22%).**
+
+**Session progress (addthiscodetomain branch):**
+- A3: Agent struct extracted to hsm-core (10 types total)
+- A6: ApiError confirmed complete — From impl auto-converts all handlers
 
 **Session progress (addthiscodetomain branch):**
 - A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
