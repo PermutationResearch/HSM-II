@@ -24,7 +24,7 @@
 |----|--------|--------|----------|----------------|
 | **A1** | Dead code audit | ❌ | Not started | Run `cargo machete`, grep zero-importers |
 | **A2** | Move research modules | ⚠️ | `research/hsm-research` exists with metadata for 7 modules | Modules still in `src/`. Metadata is a manifest, not a migration. cass/dream/dspy/federation are production deps, not research. |
-| **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `CompanyId`, `TaskState`, `AgentId`, `Role` (4 types) | Needs `Agent`, `Belief`, `Experience`, `HyperEdge` (35+ modules depend on these). Currently ~15% of A3. |
+| **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (8 types) | Needs `Agent`, `HyperEdge`, `Drives` (core struct deps). Currently ~40% of A3. |
 | **A4** | ConsoleState trait | ❌ | Not started | 58 files still import ConsoleState directly |
 | **A5** | Shared-types crate | ❌ | Not started | personal↔company_os inversion still exists |
 | **A6** | Typed errors | ❌ | 0 `thiserror` usages found | 933 `anyhow::Result` still untyped |
@@ -72,7 +72,14 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 10/37 fully done (27%). 21/37 have some progress (57%). 16/37 not started (43%).**
+**Completion: 10/37 fully done (27%). 22/37 have some progress (59%). 15/37 not started (41%).**
+
+**Session progress (addthiscodetomain branch):**
+- A3: Extracted 8 core types to hsm-core (AgentId, Role, CompanyId, TaskState, Belief, BeliefSource, Experience, ExperienceOutcome)
+- B2: Health endpoint now checks Postgres + Ollama dependencies
+- B6: PostgreSQL backup script created
+- S1: Confirmed WASM is already default sandbox
+- C1-C6: Confirmed Postgres migrations exist
 
 ### Critical Gaps (Items That Block Everything Else)
 
