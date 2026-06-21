@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 mod bg_event;
+pub mod otel;
 mod snapshots;
 
 use std::collections::HashMap;
@@ -36,6 +37,17 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+fn shared_http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("failed to build shared HTTP client")
+    })
+}
 use tokio::process::Command;
 use tokio_stream::StreamExt;
 
@@ -68,7 +80,7 @@ use hyper_stigmergy::{
     calculate_dks_stability, confidence_to_phase, default_tool_registry, evaluate_runtime_slos,
     evaluate_synthesis, kuramoto_build_adjacency,
     lcm::{
-        storage::{LcmStorage, MemoryStorage, RooStorage},
+        storage::{LcmStorage, MemoryStorage},
         CompactionResult, LcmContext, NodeType,
     },
     optimize_anything::{OptimizationConfig, OptimizationMode, OptimizationSession},
@@ -759,13 +771,21 @@ impl App {
     async fn ensure_lcm_initialized(&mut self) {
         if self.lcm_context.is_none() {
             let storage: Box<dyn LcmStorage> = if let Some(ref db) = self.roodb {
-                let storage = RooStorage::new(db.clone());
-                match storage.ensure_schema().await {
-                    Ok(()) => Box::new(storage),
-                    Err(e) => {
-                        self.log(&format!("RooDB storage setup failed: {}", e));
-                        Box::new(MemoryStorage::new())
+                #[cfg(feature = "legacy-roodb")]
+                {
+                    let storage = hyper_stigmergy::lcm::storage::RooStorage::new(db.clone());
+                    match storage.ensure_schema().await {
+                        Ok(()) => Box::new(storage),
+                        Err(e) => {
+                            self.log(&format!("RooDB storage setup failed: {}", e));
+                            Box::new(MemoryStorage::new())
+                        }
                     }
+                }
+                #[cfg(not(feature = "legacy-roodb"))]
+                {
+                    let _ = db;
+                    Box::new(MemoryStorage::new())
                 }
             } else {
                 Box::new(MemoryStorage::new())
@@ -4170,7 +4190,7 @@ impl App {
             });
             tokio::spawn(async move {
                 let url = format!("{}/api/message", forward_base.trim_end_matches('/'));
-                let _ = reqwest::Client::new().post(url).json(&payload).send().await;
+                let _ = shared_http_client().post(url).json(&payload).send().await;
             });
         }
     }
@@ -11101,7 +11121,7 @@ async fn web_api_server(state: WebApiState) {
         let forward_base =
             env::var("HSM_HYPERGRAPH_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
         let forward_url = format!("{}/api/message", forward_base.trim_end_matches('/'));
-        let _ = reqwest::Client::new()
+        let _ = shared_http_client()
             .post(forward_url)
             .json(&body)
             .send()
@@ -12646,6 +12666,9 @@ async fn web_api_server(state: WebApiState) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Initialize OpenTelemetry tracing if enabled
+    let _otel_guard = otel::init_otel_tracing();
+
     let args: Vec<String> = env::args().collect();
 
     // Headless JSON export: `hyper-stigmergy --export-json [path]`
@@ -12744,9 +12767,10 @@ async fn main() -> anyhow::Result<()> {
                 optimize_broadcast: app.web_optimize_broadcast.clone(),
                 visual_broadcast: app.web_visual_broadcast.clone(),
                 roodb: app.web_roodb.clone(),
-                roodb_url: "127.0.0.1:3307".to_string(),
+                roodb_url: std::env::var("HSM_ROODB_URL")
+                    .unwrap_or_else(|_| "127.0.0.1:3307".to_string()),
                 embed_model: embed_model_from_env(),
-                embed_client: Client::new(),
+                embed_client: shared_http_client().clone(),
                 vault_dir: vault_dir_from_env(),
                 plan_steps: app.plan_steps.clone(),
                 recent_rewards: rewards_cache.clone(),
@@ -12755,12 +12779,24 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(web_api_server(web_state));
         }
 
-        // Run event loop without TUI
+        // Run event loop without TUI — with graceful shutdown on SIGTERM/SIGINT
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("Received shutdown signal, draining…");
+        };
+        tokio::pin!(shutdown);
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-            app.drain_bg_events().await;
-            app.drain_chat_events();
-            app.maybe_extract_skillbank().await;
+            tokio::select! {
+                _ = &mut shutdown => {
+                    tracing::info!("Shutting down headless mode");
+                    break;
+                }
+                _ = tokio::time::sleep(tokio::time::Duration::from_millis(100)) => {
+                    app.drain_bg_events().await;
+                    app.drain_chat_events();
+                    app.maybe_extract_skillbank().await;
+                }
+            }
         }
     }
 
@@ -12828,9 +12864,10 @@ async fn main() -> anyhow::Result<()> {
             optimize_broadcast: app.web_optimize_broadcast.clone(),
             visual_broadcast: app.web_visual_broadcast.clone(),
             roodb: app.web_roodb.clone(),
-            roodb_url: "127.0.0.1:3307".to_string(),
+            roodb_url: std::env::var("HSM_ROODB_URL")
+                .unwrap_or_else(|_| "127.0.0.1:3307".to_string()),
             embed_model: embed_model_from_env(),
-            embed_client: Client::new(),
+            embed_client: shared_http_client().clone(),
             vault_dir: vault_dir_from_env(),
             plan_steps: app.plan_steps.clone(),
             recent_rewards: rewards_cache.clone(),

@@ -695,9 +695,8 @@ async fn decide_approval(
         "allow" => ApprovalOutcome::Allow,
         "deny" => ApprovalOutcome::Deny,
         _ => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "outcome must be `allow` or `deny`".to_string(),
+            return Err(ApiError::BadRequest(
+                "outcome must be `allow` or `deny`".into(),
             ))
         }
     };
@@ -732,7 +731,7 @@ async fn get_belief(State(state): State<ApiState>, Path(id): Path<usize>) -> Api
         .find(|b| b.id == id)
         .cloned()
         .map(Json)
-        .ok_or((StatusCode::NOT_FOUND, format!("Belief {} not found", id)))
+        .ok_or_else(|| ApiError::NotFound(format!("Belief {} not found", id)))
 }
 
 async fn create_belief(
@@ -742,10 +741,7 @@ async fn create_belief(
     {
         let mut lim = state.belief_post_limiter.lock().await;
         if !lim.check(state.max_belief_posts_per_sec) {
-            return Err((
-                StatusCode::TOO_MANY_REQUESTS,
-                "Belief create rate limit (adjust HSM_API_BELIEFS_PER_SEC)".to_string(),
-            ));
+            return Err(ApiError::RateLimited);
         }
     }
 
@@ -770,7 +766,7 @@ async fn create_belief(
 async fn delete_belief(
     State(state): State<ApiState>,
     Path(id): Path<usize>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, ApiError> {
     let mut guard = state.inner.write().await;
     let world = require_world_mut(&mut guard.world)?;
 
@@ -779,7 +775,7 @@ async fn delete_belief(
     if world.beliefs.len() < before {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err((StatusCode::NOT_FOUND, format!("Belief {} not found", id)))
+        Err(ApiError::NotFound(format!("Belief {} not found", id)))
     }
 }
 
@@ -813,7 +809,7 @@ async fn get_skill(State(state): State<ApiState>, Path(id): Path<String>) -> Api
         .find(|s| s.id == id)
         .cloned()
         .map(Json)
-        .ok_or((StatusCode::NOT_FOUND, format!("Skill {} not found", id)))
+        .ok_or_else(|| ApiError::NotFound(format!("Skill {} not found", id)))
 }
 
 async fn create_skill(
@@ -1026,13 +1022,10 @@ async fn get_world_at_tick(
     if world.tick_count == tick {
         Ok(Json(WorldSnapshot::from(world)))
     } else {
-        Err((
-            StatusCode::NOT_FOUND,
-            format!(
-                "Snapshot at tick {} not available (current tick: {})",
-                tick, world.tick_count
-            ),
-        ))
+        Err(ApiError::NotFound(format!(
+            "Snapshot at tick {} not available (current tick: {})",
+            tick, world.tick_count
+        )))
     }
 }
 

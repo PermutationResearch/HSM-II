@@ -3,10 +3,13 @@
 //! Provides persistence for the DAG structure and nodes.
 
 use super::{ContextDag, DagNode, NodeId};
+#[cfg(feature = "legacy-roodb")]
 use crate::database::RooDb;
 use async_trait::async_trait;
 use chrono::Utc;
+#[cfg(feature = "legacy-roodb")]
 use mysql_async::prelude::*;
+#[cfg(feature = "legacy-roodb")]
 use mysql_async::Value;
 use regex::Regex;
 use serde_json;
@@ -237,10 +240,12 @@ impl LcmStorage for MemoryStorage {
 }
 
 /// RooDB-backed LCM storage.
+#[cfg(feature = "legacy-roodb")]
 pub struct RooStorage {
     db: Arc<RooDb>,
 }
 
+#[cfg(feature = "legacy-roodb")]
 impl RooStorage {
     pub fn new(db: Arc<RooDb>) -> Self {
         Self { db }
@@ -271,6 +276,7 @@ impl RooStorage {
     }
 }
 
+#[cfg(feature = "legacy-roodb")]
 #[async_trait]
 impl LcmStorage for RooStorage {
     async fn save_node(&self, node_id: &NodeId, node: &DagNode) -> anyhow::Result<()> {
@@ -358,6 +364,7 @@ impl LcmStorage for RooStorage {
     }
 }
 
+#[cfg(feature = "legacy-roodb")]
 fn mysql_value_to_string(value: Value) -> Option<String> {
     match value {
         Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).to_string()),
