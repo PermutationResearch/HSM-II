@@ -125,7 +125,7 @@ impl GraphRuntime {
                 }
             }
             GraphToolKind::VectorAnn => {
-                let mut index = HnswLikeIndex::new(3, 6);
+                let mut index = HnswLikeIndex::new_compat(3, 6);
                 for agent in &world.agents {
                     index.insert(
                         agent.id as usize,

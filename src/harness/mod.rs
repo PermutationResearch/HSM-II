@@ -46,6 +46,7 @@ pub mod query_patterns;
 pub mod result_verifier;
 pub mod self_correction;
 pub mod table_lineage;
+pub mod table_understanding;
 pub mod task_state_prompt;
 mod posix_sandbox;
 mod redact;
