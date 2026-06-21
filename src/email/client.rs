@@ -164,9 +164,10 @@ fn fetch_imap_pairs(
     mailbox: &str,
     limit: usize,
 ) -> anyhow::Result<Vec<ImapFetchedMessage>> {
-    let tls = native_tls::TlsConnector::builder().build()?;
     let host = imap.server.trim();
-    let client = imap::connect((host, imap.port), host, &tls)?;
+    let client = imap::ClientBuilder::new(host, imap.port)
+        .tls_kind(imap::TlsKind::Native)
+        .connect()?;
     let mut session = client
         .login(&imap.username, &imap.password)
         .map_err(|(e, _)| anyhow::anyhow!("IMAP login failed: {e}"))?;
@@ -210,9 +211,10 @@ fn fetch_imap_pairs(
 }
 
 fn imap_store_flags(imap: &ImapConfig, uid: &str, flags: &str) -> anyhow::Result<()> {
-    let tls = native_tls::TlsConnector::builder().build()?;
     let host = imap.server.trim();
-    let client = imap::connect((host, imap.port), host, &tls)?;
+    let client = imap::ClientBuilder::new(host, imap.port)
+        .tls_kind(imap::TlsKind::Native)
+        .connect()?;
     let mut session = client
         .login(&imap.username, &imap.password)
         .map_err(|(e, _)| anyhow::anyhow!("IMAP login failed: {e}"))?;
