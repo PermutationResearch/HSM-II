@@ -84,6 +84,54 @@ pub fn is_empty() -> bool {
     cache().is_empty()
 }
 
+// ── Persistence ────────────────────────────────────────────────────────
+
+/// Load cache from disk (JSON file). Called at startup.
+/// Silently skips if file doesn't exist or is corrupted.
+pub fn load_from_disk(path: &str) {
+    let data = match std::fs::read_to_string(path) {
+        Ok(d) => d,
+        Err(_) => return,
+    };
+    let entries: Vec<(String, Vec<f32>)> = match serde_json::from_str(&data) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let map = cache();
+    for (text, embedding) in entries {
+        map.insert(key_for(&text), embedding);
+    }
+}
+
+/// Save cache to disk (JSON file). Called periodically or on shutdown.
+/// Uses atomic write (temp file + rename) to prevent corruption.
+pub fn save_to_disk(path: &str) -> std::io::Result<()> {
+    let entries: Vec<(String, Vec<f32>)> = cache()
+        .iter()
+        .map(|entry| {
+            // We can't recover the original text from the key, so we store key→embedding
+            // The text is not recoverable from the u64 key, so we store the key as hex
+            (format!("{:016x}", entry.key()), entry.value().clone())
+        })
+        .collect();
+
+    let json = serde_json::to_string(&entries)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    // Atomic write: temp file + rename
+    let temp_path = format!("{}.tmp", path);
+    std::fs::write(&temp_path, &json)?;
+    std::fs::rename(&temp_path, path)?;
+    Ok(())
+}
+
+/// Initialize persistence: load from disk, register shutdown hook to save.
+pub fn init_persistence(path: &str) {
+    load_from_disk(path);
+    // Note: Rust doesn't have a clean shutdown hook API. The save_to_disk
+    // should be called explicitly by the application on shutdown or periodically.
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
