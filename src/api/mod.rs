@@ -275,6 +275,14 @@ pub struct CreateBeliefResponse {
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<DependencyCheck>,
+}
+
+#[derive(Serialize)]
+pub struct DependencyCheck {
+    pub name: String,
+    pub status: String,
 }
 
 #[derive(Serialize)]
@@ -515,9 +523,56 @@ pub fn api_router(state: ApiState) -> Router {
 // ── Health ─────────────────────────────────────────────────────────────────
 
 async fn health() -> Json<HealthResponse> {
+    let mut checks = Vec::new();
+
+    // Check Postgres (if Company OS database URL is set)
+    if let Ok(db_url) = std::env::var("HSM_COMPANY_OS_DATABASE_URL") {
+        let status = if db_url.is_empty() {
+            "not_configured".to_string()
+        } else {
+            // Try a lightweight connection check
+            match sqlx::PgPool::connect(&db_url).await {
+                Ok(pool) => {
+                    match sqlx::query_scalar::<_, i32>("SELECT 1")
+                        .fetch_one(&pool)
+                        .await
+                    {
+                        Ok(_) => "ok".to_string(),
+                        Err(e) => format!("query_failed: {}", e),
+                    }
+                }
+                Err(e) => format!("connect_failed: {}", e),
+            }
+        };
+        checks.push(DependencyCheck {
+            name: "postgres".to_string(),
+            status,
+        });
+    }
+
+    // Check Ollama
+    let ollama_host = std::env::var("OLLAMA_HOST")
+        .unwrap_or_else(|_| "http://localhost:11434".to_string());
+    let ollama_status = match reqwest::get(format!("{}/api/tags", ollama_host)).await {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                "ok".to_string()
+            } else {
+                format!("http_{}", resp.status().as_u16())
+            }
+        }
+        Err(e) => format!("unreachable: {}", e),
+    };
+    checks.push(DependencyCheck {
+        name: "ollama".to_string(),
+        status: ollama_status,
+    });
+
+    let all_ok = checks.iter().all(|c| c.status == "ok");
     Json(HealthResponse {
-        status: "ok".to_string(),
+        status: if all_ok { "ok" } else { "degraded" }.to_string(),
         version: "0.1.0".to_string(),
+        checks,
     })
 }
 
@@ -1327,10 +1382,13 @@ mod tests {
         let resp = HealthResponse {
             status: "ok".to_string(),
             version: "0.1.0".to_string(),
+            checks: vec![],
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert!(json.contains("\"status\":\"ok\""));
         assert!(json.contains("\"version\":\"0.1.0\""));
+        // Empty checks should be omitted from JSON
+        assert!(!json.contains("\"checks\""));
     }
 
     #[test]

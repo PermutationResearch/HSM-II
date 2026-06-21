@@ -22,4 +22,5 @@
 
 pub mod tasks;
 
+pub use hsm_core::{AgentId, CompanyId, Role, TaskState};
 pub use tasks::*;
