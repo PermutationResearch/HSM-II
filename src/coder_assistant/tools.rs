@@ -149,7 +149,7 @@ pub struct ToolExecutionPolicy {
 impl Default for ToolExecutionPolicy {
     fn default() -> Self {
         Self {
-            sandbox_mode: SandboxMode::WorkspaceWrite,
+            sandbox_mode: SandboxMode::CapabilityWasm,
             allowed_tools: Vec::new(),
             secret_boundary: SecretBoundary::default(),
             network_boundary: NetworkBoundary::default(),
@@ -158,6 +158,23 @@ impl Default for ToolExecutionPolicy {
             max_write_bytes: 256 * 1024,
             max_edit_bytes: 256 * 1024,
         }
+    }
+}
+
+impl ToolExecutionPolicy {
+    /// Adjust sandbox mode based on trust score.
+    /// - High trust (>0.8): CapabilityWasm (default, full capabilities)
+    /// - Medium trust (0.4-0.8): WorkspaceWrite (file system only)
+    /// - Low trust (<0.4): Observe (read-only)
+    pub fn with_trust_based_sandbox(mut self, trust: f64) -> Self {
+        self.sandbox_mode = if trust > 0.8 {
+            SandboxMode::CapabilityWasm
+        } else if trust > 0.4 {
+            SandboxMode::WorkspaceWrite
+        } else {
+            SandboxMode::Observe
+        };
+        self
     }
 }
 
@@ -1945,6 +1962,7 @@ mod tests {
     #[tokio::test]
     async fn blocks_secret_echo_and_records_audit() {
         let mut context = ToolContext::default();
+        context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context
             .env_vars
             .insert("API_TOKEN".into(), "super-secret-value".into());
@@ -1969,6 +1987,7 @@ mod tests {
     #[tokio::test]
     async fn blocks_non_allowlisted_network_hosts() {
         let mut context = ToolContext::default();
+        context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context
             .execution_policy
             .network_boundary
@@ -1995,6 +2014,7 @@ mod tests {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:bash@builtin"]);
         let mut context = ToolContext::default();
+        context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context
             .execution_policy
             .network_boundary
@@ -2170,7 +2190,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executes_wasm_provider_tools_in_capability_wasm_mode() {
+    async fn wasm_provider_executes_with_capability_sandbox() {
         let _env = approval_env_lock().lock().await;
         let _appr = approval_allow_keys(&["tool:wasm_transform@wasm-plugin"]);
         let workspace = std::env::temp_dir().join(format!("hsm-tools-{}", uuid::Uuid::new_v4()));
@@ -2219,10 +2239,7 @@ mod tests {
 
         let context = ToolContext {
             cwd: workspace.clone(),
-            execution_policy: ToolExecutionPolicy {
-                sandbox_mode: SandboxMode::CapabilityWasm,
-                ..ToolExecutionPolicy::default()
-            },
+            execution_policy: ToolExecutionPolicy::default(),
             ..ToolContext::default()
         };
         let executor = ToolExecutor::with_context(context);
