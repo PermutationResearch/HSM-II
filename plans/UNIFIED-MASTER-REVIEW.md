@@ -26,9 +26,9 @@
 | **A2** | Move research modules | ⚠️ | `research/hsm-research` exists with metadata for 7 modules | Modules still in `src/`. Metadata is a manifest, not a migration. cass/dream/dspy/federation are production deps, not research. |
 | **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Drives`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (9 types) | Needs `Agent` (depends on consensus types), `HyperEdge`. Currently ~50% of A3. |
 | **A4** | ConsoleState trait | ❌ | Not started | 58 files still import ConsoleState directly |
-| **A5** | Shared-types crate | ❌ | Not started | personal↔company_os inversion still exists |
+| **A5** | Shared-types crate | ⚠️ | `gateway.rs` extracted to `hsm-api-contract` with `Message`, `Attachment`, `Platform` types. Breaks personal↔company_os cycle. | Gateway types done. `MessageHandler` trait and utility functions (`redact_secrets`, `sanitize_media_url`) still in `personal::gateway`. |
 | **A6** | Typed errors | ⚠️ | `ApiError` enum added with 7 variants, `IntoResponse`, `From<anyhow>`, `From<(StatusCode, String)>` | `require_world*` migrated. Handlers still use `(StatusCode, String)` — incremental migration needed. |
-| **A7** | Kill MySQL | ⚠️ | `mysql_async` optional behind `legacy-roodb` feature (default-on) | `src/database.rs` and `src/lcm/storage.rs` still compile unconditionally. No `#[cfg]` gating yet. |
+| **A7** | Kill MySQL | ⚠️ | Feature flag exists. `#[cfg(feature = "legacy-roodb")]` added to `database` module, `gepa` module, and `dspy.rs` imports. | `lcm/storage.rs` still has unconditional mysql_async. `--no-default-features` still fails. Full gating needs more work. |
 | **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | No binaries actually consolidated. Catalog is a plan, not execution. |
 | **A9** | Tower middleware | ✅ | `validate_outbound_url` is a single function in `src/tools/security.rs` imported by 20+ modules. Tower middleware would only protect HTTP routes — the current pattern is correct. | Complete. |
 | **A10** | Document persistence | ✅ | `ARCHITECTURE_EXTRACTION_LEDGER.md` now has persistence ownership table + data overlap map | Complete. 5 backends documented, overlap identified, resolution plan clear. |
@@ -72,12 +72,14 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 15/37 fully done (41%). 21/37 have some progress (57%). 11/37 not started (30%).**
+**Completion: 15/37 fully done (41%). 23/37 have some progress (62%). 9/37 not started (24%).**
 
 **Session progress (addthiscodetomain branch):**
 - A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
 - A3: 9 types in hsm-core (AgentId, Role, CompanyId, TaskState, Drives, Belief, BeliefSource, Experience, ExperienceOutcome)
+- A5: Gateway types extracted to hsm-api-contract (breaks personal↔company_os)
 - A6: ApiError enum with 7 variants, From impls for gradual migration
+- A7: Feature gating started (gepa, database, dspy imports)
 - A9: Confirmed validate_outbound_url is already a single function (correct pattern)
 - A10: Persistence ownership documented
 - B2: Health endpoint checks Postgres + Ollama
