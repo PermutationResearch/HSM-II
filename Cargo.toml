@@ -10,7 +10,9 @@ members = [
     ".",
     "external_integrations/hermes/hermes-bridge",
     "crates/hsm-api-contract",
+    "crates/hsm-core",
     "native/company_os_native",
+    "research/hsm-research",
 ]
 resolver = "2"
 
@@ -20,6 +22,7 @@ hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
 # of truth shared between handlers and all internal callers (hsm_daemon, etc.).
 hsm-api-contract = { path = "crates/hsm-api-contract" }
+hsm-core = { path = "crates/hsm-core" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }
@@ -35,7 +38,7 @@ tempfile = "3.27.0"
 asupersync = { version = "0.3.4", default-features = false, optional = true }
 
 # Database & Persistence
-mysql_async = "0.34"
+mysql_async = { version = "0.34", optional = true }
 rusqlite = { version = "0.32", features = ["bundled", "serde_json"] }
 sqlx = { version = "0.8.6", features = [
     "runtime-tokio-native-tls",
@@ -60,7 +63,6 @@ crossterm = "0.27"
 
 # Math & ML
 nalgebra = { version = "0.32", features = ["serde-serialize", "rand"] }
-ndarray = { version = "0.15", features = ["serde"] }
 rand = "0.8"
 rand_distr = "0.4"
 
@@ -77,7 +79,10 @@ uuid = { version = "1.6", features = ["v4", "serde"] }
 clap = { version = "4.5", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
-indexmap = "2.1"
+tracing-opentelemetry = "0.29"
+opentelemetry = "0.29"
+opentelemetry-otlp = { version = "0.29", features = ["grpc-tonic"] }
+opentelemetry_sdk = { version = "0.29", features = ["rt-tokio"] }
 dashmap = "5.5"
 parking_lot = "0.12"
 regex = "1"
@@ -86,12 +91,9 @@ which = "6"
 hostname = "0.4"
 wasmtime = { version = "41.0.3", default-features = false, features = ["cranelift", "runtime"] }
 
-# Graph algorithms
-petgraph = { version = "0.6", features = ["serde-1"] }
-
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
-tower = "0.4"
+tower = { version = "0.4", features = ["limit"] }
 tower-http = { version = "0.5", features = ["cors", "trace", "fs"] }
 tokio-tungstenite = "0.23"
 url = "2"
@@ -120,8 +122,7 @@ num_cpus = "1.16"
 base64 = "0.21"
 aes-gcm = "0.10"
 mailparse = "0.16"
-imap = "2.4"
-native-tls = "0.2"
+imap = "3.0.0-alpha.15"
 
 reedline = "0.10"
 
@@ -132,6 +133,8 @@ lbug = { version = "0.15.2", optional = true }
 pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 
 [features]
+default = ["legacy-roodb"]
+legacy-roodb = ["dep:mysql_async"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]

@@ -23,6 +23,7 @@
 pub mod tasks;
 
 pub use hsm_core::{
-    AgentId, Belief, BeliefSource, CompanyId, Experience, ExperienceOutcome, Role, TaskState,
+    AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
+    TaskState,
 };
 pub use tasks::*;

@@ -102,6 +102,17 @@ impl fmt::Display for TaskState {
     }
 }
 
+// ── Agent Drives ───────────────────────────────────────────────────────
+
+/// Agent drives that influence bidding and behavior.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Drives {
+    pub curiosity: f64,
+    pub harmony: f64,
+    pub growth: f64,
+    pub transcendence: f64,
+}
+
 // ── Belief ─────────────────────────────────────────────────────────────
 
 /// Source of a belief in the system.
