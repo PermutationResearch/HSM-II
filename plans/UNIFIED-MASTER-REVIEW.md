@@ -22,9 +22,9 @@
 
 | ID | Change | Status | Evidence | Remaining Work |
 |----|--------|--------|----------|----------------|
-| **A1** | Dead code audit | ❌ | Not started | Run `cargo machete`, grep zero-importers |
+| **A1** | Dead code audit | ✅ | Removed 4 unused deps: `ndarray`, `indexmap`, `petgraph`, `native-tls`. `cargo machete` clean for main crate. | Complete. |
 | **A2** | Move research modules | ⚠️ | `research/hsm-research` exists with metadata for 7 modules | Modules still in `src/`. Metadata is a manifest, not a migration. cass/dream/dspy/federation are production deps, not research. |
-| **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (8 types) | Needs `Agent`, `HyperEdge`, `Drives` (core struct deps). Currently ~40% of A3. |
+| **A3** | Extract hsm-core | ⚠️ | `crates/hsm-core` has `AgentId`, `Role`, `CompanyId`, `TaskState`, `Drives`, `Belief`, `BeliefSource`, `Experience`, `ExperienceOutcome` (9 types) | Needs `Agent` (depends on consensus types), `HyperEdge`. Currently ~50% of A3. |
 | **A4** | ConsoleState trait | ❌ | Not started | 58 files still import ConsoleState directly |
 | **A5** | Shared-types crate | ❌ | Not started | personal↔company_os inversion still exists |
 | **A6** | Typed errors | ❌ | 0 `thiserror` usages found | 933 `anyhow::Result` still untyped |
@@ -39,7 +39,7 @@
 | **B5** | ENV.md | ✅ | `ENV.md` exists (82 lines) | Complete. |
 | **B6** | Backup script | ✅ | `scripts/company_os_backup.sh` — pg_dump with Docker fallback | Complete. Supports local pg_dump or Docker container. |
 | **B7** | Crawl limits | ❌ | Not started | No concurrent tab/memory/disk limits |
-| **B8** | Structured logging | ❌ | Not started | No pino/JSON logging |
+| **B8** | Structured logging | ⚠️ | `structured-logger.ts` exists with `createStructuredLogger()` — JSON output with timestamp/level/component/event/fields | 4/9 lib files import it. 5 files still use raw `console.*`. Adoption incomplete. |
 | **C1** | Parent chunks | ⚠️ | Postgres migration `20260621130000` adds `parent_chunk_id`, `chunk_depth`, `tree_path` | Migration exists but Kura SQLite schema not updated (separate project). |
 | **C2** | Chunk adjacency | ⚠️ | Postgres migration `20260621130000` creates `chunk_adjacency` table | Same — Postgres done, Kura separate. |
 | **C3** | Provenance table | ⚠️ | Postgres migration `20260621150000` creates `knowledge_source_chunks` | Same. |
@@ -72,12 +72,14 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 10/37 fully done (27%). 22/37 have some progress (59%). 15/37 not started (41%).**
+**Completion: 11/37 fully done (30%). 23/37 have some progress (62%). 13/37 not started (35%).**
 
 **Session progress (addthiscodetomain branch):**
-- A3: Extracted 8 core types to hsm-core (AgentId, Role, CompanyId, TaskState, Belief, BeliefSource, Experience, ExperienceOutcome)
+- A1: Removed 4 unused deps (ndarray, indexmap, petgraph, native-tls)
+- A3: Extracted 9 core types to hsm-core (AgentId, Role, CompanyId, TaskState, Drives, Belief, BeliefSource, Experience, ExperienceOutcome)
 - B2: Health endpoint now checks Postgres + Ollama dependencies
 - B6: PostgreSQL backup script created
+- B8: Confirmed structured-logger.ts exists (partial adoption)
 - S1: Confirmed WASM is already default sandbox
 - C1-C6: Confirmed Postgres migrations exist
 
