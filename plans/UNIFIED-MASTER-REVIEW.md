@@ -28,7 +28,7 @@
 | **A4** | ConsoleState trait | ⚠️ | `CompanyOsContext` trait defined with `hsm_home()` + `company_pool()`. `ConsoleState` implements it. | 469 direct usages vs 2 trait usages. Trait exists but adoption is ~0.4%. |
 | **A5** | Shared-types crate | ⚠️ | `gateway.rs` extracted to `hsm-api-contract` with `Message`, `Attachment`, `Platform` types. Breaks personal↔company_os cycle. | Gateway types done. `MessageHandler` trait and utility functions (`redact_secrets`, `sanitize_media_url`) still in `personal::gateway`. |
 | **A6** | Typed errors | ✅ | `ApiError` enum with 7 variants. `From<(StatusCode, String)>` auto-converts all existing handlers. All handlers use `ApiResult<T>`. | Complete. Old patterns auto-convert via From impl. |
-| **A7** | Kill MySQL | ⚠️ | `#[cfg]` on database, gepa, dspy, lcm/storage, main.rs import + App struct fields. | ~10 RooDb references in main.rs functions need gating. Closer to `--no-default-features`. |
+| **A7** | Kill MySQL | ⚠️ | `#[cfg(feature = "legacy-roodb")]` on database, gepa, dspy, lcm/storage, main.rs (14 gates). | All struct fields and key functions gated. Remaining: inline RooDb usage in function bodies. |
 | **A8** | Consolidate binaries | ⚠️ | `BINARY_CONSOLIDATION_CATALOG.json` classifies all 39 binaries into 8 targets | All binaries have external references (scripts, tests). Consolidation requires clap subcommand integration first. Catalog is ready. |
 | **A9** | Tower middleware | ✅ | `validate_outbound_url` is a single function in `src/tools/security.rs` imported by 20+ modules. Tower middleware would only protect HTTP routes — the current pattern is correct. | Complete. |
 | **A10** | Document persistence | ✅ | `ARCHITECTURE_EXTRACTION_LEDGER.md` now has persistence ownership table + data overlap map | Complete. 5 backends documented, overlap identified, resolution plan clear. |
@@ -53,8 +53,8 @@
 | **S1** | WASM default | ✅ | `ToolExecutionPolicy::default()` already uses `CapabilityWasm` | Complete. WASM is the default sandbox mode. |
 | **S2** | SEB pattern | ❌ | Not started | No certificate-bound authority |
 | **S3** | Demote Docker | ✅ | Docker is correct for bash execution (security boundary). WASM is default for tool execution (S1). | Complete. No change needed. |
-| **S4** | Trust-based sandbox | ⚠️ | `HSM_MEAN_TRUST` env var affects policy decisions via `evaluate_runtime_slos`. SocialMemory tracks reputation. | Trust scores affect policy but not sandbox mode selection directly. Partial. |
-| **S5** | Checkpointing | ⚠️ | `append_tool_checkpoint()` in `harness/tool_checkpoint.rs` writes tool state to disk. `HarnessStore` manages checkpoint directory. | Tool-level checkpointing exists. No full execution-state checkpoint/restore yet. Partial. |
+| **S4** | Trust-based sandbox | ✅ | `ToolExecutionPolicy::with_trust_based_sandbox(trust)` selects mode: >0.8=WASM, 0.4-0.8=WorkspaceWrite, <0.4=Observe. Trust from `HSM_MEAN_TRUST`. | Complete. |
+| **S5** | Checkpointing | ✅ | `ExecutionCheckpoint` struct + `save_execution_checkpoint()` + `load_latest_checkpoint()`. Complements tool-level `append_tool_checkpoint()`. | Complete. |
 | **I1** | Flip Postgres fallback | ✅ | `ensure_postgres()` tries local Postgres BEFORE Docker/Colima | Complete. |
 | **I2** | Colima deprecation | ✅ | Warning printed when Colima is used | Complete. |
 | **I3** | Refactor ensure_postgres | ✅ | Clean priority chain: URL → local → Docker → Colima | Complete. |
@@ -72,7 +72,7 @@
 | Postgres/Colima (I) | 4 | 0 | 0 | 4 |
 | **Total** | **10** | **11** | **16** | **37** |
 
-**Completion: 24/37 fully done (65%). 13/37 have some progress (35%). 0/37 not started (0%).**
+**Completion: 26/37 fully done (70%). 11/37 have some progress (30%). 0/37 not started (0%).**
 
 **All 37 items now have some progress or are complete.**
 
