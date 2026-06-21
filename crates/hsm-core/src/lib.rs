@@ -102,6 +102,48 @@ impl fmt::Display for TaskState {
     }
 }
 
+// ── Agent ──────────────────────────────────────────────────────────────
+
+/// Agent in the hypergraph morphogenesis system.
+/// Contains identity, drives, and basic behavioral parameters.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub drives: Drives,
+    pub learning_rate: f64,
+    pub description: String,
+    pub role: Role,
+    pub bid_bias: f64,
+    /// Thermodynamic Wage Metric: JW = E × η × W
+    #[serde(default)]
+    pub jw: f64,
+}
+
+impl Agent {
+    pub fn new(id: AgentId, drives: Drives, learning_rate: f64) -> Self {
+        Self {
+            id,
+            drives,
+            learning_rate,
+            description: String::new(),
+            role: Role::Architect,
+            bid_bias: 1.0,
+            jw: 0.0,
+        }
+    }
+
+    /// Calculate Thermodynamic Wage Metric: JW = E × η × W
+    pub fn calculate_jw(&self, coherence: f64, network_degree: usize) -> f64 {
+        let e = self.drives.growth * self.learning_rate;
+        let coherence_alignment = 1.0 - (self.drives.harmony - coherence).abs();
+        let eta = self.drives.harmony * coherence_alignment.max(0.1);
+        let network_amplification = 1.0 + (network_degree as f64 / 10.0).min(2.0);
+        let w = self.drives.curiosity * self.drives.transcendence * network_amplification;
+        (e * eta * w).clamp(0.0, 1.0)
+    }
+
+}
+
 // ── Agent Drives ───────────────────────────────────────────────────────
 
 /// Agent drives that influence bidding and behavior.
