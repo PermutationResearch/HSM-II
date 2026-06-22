@@ -13,6 +13,30 @@ use mysql_async::prelude::*;
 use mysql_async::{OptsBuilder, Pool, SslOpts};
 use serde::{Deserialize, Serialize};
 
+/// Queryable snapshot summary — no bincode deserialization needed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshotSummary {
+    pub id: u64,
+    pub version: String,
+    pub tick_count: u64,
+    pub saved_at: u64,
+    pub agent_count: i32,
+    pub edge_count: i32,
+    pub belief_count: i32,
+    pub coherence: f64,
+    pub summary_json: String,
+    pub metadata_json: String,
+}
+
+/// Diff between two snapshots.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshotDiff {
+    pub agent_delta: i32,
+    pub edge_delta: i32,
+    pub belief_delta: i32,
+    pub coherence_delta: f64,
+}
+
 /// Configuration for connecting to a RooDB instance.
 #[derive(Clone, Debug)]
 pub struct RooDbConfig {
@@ -170,13 +194,23 @@ impl RooDb {
         let mut conn = self.pool.get_conn().await?;
 
         // Main snapshot table: stores the full serialized SystemState
+        // plus queryable summary columns for inspection and diffing
         conn.query_drop(
             "CREATE TABLE IF NOT EXISTS system_snapshots (
                 id          BIGINT AUTO_INCREMENT PRIMARY KEY,
                 version     VARCHAR(32) NOT NULL,
                 saved_at    BIGINT NOT NULL,
                 tick_count  BIGINT NOT NULL,
-                state_data  BLOB NOT NULL
+                state_data  BLOB NOT NULL,
+                summary_json TEXT,
+                agent_count INT DEFAULT 0,
+                edge_count INT DEFAULT 0,
+                belief_count INT DEFAULT 0,
+                coherence DOUBLE DEFAULT 0.0,
+                metadata_json TEXT,
+                INDEX idx_snapshots_saved_at (saved_at),
+                INDEX idx_snapshots_tick (tick_count),
+                INDEX idx_snapshots_agent_count (agent_count)
             )",
         )
         .await?;
@@ -605,17 +639,42 @@ impl RooDb {
         // Serialize full state as bincode blob
         let state_data = bincode::serialize(&state)?;
 
+        // Build queryable summary for inspection/diffing
+        let summary_json = serde_json::json!({
+            "agent_count": world.agents.len(),
+            "edge_count": world.edges.len(),
+            "belief_count": world.beliefs.len(),
+            "experience_count": world.experiences.len(),
+            "tick_count": world.tick_count,
+            "coherence": world.global_coherence(),
+            "ontology_size": world.ontology.len(),
+            "improvement_count": world.improvement_history.len(),
+        });
+        let metadata_json = serde_json::json!({
+            "version": state.version,
+            "rlm_enabled": state.rlm_state.is_some(),
+            "agent_roles": world.agents.iter().map(|a| format!("{:?}", a.role)).collect::<Vec<_>>(),
+        });
+
         let mut conn = self.pool.get_conn().await?;
 
-        // Insert snapshot and get the generated id
+        // Insert snapshot with summary columns
         conn.exec_drop(
-            "INSERT INTO system_snapshots (version, saved_at, tick_count, state_data) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO system_snapshots \
+             (version, saved_at, tick_count, state_data, summary_json, \
+              agent_count, edge_count, belief_count, coherence, metadata_json) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 &state.version,
                 state.saved_at,
                 world.tick_count,
                 &state_data,
+                summary_json.to_string(),
+                world.agents.len() as i32,
+                world.edges.len() as i32,
+                world.beliefs.len() as i32,
+                world.global_coherence(),
+                metadata_json.to_string(),
             ),
         )
         .await?;
@@ -778,18 +837,66 @@ impl RooDb {
         }
     }
 
-    /// List available snapshots (id, version, tick_count, saved_at).
-    pub async fn list_snapshots(&self) -> anyhow::Result<Vec<(u64, String, u64, u64)>> {
+    /// List available snapshots with summary data (no bincode deserialization needed).
+    pub async fn list_snapshots(&self) -> anyhow::Result<Vec<SnapshotSummary>> {
         let mut conn = self.pool.get_conn().await?;
 
-        let rows: Vec<(u64, String, u64, u64)> = conn
+        let rows: Vec<(u64, String, u64, u64, i32, i32, i32, f64, Option<String>, Option<String>)> = conn
             .query(
-                "SELECT id, version, tick_count, saved_at \
+                "SELECT id, version, tick_count, saved_at, \
+                 agent_count, edge_count, belief_count, coherence, \
+                 summary_json, metadata_json \
                  FROM system_snapshots ORDER BY id DESC LIMIT 20",
             )
             .await?;
 
-        Ok(rows)
+        Ok(rows.into_iter().map(|(id, version, tick_count, saved_at, agent_count, edge_count, belief_count, coherence, summary_json, metadata_json)| {
+            SnapshotSummary {
+                id,
+                version,
+                tick_count,
+                saved_at,
+                agent_count,
+                edge_count,
+                belief_count,
+                coherence,
+                summary_json: summary_json.unwrap_or_default(),
+                metadata_json: metadata_json.unwrap_or_default(),
+            }
+        }).collect())
+    }
+
+    /// Compare two snapshots by their summary data.
+    pub async fn compare_snapshots(&self, id1: u64, id2: u64) -> anyhow::Result<SnapshotDiff> {
+        let mut conn = self.pool.get_conn().await?;
+
+        let row1: Option<(i32, i32, i32, f64)> = conn
+            .exec_first(
+                "SELECT agent_count, edge_count, belief_count, coherence \
+                 FROM system_snapshots WHERE id = ?",
+                (id1,),
+            )
+            .await?;
+
+        let row2: Option<(i32, i32, i32, f64)> = conn
+            .exec_first(
+                "SELECT agent_count, edge_count, belief_count, coherence \
+                 FROM system_snapshots WHERE id = ?",
+                (id2,),
+            )
+            .await?;
+
+        match (row1, row2) {
+            (Some((a1, e1, b1, c1)), Some((a2, e2, b2, c2))) => {
+                Ok(SnapshotDiff {
+                    agent_delta: a2 - a1,
+                    edge_delta: e2 - e1,
+                    belief_delta: b2 - b1,
+                    coherence_delta: c2 - c1,
+                })
+            }
+            _ => anyhow::bail!("One or both snapshots not found"),
+        }
     }
 
     /// Test the database connection.
