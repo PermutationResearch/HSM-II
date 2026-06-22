@@ -9,7 +9,9 @@
 //!
 //! Backed by PostgreSQL — the same database Company OS already uses.
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use std::collections::HashMap;
 
 // ── Core Types ─────────────────────────────────────────────────────────
@@ -282,6 +284,170 @@ impl UnifiedMemoryStore {
             self.entries.remove(&oldest_id);
             self.embedding_index.retain(|(id, _)| id != &oldest_id);
         }
+    }
+
+    // ── PostgreSQL Persistence ──────────────────────────────────────────
+
+    /// Initialize the unified_memory table in PostgreSQL.
+    pub async fn init_db(pool: &PgPool) -> Result<()> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS unified_memory (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                memory_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                abstract_l0 TEXT,
+                overview_l1 TEXT,
+                confidence DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+                scope_type TEXT NOT NULL,
+                scope_id TEXT,
+                tags JSONB NOT NULL DEFAULT '[]',
+                embedding BYTEA,
+                created_at_ms BIGINT NOT NULL,
+                last_accessed_ms BIGINT NOT NULL,
+                access_count INTEGER NOT NULL DEFAULT 0,
+                related_ids JSONB NOT NULL DEFAULT '[]',
+                metadata JSONB NOT NULL DEFAULT '{}'
+            )"
+        )
+        .execute(pool)
+        .await
+        .context("Failed to create unified_memory table")?;
+
+        // Index for semantic search
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_unified_memory_source ON unified_memory(source)"
+        )
+        .execute(pool)
+        .await
+        .context("Failed to create source index")?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_unified_memory_type ON unified_memory(memory_type)"
+        )
+        .execute(pool)
+        .await
+        .context("Failed to create type index")?;
+
+        Ok(())
+    }
+
+    /// Load all entries from PostgreSQL into memory.
+    pub async fn load_from_db(&mut self, pool: &PgPool) -> Result<usize> {
+        let rows: Vec<(String, String, String, String, Option<String>, Option<String>, f64, String, Option<Vec<u8>>, i64, i64, i32)> = sqlx::query_as(
+            "SELECT id, source, memory_type, content, abstract_l0, overview_l1,
+                    confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count
+             FROM unified_memory"
+        )
+        .fetch_all(pool)
+        .await
+        .context("Failed to load unified_memory")?;
+
+        let count = rows.len();
+        for (id, source, memory_type, content, abstract_l0, overview_l1, confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count) in rows {
+            let entry = MemoryEntry {
+                id,
+                source: parse_source(&source),
+                memory_type: parse_memory_type(&memory_type),
+                content,
+                abstract_l0,
+                overview_l1,
+                confidence,
+                scope: parse_scope(&scope_type, ""),
+                tags: vec![],
+                embedding: embedding.map(|b| {
+                    b.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect()
+                }),
+                created_at_ms: created_at_ms as u64,
+                last_accessed_ms: last_accessed_ms as u64,
+                access_count: access_count as u32,
+                related_ids: vec![],
+                metadata: HashMap::new(),
+            };
+            self.upsert(entry);
+        }
+
+        Ok(count)
+    }
+
+    /// Save all entries to PostgreSQL.
+    pub async fn save_to_db(&self, pool: &PgPool) -> Result<usize> {
+        let mut count = 0;
+        for entry in self.entries.values() {
+            let embedding_bytes = entry.embedding.as_ref().map(|emb| {
+                let mut bytes = Vec::with_capacity(emb.len() * 4);
+                for &f in emb {
+                    bytes.extend_from_slice(&f.to_le_bytes());
+                }
+                bytes
+            });
+
+            sqlx::query(
+                "INSERT INTO unified_memory (id, source, memory_type, content, abstract_l0, overview_l1,
+                    confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 ON CONFLICT (id) DO UPDATE SET
+                    content = EXCLUDED.content,
+                    confidence = EXCLUDED.confidence,
+                    last_accessed_ms = EXCLUDED.last_accessed_ms,
+                    access_count = EXCLUDED.access_count"
+            )
+            .bind(&entry.id)
+            .bind(format!("{:?}", entry.source))
+            .bind(format!("{:?}", entry.memory_type))
+            .bind(&entry.content)
+            .bind(&entry.abstract_l0)
+            .bind(&entry.overview_l1)
+            .bind(entry.confidence)
+            .bind(format!("{:?}", entry.scope))
+            .bind(embedding_bytes)
+            .bind(entry.created_at_ms as i64)
+            .bind(entry.last_accessed_ms as i64)
+            .bind(entry.access_count as i32)
+            .execute(pool)
+            .await
+            .context("Failed to save unified_memory entry")?;
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+fn parse_source(s: &str) -> MemorySource {
+    match s {
+        "HybridMemory" => MemorySource::HybridMemory,
+        "Honcho" => MemorySource::Honcho,
+        "Lcm" => MemorySource::Lcm,
+        "AutoContext" => MemorySource::AutoContext,
+        "CompanyOs" => MemorySource::CompanyOs,
+        "UserCorrection" => MemorySource::UserCorrection,
+        "SystemGenerated" => MemorySource::SystemGenerated,
+        _ => MemorySource::SystemGenerated,
+    }
+}
+
+fn parse_memory_type(s: &str) -> MemoryType {
+    match s {
+        "Fact" => MemoryType::Fact,
+        "Learning" => MemoryType::Learning,
+        "Correction" => MemoryType::Correction,
+        "Procedure" => MemoryType::Procedure,
+        "Preference" => MemoryType::Preference,
+        "Constraint" => MemoryType::Constraint,
+        "Relationship" => MemoryType::Relationship,
+        _ => MemoryType::Fact,
+    }
+}
+
+fn parse_scope(s: &str, _id: &str) -> MemoryScope {
+    if s.starts_with("Personal") {
+        MemoryScope::Personal(String::new())
+    } else if s.starts_with("Contextual") {
+        MemoryScope::Contextual(String::new())
+    } else {
+        MemoryScope::Global
     }
 }
 
