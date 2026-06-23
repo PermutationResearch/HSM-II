@@ -45,6 +45,7 @@ pub mod evidence_accumulation;
 pub mod executable_memory;
 pub mod experiment_gate;
 pub mod external_integrations;
+pub mod fluidvoice;
 pub mod learning_extraction;
 pub mod ledger;
 mod lh_contract;
