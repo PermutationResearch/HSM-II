@@ -1,0 +1,603 @@
+//! Beads Ledger — Rust-native task ledger that replaces external `br` CLI.
+//!
+//! Implements the beads_rust protocol: flat beads, typed edges, JSONL sync,
+//! dependency commands, ready/blocked work, audit trail.
+//!
+//! Key invariant: **Beads stay flat. Hierarchy is tags, typed edges, filters, and saved views.**
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, RwLock};
+
+// ── Types ─────────────────────────────────────────────────────────────
+
+/// A flat bead — the atomic unit of work.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Bead {
+    pub id: String,
+    pub schema: String,
+    pub source: String,
+    pub source_ref: String,
+    pub intent: String,
+    pub priority: String,
+    pub state: BeadState,
+    pub tags: Vec<String>,
+    pub typed_edges: Vec<TypedEdge>,
+    pub dedupe_keys: Vec<String>,
+    pub evidence_refs: Vec<String>,
+    pub project_hint: Option<String>,
+    pub customer_hint: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub notes: Vec<BeadNote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BeadState {
+    Open,
+    InProgress,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
+/// Typed edge between beads.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TypedEdge {
+    pub edge_type: String,
+    pub target_id: String,
+    pub confidence: Option<f64>,
+}
+
+/// A note attached to a bead.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BeadNote {
+    pub id: String,
+    pub author: String,
+    pub content: String,
+    pub timestamp: String,
+    pub kind: NoteKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NoteKind {
+    Update,
+    Correction,
+    Blocker,
+    Decision,
+    Evidence,
+}
+
+/// Ready-work item with scoring.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadyWork {
+    pub bead: Bead,
+    pub readiness_score: f64,
+    pub blocked_by: Vec<String>,
+    pub unmet_conditions: Vec<String>,
+    pub suggested_action: String,
+}
+
+/// Audit event for a bead mutation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub timestamp: String,
+    pub bead_id: String,
+    pub action: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub actor: String,
+}
+
+/// Dependency graph edge.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DependencyEdge {
+    pub from: String,
+    pub to: String,
+    pub edge_type: String,
+}
+
+// ── BeadsLedger ───────────────────────────────────────────────────────
+
+/// The flat beads task ledger. All beads are flat nodes.
+/// Hierarchy is projected from tags, typed edges, filters, and saved views.
+pub struct BeadsLedger {
+    beads: Arc<RwLock<BTreeMap<String, Bead>>>,
+    audit_log: Arc<RwLock<Vec<AuditEvent>>>,
+    saved_views: Arc<RwLock<BTreeMap<String, SavedView>>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedView {
+    pub name: String,
+    pub filters: ViewFilters,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ViewFilters {
+    pub states: Option<Vec<String>>,
+    pub tags_include: Option<Vec<String>>,
+    pub tags_exclude: Option<Vec<String>>,
+    pub priority: Option<Vec<String>>,
+    pub projects: Option<Vec<String>>,
+}
+
+impl BeadsLedger {
+    pub fn new() -> Self {
+        let ledger = Self {
+            beads: Arc::new(RwLock::new(BTreeMap::new())),
+            audit_log: Arc::new(RwLock::new(Vec::new())),
+            saved_views: Arc::new(RwLock::new(BTreeMap::new())),
+        };
+        ledger.init_default_views();
+        ledger
+    }
+
+    fn init_default_views(&self) {
+        let views = vec![
+            SavedView {
+                name: "Ready work".into(),
+                filters: ViewFilters {
+                    states: Some(vec!["open".into()]),
+                    tags_include: None,
+                    tags_exclude: Some(vec!["blocked".into()]),
+                    priority: None,
+                    projects: None,
+                },
+                description: "All open beads not blocked by dependencies".into(),
+            },
+            SavedView {
+                name: "Needs human".into(),
+                filters: ViewFilters {
+                    states: Some(vec!["blocked".into()]),
+                    tags_include: Some(vec!["needs-human".into()]),
+                    tags_exclude: None,
+                    priority: None,
+                    projects: None,
+                },
+                description: "Beads waiting for human decision".into(),
+            },
+            SavedView {
+                name: "Customer evidence".into(),
+                filters: ViewFilters {
+                    states: None,
+                    tags_include: Some(vec!["customer-evidence".into()]),
+                    tags_exclude: None,
+                    priority: None,
+                    projects: None,
+                },
+                description: "Beads with customer evidence references".into(),
+            },
+            SavedView {
+                name: "TRL proof".into(),
+                filters: ViewFilters {
+                    states: None,
+                    tags_include: Some(vec!["trl-proof".into()]),
+                    tags_exclude: None,
+                    priority: None,
+                    projects: None,
+                },
+                description: "Technology readiness level evidence".into(),
+            },
+        ];
+        let mut sv = self.saved_views.write().unwrap();
+        for view in views {
+            sv.insert(view.name.clone(), view);
+        }
+    }
+
+    /// Create a new bead from a normalized task envelope.
+    pub fn create_bead(&self, envelope: &BeadCreateParams) -> Bead {
+        let now = chrono::Utc::now().to_rfc3339();
+        let bead = Bead {
+            id: envelope.id.clone(),
+            schema: "company_os.bead.v1".into(),
+            source: envelope.source.clone(),
+            source_ref: envelope.source_ref.clone(),
+            intent: envelope.intent.clone(),
+            priority: envelope.priority.clone(),
+            state: BeadState::Open,
+            tags: envelope.tags.clone(),
+            typed_edges: envelope.typed_edges.clone(),
+            dedupe_keys: envelope.dedupe_keys.clone(),
+            evidence_refs: envelope.evidence_refs.clone(),
+            project_hint: envelope.project_hint.clone(),
+            customer_hint: envelope.customer_hint.clone(),
+            created_at: now.clone(),
+            updated_at: now,
+            notes: vec![],
+        };
+
+        self.record_audit(&bead.id, "created", None, Some(bead.state.to_string()), "system");
+
+        let mut beads = self.beads.write().unwrap();
+        beads.insert(bead.id.clone(), bead.clone());
+        bead
+    }
+
+    /// Transition a bead's state.
+    pub fn transition(&self, bead_id: &str, new_state: BeadState, actor: &str) -> Result<Bead, String> {
+        let mut beads = self.beads.write().unwrap();
+        let bead = beads.get_mut(bead_id).ok_or_else(|| format!("bead {} not found", bead_id))?;
+
+        let old_state = bead.state.to_string();
+        bead.state = new_state.clone();
+        bead.updated_at = chrono::Utc::now().to_rfc3339();
+
+        self.record_audit(bead_id, "state_change", Some(old_state), Some(new_state.to_string()), actor);
+        Ok(bead.clone())
+    }
+
+    /// Add a note to a bead.
+    pub fn add_note(&self, bead_id: &str, author: &str, content: &str, kind: NoteKind) -> Result<BeadNote, String> {
+        let mut beads = self.beads.write().unwrap();
+        let bead = beads.get_mut(bead_id).ok_or_else(|| format!("bead {} not found", bead_id))?;
+
+        let note = BeadNote {
+            id: format!("note-{}", bead.notes.len() + 1),
+            author: author.to_string(),
+            content: content.to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            kind,
+        };
+
+        bead.notes.push(note.clone());
+        bead.updated_at = chrono::Utc::now().to_rfc3339();
+
+        self.record_audit(bead_id, "note_added", None, Some(content.to_string()), author);
+        Ok(note)
+    }
+
+    /// Add a typed edge between beads.
+    pub fn add_edge(&self, from_id: &str, edge_type: &str, to_id: &str) -> Result<(), String> {
+        let mut beads = self.beads.write().unwrap();
+        let bead = beads.get_mut(from_id).ok_or_else(|| format!("bead {} not found", from_id))?;
+
+        // Check for duplicate edge
+        let exists = bead.typed_edges.iter().any(|e| e.edge_type == edge_type && e.target_id == to_id);
+        if exists {
+            return Ok(());
+        }
+
+        bead.typed_edges.push(TypedEdge {
+            edge_type: edge_type.to_string(),
+            target_id: to_id.to_string(),
+            confidence: None,
+        });
+        bead.updated_at = chrono::Utc::now().to_rfc3339();
+
+        self.record_audit(from_id, "edge_added", None, Some(format!("{} -> {}", edge_type, to_id)), "system");
+        Ok(())
+    }
+
+    /// Get ready work — beads that are open and not blocked.
+    pub fn ready_work(&self) -> Vec<ReadyWork> {
+        let beads = self.beads.read().unwrap();
+        let mut ready = Vec::new();
+
+        for bead in beads.values() {
+            if bead.state != BeadState::Open {
+                continue;
+            }
+
+            // Check if blocked by dependencies
+            let blocked_by: Vec<String> = bead.typed_edges.iter()
+                .filter(|e| e.edge_type == "blocks" || e.edge_type == "depends_on")
+                .map(|e| e.target_id.clone())
+                .collect();
+
+            let blocking_beads: Vec<&Bead> = blocked_by.iter()
+                .filter_map(|id| beads.get(id))
+                .filter(|b| b.state != BeadState::Done && b.state != BeadState::Cancelled)
+                .collect();
+
+            if !blocking_beads.is_empty() {
+                ready.push(ReadyWork {
+                    bead: bead.clone(),
+                    readiness_score: 0.0,
+                    blocked_by: blocking_beads.iter().map(|b| b.id.clone()).collect(),
+                    unmet_conditions: blocking_beads.iter().map(|b| format!("blocked by: {}", b.intent)).collect(),
+                    suggested_action: format!("Waiting for: {}", blocking_beads.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", ")),
+                });
+                continue;
+            }
+
+            // Score readiness
+            let priority_score = match bead.priority.as_str() {
+                "urgent" => 1.0,
+                "high" => 0.8,
+                "normal" => 0.5,
+                "low" => 0.2,
+                _ => 0.5,
+            };
+
+            let evidence_score = if bead.evidence_refs.is_empty() { 0.0 } else { 0.2 };
+
+            ready.push(ReadyWork {
+                bead: bead.clone(),
+                readiness_score: priority_score + evidence_score,
+                blocked_by: vec![],
+                unmet_conditions: vec![],
+                suggested_action: format!("Ready: {} (priority: {})", bead.intent, bead.priority),
+            });
+        }
+
+        // Sort by readiness score descending
+        ready.sort_by(|a, b| b.readiness_score.partial_cmp(&a.readiness_score).unwrap_or(std::cmp::Ordering::Equal));
+        ready
+    }
+
+    /// Get all beads matching a saved view's filters.
+    pub fn query_view(&self, view_name: &str) -> Result<Vec<Bead>, String> {
+        let sv = self.saved_views.read().unwrap();
+        let view = sv.get(view_name).ok_or_else(|| format!("view '{}' not found", view_name))?;
+        let filters = view.filters.clone();
+        drop(sv);
+
+        let beads = self.beads.read().unwrap();
+        Ok(beads.values().filter(|b| matches_bead_filters(b, &filters)).cloned().collect())
+    }
+
+    /// Get beads by project.
+    pub fn by_project(&self, project: &str) -> Vec<Bead> {
+        let beads = self.beads.read().unwrap();
+        beads.values()
+            .filter(|b| b.project_hint.as_deref() == Some(project))
+            .cloned()
+            .collect()
+    }
+
+    /// Get beads by tag.
+    pub fn by_tag(&self, tag: &str) -> Vec<Bead> {
+        let beads = self.beads.read().unwrap();
+        beads.values()
+            .filter(|b| b.tags.iter().any(|t| t == tag))
+            .cloned()
+            .collect()
+    }
+
+    /// Export as JSONL for br sync compatibility.
+    pub fn export_jsonl(&self) -> String {
+        let beads = self.beads.read().unwrap();
+        beads.values()
+            .map(|b| serde_json::to_string(b).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Get dependency graph edges.
+    pub fn dependency_graph(&self) -> Vec<DependencyEdge> {
+        let beads = self.beads.read().unwrap();
+        beads.values()
+            .flat_map(|b| {
+                b.typed_edges.iter().map(move |e| DependencyEdge {
+                    from: b.id.clone(),
+                    to: e.target_id.clone(),
+                    edge_type: e.edge_type.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Get audit log for a bead.
+    pub fn audit_trail(&self, bead_id: &str) -> Vec<AuditEvent> {
+        let log = self.audit_log.read().unwrap();
+        log.iter()
+            .filter(|e| e.bead_id == bead_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Count beads by state.
+    pub fn stats(&self) -> BeadStats {
+        let beads = self.beads.read().unwrap();
+        let mut stats = BeadStats::default();
+        for bead in beads.values() {
+            match bead.state {
+                BeadState::Open => stats.open += 1,
+                BeadState::InProgress => stats.in_progress += 1,
+                BeadState::Blocked => stats.blocked += 1,
+                BeadState::Done => stats.done += 1,
+                BeadState::Cancelled => stats.cancelled += 1,
+            }
+        }
+        stats.total = beads.len();
+        stats
+    }
+
+    fn record_audit(&self, bead_id: &str, action: &str, old: Option<String>, new: Option<String>, actor: &str) {
+        let event = AuditEvent {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            bead_id: bead_id.to_string(),
+            action: action.to_string(),
+            old_value: old,
+            new_value: new,
+            actor: actor.to_string(),
+        };
+        let mut log = self.audit_log.write().unwrap();
+        log.push(event);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BeadCreateParams {
+    pub id: String,
+    pub source: String,
+    pub source_ref: String,
+    pub intent: String,
+    pub priority: String,
+    pub tags: Vec<String>,
+    pub typed_edges: Vec<TypedEdge>,
+    pub dedupe_keys: Vec<String>,
+    pub evidence_refs: Vec<String>,
+    pub project_hint: Option<String>,
+    pub customer_hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BeadStats {
+    pub total: usize,
+    pub open: usize,
+    pub in_progress: usize,
+    pub blocked: usize,
+    pub done: usize,
+    pub cancelled: usize,
+}
+
+fn matches_bead_filters(bead: &Bead, filters: &ViewFilters) -> bool {
+    if let Some(ref states) = filters.states {
+        let state_str = bead.state.to_string().to_lowercase();
+        if !states.iter().any(|s| s.to_lowercase() == state_str) {
+            return false;
+        }
+    }
+    if let Some(ref include) = filters.tags_include {
+        if !include.iter().any(|t| bead.tags.contains(t)) {
+            return false;
+        }
+    }
+    if let Some(ref exclude) = filters.tags_exclude {
+        if exclude.iter().any(|t| bead.tags.contains(t)) {
+            return false;
+        }
+    }
+    if let Some(ref priorities) = filters.priority {
+        if !priorities.contains(&bead.priority) {
+            return false;
+        }
+    }
+    if let Some(ref projects) = filters.projects {
+        if !projects.iter().any(|p| bead.project_hint.as_deref() == Some(p)) {
+            return false;
+        }
+    }
+    true
+}
+
+impl std::fmt::Display for BeadState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BeadState::Open => write!(f, "Open"),
+            BeadState::InProgress => write!(f, "InProgress"),
+            BeadState::Blocked => write!(f, "Blocked"),
+            BeadState::Done => write!(f, "Done"),
+            BeadState::Cancelled => write!(f, "Cancelled"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ledger() -> BeadsLedger {
+        BeadsLedger::new()
+    }
+
+    fn test_params(id: &str) -> BeadCreateParams {
+        BeadCreateParams {
+            id: id.to_string(),
+            source: "email".into(),
+            source_ref: "MSG-1".into(),
+            intent: "invoice.review".into(),
+            priority: "high".into(),
+            tags: vec!["persona-assistant".into(), "project:finance".into()],
+            typed_edges: vec![],
+            dedupe_keys: vec!["source:email:MSG-1".into()],
+            evidence_refs: vec!["invoice.pdf".into()],
+            project_hint: Some("finance".into()),
+            customer_hint: Some("acme".into()),
+        }
+    }
+
+    #[test]
+    fn create_bead_is_flat() {
+        let ledger = test_ledger();
+        let bead = ledger.create_bead(&test_params("bead-1"));
+        assert_eq!(bead.state, BeadState::Open);
+        assert!(bead.tags.contains(&"persona-assistant".into()));
+    }
+
+    #[test]
+    fn transition_works() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let bead = ledger.transition("bead-1", BeadState::InProgress, "agent").unwrap();
+        assert_eq!(bead.state, BeadState::InProgress);
+    }
+
+    #[test]
+    fn ready_work_excludes_done() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        ledger.create_bead(&test_params("bead-2"));
+        ledger.transition("bead-2", BeadState::Done, "agent").unwrap();
+        let ready = ledger.ready_work();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].bead.id, "bead-1");
+    }
+
+    #[test]
+    fn ready_work_detects_blocking() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let mut p2 = test_params("bead-2");
+        p2.typed_edges.push(TypedEdge { edge_type: "depends_on".into(), target_id: "bead-1".into(), confidence: None });
+        ledger.create_bead(&p2);
+        let ready = ledger.ready_work();
+        assert_eq!(ready.len(), 2);
+        let blocked = ready.iter().find(|r| !r.blocked_by.is_empty()).unwrap();
+        assert_eq!(blocked.blocked_by, vec!["bead-1"]);
+    }
+
+    #[test]
+    fn add_note_works() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let note = ledger.add_note("bead-1", "alice", "Updated requirements", NoteKind::Update).unwrap();
+        assert_eq!(note.author, "alice");
+    }
+
+    #[test]
+    fn dependency_graph() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let mut p2 = test_params("bead-2");
+        p2.typed_edges.push(TypedEdge { edge_type: "blocks".into(), target_id: "bead-1".into(), confidence: None });
+        ledger.create_bead(&p2);
+        let graph = ledger.dependency_graph();
+        assert_eq!(graph.len(), 1);
+        assert_eq!(graph[0].edge_type, "blocks");
+    }
+
+    #[test]
+    fn stats_count_correctly() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        ledger.create_bead(&test_params("bead-2"));
+        ledger.transition("bead-1", BeadState::Done, "agent").unwrap();
+        let stats = ledger.stats();
+        assert_eq!(stats.total, 2);
+        assert_eq!(stats.done, 1);
+        assert_eq!(stats.open, 1);
+    }
+
+    #[test]
+    fn export_jsonl_is_valid() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let jsonl = ledger.export_jsonl();
+        assert!(jsonl.contains("bead-1"));
+        let parsed: Bead = serde_json::from_str(&jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(parsed.id, "bead-1");
+    }
+
+    #[test]
+    fn query_view_ready_work() {
+        let ledger = test_ledger();
+        ledger.create_bead(&test_params("bead-1"));
+        let ready = ledger.query_view("Ready work").unwrap();
+        assert_eq!(ready.len(), 1);
+    }
+}

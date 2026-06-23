@@ -19,6 +19,8 @@
 
 pub mod adaptive_context;
 mod agent_capabilities;
+pub mod beads_ledger;
+pub mod beads_viewer;
 pub mod calendar;
 pub mod communication_drafting;
 pub mod document_creation;
