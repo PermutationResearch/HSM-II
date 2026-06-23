@@ -38,6 +38,7 @@ pub mod data_comparison;
 mod deeplink;
 pub mod deontic_policies;
 mod docker_bash;
+pub mod easy_connectors;
 pub mod eval_grader;
 mod events;
 pub mod evidence_accumulation;
