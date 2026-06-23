@@ -19,6 +19,10 @@
 
 pub mod adaptive_context;
 mod agent_capabilities;
+pub mod calendar;
+pub mod communication_drafting;
+pub mod document_creation;
+pub mod email_management;
 mod anti_sycophancy;
 mod approval;
 pub mod cache_aware_ordering;
