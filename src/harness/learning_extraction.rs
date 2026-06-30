@@ -73,7 +73,8 @@ pub fn extract_learnings(turns: &[ConversationTurn]) -> Vec<ConversationLearning
     }
 
     // Strategy 3: Look for successful query patterns
-    let successful_queries: Vec<&str> = turns.iter()
+    let successful_queries: Vec<&str> = turns
+        .iter()
         .filter(|t| t.role == "assistant" && t.content.contains("SELECT"))
         .map(|t| t.content.as_str())
         .collect();
@@ -87,13 +88,19 @@ pub fn extract_learnings(turns: &[ConversationTurn]) -> Vec<ConversationLearning
     learnings
 }
 
-fn detect_correction_learning(user_turn: &ConversationTurn, _agent_turn: &ConversationTurn) -> Option<ConversationLearning> {
+fn detect_correction_learning(
+    user_turn: &ConversationTurn,
+    _agent_turn: &ConversationTurn,
+) -> Option<ConversationLearning> {
     let lower = user_turn.content.to_lowercase();
 
     // Check for correction patterns
     let correction_patterns = [
         ("actually,", "User corrected the agent's approach"),
-        ("that's wrong", "User indicated the agent's result was incorrect"),
+        (
+            "that's wrong",
+            "User indicated the agent's result was incorrect",
+        ),
         ("instead of", "User provided an alternative approach"),
         ("filter by", "User specified a filter constraint"),
         ("the correct", "User provided the correct method"),
@@ -120,10 +127,19 @@ fn detect_explicit_instruction(turn: &ConversationTurn) -> Option<ConversationLe
 
     let instruction_patterns = [
         ("remember this", "Explicitly instructed to remember"),
-        ("always use", "Explicitly instructed to always use a specific approach"),
-        ("always filter", "Explicitly instructed to always apply a filter"),
+        (
+            "always use",
+            "Explicitly instructed to always use a specific approach",
+        ),
+        (
+            "always filter",
+            "Explicitly instructed to always apply a filter",
+        ),
         ("don't forget", "Explicitly instructed not to forget"),
-        ("keep in mind", "Explicitly instructed to keep something in mind"),
+        (
+            "keep in mind",
+            "Explicitly instructed to keep something in mind",
+        ),
     ];
 
     for (pattern, source_desc) in instruction_patterns {
@@ -146,12 +162,17 @@ fn detect_success_pattern(queries: &[&str]) -> Option<ConversationLearning> {
     // Look for common patterns in successful queries
     let has_join = queries.iter().any(|q| q.to_uppercase().contains("JOIN"));
     let has_where = queries.iter().any(|q| q.to_uppercase().contains("WHERE"));
-    let has_group = queries.iter().any(|q| q.to_uppercase().contains("GROUP BY"));
+    let has_group = queries
+        .iter()
+        .any(|q| q.to_uppercase().contains("GROUP BY"));
 
     if has_join && has_where {
         Some(ConversationLearning {
-            insight: "Successful queries in this context typically use JOINs with WHERE filters".into(),
-            rule: "When querying similar data, prefer JOIN-based queries with explicit WHERE clauses".into(),
+            insight: "Successful queries in this context typically use JOINs with WHERE filters"
+                .into(),
+            rule:
+                "When querying similar data, prefer JOIN-based queries with explicit WHERE clauses"
+                    .into(),
             when_to_apply: "When querying related tables in this domain".into(),
             confidence: 0.5,
             source: LearningSource::InferredFromSuccess,
@@ -160,7 +181,8 @@ fn detect_success_pattern(queries: &[&str]) -> Option<ConversationLearning> {
     } else if has_group {
         Some(ConversationLearning {
             insight: "Successful queries in this context use GROUP BY aggregation".into(),
-            rule: "When aggregating data, use GROUP BY with appropriate aggregation functions".into(),
+            rule: "When aggregating data, use GROUP BY with appropriate aggregation functions"
+                .into(),
             when_to_apply: "When counting or summarizing in this domain".into(),
             confidence: 0.5,
             source: LearningSource::InferredFromSuccess,
@@ -214,8 +236,14 @@ mod tests {
     #[test]
     fn extracts_correction_learning() {
         let turns = vec![
-            ConversationTurn { role: "user".into(), content: "Actually, filter by experiment_gate, not experiment_name".into() },
-            ConversationTurn { role: "assistant".into(), content: "I'll use experiment_gate instead".into() },
+            ConversationTurn {
+                role: "user".into(),
+                content: "Actually, filter by experiment_gate, not experiment_name".into(),
+            },
+            ConversationTurn {
+                role: "assistant".into(),
+                content: "I'll use experiment_gate instead".into(),
+            },
         ];
         let learnings = extract_learnings(&turns);
         assert!(!learnings.is_empty());
@@ -224,9 +252,10 @@ mod tests {
 
     #[test]
     fn extracts_explicit_instruction() {
-        let turns = vec![
-            ConversationTurn { role: "user".into(), content: "Remember this: always filter by experiment_gate".into() },
-        ];
+        let turns = vec![ConversationTurn {
+            role: "user".into(),
+            content: "Remember this: always filter by experiment_gate".into(),
+        }];
         let learnings = extract_learnings(&turns);
         assert!(!learnings.is_empty());
         assert_eq!(learnings[0].source, LearningSource::ExplicitInstruction);
@@ -236,8 +265,14 @@ mod tests {
     #[test]
     fn no_learning_from_normal_conversation() {
         let turns = vec![
-            ConversationTurn { role: "user".into(), content: "Show me the user growth".into() },
-            ConversationTurn { role: "assistant".into(), content: "Here are the results...".into() },
+            ConversationTurn {
+                role: "user".into(),
+                content: "Show me the user growth".into(),
+            },
+            ConversationTurn {
+                role: "assistant".into(),
+                content: "Here are the results...".into(),
+            },
         ];
         let learnings = extract_learnings(&turns);
         assert!(learnings.is_empty());
@@ -245,16 +280,14 @@ mod tests {
 
     #[test]
     fn format_learnings_works() {
-        let learnings = vec![
-            ConversationLearning {
-                insight: "User corrected filter".into(),
-                rule: "Use experiment_gate".into(),
-                when_to_apply: "Always".into(),
-                confidence: 0.8,
-                source: LearningSource::UserCorrection,
-                scope: "global".into(),
-            },
-        ];
+        let learnings = vec![ConversationLearning {
+            insight: "User corrected filter".into(),
+            rule: "Use experiment_gate".into(),
+            when_to_apply: "Always".into(),
+            confidence: 0.8,
+            source: LearningSource::UserCorrection,
+            scope: "global".into(),
+        }];
         let formatted = super::format_learnings_for_memory(&learnings);
         assert!(formatted.contains("[LEARNING]"));
         assert!(formatted.contains("correction"));

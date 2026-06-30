@@ -113,6 +113,10 @@ impl ProgramExecutor {
         }
     }
 
+    pub fn default_timeout_secs(&self) -> u64 {
+        self.default_timeout_secs
+    }
+
     /// Execute a tool program.
     pub async fn execute(
         &self,
@@ -122,7 +126,7 @@ impl ProgramExecutor {
     ) -> ProgramResult {
         let start = std::time::Instant::now();
         let mut step_results = Vec::new();
-        let mut state = inputs.clone();
+        let state = inputs.clone();
         let mut total_effect = EffectType::ReadOnly;
         let mut rollback_available = true;
 
@@ -163,7 +167,10 @@ impl ProgramExecutor {
                 last_result = Some(result);
                 if attempt < step.max_retries {
                     // Wait before retry
-                    tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * (attempt as u64 + 1),
+                    ))
+                    .await;
                 }
             }
 
@@ -183,7 +190,9 @@ impl ProgramExecutor {
                     (EffectType::FileModification, _) => EffectType::FileModification,
                     _ => total_effect,
                 };
-                if result.effect == EffectType::CodeExecution || result.effect == EffectType::DatabaseMutation {
+                if result.effect == EffectType::CodeExecution
+                    || result.effect == EffectType::DatabaseMutation
+                {
                     rollback_available = false;
                 }
             }
@@ -207,10 +216,14 @@ impl ProgramExecutor {
         }
     }
 
-    fn check_conditions(&self, conditions: &[StepCondition], state: &HashMap<String, String>) -> bool {
-        conditions.iter().all(|c| {
-            state.get(&c.key).map(|v| v == &c.value).unwrap_or(false)
-        })
+    fn check_conditions(
+        &self,
+        conditions: &[StepCondition],
+        state: &HashMap<String, String>,
+    ) -> bool {
+        conditions
+            .iter()
+            .all(|c| state.get(&c.key).map(|v| v == &c.value).unwrap_or(false))
     }
 }
 
@@ -223,32 +236,32 @@ mod tests {
         let program = ToolProgram {
             id: "p1".into(),
             name: "Test Program".into(),
-            steps: vec![
-                ProgramStep {
-                    id: "s1".into(),
-                    tool: "read".into(),
-                    args: HashMap::new(),
-                    effect: EffectType::ReadOnly,
-                    conditions: vec![],
-                    max_retries: 0,
-                    timeout_secs: 10,
-                },
-            ],
+            steps: vec![ProgramStep {
+                id: "s1".into(),
+                tool: "read".into(),
+                args: HashMap::new(),
+                effect: EffectType::ReadOnly,
+                conditions: vec![],
+                max_retries: 0,
+                timeout_secs: 10,
+            }],
             inputs: vec![],
             output_schema: None,
         };
 
         let executor = ProgramExecutor::new();
         let inputs = HashMap::new();
-        let result = tokio::runtime::Runtime::new().unwrap().block_on(
-            executor.execute(&program, &inputs, |_step, _state| StepResult {
-                step_id: "s1".into(),
-                success: true,
-                output: "read ok".into(),
-                effect: EffectType::ReadOnly,
-                rollback_available: false,
-            })
-        );
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(
+                executor.execute(&program, &inputs, |_step, _state| StepResult {
+                    step_id: "s1".into(),
+                    success: true,
+                    output: "read ok".into(),
+                    effect: EffectType::ReadOnly,
+                    rollback_available: false,
+                }),
+            );
 
         assert!(result.success);
         assert_eq!(result.step_results.len(), 1);
@@ -286,8 +299,9 @@ mod tests {
 
         let executor = ProgramExecutor::new();
         let inputs = HashMap::new();
-        let result = tokio::runtime::Runtime::new().unwrap().block_on(
-            executor.execute(&program, &inputs, |step, _state| {
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(executor.execute(&program, &inputs, |step, _state| {
                 if step.id == "s1" {
                     StepResult {
                         step_id: "s1".into(),
@@ -305,8 +319,7 @@ mod tests {
                         rollback_available: false,
                     }
                 }
-            })
-        );
+            }));
 
         assert!(!result.success);
         assert_eq!(result.step_results.len(), 1); // s2 not executed
@@ -317,20 +330,18 @@ mod tests {
         let program = ToolProgram {
             id: "p1".into(),
             name: "Conditional".into(),
-            steps: vec![
-                ProgramStep {
-                    id: "s1".into(),
-                    tool: "read".into(),
-                    args: HashMap::new(),
-                    effect: EffectType::ReadOnly,
-                    conditions: vec![StepCondition {
-                        key: "mode".into(),
-                        value: "advanced".into(),
-                    }],
-                    max_retries: 0,
-                    timeout_secs: 10,
-                },
-            ],
+            steps: vec![ProgramStep {
+                id: "s1".into(),
+                tool: "read".into(),
+                args: HashMap::new(),
+                effect: EffectType::ReadOnly,
+                conditions: vec![StepCondition {
+                    key: "mode".into(),
+                    value: "advanced".into(),
+                }],
+                max_retries: 0,
+                timeout_secs: 10,
+            }],
             inputs: vec![],
             output_schema: None,
         };
@@ -339,15 +350,17 @@ mod tests {
         let mut inputs = HashMap::new();
         inputs.insert("mode".into(), "basic".into()); // Doesn't match
 
-        let result = tokio::runtime::Runtime::new().unwrap().block_on(
-            executor.execute(&program, &inputs, |_step, _state| StepResult {
-                step_id: "s1".into(),
-                success: true,
-                output: "should not run".into(),
-                effect: EffectType::ReadOnly,
-                rollback_available: false,
-            })
-        );
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(
+                executor.execute(&program, &inputs, |_step, _state| StepResult {
+                    step_id: "s1".into(),
+                    success: true,
+                    output: "should not run".into(),
+                    effect: EffectType::ReadOnly,
+                    rollback_available: false,
+                }),
+            );
 
         assert!(result.success);
         assert_eq!(result.step_results[0].output, "Skipped: conditions not met");
@@ -393,8 +406,9 @@ mod tests {
 
         let executor = ProgramExecutor::new();
         let inputs = HashMap::new();
-        let result = tokio::runtime::Runtime::new().unwrap().block_on(
-            executor.execute(&program, &inputs, |step, _state| {
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(executor.execute(&program, &inputs, |step, _state| {
                 let effect = match step.id.as_str() {
                     "s1" => EffectType::ReadOnly,
                     "s2" => EffectType::FileModification,
@@ -408,8 +422,7 @@ mod tests {
                     effect,
                     rollback_available: effect != EffectType::CodeExecution,
                 }
-            })
-        );
+            }));
 
         // Total effect should be CodeExecution (most impactful)
         assert_eq!(result.total_effect, EffectType::CodeExecution);

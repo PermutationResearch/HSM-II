@@ -4,8 +4,8 @@
 //! this module stores the mapping so future queries use the correct field
 //! without string-matching.
 
-use serde::{Deserialize, Serialize};
 use super::memory_scoping::{MemoryScope, MemorySource};
+use serde::{Deserialize, Serialize};
 
 // ── Experiment Gate Entry ──────────────────────────────────────────────
 
@@ -41,11 +41,7 @@ pub struct ExperimentGateEntry {
 }
 
 impl ExperimentGateEntry {
-    pub fn new(
-        experiment_name: &str,
-        filter_field: &str,
-        filter_value: &str,
-    ) -> Self {
+    pub fn new(experiment_name: &str, filter_field: &str, filter_value: &str) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             experiment_name: experiment_name.to_string(),
@@ -133,12 +129,16 @@ impl ExperimentGateStore {
     /// Look up an experiment by name (case-insensitive).
     pub fn lookup_by_name(&self, experiment_name: &str) -> Option<&ExperimentGateEntry> {
         let key = experiment_name.to_lowercase();
-        self.name_index.get(&key)?.first().map(|&idx| &self.entries[idx])
+        self.name_index
+            .get(&key)?
+            .first()
+            .map(|&idx| &self.entries[idx])
     }
 
     /// Look up experiments that use a specific filter value.
     pub fn lookup_by_value(&self, filter_value: &str) -> Vec<&ExperimentGateEntry> {
-        self.value_index.get(filter_value)
+        self.value_index
+            .get(filter_value)
             .map(|indices| indices.iter().map(|&idx| &self.entries[idx]).collect())
             .unwrap_or_default()
     }

@@ -135,7 +135,12 @@ impl TaskState {
     }
 
     /// Add a constraint that limits what the agent can do.
-    pub fn add_constraint(&mut self, description: &str, kind: ConstraintKind, conditions: Vec<String>) {
+    pub fn add_constraint(
+        &mut self,
+        description: &str,
+        kind: ConstraintKind,
+        conditions: Vec<String>,
+    ) {
         self.constraints.push(TaskConstraint {
             description: description.to_string(),
             kind,
@@ -166,14 +171,15 @@ impl TaskState {
 
     /// Check if a specific constraint is active and applies.
     pub fn has_active_constraint(&self, description_pattern: &str) -> bool {
-        self.constraints.iter().any(|c| {
-            c.active && c.description.contains(description_pattern)
-        })
+        self.constraints
+            .iter()
+            .any(|c| c.active && c.description.contains(description_pattern))
     }
 
     /// Get all active hard constraints.
     pub fn active_hard_constraints(&self) -> Vec<&TaskConstraint> {
-        self.constraints.iter()
+        self.constraints
+            .iter()
             .filter(|c| c.active && c.kind == ConstraintKind::Hard)
             .collect()
     }
@@ -209,7 +215,10 @@ impl TaskState {
 
     /// Check if a specific tool has been used more than N times.
     pub fn tool_usage_count(&self, tool_name: &str) -> usize {
-        self.tools_used.iter().filter(|t| t.tool_name == tool_name).count()
+        self.tools_used
+            .iter()
+            .filter(|t| t.tool_name == tool_name)
+            .count()
     }
 
     /// Get a summary of the current task state.
@@ -249,9 +258,7 @@ pub struct TaskStateSummary {
 /// Use the structured task state to make a context-aware sandbox decision.
 /// This is what LedgerAgent recommends: the sandbox should have access
 /// to the agent's full state, not just a trust float.
-pub fn context_aware_sandbox_decision(
-    state: &TaskState,
-) -> ContextAwareDecision {
+pub fn context_aware_sandbox_decision(state: &TaskState) -> ContextAwareDecision {
     let mut reasons = Vec::new();
     let mut risk_score: f64 = 0.0;
 
@@ -259,7 +266,10 @@ pub fn context_aware_sandbox_decision(
     let hard_constraints = state.active_hard_constraints();
     if !hard_constraints.is_empty() {
         risk_score += 0.3;
-        reasons.push(format!("{} active hard constraints", hard_constraints.len()));
+        reasons.push(format!(
+            "{} active hard constraints",
+            hard_constraints.len()
+        ));
     }
 
     // Factor 2: High mutation count increases risk
@@ -284,12 +294,23 @@ pub fn context_aware_sandbox_decision(
     // Factor 4: Many files modified = high blast radius
     if state.files_modified.len() > 10 {
         risk_score += 0.2;
-        reasons.push(format!("{} files already modified", state.files_modified.len()));
+        reasons.push(format!(
+            "{} files already modified",
+            state.files_modified.len()
+        ));
     }
 
     // Factor 5: Unmet conditions that should be met
-    let unmet_critical = state.conditions.iter()
-        .filter(|c| !c.met && c.context.get("critical").map(|v| v == "true").unwrap_or(false))
+    let unmet_critical = state
+        .conditions
+        .iter()
+        .filter(|c| {
+            !c.met
+                && c.context
+                    .get("critical")
+                    .map(|v| v == "true")
+                    .unwrap_or(false)
+        })
         .count();
     if unmet_critical > 0 {
         risk_score += 0.3;
@@ -297,7 +318,9 @@ pub fn context_aware_sandbox_decision(
     }
 
     // Factor 6: Same tool used many times (potential loop)
-    let most_used_count = state.tools_used.iter()
+    let most_used_count = state
+        .tools_used
+        .iter()
         .fold(HashMap::new(), |mut acc, t| {
             *acc.entry(t.tool_name.clone()).or_insert(0) += 1;
             acc
@@ -308,7 +331,10 @@ pub fn context_aware_sandbox_decision(
         .unwrap_or(0);
     if most_used_count > 5 {
         risk_score += 0.2;
-        reasons.push(format!("tool used {} times (possible loop)", most_used_count));
+        reasons.push(format!(
+            "tool used {} times (possible loop)",
+            most_used_count
+        ));
     }
 
     // Determine sandbox level from risk score
@@ -375,7 +401,10 @@ mod tests {
         state.record_mutation();
         // Budget exhausted → risk_score = 0.5 → WorkspaceReadOnly
         let decision = context_aware_sandbox_decision(&state);
-        assert_eq!(decision.sandbox_level, SandboxRecommendation::WorkspaceReadOnly);
+        assert_eq!(
+            decision.sandbox_level,
+            SandboxRecommendation::WorkspaceReadOnly
+        );
     }
 
     #[test]
@@ -396,7 +425,10 @@ mod tests {
         state.add_constraint("must not access network", ConstraintKind::Hard, vec![]);
         let decision = context_aware_sandbox_decision(&state);
         assert!(decision.risk_score >= 0.3);
-        assert!(decision.reasons.iter().any(|r| r.contains("hard constraints")));
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|r| r.contains("hard constraints")));
     }
 
     #[test]
@@ -407,7 +439,10 @@ mod tests {
         }
         let decision = context_aware_sandbox_decision(&state);
         assert!(decision.risk_score >= 0.2);
-        assert!(decision.reasons.iter().any(|r| r.contains("files already modified")));
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|r| r.contains("files already modified")));
     }
 
     #[test]

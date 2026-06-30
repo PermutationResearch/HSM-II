@@ -5,7 +5,6 @@
 //! approximate search with high recall.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BinaryHeap;
 
 // ── HNSW Index ─────────────────────────────────────────────────────────
 
@@ -131,7 +130,9 @@ impl HnswIndex {
 
         // For small datasets, use brute-force (guaranteed correct)
         if self.nodes.len() < 1000 {
-            let mut results: Vec<(usize, f32)> = self.nodes.iter()
+            let mut results: Vec<(usize, f32)> = self
+                .nodes
+                .iter()
                 .map(|node| (node.id, cosine_similarity(&query_norm, &node.vector)))
                 .collect();
             results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -165,7 +166,13 @@ impl HnswIndex {
     }
 
     /// Search at a specific level.
-    fn search_level(&self, start: usize, query: &[f32], ef: usize, level: usize) -> Vec<(usize, f32)> {
+    fn search_level(
+        &self,
+        start: usize,
+        query: &[f32],
+        ef: usize,
+        level: usize,
+    ) -> Vec<(usize, f32)> {
         let mut visited = std::collections::HashSet::new();
         let mut candidates: Vec<(f32, usize)> = Vec::new();
         let mut results: Vec<(usize, f32)> = Vec::new();
@@ -176,7 +183,13 @@ impl HnswIndex {
         visited.insert(start);
 
         while let Some((sim, node_idx)) = candidates.pop() {
-            if results.len() >= ef && sim < results.iter().map(|(_, s)| *s).fold(f32::NEG_INFINITY, f32::max) {
+            if results.len() >= ef
+                && sim
+                    < results
+                        .iter()
+                        .map(|(_, s)| *s)
+                        .fold(f32::NEG_INFINITY, f32::max)
+            {
                 break;
             }
 
@@ -191,7 +204,9 @@ impl HnswIndex {
                 results.push((neighbor_idx, neighbor_sim));
 
                 if results.len() > ef {
-                    if let Some(worst_idx) = results.iter().enumerate()
+                    if let Some(worst_idx) = results
+                        .iter()
+                        .enumerate()
                         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
                         .map(|(i, _)| i)
                     {

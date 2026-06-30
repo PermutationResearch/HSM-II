@@ -1891,6 +1891,33 @@ pub(crate) async fn post_task_run_telemetry(
     })?;
 
     if matches!(body.run_status.as_deref(), Some("success") | Some("error")) {
+        let run_status = body.run_status.as_deref().unwrap_or("error");
+        let reputation_query = format!(
+            "task_run:{} company:{} status:{} tool_calls:{}",
+            task_id, company_id, run_status, updated.tool_calls
+        );
+        let reputation_score = super::reputation::query_reputation(&reputation_query).await;
+        super::reputation::record_reputation_event(
+            Some(pool),
+            Some(company_id),
+            Some(task_id),
+            None,
+            None,
+            "run",
+            &task_id.to_string(),
+            if run_status == "success" {
+                "success"
+            } else {
+                "failure"
+            },
+            Some(&reputation_score),
+            json!({
+                "surface": "task_run_telemetry",
+                "run_status": run_status,
+                "tool_calls": updated.tool_calls,
+            }),
+        )
+        .await;
         let active_policy = runtime_policy_activation::active_runtime_policy(pool, company_id)
             .await
             .ok()

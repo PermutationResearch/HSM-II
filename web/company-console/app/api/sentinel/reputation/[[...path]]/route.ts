@@ -6,6 +6,8 @@ function baseUrl(): string {
   return (process.env.HSM_SENTINEL_REPUTATION_URL ?? "http://127.0.0.1:8091").replace(/\/+$/, "");
 }
 
+const SENTINEL_REPUTATION_PROXY_TIMEOUT_MS = 5_000;
+
 function validateProxyRequest(req: NextRequest, path: string[]): NextResponse | null {
   const method = req.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
@@ -40,10 +42,13 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
     }
   }
   req.nextUrl.searchParams.forEach((v, k) => upstreamUrl.searchParams.append(k, v));
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), SENTINEL_REPUTATION_PROXY_TIMEOUT_MS);
   try {
     const res = await fetch(upstreamUrl.toString(), {
       method: req.method.toUpperCase(),
       headers: { Accept: "application/json" },
+      signal: ctrl.signal,
     });
     const text = await res.text().catch(() => "");
     return new NextResponse(text, {
@@ -56,6 +61,8 @@ async function proxy(req: NextRequest, path: string[] = []): Promise<NextRespons
       { error: "Sentinel reputation upstream unavailable", detail: message },
       { status: 502 },
     );
+  } finally {
+    clearTimeout(timer);
   }
 }
 

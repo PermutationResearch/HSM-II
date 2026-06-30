@@ -349,16 +349,15 @@ fn parse_event(item: &serde_json::Value) -> CalendarEvent {
                     .collect()
             })
             .unwrap_or_default(),
-        conference_url: item["hangoutLink"]
-            .as_str()
-            .map(String::from)
-            .or_else(|| {
-                item["conferenceData"]["entryPoints"].as_array().and_then(|e| {
+        conference_url: item["hangoutLink"].as_str().map(String::from).or_else(|| {
+            item["conferenceData"]["entryPoints"]
+                .as_array()
+                .and_then(|e| {
                     e.iter()
                         .find(|p| p["entryPointType"].as_str() == Some("video"))
                         .and_then(|p| p["uri"].as_str().map(String::from))
                 })
-            }),
+        }),
     }
 }
 
@@ -397,12 +396,14 @@ fn event_to_json(event: &CalendarEvent) -> serde_json::Value {
         body["location"] = serde_json::json!(loc);
     }
     if !event.attendees.is_empty() {
-        body["attendees"] = serde_json::json!(
-            event.attendees.iter().map(|a| serde_json::json!({
+        body["attendees"] = serde_json::json!(event
+            .attendees
+            .iter()
+            .map(|a| serde_json::json!({
                 "email": a.email,
                 "displayName": a.display_name,
-            })).collect::<Vec<_>>()
-        );
+            }))
+            .collect::<Vec<_>>());
     }
     if !event.recurrence.is_empty() {
         body["recurrence"] = serde_json::json!(event.recurrence);

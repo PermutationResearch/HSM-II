@@ -32,6 +32,8 @@ pub struct ToolRegistry {
     task_state: Option<crate::harness::ledger::TaskState>,
     /// Current certificate ID for this execution session.
     active_certificate: Option<String>,
+    /// Runtime canary detector for live tool-call regressions.
+    canary: crate::harness::canary_detection::CanaryDetector,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -40,6 +42,349 @@ pub struct ToolStats {
     pub successes: u64,
     pub failures: u64,
     pub avg_duration_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeToolEffect {
+    ReadOnly,
+    FileModification,
+    NetworkRequest,
+    CodeExecution,
+    DatabaseMutation,
+    Notification,
+    UnclassifiedMutation,
+}
+
+struct RuntimeResearchPreflight {
+    effect: RuntimeToolEffect,
+    requires_checkpoint: bool,
+    metadata: Value,
+}
+
+impl RuntimeToolEffect {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::FileModification => "file_modification",
+            Self::NetworkRequest => "network_request",
+            Self::CodeExecution => "code_execution",
+            Self::DatabaseMutation => "database_mutation",
+            Self::Notification => "notification",
+            Self::UnclassifiedMutation => "unclassified_mutation",
+        }
+    }
+
+    fn deontic_action(self) -> &'static str {
+        self.as_str()
+    }
+
+    fn to_program_effect(self) -> crate::harness::tool_program::EffectType {
+        match self {
+            Self::ReadOnly | Self::UnclassifiedMutation => {
+                crate::harness::tool_program::EffectType::ReadOnly
+            }
+            Self::FileModification => crate::harness::tool_program::EffectType::FileModification,
+            Self::NetworkRequest => crate::harness::tool_program::EffectType::NetworkRequest,
+            Self::CodeExecution => crate::harness::tool_program::EffectType::CodeExecution,
+            Self::DatabaseMutation => crate::harness::tool_program::EffectType::DatabaseMutation,
+            Self::Notification => crate::harness::tool_program::EffectType::Notification,
+        }
+    }
+
+    fn is_mutating(self) -> bool {
+        matches!(
+            self,
+            Self::FileModification
+                | Self::CodeExecution
+                | Self::DatabaseMutation
+                | Self::UnclassifiedMutation
+        )
+    }
+}
+
+fn classify_runtime_tool_effect(tool_name: &str, params: &Value) -> RuntimeToolEffect {
+    let name = tool_name.to_ascii_lowercase();
+    match name.as_str() {
+        "read" | "read_file" | "file_view" | "file_info" | "list_directory" | "ls" | "grep"
+        | "find" | "search_files" | "git_status" | "git_log" | "git_diff" | "calculator"
+        | "json_parse" | "json_validate" | "text_split" | "text_join" | "text_case"
+        | "text_truncate" | "word_count" | "regex_extract" | "template" | "hash" | "uuid"
+        | "datetime" | "system_info" | "disk_usage" | "process_list" => RuntimeToolEffect::ReadOnly,
+        "write" | "write_file" | "edit" | "edit_file" | "archive_create" | "archive_extract"
+        | "git_add" | "git_commit" | "git_checkout" | "git_merge" | "git_reset" | "git_stash" => {
+            RuntimeToolEffect::FileModification
+        }
+        "bash" | "exec" | "rlm_process" | "dap_bridge_request" | "lsp_bridge_request" => {
+            RuntimeToolEffect::CodeExecution
+        }
+        "http" | "fetch" | "curl" | "http_request" | "webhook_send" | "web_search"
+        | "firecrawl_scrape" | "browser_use_run" | "browser_navigate" | "browser_click"
+        | "browser_type" | "browser_screenshot" | "browser_get_text" | "browser_wait"
+        | "browser_close" => RuntimeToolEffect::NetworkRequest,
+        "company_memory_add"
+        | "company_memory_search"
+        | "company_task_create"
+        | "company_task_update"
+        | "memory_checkpoint_action" => RuntimeToolEffect::DatabaseMutation,
+        name if name.contains("notify") || name.contains("email") => {
+            RuntimeToolEffect::Notification
+        }
+        _ => {
+            let looks_like_write = name.contains("write")
+                || name.contains("edit")
+                || name.contains("delete")
+                || (params.get("path").is_some() && params.get("content").is_some());
+            if looks_like_write {
+                RuntimeToolEffect::UnclassifiedMutation
+            } else {
+                RuntimeToolEffect::ReadOnly
+            }
+        }
+    }
+}
+
+fn build_deontic_engine() -> crate::harness::deontic_policies::DeonticEngine {
+    use crate::harness::deontic_policies::{
+        ConflictResolution, DeonticEngine, DeonticOperator, DeonticRule,
+    };
+    use crate::harness::executable_memory::RuleSource;
+
+    let mut engine = DeonticEngine::new(ConflictResolution::Strictest);
+    for (id, action) in [
+        ("permit_read", "read_only"),
+        ("permit_file", "file_modification"),
+        ("permit_network", "network_request"),
+        ("permit_code", "code_execution"),
+        ("permit_database", "database_mutation"),
+        ("permit_notification", "notification"),
+    ] {
+        engine.register_policy(DeonticRule {
+            id: id.into(),
+            name: format!("Permit {action}"),
+            operator: DeonticOperator::Permit,
+            subject: "tool_registry".into(),
+            action: action.into(),
+            conditions: vec![],
+            priority: 10,
+            active: true,
+            source: RuleSource::SystemGenerated,
+        });
+    }
+    engine.register_policy(DeonticRule {
+        id: "deny_unclassified_mutation".into(),
+        name: "Deny unclassified mutation".into(),
+        operator: DeonticOperator::Prohibit,
+        subject: "tool_registry".into(),
+        action: "unclassified_mutation".into(),
+        conditions: vec![],
+        priority: 100,
+        active: true,
+        source: RuleSource::SystemGenerated,
+    });
+    engine
+}
+
+fn build_runtime_memory_rules(
+    tool_name: &str,
+    effect: RuntimeToolEffect,
+) -> Vec<crate::harness::executable_memory::RuleFiring> {
+    use crate::harness::executable_memory::{
+        Action, ActionType, Condition, Matcher, MemoryRule, MemoryRuleEngine, RuleSource,
+    };
+
+    fn add_fact(key: &str, value: &str) -> Action {
+        Action {
+            action_type: ActionType::AddFact,
+            params: [
+                ("key".to_string(), key.to_string()),
+                ("value".to_string(), value.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    let mut engine = MemoryRuleEngine::new();
+    engine.set_fact("tool.name", tool_name);
+    engine.set_fact("tool.effect", effect.as_str());
+    engine.set_fact(
+        "tool.mutating",
+        if effect.is_mutating() {
+            "true"
+        } else {
+            "false"
+        },
+    );
+
+    engine.register_rule(MemoryRule {
+        id: "runtime_requires_checkpoint".into(),
+        name: "Runtime mutating tools require checkpoint".into(),
+        description: "Any mutating live tool call must write an execution-state capsule.".into(),
+        conditions: vec![Condition {
+            fact_key: "tool.mutating".into(),
+            matcher: Matcher::Equals("true".into()),
+            context: Some("live_tool_registry".into()),
+        }],
+        actions: vec![add_fact("requires_checkpoint", "true")],
+        priority: 20,
+        active: true,
+        source: RuleSource::SystemGenerated,
+        last_fired_ms: None,
+        fire_count: 0,
+    });
+
+    engine.register_rule(MemoryRule {
+        id: "runtime_denies_unclassified_mutation".into(),
+        name: "Runtime denies unclassified mutation".into(),
+        description: "Unknown write-like tools must be classified before execution.".into(),
+        conditions: vec![Condition {
+            fact_key: "tool.effect".into(),
+            matcher: Matcher::Equals("unclassified_mutation".into()),
+            context: Some("live_tool_registry".into()),
+        }],
+        actions: vec![add_fact("deny", "true")],
+        priority: 100,
+        active: true,
+        source: RuleSource::SystemGenerated,
+        last_fired_ms: None,
+        fire_count: 0,
+    });
+
+    engine.evaluate()
+}
+
+async fn execute_tool_program_preflight(
+    tool_name: &str,
+    effect: RuntimeToolEffect,
+) -> crate::harness::tool_program::ProgramResult {
+    use crate::harness::tool_program::{ProgramExecutor, ProgramStep, StepResult, ToolProgram};
+
+    let program = ToolProgram {
+        id: format!("tool:{tool_name}"),
+        name: format!("Live tool call: {tool_name}"),
+        steps: vec![ProgramStep {
+            id: "live_call".into(),
+            tool: tool_name.into(),
+            args: HashMap::new(),
+            effect: effect.to_program_effect(),
+            conditions: vec![],
+            max_retries: 0,
+            timeout_secs: 30,
+        }],
+        inputs: vec![],
+        output_schema: None,
+    };
+    ProgramExecutor::new()
+        .execute(&program, &HashMap::new(), |step, _state| StepResult {
+            step_id: step.id.clone(),
+            success: true,
+            output: "runtime preflight accepted".into(),
+            effect: step.effect.clone(),
+            rollback_available: !matches!(
+                step.effect,
+                crate::harness::tool_program::EffectType::CodeExecution
+            ),
+        })
+        .await
+}
+
+fn verify_runtime_purity(effect: RuntimeToolEffect, target: Option<&str>) -> Result<(), String> {
+    use crate::harness::purity::{
+        execute_through_purity, observe_only, unsandboxed, workspace_sandboxed,
+    };
+
+    match effect {
+        RuntimeToolEffect::ReadOnly => {
+            let mut ctx = observe_only();
+            execute_through_purity(&mut ctx, "read", target).map_err(|e| e.to_string())
+        }
+        RuntimeToolEffect::FileModification | RuntimeToolEffect::DatabaseMutation => {
+            let mut ctx = workspace_sandboxed();
+            execute_through_purity(&mut ctx, "write", target).map_err(|e| e.to_string())
+        }
+        RuntimeToolEffect::NetworkRequest
+        | RuntimeToolEffect::CodeExecution
+        | RuntimeToolEffect::Notification => {
+            let mut ctx = unsandboxed();
+            execute_through_purity(&mut ctx, effect.as_str(), target).map_err(|e| e.to_string())
+        }
+        RuntimeToolEffect::UnclassifiedMutation => {
+            Err("unclassified mutation has no purity context".into())
+        }
+    }
+}
+
+fn enforce_runtime_permissions(
+    effect: RuntimeToolEffect,
+    permissions: &crate::harness::permissions::PermissionSet,
+    params: &Value,
+) -> Result<(), String> {
+    use crate::harness::permissions::AccessLevel;
+
+    match effect {
+        RuntimeToolEffect::ReadOnly | RuntimeToolEffect::Notification => {
+            if permissions.has_permission("filesystem", &AccessLevel::Read)
+                || permissions.has_permission("network", &AccessLevel::Read)
+            {
+                Ok(())
+            } else {
+                Err("TinyContainer denied read/notification capability".into())
+            }
+        }
+        RuntimeToolEffect::FileModification | RuntimeToolEffect::DatabaseMutation => {
+            if !permissions.has_permission("filesystem", &AccessLevel::Write)
+                && !permissions.has_permission("database", &AccessLevel::Write)
+            {
+                return Err("TinyContainer denied write/database capability".into());
+            }
+            if let Some(content) = params.get("content").and_then(|v| v.as_str()) {
+                if content.len() > permissions.max_write_bytes {
+                    return Err(format!(
+                        "TinyContainer denied write larger than {} bytes",
+                        permissions.max_write_bytes
+                    ));
+                }
+            }
+            Ok(())
+        }
+        RuntimeToolEffect::NetworkRequest => {
+            if permissions.has_permission("network", &AccessLevel::Read) {
+                Ok(())
+            } else {
+                Err("TinyContainer denied network capability".into())
+            }
+        }
+        RuntimeToolEffect::CodeExecution => {
+            if permissions.has_permission("subprocess", &AccessLevel::Execute) {
+                Ok(())
+            } else {
+                Err("TinyContainer denied subprocess capability".into())
+            }
+        }
+        RuntimeToolEffect::UnclassifiedMutation => {
+            Err("TinyContainer denied unclassified mutating tool".into())
+        }
+    }
+}
+
+fn merge_runtime_metadata(output: &mut ToolOutput, runtime_metadata: Value) {
+    match output.metadata.take() {
+        Some(Value::Object(mut obj)) => {
+            obj.insert("runtime_research_layers".into(), runtime_metadata);
+            output.metadata = Some(Value::Object(obj));
+        }
+        Some(existing) => {
+            output.metadata = Some(json!({
+                "tool_metadata": existing,
+                "runtime_research_layers": runtime_metadata,
+            }));
+        }
+        None => {
+            output.metadata = Some(json!({
+                "runtime_research_layers": runtime_metadata,
+            }));
+        }
+    }
 }
 
 impl ToolRegistry {
@@ -63,6 +408,7 @@ impl ToolRegistry {
             seb: crate::harness::seb::ExecutionBroker::new(hmac_secret),
             task_state: None,
             active_certificate: None,
+            canary: crate::harness::canary_detection::CanaryDetector::new(),
         }
     }
 
@@ -74,7 +420,9 @@ impl ToolRegistry {
     /// Initialize task state for context-aware sandbox decisions (LedgerAgent).
     pub fn init_task_state(&mut self, task_id: &str, agent_id: u64, max_mutations: u32) {
         self.task_state = Some(crate::harness::ledger::TaskState::new(
-            task_id.to_string(), agent_id, max_mutations,
+            task_id.to_string(),
+            agent_id,
+            max_mutations,
         ));
     }
 
@@ -85,12 +433,15 @@ impl ToolRegistry {
         task_key: &str,
         scope: crate::harness::seb::CertificateScope,
     ) -> anyhow::Result<String> {
-        let cert = self.seb.issue_certificate(crate::harness::seb::CertificateRequest {
-            agent_id,
-            task_key: task_key.to_string(),
-            requested_scope: scope,
-            justification: "task execution".into(),
-        }).await?;
+        let cert = self
+            .seb
+            .issue_certificate(crate::harness::seb::CertificateRequest {
+                agent_id,
+                task_key: task_key.to_string(),
+                requested_scope: scope,
+                justification: "task execution".into(),
+            })
+            .await?;
         let id = cert.id.clone();
         self.active_certificate = Some(id.clone());
         Ok(id)
@@ -121,7 +472,10 @@ impl ToolRegistry {
     }
 
     /// Get dynamic permission set for a specific tool call (TinyContainer).
-    pub fn permissions_for_tool(&self, tool_name: &str) -> crate::harness::permissions::PermissionSet {
+    pub fn permissions_for_tool(
+        &self,
+        tool_name: &str,
+    ) -> crate::harness::permissions::PermissionSet {
         crate::harness::permissions::PermissionSet::for_tool(
             tool_name,
             &crate::harness::permissions::ToolCallContext::default(),
@@ -131,6 +485,94 @@ impl ToolRegistry {
     /// Get the SEB audit log.
     pub async fn seb_audit_log(&self) -> Vec<crate::harness::seb::AuditEvent> {
         self.seb.get_audit_log().await
+    }
+
+    async fn runtime_research_preflight(
+        &self,
+        call: &ToolCall,
+    ) -> Result<RuntimeResearchPreflight, String> {
+        let effect = classify_runtime_tool_effect(&call.name, &call.parameters);
+        let permissions = self.permissions_for_tool(&call.name);
+        enforce_runtime_permissions(effect, &permissions, &call.parameters)
+            .map_err(|e| format!("runtime policy denied by {e}"))?;
+
+        let deontic = build_deontic_engine().evaluate("tool_registry", effect.deontic_action());
+        if !deontic.permitted {
+            return Err(format!(
+                "runtime policy denied by Deontic Policies: {}",
+                deontic.reason
+            ));
+        }
+
+        let target = call.parameters.get("path").and_then(|v| v.as_str());
+        verify_runtime_purity(effect, target)
+            .map_err(|e| format!("runtime policy denied by Certified Purity: {e}"))?;
+
+        let program = execute_tool_program_preflight(&call.name, effect).await;
+        if !program.success {
+            return Err(format!(
+                "runtime policy denied by ToolPro: {:?}",
+                program.step_results
+            ));
+        }
+
+        let firings = build_runtime_memory_rules(&call.name, effect);
+        let requires_checkpoint = firings
+            .iter()
+            .flat_map(|f| f.actions_taken.iter())
+            .any(|a| a.contains("requires_checkpoint"));
+
+        let role = if effect.is_mutating() {
+            crate::harness::adaptive_context::WorkerRole::Implementer
+        } else {
+            crate::harness::adaptive_context::WorkerRole::Reviewer
+        };
+        let adaptive = crate::harness::adaptive_context::filter_context_for_role(
+            "verify live tool policy\nimplement writes only after checkpoint\ncheck expected tool effect",
+            &role,
+            &call.name,
+            vec![],
+        );
+        let role_name = match role {
+            crate::harness::adaptive_context::WorkerRole::Planner => "Planner",
+            crate::harness::adaptive_context::WorkerRole::Implementer => "Implementer",
+            crate::harness::adaptive_context::WorkerRole::Reviewer => "Reviewer",
+        };
+
+        Ok(RuntimeResearchPreflight {
+            effect,
+            requires_checkpoint,
+            metadata: json!({
+                "effect": effect.as_str(),
+                "tiny_container": {
+                    "checked": true,
+                    "max_write_bytes": permissions.max_write_bytes,
+                    "max_execution_secs": permissions.max_execution_secs,
+                },
+                "deontic": {
+                    "permitted": deontic.permitted,
+                    "active_rules": deontic.active_rules,
+                    "reason": deontic.reason,
+                },
+                "tool_program": {
+                    "program_id": program.program_id,
+                    "total_effect": format!("{:?}", program.total_effect),
+                    "rollback_available": program.rollback_available,
+                },
+                "executable_memory": {
+                    "firings": firings.iter().map(|f| f.rule_id.clone()).collect::<Vec<_>>(),
+                    "requires_checkpoint": requires_checkpoint,
+                },
+                "purity": {
+                    "checked": true,
+                },
+                "adaptive_context": {
+                    "role": role_name,
+                    "constraints": adaptive.constraints,
+                    "filtered_out": adaptive.filtered_out,
+                }
+            }),
+        })
     }
 
     pub fn permissions(&self) -> &ToolPermissionContext {
@@ -312,22 +754,70 @@ impl ToolRegistry {
             }
         }
 
-        if let Ok(list_str) = std::env::var("HSM_TOOL_APPROVAL_LIST") {
+        let runtime_preflight = match self.runtime_research_preflight(&call).await {
+            Ok(preflight) => preflight,
+            Err(reason) => {
+                crate::runtime_control::publish_completion(
+                    crate::runtime_control::CompletionEvent::tool_error(
+                        &call.name,
+                        &call.call_id,
+                        reason.clone(),
+                    ),
+                );
+                crate::runtime_control::mark_runtime_idle();
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(reason),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                };
+            }
+        };
+
+        let reputation_gate = if crate::company_os::reputation::reputation_tool_gate_enabled() {
+            let query = crate::harness::redact_secrets(&format!(
+                "tool:{} params:{}",
+                call.name, call.parameters
+            ));
+            Some(crate::company_os::reputation::query_reputation(&query).await)
+        } else {
+            None
+        };
+
+        {
+            let list_str = std::env::var("HSM_TOOL_APPROVAL_LIST").unwrap_or_default();
             let set: HashSet<String> = list_str
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            if !set.is_empty() && set.contains(&call.name) {
+            let approval_required_by_reputation = reputation_gate
+                .as_ref()
+                .map(|obs| obs.low_reputation)
+                .unwrap_or(false);
+            if (!set.is_empty() && set.contains(&call.name)) || approval_required_by_reputation {
                 let appr = crate::harness::ApprovalService::from_env();
                 let key = format!(
                     "{}:{}",
                     call.name,
                     call.idempotency_key.as_deref().unwrap_or(&call.call_id)
                 );
+                let reputation_summary = reputation_gate
+                    .as_ref()
+                    .filter(|obs| obs.low_reputation)
+                    .map(|obs| {
+                        format!(
+                            " reputation_gate=low score={} verdict={}",
+                            obs.score
+                                .map(|s| format!("{s:.2}"))
+                                .unwrap_or_else(|| "unknown".to_string()),
+                            obs.verdict.as_deref().unwrap_or("unknown")
+                        )
+                    })
+                    .unwrap_or_default();
                 let summary = crate::harness::redact_secrets(&format!(
-                    "tool={} params={}",
-                    call.name, call.parameters
+                    "tool={} params={}{}",
+                    call.name, call.parameters, reputation_summary
                 ));
                 let approval_wait_ms =
                     env_ms("HSM_TOOL_APPROVAL_WAIT_MS", 120_000, 0, 30 * 60 * 1000);
@@ -422,7 +912,15 @@ impl ToolRegistry {
 
         // ── SEB: Certificate verification ──
         if let Some(ref cert_id) = self.active_certificate.clone() {
-            if let Err(e) = self.seb.verify(cert_id, &call.name, call.parameters.get("path").and_then(|v| v.as_str())).await {
+            if let Err(e) = self
+                .seb
+                .verify(
+                    cert_id,
+                    &call.name,
+                    call.parameters.get("path").and_then(|v| v.as_str()),
+                )
+                .await
+            {
                 warn!(target: "hsm_seb", tool = %call.name, "certificate verification failed: {}", e);
                 crate::runtime_control::mark_runtime_idle();
                 return ToolCallResult {
@@ -436,23 +934,25 @@ impl ToolRegistry {
 
         // ── Ledger: Record tool usage in task state ──
         if let Some(ref mut state) = self.task_state {
-            state.record_tool_usage(&call.name, call.parameters.get("path").and_then(|v| v.as_str()), true);
+            state.record_tool_usage(
+                &call.name,
+                call.parameters.get("path").and_then(|v| v.as_str()),
+                true,
+            );
             // Record file modifications for write/edit tools
-            if matches!(call.name.as_str(), "write" | "edit") {
+            if matches!(
+                runtime_preflight.effect,
+                RuntimeToolEffect::FileModification
+            ) {
                 if let Some(path) = call.parameters.get("path").and_then(|v| v.as_str()) {
                     state.record_file_modification(path);
                 }
             }
         }
 
-        // ── TinyContainer: Dynamic permissions for this call ──
-        let _perm_set = self.permissions_for_tool(&call.name);
-        // Permissions are computed and available for tool implementations that
-        // want to check them. The actual enforcement happens in the tool itself
-        // or via the purity trait bound on the execution context.
-
         // ── Checkpoint: save state before mutating tools ──
-        let is_mutating = matches!(call.name.as_str(), "write" | "edit" | "bash" | "exec");
+        let is_mutating =
+            runtime_preflight.requires_checkpoint || runtime_preflight.effect.is_mutating();
         if is_mutating {
             if let Ok(dir) = std::env::var("HSM_HARNESS_CHECKPOINT_DIR") {
                 let d = dir.trim().to_string();
@@ -463,21 +963,28 @@ impl ToolRegistry {
                         agent_id: self.task_state.as_ref().map(|s| s.agent_id.to_string()),
                         task_key: self.task_state.as_ref().map(|s| s.task_id.clone()),
                         sandbox_mode: "workspace".into(),
-                        modified_files: self.task_state.as_ref().map(|s| s.files_modified.clone()).unwrap_or_default(),
+                        modified_files: self
+                            .task_state
+                            .as_ref()
+                            .map(|s| s.files_modified.clone())
+                            .unwrap_or_default(),
                         tool_calls: vec![serde_json::json!({
                             "tool": call.name,
                             "params": call.parameters,
                         })],
                         state: serde_json::Value::Null,
                     };
-                    if let Err(e) = crate::harness::tool_checkpoint::save_execution_checkpoint(&d, &checkpoint).await {
+                    if let Err(e) =
+                        crate::harness::tool_checkpoint::save_execution_checkpoint(&d, &checkpoint)
+                            .await
+                    {
                         warn!(target: "hsm.checkpoint", "save failed: {}", e);
                     }
                 }
             }
         }
 
-        let output = if let Some(tool) = self.tools.get(&call.name) {
+        let mut output = if let Some(tool) = self.tools.get(&call.name) {
             debug!(
                 "Executing tool: {} with params: {:?}",
                 call.name, call.parameters
@@ -536,8 +1043,52 @@ impl ToolRegistry {
             ToolOutput::error(format!("Tool '{}' not found", call.name))
         };
 
+        let canary_regression =
+            self.canary
+                .record_and_check(crate::harness::canary_detection::EvalRun {
+                    run_id: call.call_id.clone(),
+                    timestamp_ms: crate::harness::seb::now_millis(),
+                    task_id: call.name.clone(),
+                    score: if output.success { 1.0 } else { 0.0 },
+                    details: if output.success {
+                        "tool call succeeded".into()
+                    } else {
+                        output
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "tool call failed".into())
+                    },
+                    metadata: [
+                        (
+                            "effect".to_string(),
+                            runtime_preflight.effect.as_str().to_string(),
+                        ),
+                        ("checkpoint_required".to_string(), is_mutating.to_string()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                });
+        let mut runtime_metadata = runtime_preflight.metadata;
+        if let Some(obj) = runtime_metadata.as_object_mut() {
+            obj.insert(
+                "canary".into(),
+                json!({
+                    "recorded": true,
+                    "regression": canary_regression.as_ref().map(|r| {
+                        json!({
+                            "task_id": r.task_id,
+                            "expected_score": r.expected_score,
+                            "actual_score": r.actual_score,
+                            "severity": format!("{:?}", r.severity),
+                        })
+                    }),
+                }),
+            );
+        }
+        merge_runtime_metadata(&mut output, runtime_metadata);
+
         // ── SEB: Record mutation if tool succeeded and was a mutating action ──
-        if output.success && matches!(call.name.as_str(), "write" | "edit" | "bash" | "exec") {
+        if output.success && runtime_preflight.effect.is_mutating() {
             if let Some(ref cert_id) = self.active_certificate.clone() {
                 if let Err(e) = self.seb.record_mutation(cert_id).await {
                     warn!(target: "hsm_seb", "failed to record mutation: {}", e);
@@ -1024,6 +1575,81 @@ mod tests {
             let input = params.get("input").and_then(|v| v.as_str()).unwrap_or("");
             ToolOutput::success(format!("Processed: {}", input))
         }
+    }
+
+    struct UnsafeWriteTool;
+
+    #[async_trait::async_trait]
+    impl Tool for UnsafeWriteTool {
+        fn name(&self) -> &str {
+            "unsafe_write"
+        }
+
+        fn description(&self) -> &str {
+            "A deliberately unclassified mutating test tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"}
+                },
+                "required": ["path", "content"]
+            })
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            ToolOutput::success("unsafe write executed")
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_research_layers_block_unclassified_mutation() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(UnsafeWriteTool));
+
+        let result = registry
+            .execute(ToolCall {
+                name: "unsafe_write".to_string(),
+                parameters: json!({"path": "target/unsafe.txt", "content": "nope"}),
+                call_id: "runtime_research_block".to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+
+        assert!(!result.output.success);
+        let error = result.output.error.unwrap_or_default();
+        assert!(error.contains("runtime policy"), "{error}");
+        assert!(error.contains("TinyContainer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn runtime_research_layers_attach_metadata_to_successful_tool_call() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(TestTool));
+
+        let result = registry
+            .execute(ToolCall {
+                name: "test_tool".to_string(),
+                parameters: json!({"input": "hello"}),
+                call_id: "runtime_research_meta".to_string(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+
+        assert!(result.output.success, "{:?}", result.output.error);
+        let meta = result.output.metadata.expect("runtime metadata");
+        let layers = meta
+            .get("runtime_research_layers")
+            .expect("runtime_research_layers metadata");
+        assert_eq!(layers["tool_program"]["program_id"], "tool:test_tool");
+        assert_eq!(layers["deontic"]["permitted"], true);
+        assert_eq!(layers["adaptive_context"]["role"], "Reviewer");
+        assert_eq!(layers["canary"]["recorded"], true);
     }
 
     #[tokio::test]

@@ -12,22 +12,46 @@ const AMBIGUITY_SIGNALS: &[(&str, &str)] = &[
     // Time ambiguity
     ("last month", "What date range do you mean by 'last month'?"),
     ("last week", "What date range do you mean by 'last week'?"),
-    ("recent", "How far back should I look? Last 7 days? 30 days?"),
+    (
+        "recent",
+        "How far back should I look? Last 7 days? 30 days?",
+    ),
     ("this quarter", "Which quarter? Q1, Q2, Q3, or Q4?"),
     ("this year", "Which year? 2025 or 2026?"),
     // Scope ambiguity
-    ("all users", "Should I include all user types, or filter by specific segments?"),
-    ("everything", "What specifically do you want to see? Tables, metrics, trends?"),
+    (
+        "all users",
+        "Should I include all user types, or filter by specific segments?",
+    ),
+    (
+        "everything",
+        "What specifically do you want to see? Tables, metrics, trends?",
+    ),
     ("the data", "Which dataset or table are you referring to?"),
-    ("the system", "Which system or service are you asking about?"),
+    (
+        "the system",
+        "Which system or service are you asking about?",
+    ),
     // Metric ambiguity
-    ("growth", "What metric specifically? User growth, revenue growth, data volume growth?"),
-    ("performance", "What metric? Query latency, throughput, error rate, uptime?"),
-    ("issues", "What kind of issues? Errors, warnings, data quality, performance?"),
+    (
+        "growth",
+        "What metric specifically? User growth, revenue growth, data volume growth?",
+    ),
+    (
+        "performance",
+        "What metric? Query latency, throughput, error rate, uptime?",
+    ),
+    (
+        "issues",
+        "What kind of issues? Errors, warnings, data quality, performance?",
+    ),
     // Filter ambiguity
     ("filtered", "What filters should I apply?"),
     ("specific", "Which specific items are you looking for?"),
-    ("that table", "Which table? Can you provide the full table name?"),
+    (
+        "that table",
+        "Which table? Can you provide the full table name?",
+    ),
 ];
 
 /// A detected ambiguity in a user query.
@@ -82,7 +106,8 @@ pub fn detect_ambiguities(query: &str) -> Vec<DetectedAmbiguity> {
 /// Returns true if ambiguities are found with high enough confidence.
 pub fn should_clarify(query: &str, threshold: f64) -> Option<String> {
     let ambiguities = detect_ambiguities(query);
-    let high_confidence: Vec<_> = ambiguities.iter()
+    let high_confidence: Vec<_> = ambiguities
+        .iter()
         .filter(|a| a.confidence >= threshold)
         .collect();
 
@@ -91,7 +116,8 @@ pub fn should_clarify(query: &str, threshold: f64) -> Option<String> {
     }
 
     // Combine questions into a single clarification prompt
-    let questions: Vec<&str> = high_confidence.iter()
+    let questions: Vec<&str> = high_confidence
+        .iter()
         .map(|a| a.clarification_question.as_str())
         .collect();
 
@@ -127,18 +153,10 @@ fn categorize_ambiguity(pattern: &str) -> AmbiguityCategory {
         "last month" | "last week" | "recent" | "this quarter" | "this year" => {
             AmbiguityCategory::TimeRange
         }
-        "all users" | "everything" | "the data" | "the system" => {
-            AmbiguityCategory::Scope
-        }
-        "growth" | "performance" | "issues" => {
-            AmbiguityCategory::Metric
-        }
-        "filtered" | "specific" => {
-            AmbiguityCategory::Filter
-        }
-        "that table" => {
-            AmbiguityCategory::Target
-        }
+        "all users" | "everything" | "the data" | "the system" => AmbiguityCategory::Scope,
+        "growth" | "performance" | "issues" => AmbiguityCategory::Metric,
+        "filtered" | "specific" => AmbiguityCategory::Filter,
+        "that table" => AmbiguityCategory::Target,
         _ => AmbiguityCategory::Scope,
     }
 }
@@ -152,7 +170,8 @@ fn estimate_ambiguity_confidence(pattern: &str, query: &str) -> f64 {
     }
 
     // Queries with only one vague signal are more ambiguous
-    let signal_count = AMBIGUITY_SIGNALS.iter()
+    let signal_count = AMBIGUITY_SIGNALS
+        .iter()
         .filter(|(p, _)| query.to_lowercase().contains(p))
         .count();
     if signal_count == 1 {
@@ -178,14 +197,18 @@ mod tests {
     fn detects_time_ambiguity() {
         let ambiguities = detect_ambiguities("Show me the growth last month");
         assert!(!ambiguities.is_empty());
-        assert!(ambiguities.iter().any(|a| a.category == AmbiguityCategory::TimeRange));
+        assert!(ambiguities
+            .iter()
+            .any(|a| a.category == AmbiguityCategory::TimeRange));
     }
 
     #[test]
     fn detects_scope_ambiguity() {
         let ambiguities = detect_ambiguities("Show me everything");
         assert!(!ambiguities.is_empty());
-        assert!(ambiguities.iter().any(|a| a.category == AmbiguityCategory::Scope));
+        assert!(ambiguities
+            .iter()
+            .any(|a| a.category == AmbiguityCategory::Scope));
     }
 
     #[test]

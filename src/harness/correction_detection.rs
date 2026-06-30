@@ -108,15 +108,16 @@ fn classify_correction(pattern: &str, context: &str) -> CorrectionType {
         "actually," | "actually " | "the correct" | "the right" => {
             CorrectionType::ApproachCorrected
         }
-        "filter by" | "filter on" | "the field is" | "the column is"
-        | "you need to filter" | "the filter should be" => {
-            CorrectionType::FilterCorrected
-        }
+        "filter by"
+        | "filter on"
+        | "the field is"
+        | "the column is"
+        | "you need to filter"
+        | "the filter should be" => CorrectionType::FilterCorrected,
         "i meant" | "i mean" | "to clarify" | "to be clear" | "just to be clear" => {
             CorrectionType::ContextProvided
         }
-        "not that" | "not by" | "don't use" | "don't filter"
-        | "shouldn't" | "should not" => {
+        "not that" | "not by" | "don't use" | "don't filter" | "shouldn't" | "should not" => {
             CorrectionType::ApproachNegated
         }
         _ => {
@@ -148,7 +149,8 @@ fn estimate_correction_confidence(pattern: &str, message: &str) -> f64 {
 
     // Multiple correction signals increase confidence
     let lower = message.to_lowercase();
-    let signal_count = CORRECTION_PATTERNS.iter()
+    let signal_count = CORRECTION_PATTERNS
+        .iter()
         .filter(|p| lower.contains(*p))
         .count();
     if signal_count > 1 {

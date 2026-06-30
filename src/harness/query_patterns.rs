@@ -78,7 +78,9 @@ fn extract_join_patterns(queries: &[String]) -> Vec<QueryPattern> {
         // Simple regex-like extraction of JOIN clauses
         if let Some(pos) = upper.find("JOIN") {
             let after_join = query[pos + 4..].trim_start();
-            if let Some(table_end) = after_join.find(|c: char| c.is_whitespace() || c == '(' || c == '\n') {
+            if let Some(table_end) =
+                after_join.find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
+            {
                 let table = after_join[..table_end].trim().to_string();
                 if !table.is_empty() && !table.to_uppercase().starts_with("ON") {
                     let entry = join_counts.entry(table).or_insert((0, vec![]));
@@ -86,7 +88,8 @@ fn extract_join_patterns(queries: &[String]) -> Vec<QueryPattern> {
                     // Extract ON clause for join keys
                     if let Some(on_pos) = upper[pos + 4..].find("ON") {
                         let on_clause = &query[pos + 4 + on_pos + 2..];
-                        let on_end = on_clause.find(|c: char| c == '\n' || c == ')' || c == ';')
+                        let on_end = on_clause
+                            .find(|c: char| c == '\n' || c == ')' || c == ';')
                             .unwrap_or(on_clause.len());
                         let join_key = on_clause[..on_end].trim().to_string();
                         if !entry.1.contains(&join_key) {
@@ -98,11 +101,16 @@ fn extract_join_patterns(queries: &[String]) -> Vec<QueryPattern> {
         }
     }
 
-    join_counts.into_iter()
+    join_counts
+        .into_iter()
         .filter(|(_, (count, _))| *count >= 2)
         .map(|(table, (count, join_keys))| QueryPattern {
             pattern_type: PatternType::JoinPattern,
-            pattern: format!("Commonly joined with: {}", table),
+            pattern: format!(
+                "Commonly joined with: {} on {}",
+                table,
+                join_keys.join(", ")
+            ),
             frequency: count,
             tables: vec![table],
             confidence: (count as f64 / queries.len() as f64).min(1.0),
@@ -131,7 +139,8 @@ fn extract_filter_patterns(queries: &[String]) -> Vec<QueryPattern> {
         }
     }
 
-    filter_counts.into_iter()
+    filter_counts
+        .into_iter()
         .filter(|(_, count)| *count >= 2)
         .map(|(column, count)| QueryPattern {
             pattern_type: PatternType::FilterPattern,
@@ -151,7 +160,8 @@ fn extract_aggregation_patterns(queries: &[String]) -> Vec<QueryPattern> {
         // Extract GROUP BY columns
         if let Some(group_pos) = upper.find("GROUP BY") {
             let group_clause = &query[group_pos + 8..];
-            let group_end = group_clause.find(|c: char| c == '\n' || c == ')' || c == ';')
+            let group_end = group_clause
+                .find(|c: char| c == '\n' || c == ')' || c == ';')
                 .unwrap_or(group_clause.len());
             let group_cols = group_clause[..group_end].trim().to_string();
             if !group_cols.is_empty() {
@@ -160,7 +170,8 @@ fn extract_aggregation_patterns(queries: &[String]) -> Vec<QueryPattern> {
         }
     }
 
-    agg_counts.into_iter()
+    agg_counts
+        .into_iter()
         .filter(|(_, count)| *count >= 2)
         .map(|(columns, count)| QueryPattern {
             pattern_type: PatternType::AggregationPattern,
@@ -190,7 +201,8 @@ fn extract_co_occurrence_patterns(queries: &[String]) -> Vec<QueryPattern> {
         }
     }
 
-    co_occurrence.into_iter()
+    co_occurrence
+        .into_iter()
         .filter(|(_, count)| *count >= 2)
         .map(|((a, b), count)| QueryPattern {
             pattern_type: PatternType::CoOccurrencePattern,
@@ -210,16 +222,24 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
     // Extract from FROM clause
     if let Some(from_pos) = upper.find("FROM") {
         let after_from = query[from_pos + 4..].trim();
-        let end = after_from.find(|c: char| c == '\n' || c == ')' || c == ';')
+        let end = after_from
+            .find(|c: char| c == '\n' || c == ')' || c == ';')
             .unwrap_or(after_from.len());
         let table_str = after_from[..end].trim();
         // Split by comma for multiple tables
         for table in table_str.split(',') {
-            let table = table.trim().split_whitespace().next().unwrap_or("").to_string();
-            if !table.is_empty() && !table.to_uppercase().starts_with("WHERE")
+            let table = table
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if !table.is_empty()
+                && !table.to_uppercase().starts_with("WHERE")
                 && !table.to_uppercase().starts_with("GROUP")
                 && !table.to_uppercase().starts_with("ORDER")
-                && !table.to_uppercase().starts_with("LIMIT") {
+                && !table.to_uppercase().starts_with("LIMIT")
+            {
                 tables.push(table);
             }
         }
@@ -230,7 +250,8 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
     while let Some(join_pos) = upper[search_start..].find("JOIN") {
         let actual_pos = search_start + join_pos;
         let after_join = query[actual_pos + 4..].trim_start();
-        let end = after_join.find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
+        let end = after_join
+            .find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
             .unwrap_or(after_join.len());
         let table = after_join[..end].trim().to_string();
         if !table.is_empty() && !table.to_uppercase().starts_with("ON") {
@@ -253,37 +274,52 @@ pub fn render_patterns_for_prompt(patterns: &[QueryPattern]) -> String {
     let mut parts = vec!["## Query Patterns (from history)".into()];
 
     // Group by type
-    let join_patterns: Vec<_> = patterns.iter()
+    let join_patterns: Vec<_> = patterns
+        .iter()
         .filter(|p| p.pattern_type == PatternType::JoinPattern)
         .collect();
-    let filter_patterns: Vec<_> = patterns.iter()
+    let filter_patterns: Vec<_> = patterns
+        .iter()
         .filter(|p| p.pattern_type == PatternType::FilterPattern)
         .collect();
-    let agg_patterns: Vec<_> = patterns.iter()
+    let agg_patterns: Vec<_> = patterns
+        .iter()
         .filter(|p| p.pattern_type == PatternType::AggregationPattern)
         .collect();
 
     if !join_patterns.is_empty() {
         parts.push("### Common Joins".into());
         for p in &join_patterns {
-            parts.push(format!("- {} (seen {}x, confidence: {:.0}%)",
-                p.pattern, p.frequency, p.confidence * 100.0));
+            parts.push(format!(
+                "- {} (seen {}x, confidence: {:.0}%)",
+                p.pattern,
+                p.frequency,
+                p.confidence * 100.0
+            ));
         }
     }
 
     if !filter_patterns.is_empty() {
         parts.push("### Common Filters".into());
         for p in &filter_patterns {
-            parts.push(format!("- {} (seen {}x, confidence: {:.0}%)",
-                p.pattern, p.frequency, p.confidence * 100.0));
+            parts.push(format!(
+                "- {} (seen {}x, confidence: {:.0}%)",
+                p.pattern,
+                p.frequency,
+                p.confidence * 100.0
+            ));
         }
     }
 
     if !agg_patterns.is_empty() {
         parts.push("### Common Aggregations".into());
         for p in &agg_patterns {
-            parts.push(format!("- {} (seen {}x, confidence: {:.0}%)",
-                p.pattern, p.frequency, p.confidence * 100.0));
+            parts.push(format!(
+                "- {} (seen {}x, confidence: {:.0}%)",
+                p.pattern,
+                p.frequency,
+                p.confidence * 100.0
+            ));
         }
     }
 
@@ -303,7 +339,9 @@ mod tests {
             "SELECT u.email FROM users u JOIN orders o ON u.id = o.user_id".into(),
         ];
         let patterns = extract_patterns(&queries);
-        assert!(patterns.iter().any(|p| p.pattern_type == PatternType::JoinPattern));
+        assert!(patterns
+            .iter()
+            .any(|p| p.pattern_type == PatternType::JoinPattern));
     }
 
     #[test]
@@ -313,7 +351,9 @@ mod tests {
             "SELECT * FROM users WHERE status = 'inactive'".into(),
         ];
         let patterns = extract_patterns(&queries);
-        assert!(patterns.iter().any(|p| p.pattern_type == PatternType::FilterPattern));
+        assert!(patterns
+            .iter()
+            .any(|p| p.pattern_type == PatternType::FilterPattern));
     }
 
     #[test]
@@ -323,7 +363,9 @@ mod tests {
             "SELECT category, SUM(amount) FROM sales GROUP BY category".into(),
         ];
         let patterns = extract_patterns(&queries);
-        assert!(patterns.iter().any(|p| p.pattern_type == PatternType::AggregationPattern));
+        assert!(patterns
+            .iter()
+            .any(|p| p.pattern_type == PatternType::AggregationPattern));
     }
 
     #[test]
@@ -333,20 +375,20 @@ mod tests {
             "SELECT * FROM users u JOIN orders o ON u.id = o.user_id".into(),
         ];
         let patterns = extract_patterns(&queries);
-        assert!(patterns.iter().any(|p| p.pattern_type == PatternType::CoOccurrencePattern));
+        assert!(patterns
+            .iter()
+            .any(|p| p.pattern_type == PatternType::CoOccurrencePattern));
     }
 
     #[test]
     fn render_patterns_for_prompt_format() {
-        let patterns = vec![
-            QueryPattern {
-                pattern_type: PatternType::JoinPattern,
-                pattern: "Commonly joined with: orders".into(),
-                frequency: 5,
-                tables: vec!["orders".into()],
-                confidence: 0.8,
-            },
-        ];
+        let patterns = vec![QueryPattern {
+            pattern_type: PatternType::JoinPattern,
+            pattern: "Commonly joined with: orders".into(),
+            frequency: 5,
+            tables: vec!["orders".into()],
+            confidence: 0.8,
+        }];
         let prompt = render_patterns_for_prompt(&patterns);
         assert!(prompt.contains("Query Patterns"));
         assert!(prompt.contains("Common Joins"));
@@ -355,7 +397,9 @@ mod tests {
 
     #[test]
     fn extract_tables_from_query_basic() {
-        let tables = extract_tables_from_query("SELECT * FROM users JOIN orders ON users.id = orders.user_id");
+        let tables = extract_tables_from_query(
+            "SELECT * FROM users JOIN orders ON users.id = orders.user_id",
+        );
         assert!(tables.contains(&"users".to_string()));
         assert!(tables.contains(&"orders".to_string()));
     }

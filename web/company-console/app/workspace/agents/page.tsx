@@ -35,6 +35,72 @@ function budgetLabel(cents?: number | null): string {
   return `$${(cents / 100).toFixed(0)}/mo`;
 }
 
+type ReputationSnapshot = {
+  score: number | null;
+  verdict: string;
+  route: "ready" | "review" | "approval";
+};
+
+function scoreFromPayload(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
+    const value = obj[key];
+    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+  }
+  return null;
+}
+
+function routeFromReputation(score: number | null, verdict: string): ReputationSnapshot["route"] {
+  const v = verdict.toLowerCase();
+  if (score != null && score < 0.4) return "approval";
+  if (["blocked", "untrusted", "risky", "low"].includes(v)) return "approval";
+  if (score != null && score < 0.7) return "review";
+  return "ready";
+}
+
+function ReputationBadge({ query }: { query: string }) {
+  const [rep, setRep] = useState<ReputationSnapshot | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2_000);
+    void fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, {
+      cache: "no-store",
+      signal: ctrl.signal,
+    })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => ({}));
+        const score = scoreFromPayload(payload);
+        const verdict = typeof payload.verdict === "string" ? payload.verdict : res.ok ? "unknown" : "unavailable";
+        if (!cancelled) setRep({ score, verdict, route: routeFromReputation(score, verdict) });
+      })
+      .catch(() => {
+        if (!cancelled) setRep({ score: null, verdict: "unavailable", route: "review" });
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  const tone =
+    rep?.route === "approval"
+      ? "border-red-500/20 bg-red-500/10 text-red-300"
+      : rep?.route === "review"
+        ? "border-amber-500/20 bg-amber-500/10 text-amber-300"
+        : "border-emerald-500/20 bg-emerald-500/10 text-emerald-300";
+  const score = rep?.score == null ? "n/a" : rep.score.toFixed(2);
+  return (
+    <span className={cn("rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase", tone)}>
+      rep {score}
+    </span>
+  );
+}
+
 function linkedSkillCount(agent: HsmCompanyAgentRow, skillBank: { connected_skill_refs: Record<string, string[]> }): number {
   const refs = new Set<string>();
   for (const [slug, agents] of Object.entries(skillBank.connected_skill_refs)) {
@@ -87,6 +153,7 @@ function AgentRow({
         <div className="flex items-center gap-2">
           <p className="truncate font-sans text-[14px] font-medium text-[#ebebf5]">{displayName}</p>
           <StatusDot status={agent.status} />
+          <ReputationBadge query={`agent:${agent.name}`} />
         </div>
         <p className="mt-0.5 truncate font-sans text-[12px] text-[#636366]">
           {agent.title || agent.role || "No role set"}

@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, Inbox, RefreshCw, XCircle } from "lucide-react";
-import { Dispatch, SetStateAction, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import {
   friendlyPolicyDecision,
   friendlyRisk,
@@ -65,6 +65,70 @@ function itemKind(t: TaskRow): "approval" | "blocked" | "attention" {
   if (t.state === "waiting_admin" || t.decision_mode === "admin_required") return "approval";
   if (t.state === "blocked" || t.decision_mode === "blocked") return "blocked";
   return "attention";
+}
+
+type ReputationSnapshot = {
+  score: number | null;
+  route: "ready" | "review" | "approval";
+};
+
+function scoreFromPayload(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
+    const value = obj[key];
+    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+  }
+  return null;
+}
+
+function ReputationBadge({ query }: { query: string }) {
+  const [rep, setRep] = useState<ReputationSnapshot | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2_000);
+    void fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, {
+      cache: "no-store",
+      signal: ctrl.signal,
+    })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => ({}));
+        const score = scoreFromPayload(payload);
+        const verdict = typeof payload.verdict === "string" ? payload.verdict.toLowerCase() : "";
+        const route =
+          score != null && score < 0.4
+            ? "approval"
+            : ["blocked", "untrusted", "risky", "low"].includes(verdict)
+              ? "approval"
+              : score != null && score < 0.7
+                ? "review"
+                : "ready";
+        if (!cancelled) setRep({ score, route });
+      })
+      .catch(() => {
+        if (!cancelled) setRep({ score: null, route: "review" });
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  const tone =
+    rep?.route === "approval"
+      ? "bg-red-500/15 text-red-300"
+      : rep?.route === "review"
+        ? "bg-amber-500/15 text-amber-300"
+        : "bg-emerald-500/15 text-emerald-300";
+  return (
+    <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] uppercase ${tone}`}>
+      rep {rep?.score == null ? "n/a" : rep.score.toFixed(2)}
+    </span>
+  );
 }
 
 function ItemBadge({ kind }: { kind: ReturnType<typeof itemKind> }) {
@@ -277,9 +341,10 @@ export function PolicyQueuePanel(props: Props) {
                 {/* Card header */}
                 <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-2">
                   <div className="min-w-0 flex-1">
-                    <div className="mb-1.5">
-                      <ItemBadge kind={kind} />
-                    </div>
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                    <ItemBadge kind={kind} />
+                    <ReputationBadge query={`task:${t.id}`} />
+                  </div>
                     <p className="text-sm font-medium leading-snug text-[#E6EDF3]">{t.title}</p>
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#484f58]">
                       <span>{friendlyTaskState(t.state)}</span>

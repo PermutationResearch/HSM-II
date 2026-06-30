@@ -53,9 +53,15 @@ pub struct ConnectSettings {
     pub semantic_search: bool,
 }
 
-fn default_max_rows() -> usize { 10000 }
-fn default_timeout_secs() -> u64 { 30 }
-fn default_true() -> bool { true }
+fn default_max_rows() -> usize {
+    10000
+}
+fn default_timeout_secs() -> u64 {
+    30
+}
+fn default_true() -> bool {
+    true
+}
 
 /// A single data source configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -254,7 +260,8 @@ impl ConnectConfig {
             }
         }
         Err(ConnectError {
-            message: "No company-connect.json found. Create one in project root or ~/.companyos/".into(),
+            message: "No company-connect.json found. Create one in project root or ~/.companyos/"
+                .into(),
             source_name: None,
         })
     }
@@ -280,9 +287,14 @@ impl ConnectConfig {
     }
 }
 
-fn resolve_source(source: &SourceConfig, global_max_rows: usize) -> Result<ResolvedSource, ConnectError> {
+fn resolve_source(
+    source: &SourceConfig,
+    global_max_rows: usize,
+) -> Result<ResolvedSource, ConnectError> {
     let token = resolve_token(source)?;
-    let max_rows = source.options.get("max_rows")
+    let max_rows = source
+        .options
+        .get("max_rows")
         .and_then(|v| v.parse().ok())
         .unwrap_or(global_max_rows);
 
@@ -295,7 +307,10 @@ fn resolve_source(source: &SourceConfig, global_max_rows: usize) -> Result<Resol
                 message: "PostgreSQL requires 'url' field".into(),
                 source_name: Some(source.name.clone()),
             })?;
-            let schemas = source.schemas.clone().unwrap_or_else(|| vec!["public".into()]);
+            let schemas = source
+                .schemas
+                .clone()
+                .unwrap_or_else(|| vec!["public".into()]);
             ConnectionInfo::Postgres { url, schemas }
         }
         SourceType::Mysql => {
@@ -339,33 +354,55 @@ fn resolve_source(source: &SourceConfig, global_max_rows: usize) -> Result<Resol
                 message: "REST API requires 'url' field".into(),
                 source_name: Some(source.name.clone()),
             })?;
-            let headers: HashMap<String, String> = source.options.iter()
+            let headers: HashMap<String, String> = source
+                .options
+                .iter()
                 .filter(|(k, _)| k.starts_with("header_"))
-                .map(|(k, v)| (k.strip_prefix("header_").unwrap_or(k).to_string(), v.clone()))
+                .map(|(k, v)| {
+                    (
+                        k.strip_prefix("header_").unwrap_or(k).to_string(),
+                        v.clone(),
+                    )
+                })
                 .collect();
-            ConnectionInfo::RestApi { url, token, headers }
+            ConnectionInfo::RestApi {
+                url,
+                token,
+                headers,
+            }
         }
         SourceType::Bigquery => {
-            let project_id = source.options.get("project_id")
+            let project_id = source
+                .options
+                .get("project_id")
                 .cloned()
                 .or_else(|| source.url.clone())
                 .unwrap_or_default();
-            let dataset = source.options.get("dataset")
+            let dataset = source
+                .options
+                .get("dataset")
                 .cloned()
                 .unwrap_or_else(|| "default".into());
-            ConnectionInfo::Bigquery { project_id, dataset, token }
+            ConnectionInfo::Bigquery {
+                project_id,
+                dataset,
+                token,
+            }
         }
         SourceType::Snowflake => {
-            let account = source.options.get("account")
-                .cloned()
-                .unwrap_or_default();
-            let database = source.options.get("database")
-                .cloned()
-                .unwrap_or_default();
-            let schema = source.options.get("schema")
+            let account = source.options.get("account").cloned().unwrap_or_default();
+            let database = source.options.get("database").cloned().unwrap_or_default();
+            let schema = source
+                .options
+                .get("schema")
                 .cloned()
                 .unwrap_or_else(|| "PUBLIC".into());
-            ConnectionInfo::Snowflake { account, database, schema, token }
+            ConnectionInfo::Snowflake {
+                account,
+                database,
+                schema,
+                token,
+            }
         }
         SourceType::Clickhouse => {
             let url = source.url.clone().ok_or_else(|| ConnectError {
@@ -397,16 +434,22 @@ fn resolve_source(source: &SourceConfig, global_max_rows: usize) -> Result<Resol
         }
         SourceType::ObjectStorage => {
             let url = source.url.clone().unwrap_or_default();
-            let bucket = source.options.get("bucket")
+            let bucket = source
+                .options
+                .get("bucket")
                 .cloned()
                 .unwrap_or_else(|| url.clone());
-            let prefix = source.options.get("prefix")
-                .cloned()
-                .unwrap_or_default();
-            let format = source.options.get("format")
+            let prefix = source.options.get("prefix").cloned().unwrap_or_default();
+            let format = source
+                .options
+                .get("format")
                 .cloned()
                 .unwrap_or_else(|| "parquet".into());
-            ConnectionInfo::ObjectStorage { bucket, prefix, format }
+            ConnectionInfo::ObjectStorage {
+                bucket,
+                prefix,
+                format,
+            }
         }
     };
 
@@ -587,7 +630,8 @@ impl ConnectConfig {
                 auto_sync: true,
                 semantic_search: true,
             },
-        }).unwrap()
+        })
+        .unwrap()
     }
 }
 
@@ -599,7 +643,8 @@ mod tests {
 
     #[test]
     fn parse_minimal_config() {
-        let json = r#"{"sources":[{"name":"db","type":"postgres","url":"postgres://localhost/test"}]}"#;
+        let json =
+            r#"{"sources":[{"name":"db","type":"postgres","url":"postgres://localhost/test"}]}"#;
         let config = ConnectConfig::parse(json).unwrap();
         assert_eq!(config.sources.len(), 1);
         assert_eq!(config.sources[0].source_type, SourceType::Postgres);

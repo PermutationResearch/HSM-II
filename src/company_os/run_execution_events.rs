@@ -118,7 +118,48 @@ pub async fn append(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    if let Some(event_kind) = reputation_event_kind(&body.event_type) {
+        crate::company_os::reputation::record_reputation_event(
+            Some(pool),
+            Some(company_id),
+            task_id,
+            Some(run_id),
+            body.lane.as_deref().or(body.backend.as_deref()),
+            "run",
+            &run_id.to_string(),
+            event_kind,
+            None,
+            json!({
+                "surface": "run_execution_events",
+                "event_type": body.event_type,
+                "phase": body.phase,
+                "tool_name": body.tool_name,
+                "error_code": body.error_code,
+                "fallback_reason": body.fallback_reason,
+            }),
+        )
+        .await;
+    }
     Ok(row)
+}
+
+fn reputation_event_kind(event_type: &str) -> Option<&'static str> {
+    let event = event_type.to_ascii_lowercase();
+    if event.contains("rollback") {
+        Some("rollback")
+    } else if event.contains("correction") || event.contains("self_correct") {
+        Some("correction")
+    } else if event.contains("reject") || event.contains("denied") {
+        Some("rejection")
+    } else if event.contains("approval") || event.contains("approved") {
+        Some("approval")
+    } else if event.contains("success") || event.contains("succeeded") {
+        Some("success")
+    } else if event.contains("failure") || event.contains("failed") || event.contains("error") {
+        Some("failure")
+    } else {
+        None
+    }
 }
 
 fn string_field(payload: &Map<String, Value>, key: &str) -> Option<String> {

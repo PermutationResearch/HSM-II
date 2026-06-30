@@ -74,14 +74,16 @@ impl EvidenceAccumulator {
 
     /// Get evidence for a specific worker role.
     pub fn for_role(&self, role: &str) -> Vec<&WorkerEvidence> {
-        self.evidence.iter()
+        self.evidence
+            .iter()
             .filter(|e| e.worker_role == role)
             .collect()
     }
 
     /// Get all supporting evidence items across all workers.
     pub fn all_supporting(&self) -> Vec<&EvidenceItem> {
-        self.evidence.iter()
+        self.evidence
+            .iter()
             .flat_map(|e| e.supporting.iter())
             .collect()
     }
@@ -103,7 +105,11 @@ impl EvidenceAccumulator {
             if !ev.supporting.is_empty() {
                 parts.push("Supporting:".into());
                 for item in &ev.supporting {
-                    parts.push(format!("- [{:?}] {}", item.kind, truncate(&item.content, 100)));
+                    parts.push(format!(
+                        "- [{:?}] {}",
+                        item.kind,
+                        truncate(&item.content, 100)
+                    ));
                 }
             }
         }
@@ -116,10 +122,17 @@ impl EvidenceAccumulator {
     }
 
     fn update_summary(&mut self) {
-        let roles: Vec<&str> = self.evidence.iter()
+        let roles: Vec<&str> = self
+            .evidence
+            .iter()
             .map(|e| e.worker_role.as_str())
             .collect();
-        let unique_roles: Vec<&str> = roles.iter().copied().collect::<std::collections::HashSet<_>>().into_iter().collect();
+        let unique_roles: Vec<&str> = roles
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
         self.summary = format!(
             "Accumulated {} evidence items from {} workers ({}) in {}ms",
             self.evidence.len(),
@@ -131,7 +144,11 @@ impl EvidenceAccumulator {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max { s.to_string() } else { format!("{}...", &s[..max]) }
+    if s.len() <= max {
+        s.to_string()
+    } else {
+        format!("{}...", &s[..max])
+    }
 }
 
 #[cfg(test)]
@@ -162,14 +179,30 @@ mod tests {
     fn for_role_filters() {
         let mut acc = EvidenceAccumulator::new();
         acc.accumulate(WorkerEvidence {
-            worker_role: "planner".into(), action: "plan".into(), output: "ok".into(),
-            supporting: vec![], confidence: 0.9,
-            metadata: EvidenceMetadata { execution_time_ms: 100, tools_used: vec![], files_modified: vec![], tokens_used: None },
+            worker_role: "planner".into(),
+            action: "plan".into(),
+            output: "ok".into(),
+            supporting: vec![],
+            confidence: 0.9,
+            metadata: EvidenceMetadata {
+                execution_time_ms: 100,
+                tools_used: vec![],
+                files_modified: vec![],
+                tokens_used: None,
+            },
         });
         acc.accumulate(WorkerEvidence {
-            worker_role: "implementer".into(), action: "implement".into(), output: "done".into(),
-            supporting: vec![], confidence: 0.8,
-            metadata: EvidenceMetadata { execution_time_ms: 200, tools_used: vec![], files_modified: vec![], tokens_used: None },
+            worker_role: "implementer".into(),
+            action: "implement".into(),
+            output: "done".into(),
+            supporting: vec![],
+            confidence: 0.8,
+            metadata: EvidenceMetadata {
+                execution_time_ms: 200,
+                tools_used: vec![],
+                files_modified: vec![],
+                tokens_used: None,
+            },
         });
         assert_eq!(acc.for_role("planner").len(), 1);
         assert_eq!(acc.for_role("implementer").len(), 1);

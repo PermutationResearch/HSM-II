@@ -116,10 +116,7 @@ impl ScopedMemoryStore {
         match &entry.scope {
             MemoryScope::Global => {
                 for tag in &entry.tags {
-                    self.global_index
-                        .entry(tag.clone())
-                        .or_default()
-                        .push(idx);
+                    self.global_index.entry(tag.clone()).or_default().push(idx);
                 }
             }
             MemoryScope::Personal(user_id) => {
@@ -142,21 +139,25 @@ impl ScopedMemoryStore {
         tags: &[String],
         limit: usize,
     ) -> Vec<&ScopedMemoryEntry> {
-        let mut candidates: Vec<&ScopedMemoryEntry> = self.entries.iter().filter(|e| {
-            match &e.scope {
+        let mut candidates: Vec<&ScopedMemoryEntry> = self
+            .entries
+            .iter()
+            .filter(|e| match &e.scope {
                 MemoryScope::Global => true,
                 MemoryScope::Personal(uid) => user_id == Some(uid.as_str()),
                 MemoryScope::Contextual(ctx) => context_id == Some(ctx.as_str()),
                 MemoryScope::Dataset(ds) => tags.iter().any(|t| t == ds),
-            }
-        }).collect();
+            })
+            .collect();
 
         // Score by tag overlap + confidence + recency
         let now_ms = now_millis();
         candidates.sort_by(|a, b| {
             let score_a = compute_relevance_score(a, tags, now_ms);
             let score_b = compute_relevance_score(b, tags, now_ms);
-            score_b.partial_cmp(&score_a).unwrap_or(std::cmp::Ordering::Equal)
+            score_b
+                .partial_cmp(&score_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         candidates.truncate(limit);
@@ -165,14 +166,16 @@ impl ScopedMemoryStore {
 
     /// Get all global memories (for injecting into system prompt).
     pub fn global_memories(&self) -> Vec<&ScopedMemoryEntry> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .filter(|e| e.scope == MemoryScope::Global)
             .collect()
     }
 
     /// Get memories for a specific user.
     pub fn personal_memories(&self, user_id: &str) -> Vec<&ScopedMemoryEntry> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .filter(|e| matches!(&e.scope, MemoryScope::Personal(uid) if uid == user_id))
             .collect()
     }
@@ -193,25 +196,22 @@ impl ScopedMemoryStore {
         for m in &memories {
             output.push_str(&format!(
                 "- [{}] {} (confidence: {:.0}%, source: {:?})\n",
-                m.scope, m.content, m.confidence * 100.0, m.source
+                m.scope,
+                m.content,
+                m.confidence * 100.0,
+                m.source
             ));
         }
         output
     }
 }
 
-fn compute_relevance_score(
-    entry: &ScopedMemoryEntry,
-    query_tags: &[String],
-    now_ms: u64,
-) -> f64 {
+fn compute_relevance_score(entry: &ScopedMemoryEntry, query_tags: &[String], now_ms: u64) -> f64 {
     // Tag overlap score (0.0-1.0)
     let tag_score = if entry.tags.is_empty() || query_tags.is_empty() {
         0.0
     } else {
-        let overlap = entry.tags.iter()
-            .filter(|t| query_tags.contains(t))
-            .count() as f64
+        let overlap = entry.tags.iter().filter(|t| query_tags.contains(t)).count() as f64
             / entry.tags.len().max(query_tags.len()) as f64;
         overlap
     };

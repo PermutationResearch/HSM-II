@@ -126,7 +126,10 @@ mod tests {
 
     #[test]
     fn counts_steps() {
-        let mut counter = StepCounter::new(StepConfig { max_steps: 5, ..Default::default() });
+        let mut counter = StepCounter::new(StepConfig {
+            max_steps: 5,
+            ..Default::default()
+        });
         for i in 0..4 {
             let result = counter.record_step(&format!("step {}", i), "worker");
             assert!(matches!(result, StepResult::Continue));
@@ -137,7 +140,10 @@ mod tests {
 
     #[test]
     fn stops_at_limit() {
-        let mut counter = StepCounter::new(StepConfig { max_steps: 3, ..Default::default() });
+        let mut counter = StepCounter::new(StepConfig {
+            max_steps: 3,
+            ..Default::default()
+        });
         counter.record_step("step 1", "worker");
         counter.record_step("step 2", "worker");
         let result = counter.record_step("step 3", "worker");
@@ -146,7 +152,11 @@ mod tests {
 
     #[test]
     fn warning_at_threshold() {
-        let mut counter = StepCounter::new(StepConfig { max_steps: 10, warning_threshold: 8, ..Default::default() });
+        let mut counter = StepCounter::new(StepConfig {
+            max_steps: 10,
+            warning_threshold: 8,
+            ..Default::default()
+        });
         for _ in 0..7 {
             counter.record_step("step", "worker");
         }
@@ -156,7 +166,10 @@ mod tests {
 
     #[test]
     fn history_tracked() {
-        let mut counter = StepCounter::new(StepConfig { max_steps: 5, ..Default::default() });
+        let mut counter = StepCounter::new(StepConfig {
+            max_steps: 5,
+            ..Default::default()
+        });
         counter.record_step("plan", "planner");
         counter.record_step("execute", "implementer");
         assert_eq!(counter.history().len(), 2);

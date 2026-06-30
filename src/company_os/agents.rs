@@ -21,6 +21,7 @@ use super::company_memory_hybrid::HybridSearchOptions;
 use super::markdown_toc::heading_outline;
 use super::memory_engine::build_memory_context_addon;
 use super::no_db;
+use super::reputation::{query_reputation, record_reputation_event};
 use super::workspace_files::list_agent_markdown_instructions;
 
 pub fn router() -> Router<ConsoleState> {
@@ -1351,6 +1352,28 @@ async fn get_task_llm_context(
             })?;
     let hsmii_home_for_task = hsmii_home.clone();
     let task_memory_query = task_memory_query_text(&t);
+    let reputation_query = format!(
+        "task:{} owner:{} checkout:{} title:{}",
+        task_id,
+        t.owner_persona.as_deref().unwrap_or("unassigned"),
+        t.checked_out_by.as_deref().unwrap_or("none"),
+        t.title
+    );
+    let reputation_score = query_reputation(&reputation_query).await;
+    record_reputation_event(
+        Some(pool),
+        Some(t.company_id),
+        Some(task_id),
+        None,
+        t.owner_persona.as_deref().or(t.checked_out_by.as_deref()),
+        "task",
+        &task_id.to_string(),
+        "query",
+        Some(&reputation_score),
+        json!({ "surface": "llm_context" }),
+    )
+    .await;
+
     let mut shared_opts = HybridSearchOptions::for_scope("shared", Uuid::nil());
     shared_opts.latest_only = true;
     shared_opts.valid_at = Some(Utc::now());
@@ -1535,6 +1558,9 @@ async fn get_task_llm_context(
     };
 
     let shared_memory_addon_bytes = shared_mem_addon.len();
+    task_addon.push('\n');
+    task_addon.push_str(&reputation_score.markdown_block());
+
     let task_context_addon_bytes = task_addon.len();
     let combined_system_addon = format!(
         "{company_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{}",
@@ -1607,6 +1633,7 @@ async fn get_task_llm_context(
     Ok(Json(json!({
         "task_id": task_id,
         "company_id": t.company_id,
+        "reputation_score": reputation_score,
         "company_context_markdown": company_context_markdown,
         "hsmii_home": hsmii_home,
         "context_notes": t.context_notes.0.clone(),

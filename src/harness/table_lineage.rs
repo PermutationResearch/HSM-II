@@ -110,11 +110,7 @@ impl LineageGraph {
     pub fn upstream_of(&self, table: &str) -> Vec<&TableNode> {
         self.upstream
             .get(table)
-            .map(|names| {
-                names.iter()
-                    .filter_map(|n| self.tables.get(n))
-                    .collect()
-            })
+            .map(|names| names.iter().filter_map(|n| self.tables.get(n)).collect())
             .unwrap_or_default()
     }
 
@@ -122,11 +118,7 @@ impl LineageGraph {
     pub fn downstream_of(&self, table: &str) -> Vec<&TableNode> {
         self.downstream
             .get(table)
-            .map(|names| {
-                names.iter()
-                    .filter_map(|n| self.tables.get(n))
-                    .collect()
-            })
+            .map(|names| names.iter().filter_map(|n| self.tables.get(n)).collect())
             .unwrap_or_default()
     }
 
@@ -210,7 +202,11 @@ impl LineageGraph {
             if !upstream.is_empty() {
                 parts.push("\n### Upstream (feeds into this table)".into());
                 for t in &upstream {
-                    parts.push(format!("- {} ({})", t.name, t.producer.as_deref().unwrap_or("unknown")));
+                    parts.push(format!(
+                        "- {} ({})",
+                        t.name,
+                        t.producer.as_deref().unwrap_or("unknown")
+                    ));
                 }
             }
 
@@ -219,7 +215,11 @@ impl LineageGraph {
             if !downstream.is_empty() {
                 parts.push("\n### Downstream (this table feeds into)".into());
                 for t in &downstream {
-                    parts.push(format!("- {} ({})", t.name, t.producer.as_deref().unwrap_or("unknown")));
+                    parts.push(format!(
+                        "- {} ({})",
+                        t.name,
+                        t.producer.as_deref().unwrap_or("unknown")
+                    ));
                 }
             }
 
@@ -331,7 +331,10 @@ mod tests {
         let ancestors = graph.full_lineage_up("analytics.daily_user_metrics");
         let names: Vec<&str> = ancestors.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"raw.events"), "should contain raw.events");
-        assert!(names.contains(&"staging.cleaned_events"), "should contain staging.cleaned_events");
+        assert!(
+            names.contains(&"staging.cleaned_events"),
+            "should contain staging.cleaned_events"
+        );
     }
 
     #[test]

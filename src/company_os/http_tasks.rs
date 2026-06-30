@@ -25,6 +25,7 @@ use super::http_api::{emit_task_event, enforce_runtime_budget_stop, register_ide
 use super::http_goals::compute_goal_ancestry;
 use super::http_governance::normalize_decision;
 use super::no_db;
+use super::reputation::{query_reputation, record_reputation_event};
 use super::separate_verifier;
 
 pub fn router() -> Router<ConsoleState> {
@@ -1364,7 +1365,31 @@ async fn post_task_requires_human(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let reason = body.reason.trim();
+    let mut reason = body.reason.trim().to_string();
+    let mut requires_human = body.requires_human;
+    let reputation_query = format!(
+        "task_requires_human:{} actor:{} reason:{}",
+        task_id,
+        body.actor.trim(),
+        reason
+    );
+    let reputation_score = query_reputation(&reputation_query).await;
+    if reputation_score.low_reputation {
+        requires_human = true;
+        let rep_reason = format!(
+            "reputation_low:{}",
+            reputation_score
+                .score
+                .map(|s| format!("{s:.2}"))
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+        if reason.is_empty() {
+            reason = rep_reason;
+        } else if !reason.contains("reputation_low") {
+            reason.push_str(" | ");
+            reason.push_str(&rep_reason);
+        }
+    }
     let task = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             requires_human = $2,
@@ -1378,8 +1403,8 @@ async fn post_task_requires_human(
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(task_id)
-    .bind(body.requires_human)
-    .bind(reason)
+    .bind(requires_human)
+    .bind(reason.as_str())
     .fetch_optional(pool)
     .await
     .map_err(|e| {
@@ -1394,6 +1419,24 @@ async fn post_task_requires_human(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    record_reputation_event(
+        Some(pool),
+        Some(task.company_id),
+        Some(task.id),
+        None,
+        Some(body.actor.trim()).filter(|s| !s.is_empty()),
+        "approval",
+        &task.id.to_string(),
+        if requires_human { "approval" } else { "query" },
+        Some(&reputation_score),
+        json!({
+            "surface": "company_task_requires_human",
+            "requested_requires_human": body.requires_human,
+            "effective_requires_human": requires_human,
+            "reason": reason.clone(),
+        }),
+    )
+    .await;
     let actor = if body.actor.trim().is_empty() {
         "agent"
     } else {
@@ -1407,8 +1450,9 @@ async fn post_task_requires_human(
     .bind(actor)
     .bind(task_id.to_string())
     .bind(SqlxJson(json!({
-        "requires_human": body.requires_human,
+        "requires_human": requires_human,
         "reason": reason,
+        "reputation_score": reputation_score.clone(),
     })))
     .execute(pool)
     .await;
@@ -1420,12 +1464,16 @@ async fn post_task_requires_human(
         task.company_id,
         "requires_human",
         actor,
-        json!({ "requires_human": body.requires_human, "reason": reason }),
+        json!({
+            "requires_human": requires_human,
+            "reason": reason.clone(),
+            "reputation_score": reputation_score.clone(),
+        }),
     )
     .await;
 
     // Fire webhook if company has one configured — non-blocking
-    if body.requires_human {
+    if requires_human {
         if let Ok(Some(wh_url)) = sqlx::query_scalar::<_, Option<String>>(
             "SELECT webhook_url FROM companies WHERE id = $1",
         )
@@ -1448,8 +1496,9 @@ async fn post_task_requires_human(
                     "task_id": task_id,
                     "company_id": task.company_id,
                     "title": task.title,
-                    "reason": reason,
+                    "reason": reason.clone(),
                     "actor": actor,
+                    "reputation_score": reputation_score.clone(),
                 });
                 tokio::spawn(async move {
                     let client = reqwest::Client::builder()
@@ -1463,7 +1512,9 @@ async fn post_task_requires_human(
         }
     }
 
-    Ok(Json(json!({ "task": task })))
+    Ok(Json(
+        json!({ "task": task, "reputation_score": reputation_score }),
+    ))
 }
 
 #[derive(Deserialize)]

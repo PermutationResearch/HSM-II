@@ -264,7 +264,11 @@ impl CommunicationDrafter {
     }
 
     /// Draft a meeting summary for distribution.
-    pub fn draft_meeting_summary(&self, notes: &MeetingNotes, recipients: Vec<String>) -> DraftResult {
+    pub fn draft_meeting_summary(
+        &self,
+        notes: &MeetingNotes,
+        recipients: Vec<String>,
+    ) -> DraftResult {
         let body = self.meeting_notes_to_markdown(notes);
         DraftResult {
             success: true,
@@ -275,11 +279,7 @@ impl CommunicationDrafter {
                 body,
                 tone: DraftTone::Professional,
                 context: Some(format!("Meeting on {}", notes.date)),
-                action_items: notes
-                    .action_items
-                    .iter()
-                    .map(|a| a.task.clone())
-                    .collect(),
+                action_items: notes.action_items.iter().map(|a| a.task.clone()).collect(),
                 follow_up: None,
             },
             message: "Meeting summary draft created".into(),

@@ -94,21 +94,28 @@ pub fn filter_context_for_role(
     }
 
     // Extract role-specific constraints from full context
-    let constraints: Vec<&str> = full_context.lines()
+    let constraints: Vec<&str> = full_context
+        .lines()
         .filter(|line| {
             let lower = line.to_lowercase();
             match role {
                 WorkerRole::Planner => {
-                    lower.contains("must") || lower.contains("should")
-                    || lower.contains("goal") || lower.contains("objective")
+                    lower.contains("must")
+                        || lower.contains("should")
+                        || lower.contains("goal")
+                        || lower.contains("objective")
                 }
                 WorkerRole::Implementer => {
-                    lower.contains("implement") || lower.contains("write")
-                    || lower.contains("query") || lower.contains("execute")
+                    lower.contains("implement")
+                        || lower.contains("write")
+                        || lower.contains("query")
+                        || lower.contains("execute")
                 }
                 WorkerRole::Reviewer => {
-                    lower.contains("verify") || lower.contains("check")
-                    || lower.contains("edge case") || lower.contains("expected")
+                    lower.contains("verify")
+                        || lower.contains("check")
+                        || lower.contains("edge case")
+                        || lower.contains("expected")
                 }
             }
         })
@@ -165,12 +172,23 @@ mod tests {
             &WorkerRole::Planner,
             "Analyze quarterly trends",
             vec![
-                PriorOutput { worker_role: "system".into(), output: "Global context".into(), relevance: 0.5 },
-                PriorOutput { worker_role: "implementer".into(), output: "SELECT * FROM sales".into(), relevance: 0.8 },
+                PriorOutput {
+                    worker_role: "system".into(),
+                    output: "Global context".into(),
+                    relevance: 0.5,
+                },
+                PriorOutput {
+                    worker_role: "implementer".into(),
+                    output: "SELECT * FROM sales".into(),
+                    relevance: 0.8,
+                },
             ],
         );
         // Planner should get the system output but not the implementer's SQL
-        assert!(context.prior_outputs.iter().any(|p| p.worker_role == "system"));
+        assert!(context
+            .prior_outputs
+            .iter()
+            .any(|p| p.worker_role == "system"));
     }
 
     #[test]
@@ -180,11 +198,22 @@ mod tests {
             &WorkerRole::Implementer,
             "Get user count",
             vec![
-                PriorOutput { worker_role: "planner".into(), output: "Strategy: count users".into(), relevance: 0.3 },
-                PriorOutput { worker_role: "system".into(), output: "SQL: SELECT COUNT(*)".into(), relevance: 0.9 },
+                PriorOutput {
+                    worker_role: "planner".into(),
+                    output: "Strategy: count users".into(),
+                    relevance: 0.3,
+                },
+                PriorOutput {
+                    worker_role: "system".into(),
+                    output: "SQL: SELECT COUNT(*)".into(),
+                    relevance: 0.9,
+                },
             ],
         );
-        assert!(context.prior_outputs.iter().any(|p| p.output.contains("SQL")));
+        assert!(context
+            .prior_outputs
+            .iter()
+            .any(|p| p.output.contains("SQL")));
     }
 
     #[test]
@@ -194,11 +223,22 @@ mod tests {
             &WorkerRole::Reviewer,
             "Check user count",
             vec![
-                PriorOutput { worker_role: "implementer".into(), output: "Result: 1500 users".into(), relevance: 0.9 },
-                PriorOutput { worker_role: "planner".into(), output: "Strategy: count users".into(), relevance: 0.3 },
+                PriorOutput {
+                    worker_role: "implementer".into(),
+                    output: "Result: 1500 users".into(),
+                    relevance: 0.9,
+                },
+                PriorOutput {
+                    worker_role: "planner".into(),
+                    output: "Strategy: count users".into(),
+                    relevance: 0.3,
+                },
             ],
         );
-        assert!(context.prior_outputs.iter().any(|p| p.output.contains("Result")));
+        assert!(context
+            .prior_outputs
+            .iter()
+            .any(|p| p.output.contains("Result")));
     }
 
     #[test]
@@ -207,9 +247,11 @@ mod tests {
             "Task",
             &WorkerRole::Planner,
             "Analyze",
-            vec![
-                PriorOutput { worker_role: "implementer".into(), output: "SELECT * FROM t".into(), relevance: 0.2 },
-            ],
+            vec![PriorOutput {
+                worker_role: "implementer".into(),
+                output: "SELECT * FROM t".into(),
+                relevance: 0.2,
+            }],
         );
         assert!(!context.filtered_out.is_empty());
     }

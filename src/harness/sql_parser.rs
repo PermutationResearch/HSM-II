@@ -146,7 +146,9 @@ pub fn parse_select(sql: &str) -> SqlStatement {
         let end = find_clause_end(after_join);
         let table_str = &after_join[..end];
 
-        if let Some(table) = parse_table_reference(table_str.split_whitespace().next().unwrap_or("")) {
+        if let Some(table) =
+            parse_table_reference(table_str.split_whitespace().next().unwrap_or(""))
+        {
             // Extract ON condition
             let on_pos = after_join.to_uppercase().find("ON");
             let on_condition = if let Some(pos) = on_pos {
@@ -179,7 +181,8 @@ pub fn parse_select(sql: &str) -> SqlStatement {
         let after_group = sql[group_pos + 8..].trim_start();
         let end = find_clause_end(after_group);
         let group_str = &after_group[..end];
-        stmt.group_by = group_str.split(',')
+        stmt.group_by = group_str
+            .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
@@ -190,7 +193,8 @@ pub fn parse_select(sql: &str) -> SqlStatement {
         let after_order = sql[order_pos + 8..].trim_start();
         let end = find_clause_end(after_order);
         let order_str = &after_order[..end];
-        stmt.order_by = order_str.split(',')
+        stmt.order_by = order_str
+            .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
@@ -199,7 +203,9 @@ pub fn parse_select(sql: &str) -> SqlStatement {
     // Extract LIMIT
     if let Some(limit_pos) = upper.find("LIMIT") {
         let after_limit = sql[limit_pos + 5..].trim_start();
-        let end = after_limit.find(|c: char| c == ';' || c == '\n').unwrap_or(after_limit.len());
+        let end = after_limit
+            .find(|c: char| c == ';' || c == '\n')
+            .unwrap_or(after_limit.len());
         if let Ok(n) = after_limit[..end].trim().parse::<u32>() {
             stmt.limit = Some(n);
         }
@@ -210,7 +216,15 @@ pub fn parse_select(sql: &str) -> SqlStatement {
 
 fn find_clause_end(sql: &str) -> usize {
     let upper = sql.to_uppercase();
-    let keywords = ["GROUP BY", "ORDER BY", "LIMIT", "HAVING", "UNION", "INTERSECT", "EXCEPT"];
+    let keywords = [
+        "GROUP BY",
+        "ORDER BY",
+        "LIMIT",
+        "HAVING",
+        "UNION",
+        "INTERSECT",
+        "EXCEPT",
+    ];
     let mut min_pos = sql.len();
     for kw in &keywords {
         if let Some(pos) = upper.find(kw) {
@@ -243,7 +257,11 @@ fn parse_table_reference(s: &str) -> Option<TableReference> {
     let (database, schema, name) = if name_part.contains('.') {
         let dots: Vec<&str> = name_part.split('.').collect();
         match dots.len() {
-            3 => (Some(dots[0].to_string()), Some(dots[1].to_string()), dots[2].to_string()),
+            3 => (
+                Some(dots[0].to_string()),
+                Some(dots[1].to_string()),
+                dots[2].to_string(),
+            ),
             2 => (None, Some(dots[0].to_string()), dots[1].to_string()),
             _ => (None, None, dots[0].to_string()),
         }
@@ -251,7 +269,12 @@ fn parse_table_reference(s: &str) -> Option<TableReference> {
         (None, None, name_part.to_string())
     };
 
-    Some(TableReference { name, alias, database, schema })
+    Some(TableReference {
+        name,
+        alias,
+        database,
+        schema,
+    })
 }
 
 fn parse_where_clause(where_str: &str) -> Option<WhereClause> {
@@ -266,7 +289,9 @@ fn parse_where_clause(where_str: &str) -> Option<WhereClause> {
             if trimmed.contains('=') {
                 let parts: Vec<&str> = trimmed.splitn(2, '=').collect();
                 if parts.len() == 2 {
-                    let logic = if trimmed.to_uppercase().starts_with("AND") || trimmed.to_uppercase().starts_with("OR") {
+                    let logic = if trimmed.to_uppercase().starts_with("AND")
+                        || trimmed.to_uppercase().starts_with("OR")
+                    {
                         LogicOperator::And
                     } else {
                         LogicOperator::None
@@ -309,7 +334,10 @@ pub fn analyze_statement(stmt: &SqlStatement) -> SqlAnalysis {
     // Check for Cartesian product (cross join without ON)
     for join in &stmt.joins {
         if join.join_type == JoinType::Cross || join.on_condition.is_empty() {
-            insights.push(format!("Potential Cartesian product with {}", join.table.name));
+            insights.push(format!(
+                "Potential Cartesian product with {}",
+                join.table.name
+            ));
         }
     }
 
@@ -353,7 +381,8 @@ mod tests {
 
     #[test]
     fn parse_join() {
-        let stmt = parse_select("SELECT u.name, o.total FROM users u JOIN orders o ON u.id = o.user_id");
+        let stmt =
+            parse_select("SELECT u.name, o.total FROM users u JOIN orders o ON u.id = o.user_id");
         assert_eq!(stmt.tables.len(), 1);
         assert_eq!(stmt.joins.len(), 1);
         assert_eq!(stmt.joins[0].table.name, "orders");
@@ -362,7 +391,8 @@ mod tests {
 
     #[test]
     fn parse_left_join() {
-        let stmt = parse_select("SELECT * FROM users LEFT JOIN orders ON users.id = orders.user_id");
+        let stmt =
+            parse_select("SELECT * FROM users LEFT JOIN orders ON users.id = orders.user_id");
         assert_eq!(stmt.joins.len(), 1);
         // Left join detection depends on keyword position — may detect as Inner
         // The important thing is that the join is parsed

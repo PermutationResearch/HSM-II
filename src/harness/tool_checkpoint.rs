@@ -67,22 +67,62 @@ pub async fn load_latest_checkpoint(
 ) -> std::io::Result<Option<ExecutionCheckpoint>> {
     let dir = dir.as_ref();
     let mut entries = tokio::fs::read_dir(dir).await?;
-    let mut checkpoints: Vec<String> = Vec::new();
+    let mut checkpoints: Vec<ExecutionCheckpoint> = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("checkpoint_") && name.ends_with(".json") {
-            checkpoints.push(name);
+            let json = tokio::fs::read_to_string(entry.path()).await?;
+            let checkpoint: ExecutionCheckpoint = serde_json::from_str(&json)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+            checkpoints.push(checkpoint);
         }
     }
-    checkpoints.sort();
-    checkpoints.reverse();
-    if let Some(latest) = checkpoints.first() {
-        let path = dir.join(latest);
-        let json = tokio::fs::read_to_string(&path).await?;
-        let checkpoint: ExecutionCheckpoint = serde_json::from_str(&json)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        Ok(Some(checkpoint))
-    } else {
-        Ok(None)
+    Ok(checkpoints
+        .into_iter()
+        .max_by_key(|checkpoint| checkpoint.timestamp_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn load_latest_checkpoint_uses_checkpoint_timestamp_not_filename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old_checkpoint = ExecutionCheckpoint {
+            id: "z-old".into(),
+            timestamp_ms: 10,
+            agent_id: Some("agent".into()),
+            task_key: Some("task".into()),
+            sandbox_mode: "workspace".into(),
+            modified_files: vec!["old.txt".into()],
+            tool_calls: vec![],
+            state: json!({"version": "old"}),
+        };
+        let new_checkpoint = ExecutionCheckpoint {
+            id: "a-new".into(),
+            timestamp_ms: 20,
+            agent_id: Some("agent".into()),
+            task_key: Some("task".into()),
+            sandbox_mode: "workspace".into(),
+            modified_files: vec!["new.txt".into()],
+            tool_calls: vec![],
+            state: json!({"version": "new"}),
+        };
+
+        save_execution_checkpoint(dir.path(), &old_checkpoint)
+            .await
+            .expect("save old");
+        save_execution_checkpoint(dir.path(), &new_checkpoint)
+            .await
+            .expect("save new");
+
+        let loaded = load_latest_checkpoint(dir.path())
+            .await
+            .expect("load")
+            .expect("checkpoint");
+        assert_eq!(loaded.id, "a-new");
+        assert_eq!(loaded.modified_files, vec!["new.txt"]);
     }
 }

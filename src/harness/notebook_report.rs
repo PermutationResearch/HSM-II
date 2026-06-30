@@ -139,7 +139,8 @@ pub fn generate_notebook(
 
     // Insights cell
     if !insights.is_empty() {
-        let insights_text = insights.iter()
+        let insights_text = insights
+            .iter()
             .map(|i| format!("- {}", i))
             .collect::<Vec<_>>()
             .join("\n");
@@ -191,7 +192,8 @@ pub fn generate_report(
     if !insights.is_empty() {
         sections.push(ReportSection {
             title: "Key Findings".into(),
-            content: insights.iter()
+            content: insights
+                .iter()
                 .map(|i| format!("- {}", i))
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -202,7 +204,8 @@ pub fn generate_report(
     if !recommendations.is_empty() {
         sections.push(ReportSection {
             title: "Recommendations".into(),
-            content: recommendations.iter()
+            content: recommendations
+                .iter()
                 .map(|r| format!("- {}", r))
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -230,7 +233,10 @@ pub fn notebook_to_json(notebook: &Notebook) -> String {
 
 /// Render a report as Markdown.
 pub fn report_to_markdown(report: &Report) -> String {
-    let mut md = format!("# {}\n\n**Author:** {}\n**Date:** {}\n\n", report.title, report.author, report.date);
+    let mut md = format!(
+        "# {}\n\n**Author:** {}\n**Date:** {}\n\n",
+        report.title, report.author, report.date
+    );
 
     for section in &report.sections {
         let level = match section.section_type {
@@ -238,11 +244,17 @@ pub fn report_to_markdown(report: &Report) -> String {
             SectionType::Methodology | SectionType::Analysis => "###",
             SectionType::Appendix => "####",
         };
-        md.push_str(&format!("{} {}\n\n{}\n\n", level, section.title, section.content));
+        md.push_str(&format!(
+            "{} {}\n\n{}\n\n",
+            level, section.title, section.content
+        ));
     }
 
     if !report.metadata.tags.is_empty() {
-        md.push_str(&format!("---\n\n**Tags:** {}\n", report.metadata.tags.join(", ")));
+        md.push_str(&format!(
+            "---\n\n**Tags:** {}\n",
+            report.metadata.tags.join(", ")
+        ));
     }
 
     md
@@ -288,7 +300,14 @@ mod tests {
 
     #[test]
     fn report_to_markdown_is_readable() {
-        let report = generate_report("Test Report", "Agent", "SELECT 1", "1 row", &["Finding".into()], &["Action".into()]);
+        let report = generate_report(
+            "Test Report",
+            "Agent",
+            "SELECT 1",
+            "1 row",
+            &["Finding".into()],
+            &["Action".into()],
+        );
         let md = report_to_markdown(&report);
         assert!(md.contains("# Test Report"));
         assert!(md.contains("## Key Findings"));

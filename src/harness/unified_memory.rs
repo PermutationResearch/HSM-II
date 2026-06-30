@@ -172,7 +172,8 @@ impl UnifiedMemoryStore {
             query_embedding.to_vec()
         };
 
-        let mut results: Vec<MemorySearchResult> = self.embedding_index
+        let mut results: Vec<MemorySearchResult> = self
+            .embedding_index
             .iter()
             .filter_map(|(id, emb)| {
                 let similarity = cosine_similarity(&query_norm, emb);
@@ -188,7 +189,11 @@ impl UnifiedMemoryStore {
             })
             .collect();
 
-        results.sort_by(|a, b| b.relevance.partial_cmp(&a.relevance).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.relevance
+                .partial_cmp(&a.relevance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         results.truncate(limit);
         results
     }
@@ -196,11 +201,18 @@ impl UnifiedMemoryStore {
     /// Search by text (keyword matching).
     pub fn search_text(&self, query: &str, limit: usize) -> Vec<MemorySearchResult> {
         let query_lower = query.to_lowercase();
-        let mut results: Vec<MemorySearchResult> = self.entries.values()
+        let mut results: Vec<MemorySearchResult> = self
+            .entries
+            .values()
             .filter(|e| {
                 e.content.to_lowercase().contains(&query_lower)
-                    || e.abstract_l0.as_ref().map(|a| a.to_lowercase().contains(&query_lower)).unwrap_or(false)
-                    || e.tags.iter().any(|t| t.to_lowercase().contains(&query_lower))
+                    || e.abstract_l0
+                        .as_ref()
+                        .map(|a| a.to_lowercase().contains(&query_lower))
+                        .unwrap_or(false)
+                    || e.tags
+                        .iter()
+                        .any(|t| t.to_lowercase().contains(&query_lower))
             })
             .map(|entry| MemorySearchResult {
                 entry: entry.clone(),
@@ -214,7 +226,12 @@ impl UnifiedMemoryStore {
     }
 
     /// Hybrid search: combine semantic and keyword results.
-    pub fn search_hybrid(&self, query: &str, query_embedding: Option<&[f32]>, limit: usize) -> Vec<MemorySearchResult> {
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Vec<MemorySearchResult> {
         let mut results = self.search_text(query, limit);
 
         if let Some(emb) = query_embedding {
@@ -227,19 +244,29 @@ impl UnifiedMemoryStore {
             }
         }
 
-        results.sort_by(|a, b| b.relevance.partial_cmp(&a.relevance).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.relevance
+                .partial_cmp(&a.relevance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         results.truncate(limit);
         results
     }
 
     /// Get all entries from a specific source.
     pub fn by_source(&self, source: &MemorySource) -> Vec<&MemoryEntry> {
-        self.entries.values().filter(|e| e.source == *source).collect()
+        self.entries
+            .values()
+            .filter(|e| e.source == *source)
+            .collect()
     }
 
     /// Get all entries of a specific type.
     pub fn by_type(&self, memory_type: &MemoryType) -> Vec<&MemoryEntry> {
-        self.entries.values().filter(|e| e.memory_type == *memory_type).collect()
+        self.entries
+            .values()
+            .filter(|e| e.memory_type == *memory_type)
+            .collect()
     }
 
     /// Get entry by ID.
@@ -277,7 +304,9 @@ impl UnifiedMemoryStore {
     }
 
     fn evict_oldest(&mut self) {
-        if let Some(oldest_id) = self.entries.values()
+        if let Some(oldest_id) = self
+            .entries
+            .values()
             .min_by_key(|e| e.last_accessed_ms)
             .map(|e| e.id.clone())
         {
@@ -308,7 +337,7 @@ impl UnifiedMemoryStore {
                 access_count INTEGER NOT NULL DEFAULT 0,
                 related_ids JSONB NOT NULL DEFAULT '[]',
                 metadata JSONB NOT NULL DEFAULT '{}'
-            )"
+            )",
         )
         .execute(pool)
         .await
@@ -316,14 +345,14 @@ impl UnifiedMemoryStore {
 
         // Index for semantic search
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_unified_memory_source ON unified_memory(source)"
+            "CREATE INDEX IF NOT EXISTS idx_unified_memory_source ON unified_memory(source)",
         )
         .execute(pool)
         .await
         .context("Failed to create source index")?;
 
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_unified_memory_type ON unified_memory(memory_type)"
+            "CREATE INDEX IF NOT EXISTS idx_unified_memory_type ON unified_memory(memory_type)",
         )
         .execute(pool)
         .await
@@ -334,17 +363,44 @@ impl UnifiedMemoryStore {
 
     /// Load all entries from PostgreSQL into memory.
     pub async fn load_from_db(&mut self, pool: &PgPool) -> Result<usize> {
-        let rows: Vec<(String, String, String, String, Option<String>, Option<String>, f64, String, Option<Vec<u8>>, i64, i64, i32)> = sqlx::query_as(
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            f64,
+            String,
+            Option<Vec<u8>>,
+            i64,
+            i64,
+            i32,
+        )> = sqlx::query_as(
             "SELECT id, source, memory_type, content, abstract_l0, overview_l1,
                     confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count
-             FROM unified_memory"
+             FROM unified_memory",
         )
         .fetch_all(pool)
         .await
         .context("Failed to load unified_memory")?;
 
         let count = rows.len();
-        for (id, source, memory_type, content, abstract_l0, overview_l1, confidence, scope_type, embedding, created_at_ms, last_accessed_ms, access_count) in rows {
+        for (
+            id,
+            source,
+            memory_type,
+            content,
+            abstract_l0,
+            overview_l1,
+            confidence,
+            scope_type,
+            embedding,
+            created_at_ms,
+            last_accessed_ms,
+            access_count,
+        ) in rows
+        {
             let entry = MemoryEntry {
                 id,
                 source: parse_source(&source),

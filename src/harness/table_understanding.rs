@@ -67,9 +67,7 @@ pub fn extract_understanding_from_code(
 }
 
 /// Merge multiple understandings from different code sources.
-pub fn merge_understandings(
-    understandings: Vec<TableUnderstanding>,
-) -> TableUnderstanding {
+pub fn merge_understandings(understandings: Vec<TableUnderstanding>) -> TableUnderstanding {
     if understandings.is_empty() {
         return TableUnderstanding {
             table_name: String::new(),
@@ -160,9 +158,15 @@ fn identify_producer(language: &str, code: &str) -> String {
 
 fn extract_business_intent(code: &str) -> String {
     // Look for comments that describe purpose
-    let comments: Vec<&str> = code.lines()
+    let comments: Vec<&str> = code
+        .lines()
         .filter(|l| l.trim().starts_with('#') || l.trim().starts_with("//"))
-        .map(|l| l.trim().trim_start_matches('#').trim_start_matches("//").trim())
+        .map(|l| {
+            l.trim()
+                .trim_start_matches('#')
+                .trim_start_matches("//")
+                .trim()
+        })
         .filter(|l| l.len() > 10)
         .collect();
 
@@ -276,16 +280,21 @@ fn extract_upstream_tables(code: &str) -> Vec<String> {
         while let Some(pos) = upper[search_start..].find(keyword) {
             let actual_pos = search_start + pos;
             let after = code[actual_pos + keyword.len()..].trim_start();
-            let end = after.find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
                 .unwrap_or(after.len());
             let table = after[..end].trim().to_string();
             if !table.is_empty() {
                 // Only filter SQL keywords that appear as standalone words
                 let upper_table = table.to_uppercase();
-                let is_keyword = upper_table == "ON" || upper_table == "WHERE"
-                    || upper_table == "GROUP" || upper_table == "ORDER"
-                    || upper_table == "LIMIT" || upper_table == "HAVING"
-                    || upper_table == "UNION" || upper_table == "INTERSECT"
+                let is_keyword = upper_table == "ON"
+                    || upper_table == "WHERE"
+                    || upper_table == "GROUP"
+                    || upper_table == "ORDER"
+                    || upper_table == "LIMIT"
+                    || upper_table == "HAVING"
+                    || upper_table == "UNION"
+                    || upper_table == "INTERSECT"
                     || upper_table == "EXCEPT";
                 if !is_keyword {
                     tables.push(table);
@@ -359,7 +368,9 @@ mod tests {
             "sql",
         );
         assert!(understanding.upstream_tables.contains(&"users".to_string()));
-        assert!(understanding.upstream_tables.contains(&"orders".to_string()));
+        assert!(understanding
+            .upstream_tables
+            .contains(&"orders".to_string()));
     }
 
     #[test]

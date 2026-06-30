@@ -4,8 +4,8 @@
 //! formal logic (permit/prohibit/obligate/waive), not just implicit trust.
 //! Policies are evaluated OUTSIDE the LLM, making them deterministic and auditable.
 
-use serde::{Deserialize, Serialize};
 use super::executable_memory::RuleSource;
+use serde::{Deserialize, Serialize};
 
 // ── Deontic Types ──────────────────────────────────────────────────────
 
@@ -115,7 +115,14 @@ impl DeonticEngine {
         }
 
         // Apply conflict resolution
-        self.resolve_conflicts(subject, action, &permits, &prohibitions, &obligations, &waivers)
+        self.resolve_conflicts(
+            subject,
+            action,
+            &permits,
+            &prohibitions,
+            &obligations,
+            &waivers,
+        )
     }
 
     fn resolve_conflicts(
@@ -143,17 +150,20 @@ impl DeonticEngine {
         // If there are prohibitions, the action is not permitted
         if !prohibitions.is_empty() {
             let rule = match self.conflict_resolution {
-                ConflictResolution::Strictest => prohibitions.iter().min_by_key(|r| r.priority).unwrap(),
-                ConflictResolution::MostSpecific => prohibitions.iter().max_by_key(|r| r.priority).unwrap(),
-                ConflictResolution::HighestPriority => prohibitions.iter().max_by_key(|r| r.priority).unwrap(),
+                ConflictResolution::Strictest => {
+                    prohibitions.iter().min_by_key(|r| r.priority).unwrap()
+                }
+                ConflictResolution::MostSpecific => {
+                    prohibitions.iter().max_by_key(|r| r.priority).unwrap()
+                }
+                ConflictResolution::HighestPriority => {
+                    prohibitions.iter().max_by_key(|r| r.priority).unwrap()
+                }
                 ConflictResolution::MostRecent => prohibitions.last().unwrap(),
             };
             return DeonticDecision {
                 permitted: false,
-                reason: format!(
-                    "Prohibited by rule '{}': {}",
-                    rule.name, rule.action
-                ),
+                reason: format!("Prohibited by rule '{}': {}", rule.name, rule.action),
                 active_rules: prohibitions.iter().map(|r| r.id.clone()).collect(),
                 obligations: vec![],
             };
@@ -163,10 +173,7 @@ impl DeonticEngine {
         if !permits.is_empty() {
             return DeonticDecision {
                 permitted: true,
-                reason: format!(
-                    "Permitted by {} rule(s) for '{}'",
-                    permits.len(), action
-                ),
+                reason: format!("Permitted by {} rule(s) for '{}'", permits.len(), action),
                 active_rules: permits.iter().map(|r| r.id.clone()).collect(),
                 obligations: obligations.iter().map(|r| r.id.clone()).collect(),
             };

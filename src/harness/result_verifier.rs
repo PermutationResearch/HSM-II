@@ -74,7 +74,10 @@ impl QueryResult {
 }
 
 /// Verify a SQL query result for anomalies.
-pub fn verify_query_result(result: &QueryResult, context: &VerificationContext) -> VerificationResult {
+pub fn verify_query_result(
+    result: &QueryResult,
+    context: &VerificationContext,
+) -> VerificationResult {
     let mut checks = Vec::new();
 
     // Check 1: Zero rows
@@ -101,9 +104,15 @@ pub fn verify_query_result(result: &QueryResult, context: &VerificationContext) 
     }
 
     // Determine overall assessment
-    let has_critical = checks.iter().any(|c| c.severity == CheckSeverity::Critical && !c.passed);
-    let has_error = checks.iter().any(|c| c.severity == CheckSeverity::Error && !c.passed);
-    let has_warning = checks.iter().any(|c| c.severity == CheckSeverity::Warning && !c.passed);
+    let has_critical = checks
+        .iter()
+        .any(|c| c.severity == CheckSeverity::Critical && !c.passed);
+    let has_error = checks
+        .iter()
+        .any(|c| c.severity == CheckSeverity::Error && !c.passed);
+    let has_warning = checks
+        .iter()
+        .any(|c| c.severity == CheckSeverity::Warning && !c.passed);
 
     let assessment = if has_critical {
         Assessment::Reject
@@ -139,7 +148,10 @@ fn check_zero_rows(result: &QueryResult, context: &VerificationContext) -> Check
             CheckSeverity::Info
         };
         let detail = if context.expect_results {
-            format!("Expected rows but got 0. Query: {}", truncate_query(&result.query))
+            format!(
+                "Expected rows but got 0. Query: {}",
+                truncate_query(&result.query)
+            )
         } else {
             "0 rows returned (expected for this query type)".into()
         };
@@ -177,7 +189,10 @@ fn check_row_count(result: &QueryResult, context: &VerificationContext) -> Check
             CheckResult {
                 check_name: "row_count".into(),
                 passed: true,
-                detail: format!("Row count {} within expected range of {}", result.row_count, expected),
+                detail: format!(
+                    "Row count {} within expected range of {}",
+                    result.row_count, expected
+                ),
                 severity: CheckSeverity::Info,
             }
         }
@@ -202,7 +217,9 @@ fn check_null_ratio(result: &QueryResult) -> CheckResult {
     }
 
     let total_cells = result.row_count * result.columns.len();
-    let null_cells: usize = result.rows.iter()
+    let null_cells: usize = result
+        .rows
+        .iter()
         .flat_map(|row| row.iter())
         .filter(|cell| cell.is_empty() || cell.as_str() == "NULL" || cell.as_str() == "null")
         .count();
@@ -268,7 +285,8 @@ fn check_column_count(result: &QueryResult, context: &VerificationContext) -> Ch
                 passed: false,
                 detail: format!(
                     "Got {} columns, expected {}. Query may select wrong fields.",
-                    result.columns.len(), expected
+                    result.columns.len(),
+                    expected
                 ),
                 severity: CheckSeverity::Warning,
             }
@@ -300,9 +318,8 @@ fn check_duplicates(result: &QueryResult) -> CheckResult {
         };
     }
 
-    let unique_rows: std::collections::HashSet<String> = result.rows.iter()
-        .map(|row| row.join("|||"))
-        .collect();
+    let unique_rows: std::collections::HashSet<String> =
+        result.rows.iter().map(|row| row.join("|||")).collect();
 
     let dup_count = result.rows.len() - unique_rows.len();
     if dup_count > 0 && dup_count as f64 / result.rows.len() as f64 > 0.1 {
@@ -311,7 +328,8 @@ fn check_duplicates(result: &QueryResult) -> CheckResult {
             passed: false,
             detail: format!(
                 "{}/{} rows are duplicates. Query may need DISTINCT or better grouping.",
-                dup_count, result.rows.len()
+                dup_count,
+                result.rows.len()
             ),
             severity: CheckSeverity::Warning,
         }
@@ -319,7 +337,11 @@ fn check_duplicates(result: &QueryResult) -> CheckResult {
         CheckResult {
             check_name: "duplicates".into(),
             passed: true,
-            detail: format!("{} unique rows out of {}", unique_rows.len(), result.rows.len()),
+            detail: format!(
+                "{} unique rows out of {}",
+                unique_rows.len(),
+                result.rows.len()
+            ),
             severity: CheckSeverity::Info,
         }
     }
@@ -445,7 +467,10 @@ mod tests {
         };
         let v = verify_query_result(&result, &VerificationContext::default());
         assert!(!v.passed);
-        assert!(v.checks.iter().any(|c| c.check_name == "null_ratio" && !c.passed));
+        assert!(v
+            .checks
+            .iter()
+            .any(|c| c.check_name == "null_ratio" && !c.passed));
     }
 
     #[test]
@@ -482,7 +507,10 @@ mod tests {
             query: "SELECT id FROM t".into(),
         };
         let v = verify_query_result(&result, &VerificationContext::default());
-        assert!(v.checks.iter().any(|c| c.check_name == "duplicates" && !c.passed));
+        assert!(v
+            .checks
+            .iter()
+            .any(|c| c.check_name == "duplicates" && !c.passed));
     }
 
     #[test]
@@ -499,6 +527,9 @@ mod tests {
             ..Default::default()
         };
         let v = verify_query_result(&result, &ctx);
-        assert!(v.checks.iter().any(|c| c.check_name == "execution_time" && !c.passed));
+        assert!(v
+            .checks
+            .iter()
+            .any(|c| c.check_name == "execution_time" && !c.passed));
     }
 }

@@ -19,17 +19,15 @@
 
 pub mod adaptive_context;
 mod agent_capabilities;
-pub mod beads_ledger;
-pub mod beads_viewer;
-pub mod calendar;
-pub mod communication_drafting;
-pub mod document_creation;
-pub mod email_management;
 mod anti_sycophancy;
 mod approval;
+pub mod beads_ledger;
+pub mod beads_viewer;
 pub mod cache_aware_ordering;
+pub mod calendar;
 pub mod canary_detection;
 mod cc_orchestrator;
+pub mod communication_drafting;
 pub mod context_repo;
 mod context_tier;
 mod control_plane;
@@ -40,7 +38,9 @@ pub mod data_comparison;
 mod deeplink;
 pub mod deontic_policies;
 mod docker_bash;
+pub mod document_creation;
 pub mod easy_connectors;
+pub mod email_management;
 pub mod eval_grader;
 mod events;
 pub mod evidence_accumulation;
@@ -78,8 +78,8 @@ pub mod task_state_prompt;
 mod thread_workspace;
 pub mod tool_checkpoint;
 pub mod tool_program;
-pub mod unified_memory;
 pub mod types;
+pub mod unified_memory;
 
 pub use agent_capabilities::baseline_coding_agent_contract;
 pub use anti_sycophancy::{

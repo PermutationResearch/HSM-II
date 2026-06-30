@@ -124,7 +124,8 @@ fn grade_sql(task: &EvalTask, output: &AgentOutput, feedback: &mut Vec<String>) 
             // Check table usage
             let expected_tables: Vec<&str> = extract_table_names(&expected_upper);
             let actual_tables: Vec<&str> = extract_table_names(&actual_upper);
-            let table_overlap = expected_tables.iter()
+            let table_overlap = expected_tables
+                .iter()
                 .filter(|t| actual_tables.contains(t))
                 .count();
             if !expected_tables.is_empty() {
@@ -160,7 +161,7 @@ fn grade_sql(task: &EvalTask, output: &AgentOutput, feedback: &mut Vec<String>) 
                 score += 0.2;
             }
 
-    score.min(1.0_f64)
+            score.min(1.0_f64)
         }
         (None, Some(_)) => 1.0, // No expected SQL, any SQL is fine
         (Some(_), None) => {

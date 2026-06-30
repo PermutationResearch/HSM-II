@@ -99,16 +99,22 @@ impl ExternalConnector for SlackConnector {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(messages) = body["messages"]["matches"].as_array() {
-                        return messages.iter().map(|m| ExternalDocument {
-                            id: m["ts"].as_str().unwrap_or("").to_string(),
-                            title: format!("Slack: {}", m["username"].as_str().unwrap_or("unknown")),
-                            content: m["text"].as_str().unwrap_or("").to_string(),
-                            source: "slack".into(),
-                            url: m["permalink"].as_str().map(String::from),
-                            last_modified: None,
-                            permissions: vec![],
-                            tags: vec!["slack".into()],
-                        }).collect();
+                        return messages
+                            .iter()
+                            .map(|m| ExternalDocument {
+                                id: m["ts"].as_str().unwrap_or("").to_string(),
+                                title: format!(
+                                    "Slack: {}",
+                                    m["username"].as_str().unwrap_or("unknown")
+                                ),
+                                content: m["text"].as_str().unwrap_or("").to_string(),
+                                source: "slack".into(),
+                                url: m["permalink"].as_str().map(String::from),
+                                last_modified: None,
+                                permissions: vec![],
+                                tags: vec!["slack".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]
@@ -119,7 +125,10 @@ impl ExternalConnector for SlackConnector {
 
     async fn get_document(&self, id: &str) -> Option<ExternalDocument> {
         let client = reqwest::Client::new();
-        let url = format!("https://slack.com/api/conversations.history?channel={}&latest={}&limit=1", id, id);
+        let url = format!(
+            "https://slack.com/api/conversations.history?channel={}&latest={}&limit=1",
+            id, id
+        );
         let resp = client
             .get(&url)
             .header("Authorization", format!("Bearer {}", self.token))
@@ -133,7 +142,10 @@ impl ExternalConnector for SlackConnector {
                         if let Some(m) = msgs.first() {
                             return Some(ExternalDocument {
                                 id: id.to_string(),
-                                title: format!("Slack: {}", m["username"].as_str().unwrap_or("unknown")),
+                                title: format!(
+                                    "Slack: {}",
+                                    m["username"].as_str().unwrap_or("unknown")
+                                ),
                                 content: m["text"].as_str().unwrap_or("").to_string(),
                                 source: "slack".into(),
                                 url: m["permalink"].as_str().map(String::from),
@@ -153,7 +165,10 @@ impl ExternalConnector for SlackConnector {
     async fn get_recent(&self, limit: usize) -> Vec<ExternalDocument> {
         // Use conversations.history for most recent messages
         let client = reqwest::Client::new();
-        let url = format!("https://slack.com/api/conversations.history?limit={}", limit.min(100));
+        let url = format!(
+            "https://slack.com/api/conversations.history?limit={}",
+            limit.min(100)
+        );
         let resp = client
             .get(&url)
             .header("Authorization", format!("Bearer {}", self.token))
@@ -164,16 +179,22 @@ impl ExternalConnector for SlackConnector {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(messages) = body["messages"].as_array() {
-                        return messages.iter().map(|m| ExternalDocument {
-                            id: m["ts"].as_str().unwrap_or("").to_string(),
-                            title: format!("Slack: {}", m["username"].as_str().unwrap_or("unknown")),
-                            content: m["text"].as_str().unwrap_or("").to_string(),
-                            source: "slack".into(),
-                            url: m["permalink"].as_str().map(String::from),
-                            last_modified: None,
-                            permissions: vec![],
-                            tags: vec!["slack".into()],
-                        }).collect();
+                        return messages
+                            .iter()
+                            .map(|m| ExternalDocument {
+                                id: m["ts"].as_str().unwrap_or("").to_string(),
+                                title: format!(
+                                    "Slack: {}",
+                                    m["username"].as_str().unwrap_or("unknown")
+                                ),
+                                content: m["text"].as_str().unwrap_or("").to_string(),
+                                source: "slack".into(),
+                                url: m["permalink"].as_str().map(String::from),
+                                last_modified: None,
+                                permissions: vec![],
+                                tags: vec!["slack".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]
@@ -215,26 +236,32 @@ impl ExternalConnector for GoogleDocsConnector {
             urlencoding::encode(query),
             limit.min(100)
         );
-        let resp = client
-            .get(&url)
-            .bearer_auth(&self.credentials)
-            .send()
-            .await;
+        let resp = client.get(&url).bearer_auth(&self.credentials).send().await;
 
         match resp {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(files) = body["files"].as_array() {
-                        return files.iter().filter(|f| f["mimeType"].as_str() == Some("application/vnd.google-apps.document")).map(|f| ExternalDocument {
-                            id: f["id"].as_str().unwrap_or("").to_string(),
-                            title: f["name"].as_str().unwrap_or("Untitled").to_string(),
-                            content: format!("Google Doc: {}", f["name"].as_str().unwrap_or("")),
-                            source: "google_docs".into(),
-                            url: f["webViewLink"].as_str().map(String::from),
-                            last_modified: f["modifiedTime"].as_str().map(String::from),
-                            permissions: vec![],
-                            tags: vec!["google_docs".into()],
-                        }).collect();
+                        return files
+                            .iter()
+                            .filter(|f| {
+                                f["mimeType"].as_str()
+                                    == Some("application/vnd.google-apps.document")
+                            })
+                            .map(|f| ExternalDocument {
+                                id: f["id"].as_str().unwrap_or("").to_string(),
+                                title: f["name"].as_str().unwrap_or("Untitled").to_string(),
+                                content: format!(
+                                    "Google Doc: {}",
+                                    f["name"].as_str().unwrap_or("")
+                                ),
+                                source: "google_docs".into(),
+                                url: f["webViewLink"].as_str().map(String::from),
+                                last_modified: f["modifiedTime"].as_str().map(String::from),
+                                permissions: vec![],
+                                tags: vec!["google_docs".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]
@@ -249,11 +276,7 @@ impl ExternalConnector for GoogleDocsConnector {
             "https://www.googleapis.com/drive/v3/files/{}?fields=id,name,mimeType,modifiedTime,webViewLink",
             id
         );
-        let resp = client
-            .get(&url)
-            .bearer_auth(&self.credentials)
-            .send()
-            .await;
+        let resp = client.get(&url).bearer_auth(&self.credentials).send().await;
 
         match resp {
             Ok(r) if r.status().is_success() => {
@@ -281,26 +304,32 @@ impl ExternalConnector for GoogleDocsConnector {
             "https://www.googleapis.com/drive/v3/files?orderBy=modifiedTime+desc&pageSize={}&fields=files(id,name,mimeType,modifiedTime,webViewLink)",
             limit.min(100)
         );
-        let resp = client
-            .get(&url)
-            .bearer_auth(&self.credentials)
-            .send()
-            .await;
+        let resp = client.get(&url).bearer_auth(&self.credentials).send().await;
 
         match resp {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(files) = body["files"].as_array() {
-                        return files.iter().filter(|f| f["mimeType"].as_str() == Some("application/vnd.google-apps.document")).map(|f| ExternalDocument {
-                            id: f["id"].as_str().unwrap_or("").to_string(),
-                            title: f["name"].as_str().unwrap_or("Untitled").to_string(),
-                            content: format!("Google Doc: {}", f["name"].as_str().unwrap_or("")),
-                            source: "google_docs".into(),
-                            url: f["webViewLink"].as_str().map(String::from),
-                            last_modified: f["modifiedTime"].as_str().map(String::from),
-                            permissions: vec![],
-                            tags: vec!["google_docs".into()],
-                        }).collect();
+                        return files
+                            .iter()
+                            .filter(|f| {
+                                f["mimeType"].as_str()
+                                    == Some("application/vnd.google-apps.document")
+                            })
+                            .map(|f| ExternalDocument {
+                                id: f["id"].as_str().unwrap_or("").to_string(),
+                                title: f["name"].as_str().unwrap_or("Untitled").to_string(),
+                                content: format!(
+                                    "Google Doc: {}",
+                                    f["name"].as_str().unwrap_or("")
+                                ),
+                                source: "google_docs".into(),
+                                url: f["webViewLink"].as_str().map(String::from),
+                                last_modified: f["modifiedTime"].as_str().map(String::from),
+                                permissions: vec![],
+                                tags: vec!["google_docs".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]
@@ -356,19 +385,25 @@ impl ExternalConnector for NotionConnector {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(results) = body["results"].as_array() {
-                        return results.iter().map(|p| ExternalDocument {
-                            id: p["id"].as_str().unwrap_or("").to_string(),
-                            title: p["properties"]["title"]["title"][0]["plain_text"]
-                                .as_str()
-                                .unwrap_or("Untitled")
-                                .to_string(),
-                            content: format!("Notion page: {}", p["url"].as_str().unwrap_or("")),
-                            source: "notion".into(),
-                            url: p["url"].as_str().map(String::from),
-                            last_modified: p["last_edited_time"].as_str().map(String::from),
-                            permissions: vec![],
-                            tags: vec!["notion".into()],
-                        }).collect();
+                        return results
+                            .iter()
+                            .map(|p| ExternalDocument {
+                                id: p["id"].as_str().unwrap_or("").to_string(),
+                                title: p["properties"]["title"]["title"][0]["plain_text"]
+                                    .as_str()
+                                    .unwrap_or("Untitled")
+                                    .to_string(),
+                                content: format!(
+                                    "Notion page: {}",
+                                    p["url"].as_str().unwrap_or("")
+                                ),
+                                source: "notion".into(),
+                                url: p["url"].as_str().map(String::from),
+                                last_modified: p["last_edited_time"].as_str().map(String::from),
+                                permissions: vec![],
+                                tags: vec!["notion".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]
@@ -431,19 +466,25 @@ impl ExternalConnector for NotionConnector {
             Ok(r) if r.status().is_success() => {
                 if let Ok(body) = r.json::<serde_json::Value>().await {
                     if let Some(results) = body["results"].as_array() {
-                        return results.iter().map(|p| ExternalDocument {
-                            id: p["id"].as_str().unwrap_or("").to_string(),
-                            title: p["properties"]["title"]["title"][0]["plain_text"]
-                                .as_str()
-                                .unwrap_or("Untitled")
-                                .to_string(),
-                            content: format!("Notion page: {}", p["url"].as_str().unwrap_or("")),
-                            source: "notion".into(),
-                            url: p["url"].as_str().map(String::from),
-                            last_modified: p["last_edited_time"].as_str().map(String::from),
-                            permissions: vec![],
-                            tags: vec!["notion".into()],
-                        }).collect();
+                        return results
+                            .iter()
+                            .map(|p| ExternalDocument {
+                                id: p["id"].as_str().unwrap_or("").to_string(),
+                                title: p["properties"]["title"]["title"][0]["plain_text"]
+                                    .as_str()
+                                    .unwrap_or("Untitled")
+                                    .to_string(),
+                                content: format!(
+                                    "Notion page: {}",
+                                    p["url"].as_str().unwrap_or("")
+                                ),
+                                source: "notion".into(),
+                                url: p["url"].as_str().map(String::from),
+                                last_modified: p["last_edited_time"].as_str().map(String::from),
+                                permissions: vec![],
+                                tags: vec!["notion".into()],
+                            })
+                            .collect();
                     }
                 }
                 vec![]

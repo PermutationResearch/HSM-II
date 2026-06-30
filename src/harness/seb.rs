@@ -179,11 +179,18 @@ impl CertificateScope {
             return false;
         }
         // Empty allowed + empty denied = all tools allowed
-        if self.tools.allowed.is_empty() && self.tools.allowed_categories.is_empty() && self.tools.denied.is_empty() {
+        if self.tools.allowed.is_empty()
+            && self.tools.allowed_categories.is_empty()
+            && self.tools.denied.is_empty()
+        {
             return true;
         }
         self.tools.allowed.contains(&tool_name.to_string())
-            || self.tools.allowed_categories.iter().any(|c| tool_name.starts_with(c))
+            || self
+                .tools
+                .allowed_categories
+                .iter()
+                .any(|c| tool_name.starts_with(c))
     }
 
     /// Check if a network host is allowed.
@@ -194,7 +201,10 @@ impl CertificateScope {
         if self.network.allowed_hosts.is_empty() {
             return !self.network.blocked;
         }
-        self.network.allowed_hosts.iter().any(|h| host == h || host.ends_with(&format!(".{}", h)))
+        self.network
+            .allowed_hosts
+            .iter()
+            .any(|h| host == h || host.ends_with(&format!(".{}", h)))
     }
 }
 
@@ -342,7 +352,10 @@ impl ExecutionBroker {
         // Compute HMAC signature
         let signature_input = format!(
             "{}:{}:{}:{}:{}",
-            cert.id, cert.agent_id, cert.task_key, cert.expires_at_ms,
+            cert.id,
+            cert.agent_id,
+            cert.task_key,
+            cert.expires_at_ms,
             serde_json::to_string(&cert.scope).unwrap_or_default()
         );
         let signature = compute_hmac(&self.hmac_secret, &signature_input);
@@ -350,7 +363,10 @@ impl ExecutionBroker {
         cert.signature = signature;
 
         // Store certificate
-        self.certificates.write().await.insert(id.clone(), cert.clone());
+        self.certificates
+            .write()
+            .await
+            .insert(id.clone(), cert.clone());
 
         // Record audit event
         self.record_audit(AuditEvent {
@@ -713,7 +729,10 @@ mod tests {
         assert_eq!(cert.agent_id, 1);
 
         // Verify should succeed
-        broker.verify(&cert.id, "read", Some("/tmp/test.txt")).await.unwrap();
+        broker
+            .verify(&cert.id, "read", Some("/tmp/test.txt"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -730,7 +749,9 @@ mod tests {
             .unwrap();
 
         // Write should be denied
-        let result = broker.verify(&cert.id, "write", Some("/tmp/test.txt")).await;
+        let result = broker
+            .verify(&cert.id, "write", Some("/tmp/test.txt"))
+            .await;
         assert!(result.is_err());
     }
 
@@ -773,7 +794,9 @@ mod tests {
         broker.record_mutation(&cert.id).await.unwrap();
 
         // Third mutation should fail
-        let result = broker.verify(&cert.id, "write", Some("/tmp/test.txt")).await;
+        let result = broker
+            .verify(&cert.id, "write", Some("/tmp/test.txt"))
+            .await;
         assert!(result.is_err());
     }
 
@@ -790,7 +813,10 @@ mod tests {
             .await
             .unwrap();
 
-        broker.verify(&cert.id, "read", Some("/tmp/test.txt")).await.unwrap();
+        broker
+            .verify(&cert.id, "read", Some("/tmp/test.txt"))
+            .await
+            .unwrap();
 
         let audit = broker.get_audit_log().await;
         assert_eq!(audit.len(), 2); // issued + verified

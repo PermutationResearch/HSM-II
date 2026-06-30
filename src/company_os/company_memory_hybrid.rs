@@ -418,6 +418,49 @@ pub struct HybridMatch {
     pub latest_version_only: bool,
 }
 
+pub(crate) fn cache_weave_matches_for_prompt(matches: &mut Vec<HybridMatch>) {
+    if matches.len() < 2 {
+        return;
+    }
+
+    let mut evidence: Vec<crate::harness::cache_aware_ordering::EvidenceItem> = matches
+        .iter()
+        .enumerate()
+        .map(|(idx, matched)| {
+            let source = matched
+                .supporting_chunks
+                .first()
+                .and_then(|chunk| chunk.source_label.clone())
+                .or_else(|| matched.matched_via.first().cloned())
+                .unwrap_or_else(|| "memory".into());
+            let content = matched
+                .supporting_chunks
+                .first()
+                .map(|chunk| chunk.text.clone())
+                .unwrap_or_else(|| matched.id.to_string());
+            crate::harness::cache_aware_ordering::EvidenceItem {
+                id: idx.to_string(),
+                prefix_hash: crate::harness::cache_aware_ordering::compute_prefix_hash(&content, 8),
+                content,
+                relevance_score: (matches.len() - idx) as f32,
+                source,
+            }
+        })
+        .collect();
+
+    crate::harness::cache_aware_ordering::reorder_for_cache(&mut evidence);
+
+    let mut old: Vec<Option<HybridMatch>> = std::mem::take(matches).into_iter().map(Some).collect();
+    for item in evidence {
+        if let Ok(idx) = item.id.parse::<usize>() {
+            if let Some(matched) = old.get_mut(idx).and_then(Option::take) {
+                matches.push(matched);
+            }
+        }
+    }
+    matches.extend(old.into_iter().flatten());
+}
+
 async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
     if !env_bool("HSM_MEMORY_QUERY_EXPANSION", false) {
         return vec![query.to_string()];
@@ -1319,6 +1362,7 @@ pub async fn hybrid_search_memory_debug(
             latest_version_only: latest_only,
         });
     }
+    cache_weave_matches_for_prompt(&mut matches);
     Ok((matches, meta))
 }
 
@@ -1369,5 +1413,43 @@ mod tests {
         assert_eq!(short[0], 1.0);
         assert_eq!(short[1], 2.0);
         assert_eq!(short[767], 0.0);
+    }
+
+    #[test]
+    fn cache_weave_groups_hybrid_matches_by_prompt_source() {
+        fn matched(source: &str, text: &str) -> HybridMatch {
+            HybridMatch {
+                id: Uuid::new_v4(),
+                matched_via: vec!["fts".into()],
+                supporting_chunks: vec![SupportingChunk {
+                    chunk_id: Uuid::new_v4(),
+                    chunk_index: 0,
+                    text: text.into(),
+                    modality: "text".into(),
+                    source_label: Some(source.into()),
+                }],
+                lineage_summary: None,
+                latest_version_only: true,
+            }
+        }
+
+        let mut matches = vec![
+            matched("sales", "zeta renewal notes"),
+            matched("finance", "margin planning notes"),
+            matched("sales", "alpha expansion notes"),
+        ];
+
+        cache_weave_matches_for_prompt(&mut matches);
+
+        let sources: Vec<_> = matches
+            .iter()
+            .map(|m| {
+                m.supporting_chunks[0]
+                    .source_label
+                    .as_deref()
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(sources, vec!["finance", "sales", "sales"]);
     }
 }

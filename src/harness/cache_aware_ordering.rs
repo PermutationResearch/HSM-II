@@ -30,9 +30,11 @@ pub struct EvidenceItem {
 pub fn order_by_prefix_locality(items: &mut [EvidenceItem]) {
     // Sort by prefix hash, then by relevance within each hash group
     items.sort_by(|a, b| {
-        a.prefix_hash
-            .cmp(&b.prefix_hash)
-            .then_with(|| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal))
+        a.prefix_hash.cmp(&b.prefix_hash).then_with(|| {
+            b.relevance_score
+                .partial_cmp(&a.relevance_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
 }
 
@@ -55,7 +57,11 @@ pub fn reorder_for_cache(items: &mut [EvidenceItem]) {
         a.source
             .cmp(&b.source)
             .then_with(|| a.prefix_hash.cmp(&b.prefix_hash))
-            .then_with(|| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.relevance_score
+                    .partial_cmp(&a.relevance_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
 }
 

@@ -67,28 +67,36 @@ impl SandboxLevel for Unsandboxed {
     const CAN_MUTATE: bool = true;
     const CAN_NETWORK: bool = true;
     const CAN_EXECUTE: bool = true;
-    fn name() -> &'static str { "unsandboxed" }
+    fn name() -> &'static str {
+        "unsandboxed"
+    }
 }
 
 impl SandboxLevel for WorkspaceSandboxed {
     const CAN_MUTATE: bool = true;
     const CAN_NETWORK: bool = false;
     const CAN_EXECUTE: bool = true;
-    fn name() -> &'static str { "workspace" }
+    fn name() -> &'static str {
+        "workspace"
+    }
 }
 
 impl SandboxLevel for WasmSandboxed {
     const CAN_MUTATE: bool = true;
     const CAN_NETWORK: bool = false;
     const CAN_EXECUTE: bool = false; // WASM is memory-safe, no subprocesses
-    fn name() -> &'static str { "wasm" }
+    fn name() -> &'static str {
+        "wasm"
+    }
 }
 
 impl SandboxLevel for ObserveOnly {
     const CAN_MUTATE: bool = false;
     const CAN_NETWORK: bool = false;
     const CAN_EXECUTE: bool = false;
-    fn name() -> &'static str { "observe" }
+    fn name() -> &'static str {
+        "observe"
+    }
 }
 
 // ── Concrete Execution Contexts ────────────────────────────────────────
@@ -255,19 +263,31 @@ impl Purity for ExecutionContext<ObserveOnly> {
 // ── Builder Functions ──────────────────────────────────────────────────
 
 pub fn unsandboxed() -> ExecutionContext<Unsandboxed> {
-    ExecutionContext { actions: Vec::new(), _sandbox: PhantomData }
+    ExecutionContext {
+        actions: Vec::new(),
+        _sandbox: PhantomData,
+    }
 }
 
 pub fn workspace_sandboxed() -> ExecutionContext<WorkspaceSandboxed> {
-    ExecutionContext { actions: Vec::new(), _sandbox: PhantomData }
+    ExecutionContext {
+        actions: Vec::new(),
+        _sandbox: PhantomData,
+    }
 }
 
 pub fn wasm_sandboxed() -> ExecutionContext<WasmSandboxed> {
-    ExecutionContext { actions: Vec::new(), _sandbox: PhantomData }
+    ExecutionContext {
+        actions: Vec::new(),
+        _sandbox: PhantomData,
+    }
 }
 
 pub fn observe_only() -> ExecutionContext<ObserveOnly> {
-    ExecutionContext { actions: Vec::new(), _sandbox: PhantomData }
+    ExecutionContext {
+        actions: Vec::new(),
+        _sandbox: PhantomData,
+    }
 }
 
 // ── Generic Execution Gate ─────────────────────────────────────────────

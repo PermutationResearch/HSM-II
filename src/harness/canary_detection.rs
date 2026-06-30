@@ -72,7 +72,7 @@ impl CanaryDetector {
             baselines: HashMap::new(),
             recent_runs: Vec::new(),
             max_recent: 100,
-            warning_threshold: 1.0, // 1 std dev
+            warning_threshold: 1.0,  // 1 std dev
             critical_threshold: 2.0, // 2 std dev
         }
     }
@@ -120,19 +120,23 @@ impl CanaryDetector {
 
     /// Update baseline with new run (incremental mean/variance).
     fn update_baseline(&mut self, run: &EvalRun) {
-        let entry = self.baselines.entry(run.task_id.clone()).or_insert(Baseline {
-            mean_score: run.score,
-            std_dev: 0.0,
-            min_score: run.score,
-            max_score: run.score,
-            sample_count: 1,
-        });
+        let entry = self
+            .baselines
+            .entry(run.task_id.clone())
+            .or_insert(Baseline {
+                mean_score: run.score,
+                std_dev: 0.0,
+                min_score: run.score,
+                max_score: run.score,
+                sample_count: 1,
+            });
 
         let n = entry.sample_count as f64;
         let old_mean = entry.mean_score;
         let new_mean = (old_mean * n + run.score) / (n + 1.0);
         let variance = if n > 0.0 {
-            ((entry.std_dev.powi(2) * n) + (run.score - old_mean) * (run.score - new_mean)) / (n + 1.0)
+            ((entry.std_dev.powi(2) * n) + (run.score - old_mean) * (run.score - new_mean))
+                / (n + 1.0)
         } else {
             0.0
         };

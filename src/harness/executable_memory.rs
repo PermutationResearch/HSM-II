@@ -156,13 +156,22 @@ impl MemoryRuleEngine {
         let mut firings = Vec::new();
 
         // Collect rule IDs and conditions first (immutable borrow)
-        let active_rules: Vec<(String, Vec<Condition>, Vec<Action>, String)> = self.rules.iter()
+        let active_rules: Vec<(String, Vec<Condition>, Vec<Action>, String)> = self
+            .rules
+            .iter()
             .filter(|r| r.active)
-            .map(|r| (r.id.clone(), r.conditions.clone(), r.actions.clone(), r.name.clone()))
+            .map(|r| {
+                (
+                    r.id.clone(),
+                    r.conditions.clone(),
+                    r.actions.clone(),
+                    r.name.clone(),
+                )
+            })
             .collect();
 
         // Sort by priority (higher first) — sort the collected data, not the rules
-        let mut sorted = active_rules;
+        let sorted = active_rules;
         // We need to re-sort by looking up priority from original rules
         // Simplified: just execute in order (priority is implicit from registration order)
 
@@ -178,7 +187,8 @@ impl MemoryRuleEngine {
                     rule_id: rule_id.clone(),
                     rule_name,
                     timestamp_ms: now_millis(),
-                    matched_conditions: conditions.iter()
+                    matched_conditions: conditions
+                        .iter()
                         .map(|c| format!("{} {:?}", c.fact_key, c.matcher))
                         .collect(),
                     actions_taken,
@@ -209,9 +219,9 @@ impl MemoryRuleEngine {
             Matcher::Equals(expected) => {
                 fact_value.map(|v| v == expected.as_str()).unwrap_or(false)
             }
-            Matcher::Contains(substring) => {
-                fact_value.map(|v| v.contains(substring.as_str())).unwrap_or(false)
-            }
+            Matcher::Contains(substring) => fact_value
+                .map(|v| v.contains(substring.as_str()))
+                .unwrap_or(false),
             Matcher::Matches(pattern) => {
                 if let Some(value) = fact_value {
                     regex::Regex::new(pattern)
@@ -222,18 +232,14 @@ impl MemoryRuleEngine {
                     false
                 }
             }
-            Matcher::GreaterThan(threshold) => {
-                fact_value
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .map(|v| v > *threshold)
-                    .unwrap_or(false)
-            }
-            Matcher::LessThan(threshold) => {
-                fact_value
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .map(|v| v < *threshold)
-                    .unwrap_or(false)
-            }
+            Matcher::GreaterThan(threshold) => fact_value
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|v| v > *threshold)
+                .unwrap_or(false),
+            Matcher::LessThan(threshold) => fact_value
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|v| v < *threshold)
+                .unwrap_or(false),
             Matcher::Exists => fact_value.is_some(),
             Matcher::NotExists => fact_value.is_none(),
         }
@@ -242,10 +248,9 @@ impl MemoryRuleEngine {
     fn execute_action(&mut self, action: &Action) -> String {
         match &action.action_type {
             ActionType::AddFact => {
-                if let (Some(key), Some(value)) = (
-                    action.params.get("key"),
-                    action.params.get("value"),
-                ) {
+                if let (Some(key), Some(value)) =
+                    (action.params.get("key"), action.params.get("value"))
+                {
                     self.facts.insert(key.clone(), value.clone());
                     format!("Added fact: {} = {}", key, value)
                 } else {
@@ -261,31 +266,37 @@ impl MemoryRuleEngine {
                 }
             }
             ActionType::SetConstraint => {
-                if let (Some(key), Some(value)) = (
-                    action.params.get("constraint"),
-                    action.params.get("value"),
-                ) {
+                if let (Some(key), Some(value)) =
+                    (action.params.get("constraint"), action.params.get("value"))
+                {
                     format!("Constraint set: {} = {}", key, value)
                 } else {
                     "SetConstraint: missing constraint or value".into()
                 }
             }
             ActionType::ModifyFilter => {
-                if let (Some(field), Some(replacement)) = (
-                    action.params.get("field"),
-                    action.params.get("replacement"),
-                ) {
-                    format!("Filter modified: use {} instead of current value", field)
+                if let (Some(field), Some(replacement)) =
+                    (action.params.get("field"), action.params.get("replacement"))
+                {
+                    format!("Filter modified: use {} = {}", field, replacement)
                 } else {
                     "ModifyFilter: missing field or replacement".into()
                 }
             }
             ActionType::LogWarning => {
-                let msg = action.params.get("message").map(|s| s.as_str()).unwrap_or("warning");
+                let msg = action
+                    .params
+                    .get("message")
+                    .map(|s| s.as_str())
+                    .unwrap_or("warning");
                 format!("WARNING: {}", msg)
             }
             ActionType::NotifyUser => {
-                let msg = action.params.get("message").map(|s| s.as_str()).unwrap_or("notification");
+                let msg = action
+                    .params
+                    .get("message")
+                    .map(|s| s.as_str())
+                    .unwrap_or("notification");
                 format!("NOTIFY: {}", msg)
             }
             ActionType::Custom(name) => {
@@ -388,7 +399,10 @@ mod tests {
             conditions: vec![],
             actions: vec![Action {
                 action_type: ActionType::AddFact,
-                params: HashMap::from([("key".into(), "new_key".into()), ("value".into(), "new_val".into())]),
+                params: HashMap::from([
+                    ("key".into(), "new_key".into()),
+                    ("value".into(), "new_val".into()),
+                ]),
             }],
             priority: 1,
             active: true,
@@ -408,18 +422,42 @@ mod tests {
 
         // Low priority rule
         engine.register_rule(MemoryRule {
-            id: "low".into(), name: "Low".into(), description: "test".into(),
+            id: "low".into(),
+            name: "Low".into(),
+            description: "test".into(),
             conditions: vec![],
-            actions: vec![Action { action_type: ActionType::AddFact, params: HashMap::from([("key".into(), "first".into()), ("value".into(), "low".into())]) }],
-            priority: 1, active: true, source: RuleSource::Manual, last_fired_ms: None, fire_count: 0,
+            actions: vec![Action {
+                action_type: ActionType::AddFact,
+                params: HashMap::from([
+                    ("key".into(), "first".into()),
+                    ("value".into(), "low".into()),
+                ]),
+            }],
+            priority: 1,
+            active: true,
+            source: RuleSource::Manual,
+            last_fired_ms: None,
+            fire_count: 0,
         });
 
         // High priority rule
         engine.register_rule(MemoryRule {
-            id: "high".into(), name: "High".into(), description: "test".into(),
+            id: "high".into(),
+            name: "High".into(),
+            description: "test".into(),
             conditions: vec![],
-            actions: vec![Action { action_type: ActionType::AddFact, params: HashMap::from([("key".into(), "first".into()), ("value".into(), "high".into())]) }],
-            priority: 10, active: true, source: RuleSource::Manual, last_fired_ms: None, fire_count: 0,
+            actions: vec![Action {
+                action_type: ActionType::AddFact,
+                params: HashMap::from([
+                    ("key".into(), "first".into()),
+                    ("value".into(), "high".into()),
+                ]),
+            }],
+            priority: 10,
+            active: true,
+            source: RuleSource::Manual,
+            last_fired_ms: None,
+            fire_count: 0,
         });
 
         engine.evaluate();

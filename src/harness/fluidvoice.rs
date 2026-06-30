@@ -160,55 +160,90 @@ impl VoiceIntentClassifier {
 
     fn classify_intent(&self, text: &str) -> (VoiceIntent, f64) {
         // Data query patterns
-        if text.contains("how many") || text.contains("what is the") || text.contains("show me")
-            || text.contains("query") || text.contains("sql") || text.contains("select")
-            || text.contains("revenue") || text.contains("count") || text.contains("average")
-            || text.contains("total") || text.contains("breakdown") || text.contains("compare")
+        if text.contains("how many")
+            || text.contains("what is the")
+            || text.contains("show me")
+            || text.contains("query")
+            || text.contains("sql")
+            || text.contains("select")
+            || text.contains("revenue")
+            || text.contains("count")
+            || text.contains("average")
+            || text.contains("total")
+            || text.contains("breakdown")
+            || text.contains("compare")
         {
             return (VoiceIntent::DataQuery, 0.9);
         }
 
         // Task patterns
-        if text.starts_with("create") || text.starts_with("make") || text.starts_with("add")
-            || text.contains("todo") || text.contains("task") || text.contains("remind me to")
-            || text.contains("i need to") || text.contains("assign") || text.contains("deadline")
+        if text.starts_with("create")
+            || text.starts_with("make")
+            || text.starts_with("add")
+            || text.contains("todo")
+            || text.contains("task")
+            || text.contains("remind me to")
+            || text.contains("i need to")
+            || text.contains("assign")
+            || text.contains("deadline")
         {
             return (VoiceIntent::TaskCreation, 0.85);
         }
 
         // Email patterns
-        if text.contains("draft") || text.contains("email") || text.contains("send")
-            || text.contains("write to") || text.contains("reply") || text.contains("follow up")
-            || text.contains("compose") || text.contains("message")
+        if text.contains("draft")
+            || text.contains("email")
+            || text.contains("send")
+            || text.contains("write to")
+            || text.contains("reply")
+            || text.contains("follow up")
+            || text.contains("compose")
+            || text.contains("message")
         {
             return (VoiceIntent::EmailDraft, 0.85);
         }
 
         // Calendar patterns
-        if text.contains("schedule") || text.contains("meeting") || text.contains("calendar")
-            || text.contains("appointment") || text.contains("book") || text.contains("set up a meeting")
+        if text.contains("schedule")
+            || text.contains("meeting")
+            || text.contains("calendar")
+            || text.contains("appointment")
+            || text.contains("book")
+            || text.contains("set up a meeting")
             || text.contains("invite")
         {
             return (VoiceIntent::CalendarAction, 0.85);
         }
 
         // Search patterns
-        if text.contains("find") || text.contains("search") || text.contains("look up")
-            || text.contains("where is") || text.contains("what did") || text.contains("recall")
+        if text.contains("find")
+            || text.contains("search")
+            || text.contains("look up")
+            || text.contains("where is")
+            || text.contains("what did")
+            || text.contains("recall")
         {
             return (VoiceIntent::Search, 0.8);
         }
 
         // Document patterns
-        if text.contains("report") || text.contains("presentation") || text.contains("document")
-            || text.contains("write up") || text.contains("proposal") || text.contains("summary")
+        if text.contains("report")
+            || text.contains("presentation")
+            || text.contains("document")
+            || text.contains("write up")
+            || text.contains("proposal")
+            || text.contains("summary")
         {
             return (VoiceIntent::DocumentCreation, 0.8);
         }
 
         // System command patterns
-        if text.contains("open") || text.contains("launch") || text.contains("run")
-            || text.contains("execute") || text.contains("start") || text.contains("stop")
+        if text.contains("open")
+            || text.contains("launch")
+            || text.contains("run")
+            || text.contains("execute")
+            || text.contains("start")
+            || text.contains("stop")
         {
             return (VoiceIntent::SystemCommand, 0.75);
         }
@@ -221,9 +256,22 @@ impl VoiceIntentClassifier {
         let mut entities = HashMap::new();
 
         // Date patterns
-        let date_keywords = ["today", "tomorrow", "yesterday", "next week", "next month",
-                            "this week", "this month", "monday", "tuesday", "wednesday",
-                            "thursday", "friday", "saturday", "sunday"];
+        let date_keywords = [
+            "today",
+            "tomorrow",
+            "yesterday",
+            "next week",
+            "next month",
+            "this week",
+            "this month",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ];
         for keyword in &date_keywords {
             if text.contains(keyword) {
                 entities.insert("date".into(), keyword.to_string());
@@ -243,7 +291,10 @@ impl VoiceIntentClassifier {
         for pattern in &person_patterns {
             if let Some(start) = text.find(pattern) {
                 let rest = &text[start + pattern.len()..];
-                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == ' ').collect();
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == ' ')
+                    .collect();
                 let name = name.trim().to_string();
                 if !name.is_empty() && name.len() < 50 {
                     entities.insert("person".into(), name);
@@ -258,7 +309,11 @@ impl VoiceIntentClassifier {
                 // Extract the next word after the keyword
                 if let Some(pos) = text.find(keyword) {
                     let rest = &text[pos + keyword.len()..];
-                    let word: String = rest.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+                    let word: String = rest
+                        .split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     if !word.is_empty() {
                         entities.insert("table_hint".into(), word);
                     }
@@ -274,9 +329,13 @@ impl VoiceIntentClassifier {
         let sentences: Vec<&str> = text.split(|c| c == '.' || c == '!' || c == '?').collect();
         for sentence in sentences {
             let s = sentence.trim();
-            if s.starts_with("create") || s.starts_with("make") || s.starts_with("add")
-                || s.starts_with("send") || s.starts_with("schedule")
-                || s.contains("i need to") || s.contains("don't forget")
+            if s.starts_with("create")
+                || s.starts_with("make")
+                || s.starts_with("add")
+                || s.starts_with("send")
+                || s.starts_with("schedule")
+                || s.contains("i need to")
+                || s.contains("don't forget")
             {
                 items.push(s.to_string());
             }
@@ -347,32 +406,31 @@ impl FluidVoiceConnector {
                 }
             }
             VoiceIntent::TaskCreation => {
-                let task_desc = command.entities.get("person")
+                let task_desc = command
+                    .entities
+                    .get("person")
                     .map(|p| format!("Assign to {}", p))
                     .unwrap_or_else(|| "Create new task".into());
-                (format!("Task: {}\n{}", task_desc, command.action_items.join("\n")), None)
+                (
+                    format!("Task: {}\n{}", task_desc, command.action_items.join("\n")),
+                    None,
+                )
             }
-            VoiceIntent::EmailDraft => {
-                ("I'll draft that email for you. What tone should I use?".into(), None)
-            }
+            VoiceIntent::EmailDraft => (
+                "I'll draft that email for you. What tone should I use?".into(),
+                None,
+            ),
             VoiceIntent::CalendarAction => {
                 ("I'll schedule that. Who should be invited?".into(), None)
             }
-            VoiceIntent::Search => {
-                ("Searching your knowledge base...".into(), None)
-            }
-            VoiceIntent::DocumentCreation => {
-                ("I'll start working on that document.".into(), None)
-            }
-            VoiceIntent::SystemCommand => {
-                ("Executing system command...".into(), None)
-            }
-            VoiceIntent::Conversation => {
-                ("I heard you. How can I help?".into(), None)
-            }
-            VoiceIntent::Ambiguous => {
-                ("I'm not sure what you'd like me to do. Could you rephrase?".into(), None)
-            }
+            VoiceIntent::Search => ("Searching your knowledge base...".into(), None),
+            VoiceIntent::DocumentCreation => ("I'll start working on that document.".into(), None),
+            VoiceIntent::SystemCommand => ("Executing system command...".into(), None),
+            VoiceIntent::Conversation => ("I heard you. How can I help?".into(), None),
+            VoiceIntent::Ambiguous => (
+                "I'm not sure what you'd like me to do. Could you rephrase?".into(),
+                None,
+            ),
         };
 
         // 4. Ingest into memory if enabled
@@ -512,7 +570,10 @@ mod tests {
             vocabulary_matches: vec![],
         };
         let command = classifier.classify(&transcript);
-        assert_eq!(command.entities.get("date").map(|s| s.as_str()), Some("yesterday"));
+        assert_eq!(
+            command.entities.get("date").map(|s| s.as_str()),
+            Some("yesterday")
+        );
     }
 
     #[test]

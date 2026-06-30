@@ -72,6 +72,7 @@ pub mod production_readiness;
 mod promotion_gates;
 mod promotion_registry;
 mod python_ffi;
+pub mod reputation;
 mod rlm_repl;
 mod rlm_tools_bridge;
 pub mod run_execution_events;

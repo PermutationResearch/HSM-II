@@ -8,7 +8,6 @@
 //! based on the specific action being performed.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 // ── Dynamic Permission Sets ────────────────────────────────────────────
 
@@ -124,20 +123,28 @@ impl PermissionSet {
     /// This is the dynamic per-call creation that TinyContainer recommends.
     pub fn for_tool(tool_name: &str, context: &ToolCallContext) -> Self {
         match tool_name {
-            "read" | "grep" | "find" | "ls" => Self {
-                granted: vec![Permission {
-                    resource: "filesystem".into(),
-                    level: AccessLevel::Read,
-                }],
-                denied: vec![],
-                default_level: AccessLevel::Read,
-                max_write_bytes: 0,
-                max_execution_secs: 30,
-                allowed_hosts: vec![],
-                readable_env: vec!["PATH".into()],
-                writable_env: vec![],
-            },
-            "write" | "edit" => {
+            "read" | "read_file" | "file_view" | "file_info" | "list_directory"
+            | "search_files" | "grep" | "find" | "ls" | "git_status" | "git_log" | "git_diff"
+            | "calculator" | "json_parse" | "json_validate" | "text_split" | "text_join"
+            | "text_case" | "text_truncate" | "word_count" | "regex_extract" | "template"
+            | "hash" | "uuid" | "datetime" | "system_info" | "disk_usage" | "process_list" => {
+                Self {
+                    granted: vec![Permission {
+                        resource: "filesystem".into(),
+                        level: AccessLevel::Read,
+                    }],
+                    denied: vec![],
+                    default_level: AccessLevel::Read,
+                    max_write_bytes: 0,
+                    max_execution_secs: 30,
+                    allowed_hosts: vec![],
+                    readable_env: vec!["PATH".into()],
+                    writable_env: vec![],
+                }
+            }
+            "write" | "write_file" | "edit" | "edit_file" | "archive_create"
+            | "archive_extract" | "git_add" | "git_commit" | "git_checkout" | "git_merge"
+            | "git_reset" | "git_stash" => {
                 let mut ps = Self {
                     granted: vec![Permission {
                         resource: "filesystem".into(),
@@ -160,10 +167,16 @@ impl PermissionSet {
                 }
                 ps
             }
-            "bash" | "exec" => Self {
+            "bash" | "exec" | "rlm_process" | "dap_bridge_request" | "lsp_bridge_request" => Self {
                 granted: vec![
-                    Permission { resource: "filesystem".into(), level: AccessLevel::Write },
-                    Permission { resource: "subprocess".into(), level: AccessLevel::Execute },
+                    Permission {
+                        resource: "filesystem".into(),
+                        level: AccessLevel::Write,
+                    },
+                    Permission {
+                        resource: "subprocess".into(),
+                        level: AccessLevel::Execute,
+                    },
                 ],
                 denied: vec![],
                 default_level: AccessLevel::Write,
@@ -173,13 +186,23 @@ impl PermissionSet {
                 readable_env: vec![],
                 writable_env: vec![],
             },
-            "http" | "fetch" | "curl" => Self {
-                granted: vec![
-                    Permission { resource: "network".into(), level: AccessLevel::Read },
-                ],
+            "http" | "fetch" | "curl" | "http_request" | "webhook_send" | "web_search"
+            | "firecrawl_scrape" | "browser_use_run" | "browser_navigate" | "browser_click"
+            | "browser_type" | "browser_screenshot" | "browser_get_text" | "browser_wait"
+            | "browser_close" => Self {
+                granted: vec![Permission {
+                    resource: "network".into(),
+                    level: AccessLevel::Read,
+                }],
                 denied: vec![
-                    Permission { resource: "filesystem".into(), level: AccessLevel::Write },
-                    Permission { resource: "subprocess".into(), level: AccessLevel::Execute },
+                    Permission {
+                        resource: "filesystem".into(),
+                        level: AccessLevel::Write,
+                    },
+                    Permission {
+                        resource: "subprocess".into(),
+                        level: AccessLevel::Execute,
+                    },
                 ],
                 default_level: AccessLevel::Read,
                 max_write_bytes: 0,
@@ -188,14 +211,21 @@ impl PermissionSet {
                 readable_env: vec!["PATH".into()],
                 writable_env: vec![],
             },
-            "search" | "query" => Self {
+            "search" | "query" | "company_memory_search" => Self {
                 granted: vec![
-                    Permission { resource: "filesystem".into(), level: AccessLevel::Read },
-                    Permission { resource: "database".into(), level: AccessLevel::Read },
+                    Permission {
+                        resource: "filesystem".into(),
+                        level: AccessLevel::Read,
+                    },
+                    Permission {
+                        resource: "database".into(),
+                        level: AccessLevel::Read,
+                    },
                 ],
-                denied: vec![
-                    Permission { resource: "filesystem".into(), level: AccessLevel::Write },
-                ],
+                denied: vec![Permission {
+                    resource: "filesystem".into(),
+                    level: AccessLevel::Write,
+                }],
                 default_level: AccessLevel::Read,
                 max_write_bytes: 0,
                 max_execution_secs: context.max_execution_secs.unwrap_or(30),
@@ -203,6 +233,17 @@ impl PermissionSet {
                 readable_env: vec!["PATH".into()],
                 writable_env: vec![],
             },
+            "company_memory_add"
+            | "company_task_create"
+            | "company_task_update"
+            | "memory_checkpoint_action" => {
+                let mut ps = Self::read_write();
+                ps.granted.push(Permission {
+                    resource: "database".into(),
+                    level: AccessLevel::Write,
+                });
+                ps
+            }
             _ => Self::read_only(), // Unknown tool: default to read-only
         }
     }
@@ -210,11 +251,19 @@ impl PermissionSet {
     /// Check if a specific permission is granted.
     pub fn has_permission(&self, resource: &str, level: &AccessLevel) -> bool {
         // Denied takes precedence
-        if self.denied.iter().any(|p| p.resource == resource && p.level == *level) {
+        if self
+            .denied
+            .iter()
+            .any(|p| p.resource == resource && p.level == *level)
+        {
             return false;
         }
         // Check explicit grants
-        if self.granted.iter().any(|p| p.resource == resource && p.level == *level) {
+        if self
+            .granted
+            .iter()
+            .any(|p| p.resource == resource && p.level == *level)
+        {
             return true;
         }
         // Check default level
@@ -240,11 +289,15 @@ impl PermissionSet {
     /// Merge two permission sets (intersection of permissions).
     pub fn intersect(&self, other: &PermissionSet) -> PermissionSet {
         let mut merged = Self {
-            granted: self.granted.iter()
+            granted: self
+                .granted
+                .iter()
                 .filter(|p| other.granted.contains(p))
                 .cloned()
                 .collect(),
-            denied: self.denied.iter()
+            denied: self
+                .denied
+                .iter()
                 .chain(other.denied.iter())
                 .cloned()
                 .collect(),
@@ -255,15 +308,21 @@ impl PermissionSet {
             },
             max_write_bytes: self.max_write_bytes.min(other.max_write_bytes),
             max_execution_secs: self.max_execution_secs.min(other.max_execution_secs),
-            allowed_hosts: self.allowed_hosts.iter()
+            allowed_hosts: self
+                .allowed_hosts
+                .iter()
                 .filter(|h| other.allowed_hosts.contains(h))
                 .cloned()
                 .collect(),
-            readable_env: self.readable_env.iter()
+            readable_env: self
+                .readable_env
+                .iter()
                 .filter(|v| other.readable_env.contains(v))
                 .cloned()
                 .collect(),
-            writable_env: self.writable_env.iter()
+            writable_env: self
+                .writable_env
+                .iter()
                 .filter(|v| other.writable_env.contains(v))
                 .cloned()
                 .collect(),
@@ -278,11 +337,15 @@ impl PermissionSet {
     /// Merge two permission sets (union of permissions).
     pub fn union(&self, other: &PermissionSet) -> PermissionSet {
         let merged = Self {
-            granted: self.granted.iter()
+            granted: self
+                .granted
+                .iter()
                 .chain(other.granted.iter())
                 .cloned()
                 .collect(),
-            denied: self.denied.iter()
+            denied: self
+                .denied
+                .iter()
                 .chain(other.denied.iter())
                 .cloned()
                 .collect(),
@@ -293,15 +356,21 @@ impl PermissionSet {
             },
             max_write_bytes: self.max_write_bytes.max(other.max_write_bytes),
             max_execution_secs: self.max_execution_secs.max(other.max_execution_secs),
-            allowed_hosts: self.allowed_hosts.iter()
+            allowed_hosts: self
+                .allowed_hosts
+                .iter()
                 .chain(other.allowed_hosts.iter())
                 .cloned()
                 .collect(),
-            readable_env: self.readable_env.iter()
+            readable_env: self
+                .readable_env
+                .iter()
                 .chain(other.readable_env.iter())
                 .cloned()
                 .collect(),
-            writable_env: self.writable_env.iter()
+            writable_env: self
+                .writable_env
+                .iter()
                 .chain(other.writable_env.iter())
                 .cloned()
                 .collect(),
@@ -380,10 +449,16 @@ mod tests {
 
     #[test]
     fn workspace_root_scopes_write() {
-        let ps = PermissionSet::for_tool("write", &ToolCallContext {
-            workspace_root: Some("/home/user/project".into()),
-            ..Default::default()
-        });
-        assert!(ps.granted.iter().any(|p| p.resource == "/home/user/project"));
+        let ps = PermissionSet::for_tool(
+            "write",
+            &ToolCallContext {
+                workspace_root: Some("/home/user/project".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ps
+            .granted
+            .iter()
+            .any(|p| p.resource == "/home/user/project"));
     }
 }

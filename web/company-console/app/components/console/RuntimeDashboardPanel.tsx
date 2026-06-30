@@ -51,6 +51,46 @@ type DaemonResponse = {
   cli_inventory: string[];
 };
 
+type ReputationSnapshot = {
+  score: number | null;
+  verdict: string;
+  route: "ready" | "review" | "approval";
+};
+
+function scoreFromPayload(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  for (const key of ["score", "reputation", "confidence", "trust_score"]) {
+    const value = obj[key];
+    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+  }
+  return null;
+}
+
+function useReputation(query: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["hsm", "sentinel", "reputation", query],
+    queryFn: async () => {
+      const r = await fetch(`/api/sentinel/reputation/reputation?query=${encodeURIComponent(query)}`, { cache: "no-store" });
+      const payload = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      const score = scoreFromPayload(payload);
+      const verdict = typeof payload.verdict === "string" ? payload.verdict : r.ok ? "unknown" : "unavailable";
+      const v = verdict.toLowerCase();
+      const route =
+        score != null && score < 0.4
+          ? "approval"
+          : ["blocked", "untrusted", "risky", "low"].includes(v)
+            ? "approval"
+            : score != null && score < 0.7
+              ? "review"
+              : "ready";
+      return { score, verdict, route } satisfies ReputationSnapshot;
+    },
+    enabled,
+    refetchInterval: 15_000,
+  });
+}
+
 function useDaemons(apiBase: string, companyId: string | null) {
   return useQuery({
     queryKey: ["hsm", "runtime", "daemons", apiBase, companyId],
@@ -166,6 +206,7 @@ export function RuntimeDashboardPanel() {
   const { companyId } = useWorkspace();
   const apiBase = getConsoleApiBase();
   const { data, isLoading, isError, refetch, isFetching } = useDaemons(apiBase, companyId);
+  const sentinel = useReputation(`company:${companyId ?? "none"} security sentinel runtime`, !!companyId);
 
   if (isLoading) {
     return (
@@ -212,6 +253,28 @@ export function RuntimeDashboardPanel() {
         >
           <RefreshCw className={cn("w-3.5 h-3.5", isFetching && "animate-spin")} />
         </button>
+      </div>
+
+      <div className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-3">
+        <p className="text-[10px] text-gray-500 uppercase tracking-wide mb-2">Security / Sentinel reputation</p>
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-gray-300">
+          <Badge
+            variant="secondary"
+            className={cn(
+              "font-mono text-[10px] uppercase",
+              sentinel.data?.route === "approval"
+                ? "bg-red-500/10 text-red-300 border-red-500/20"
+                : sentinel.data?.route === "review"
+                  ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
+                  : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
+            )}
+          >
+            reputation {sentinel.data?.score == null ? "n/a" : sentinel.data.score.toFixed(2)}
+          </Badge>
+          <span className="text-gray-500">
+            {sentinel.isLoading ? "Checking reputation-api..." : `route: ${sentinel.data?.route ?? "review"}`}
+          </span>
+        </div>
       </div>
 
       {/* Aggregate CLI inventory */}

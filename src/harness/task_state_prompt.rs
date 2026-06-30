@@ -73,11 +73,15 @@ pub fn render_task_state_for_prompt(state: &TaskState) -> String {
     // Tools used summary
     if !state.tools_used.is_empty() {
         let tool_counts: std::collections::HashMap<String, usize> =
-            state.tools_used.iter().fold(std::collections::HashMap::new(), |mut acc, t| {
-                *acc.entry(t.tool_name.clone()).or_insert(0) += 1;
-                acc
-            });
-        let summary: Vec<String> = tool_counts.iter()
+            state
+                .tools_used
+                .iter()
+                .fold(std::collections::HashMap::new(), |mut acc, t| {
+                    *acc.entry(t.tool_name.clone()).or_insert(0) += 1;
+                    acc
+                });
+        let summary: Vec<String> = tool_counts
+            .iter()
             .map(|(name, count)| format!("{}(×{})", name, count))
             .collect();
         parts.push(format!("### Tools Used\n{}", summary.join(", ")));
@@ -122,7 +126,11 @@ mod tests {
     #[test]
     fn renders_with_facts() {
         let mut state = TaskState::new("test-task".into(), 1, 100);
-        state.observe_fact("experiment gate is exp_12345", crate::harness::ledger::FactSource::UserInput, 0.9);
+        state.observe_fact(
+            "experiment gate is exp_12345",
+            crate::harness::ledger::FactSource::UserInput,
+            0.9,
+        );
         let prompt = render_task_state_for_prompt(&state);
         assert!(prompt.contains("experiment gate is exp_12345"));
         assert!(prompt.contains("[user]"));
@@ -131,7 +139,11 @@ mod tests {
     #[test]
     fn renders_with_constraints() {
         let mut state = TaskState::new("test-task".into(), 1, 100);
-        state.add_constraint("must not delete files", crate::harness::ledger::ConstraintKind::Hard, vec![]);
+        state.add_constraint(
+            "must not delete files",
+            crate::harness::ledger::ConstraintKind::Hard,
+            vec![],
+        );
         let prompt = render_task_state_for_prompt(&state);
         assert!(prompt.contains("[MUST]"));
         assert!(prompt.contains("must not delete files"));

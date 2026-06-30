@@ -4,9 +4,11 @@
 //! etc.), the agent investigates why, adjusts its approach, and tries
 //! again. It retains full context and carries learnings between steps.
 
-use serde::{Deserialize, Serialize};
-use crate::harness::result_verifier::{QueryResult, VerificationContext, VerificationResult, Assessment};
 use super::ledger::TaskState;
+use crate::harness::result_verifier::{
+    Assessment, QueryResult, VerificationContext, VerificationResult,
+};
+use serde::{Deserialize, Serialize};
 
 // ── Correction Loop ────────────────────────────────────────────────────
 
@@ -58,7 +60,9 @@ impl From<&VerificationResult> for VerificationSummary {
     fn from(v: &VerificationResult) -> Self {
         Self {
             assessment: format!("{:?}", v.assessment),
-            failed_checks: v.checks.iter()
+            failed_checks: v
+                .checks
+                .iter()
                 .filter(|c| !c.passed)
                 .map(|c| format!("{}: {}", c.check_name, c.detail))
                 .collect(),
@@ -134,7 +138,9 @@ where
                     verification: VerificationSummary {
                         assessment: "Error".into(),
                         failed_checks: vec![format!("Execution error: {}", e)],
-                        suggested_action: Some("Check query syntax and database connection.".into()),
+                        suggested_action: Some(
+                            "Check query syntax and database connection.".into(),
+                        ),
                     },
                     adjusted_query: current_query.clone(),
                     adjustment_reason: format!("Query execution failed: {}", e),
@@ -161,9 +167,7 @@ where
                         "Original query failed; adjusted version succeeded after {} attempts",
                         attempt_num
                     ),
-                    scope: LearningScope::Contextual(
-                        context.purpose.clone().unwrap_or_default()
-                    ),
+                    scope: LearningScope::Contextual(context.purpose.clone().unwrap_or_default()),
                     confidence: 0.7,
                 })
             } else {
@@ -202,9 +206,7 @@ where
             Some(CorrectionLearning {
                 insight: adjustment.insight.clone(),
                 constraint: adjustment.constraint.clone(),
-                scope: LearningScope::Contextual(
-                    context.purpose.clone().unwrap_or_default()
-                ),
+                scope: LearningScope::Contextual(context.purpose.clone().unwrap_or_default()),
                 confidence: 0.6,
             })
         } else {
@@ -254,7 +256,9 @@ pub fn suggest_adjustment(
     verification: &VerificationResult,
     _task_state: Option<&TaskState>,
 ) -> QueryAdjustment {
-    let failed_checks: Vec<&str> = verification.checks.iter()
+    let failed_checks: Vec<&str> = verification
+        .checks
+        .iter()
         .filter(|c| !c.passed)
         .map(|c| c.check_name.as_str())
         .collect();
@@ -306,7 +310,9 @@ pub fn suggest_adjustment(
 
     // Strategy 5: Use task state context for better suggestions
     if let Some(state) = _task_state {
-        let recent_facts: Vec<&str> = state.facts.iter()
+        let recent_facts: Vec<&str> = state
+            .facts
+            .iter()
             .rev()
             .take(5)
             .map(|f| f.statement.as_str())
@@ -353,7 +359,8 @@ fn broaden_query(query: &str) -> String {
 
 fn fix_null_joins(query: &str) -> String {
     // Suggest using INNER JOIN instead of LEFT JOIN
-    query.replace("LEFT JOIN", "INNER JOIN")
+    query
+        .replace("LEFT JOIN", "INNER JOIN")
         .replace("left join", "INNER JOIN")
 }
 
@@ -373,7 +380,10 @@ fn optimize_slow_query(query: &str) -> String {
     let upper = query.to_uppercase();
     if upper.contains("SELECT *") {
         // Replace SELECT * with a note to use specific columns
-        format!("{} /* TODO: Replace SELECT * with specific columns */", query)
+        format!(
+            "{} /* TODO: Replace SELECT * with specific columns */",
+            query
+        )
     } else {
         query.to_string()
     }

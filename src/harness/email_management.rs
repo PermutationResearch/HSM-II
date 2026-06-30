@@ -200,10 +200,7 @@ impl GmailManager {
                         labels,
                         category,
                         needs_reply,
-                        thread_id: body["threadId"]
-                            .as_str()
-                            .unwrap_or(id)
-                            .to_string(),
+                        thread_id: body["threadId"].as_str().unwrap_or(id).to_string(),
                     });
                 }
                 None
@@ -243,9 +240,7 @@ impl GmailManager {
                     SendResult {
                         success: true,
                         message_id: created["id"].as_str().map(String::from),
-                        thread_id: created["message"]["threadId"]
-                            .as_str()
-                            .map(String::from),
+                        thread_id: created["message"]["threadId"].as_str().map(String::from),
                         message: "Draft created".into(),
                     }
                 } else {
@@ -463,7 +458,9 @@ fn classify_labels(labels: &[String]) -> EmailCategory {
         EmailCategory::Updates
     } else if labels.contains(&"CATEGORY_FORUMS".to_string()) {
         EmailCategory::Forums
-    } else if labels.contains(&"CATEGORY_PRIMARY".to_string()) || labels.contains(&"INBOX".to_string()) {
+    } else if labels.contains(&"CATEGORY_PRIMARY".to_string())
+        || labels.contains(&"INBOX".to_string())
+    {
         EmailCategory::Inbox
     } else if labels.contains(&"IMPORTANT".to_string()) {
         EmailCategory::Important

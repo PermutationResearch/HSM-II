@@ -74,8 +74,14 @@ pub enum DocumentBlock {
     Paragraph(String),
     BulletList(Vec<String>),
     NumberedList(Vec<String>),
-    CodeBlock { language: String, code: String },
-    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
+    CodeBlock {
+        language: String,
+        code: String,
+    },
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
     HorizontalRule,
     Quote(String),
 }
@@ -156,10 +162,7 @@ impl GoogleDocsManager {
     /// Read a Google Doc's content.
     pub async fn read_document(&self, document_id: &str) -> Option<GoogleDoc> {
         let client = reqwest::Client::new();
-        let url = format!(
-            "https://docs.googleapis.com/v1/documents/{}",
-            document_id
-        );
+        let url = format!("https://docs.googleapis.com/v1/documents/{}", document_id);
         let resp = client
             .get(&url)
             .bearer_auth(&self.access_token)
@@ -219,7 +222,10 @@ impl GoogleDocsManager {
             Ok(r) if r.status().is_success() => DocumentResult {
                 success: true,
                 document_id: Some(document_id.to_string()),
-                url: Some(format!("https://docs.google.com/document/d/{}", document_id)),
+                url: Some(format!(
+                    "https://docs.google.com/document/d/{}",
+                    document_id
+                )),
                 message: format!("{} blocks appended", blocks.len()),
             },
             Ok(r) => {
@@ -330,9 +336,7 @@ pub fn generate_report_presentation(
     // Conclusion slide
     slides.push(Slide {
         title: "Questions & Discussion".into(),
-        content: vec![SlideContent::Text(
-            "Thank you for your attention".into(),
-        )],
+        content: vec![SlideContent::Text("Thank you for your attention".into())],
         notes: None,
     });
 
@@ -450,16 +454,14 @@ mod tests {
             title: "Q1 Review".into(),
             author: "Agent".into(),
             date: "2026-06-22".into(),
-            slides: vec![
-                Slide {
-                    title: "Overview".into(),
-                    content: vec![SlideContent::BulletList(vec![
-                        "Revenue up 15%".into(),
-                        "Costs down 8%".into(),
-                    ])],
-                    notes: None,
-                },
-            ],
+            slides: vec![Slide {
+                title: "Overview".into(),
+                content: vec![SlideContent::BulletList(vec![
+                    "Revenue up 15%".into(),
+                    "Costs down 8%".into(),
+                ])],
+                notes: None,
+            }],
             metadata: PresentationMetadata {
                 theme: "default".into(),
                 tags: vec![],
