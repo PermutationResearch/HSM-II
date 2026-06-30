@@ -14,6 +14,7 @@ import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contra
 import {
   buildVerifiedTaskRun,
   type CompressedRunOutput,
+  type ProofReceipt,
   type ProviderCostBadge,
   type RunExecutionEventRecord,
   type VerifiedContextBudget,
@@ -151,6 +152,58 @@ function ProviderCostPanel({ badges }: { badges: ProviderCostBadge[] }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function proofReceiptVariant(receipt: ProofReceipt): "default" | "secondary" | "destructive" | "outline" {
+  if (receipt.tone === "ok") return "default";
+  if (receipt.tone === "review") return "outline";
+  return "secondary";
+}
+
+function ProofReceiptsPanel({ receipts }: { receipts: ProofReceipt[] }) {
+  const capturedCount = receipts.filter((receipt) => receipt.captured).length;
+  return (
+    <Card className="pc-panel border-admin-border">
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">Proof receipts</CardTitle>
+            <CardDescription>Visible receipts for the layers behind this run: memory, context, tools, policy, reputation, evidence, tasks, and learning.</CardDescription>
+          </div>
+          <Badge variant={capturedCount === receipts.length ? "default" : "outline"} className="font-mono text-[10px]">
+            {capturedCount}/{receipts.length} captured
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+        {receipts.map((receipt) => (
+          <div key={receipt.id} className="rounded border border-admin-border bg-black/10 p-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {receipt.captured ? (
+                  <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" aria-hidden />
+                ) : (
+                  <XCircle className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                )}
+                <p className="truncate text-sm font-medium text-foreground">{receipt.label}</p>
+              </div>
+              <Badge variant={proofReceiptVariant(receipt)} className="shrink-0 font-mono text-[9px]">
+                {receipt.captured ? (receipt.tone === "review" ? "review" : "captured") : "missing"}
+              </Badge>
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">{receipt.detail}</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {receipt.signals.slice(0, 4).map((signal) => (
+                <Badge key={signal} variant="secondary" className="font-mono text-[9px]">
+                  {signal}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -400,6 +453,8 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
           <ProviderCostPanel badges={verified.providerCostBadges} />
         </CardContent>
       </Card>
+
+      <ProofReceiptsPanel receipts={verified.proofReceipts} />
 
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
         <Card className="pc-panel border-admin-border">

@@ -39,11 +39,21 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     /forceWorkerDispatch:\s*forceWorkerDispatch === true/,
     "stream worker dispatch must preserve forceWorkerDispatch into the canonical turn plan",
   );
+  assert.match(
+    read("web/company-console/app/lib/agent-chat-stream-server.ts"),
+    /looksLikePureAnswerRequest[\s\S]*const pureAnswerRequest = looksLikePureAnswerRequest\(lastOperatorText\);[\s\S]*!pureAnswerRequest[\s\S]*workerRouteReason = ["']ollama_worker_only_no_chat_tools["']/,
+    "stream Ollama fallback must keep pure answer requests on chat instead of worker dispatch",
+  );
   const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
   assert.match(
     agentServer,
     /const effectiveForceWorkerDispatch =\s*forceWorkerDispatch \|\| externalSystem\.startsWith\(["']worker-dispatch["']\)/,
     "explicit worker-dispatch runs must force full worker dispatch even when the browser omits the flag",
+  );
+  assert.match(
+    agentServer,
+    /noteBeforeInviteM[\s\S]*kind:\s*["']add_note["'][\s\S]*invite specialist/,
+    "add note commands must resolve before invite-specialist parsing",
   );
   assert.match(
     agentServer,
@@ -78,6 +88,34 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     /looksLikeSubstantiveWorkerWork\(skillSlug, prompt\)[\s\S]*return ["']rlm_repl["']/,
     "substantive repo/workspace/tool work must default to RLM REPL evidence mode",
   );
+});
+
+test("ReferenceAtlas context is wired into live AgentChat and worker prompts", () => {
+  const streamContext = read("web/company-console/app/lib/agent-chat-stream-context.ts");
+  const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
+  const conversation = read("web/company-console/app/lib/agent-chat-stream-conversation.ts");
+  const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
+  const envExample = read(".env.example");
+  const integrationsDoc = read("config/COMPANY_OS_INTEGRATIONS.md");
+
+  assert.match(streamContext, /emitReferenceAtlasContextForTurn/, "shared stream context must expose ReferenceAtlas retrieval");
+  assert.match(streamContext, /reference_atlas_context/, "ReferenceAtlas retrieval must emit a stream event");
+  assert.match(streamContext, /HSM_REFERENCE_ATLAS_URL/, "ReferenceAtlas URL must be configurable");
+  assert.match(streamContext, /HSM_REFERENCE_ATLAS_ALLOW_REMOTE/, "remote ReferenceAtlas gateways must be explicit opt-in");
+  assert.match(streamContext, /readJsonCapped/, "ReferenceAtlas HTTP responses must use capped JSON parsing");
+  assert.match(streamContext, /ReferenceAtlas file and graph context/, "prompt block should identify file and graph context");
+
+  assert.match(streamServer, /emitReferenceAtlasContextForTurn/, "main stream server must fetch ReferenceAtlas context");
+  assert.match(streamServer, /reference_atlas_context:\s*referenceAtlasContextBlock/, "worker metadata must carry ReferenceAtlas context");
+  assert.match(streamServer, /reference_atlas_item_count:\s*referenceAtlasItems\.length/, "worker metadata must expose ReferenceAtlas item count");
+  assert.match(conversation, /emitReferenceAtlasContextForTurn/, "conversational stream path must fetch ReferenceAtlas context");
+  assert.match(agentServer, /extraMeta\?\.reference_atlas_context/, "execute-worker prompt must consume ReferenceAtlas metadata");
+  assert.match(agentServer, /contextBlocks\.join/, "execute-worker prompt must join notebook and ReferenceAtlas context blocks");
+
+  assert.match(envExample, /HSM_REFERENCE_ATLAS_ENABLED/, "env example must document ReferenceAtlas enable flag");
+  assert.match(envExample, /HSM_REFERENCE_ATLAS_URL/, "env example must document ReferenceAtlas URL");
+  assert.match(integrationsDoc, /ReferenceAtlas/, "integration guide must document ReferenceAtlas");
+  assert.match(integrationsDoc, /file context and graph knowledge/, "integration guide must describe file and graph context");
 });
 
 test("workspace health copy distinguishes API, Postgres, and OpenRouter failures", () => {
@@ -130,6 +168,42 @@ test("agent chat exposes explicit completion outcome states", () => {
   assert.match(endpointGate, /worker handoff must not be execution verified/, "endpoint gate must reject verified pending handoffs");
 });
 
+test("verified run UI exposes proof receipts for hidden agent layers", () => {
+  const model = read("web/company-console/app/lib/verified-task-run.ts");
+  const timeline = read("web/company-console/app/components/console/VerifiedRunTimeline.tsx");
+
+  assert.match(model, /export type ProofReceiptId/, "verified run model must expose proof receipt ids");
+  assert.match(model, /proofReceipts:\s*ProofReceipt\[\]/, "verified run envelope must carry proof receipts");
+  assert.match(timeline, /ProofReceiptsPanel/, "verified run timeline must render proof receipts");
+  assert.match(timeline, /Proof receipts/, "verified run UI must name the receipts panel");
+
+  [
+    "memory_used",
+    "context_used",
+    "tools_called",
+    "policy_decision",
+    "reputation_decision",
+    "evidence_produced",
+    "beads_tasks_created",
+    "learning_saved",
+  ].forEach((receipt) => {
+    assert.match(model, new RegExp(receipt), `missing proof receipt ${receipt}`);
+  });
+
+  [
+    "Memory used",
+    "Context used",
+    "Tools called",
+    "Policy decision",
+    "Reputation decision",
+    "Evidence produced",
+    "Beads/tasks created",
+    "Learning saved",
+  ].forEach((label) => {
+    assert.match(model, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `missing proof receipt label ${label}`);
+  });
+});
+
 test("agent chat routes bound request and note size", () => {
   const jsonRoute = read("web/company-console/app/api/agent-chat-reply/route.ts");
   const streamRoute = read("web/company-console/app/api/agent-chat-reply/stream/route.ts");
@@ -155,6 +229,45 @@ test("Company OS proxy routes require operator authentication", () => {
     assert.match(source, /verifyOperatorToken/, `${file} must verify operator token`);
     assert.match(source, /unauthorizedResponse\("json"\)/, `${file} must return standard JSON 401`);
   });
+});
+
+test("Sentinel reputation proxy fails fast when upstream is unavailable", () => {
+  const source = read("web/company-console/app/api/sentinel/reputation/[[...path]]/route.ts");
+
+  assert.match(source, /SENTINEL_REPUTATION_PROXY_TIMEOUT_MS/, "Sentinel proxy must declare an upstream timeout");
+  assert.match(source, /AbortController/, "Sentinel proxy must abort hung upstream requests");
+  assert.match(source, /signal:\s*ctrl\.signal/, "Sentinel proxy fetch must use the abort signal");
+  assert.match(source, /clearTimeout\(timer\)/, "Sentinel proxy must clear its timeout");
+});
+
+test("Company OS reputation is wired into task context, gates, events, and Beads triage", () => {
+  const reputation = read("src/company_os/reputation.rs");
+  const agents = read("src/company_os/agents.rs");
+  const tasks = read("src/company_os/http_tasks.rs");
+  const registry = read("src/tools/registry.rs");
+  const runEvents = read("src/company_os/run_execution_events.rs");
+  const worker = read("src/company_os/http_worker.rs");
+  const beadsRoute = read("web/company-console/app/api/beads-viewer/route.ts");
+  const beadsPage = read("web/company-console/app/workspace/beads/page.tsx");
+  const agentsPage = read("web/company-console/app/workspace/agents/page.tsx");
+  const policyQueue = read("web/company-console/app/components/PolicyQueuePanel.tsx");
+  const runtimeDashboard = read("web/company-console/app/components/console/RuntimeDashboardPanel.tsx");
+  const migration = read("migrations/20260623120000__company_reputation_events.sql");
+
+  assert.match(reputation, /pub struct ReputationObservation/, "central reputation observation must exist");
+  assert.match(reputation, /## Reputation score/, "central reputation helper must render the llm-context block");
+  assert.match(agents, /reputation_score\.markdown_block/, "task llm-context must include a reputation_score block");
+  assert.match(tasks, /task_requires_human/, "human gate must include reputation-aware task escalation");
+  assert.match(tasks, /effective_requires_human/, "human gate must expose the effective reputation-aware decision");
+  assert.match(registry, /reputation_tool_gate_enabled/, "ToolRegistry must gate low reputation tools through approval");
+  assert.match(worker, /task_run_telemetry/, "terminal run telemetry must record reputation outcomes");
+  assert.match(runEvents, /reputation_event_kind/, "run execution stream must mirror approval/rejection/correction/rollback reputation events");
+  assert.match(migration, /company_reputation_events/, "reputation events must have durable storage");
+  assert.match(beadsRoute, /reputation_routing/, "Beads Viewer API must expose reputation-aware ready-work routing");
+  assert.match(beadsPage, /reputationLabel/, "Beads Viewer UI must show reputation badges");
+  assert.match(agentsPage, /agent:\$\{agent\.name\}/, "workspace agent cards must show reputation");
+  assert.match(policyQueue, /task:\$\{t\.id\}/, "task decision queue must show reputation");
+  assert.match(runtimeDashboard, /Security \/ Sentinel reputation/, "security/Sentinel panel must show reputation");
 });
 
 test("operator dictation bounds upload and transcript size", () => {
@@ -277,6 +390,23 @@ test("beginner onboarding copy does not leak lab/runtime implementation language
   for (const term of banned) {
     assert.equal(component.includes(term), false, `beginner onboarding leaked ${term}`);
   }
+});
+
+test("workspace exposes Beads Viewer as the task ledger surface", () => {
+  const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
+  const page = read("web/company-console/app/workspace/beads/page.tsx");
+  const route = read("web/company-console/app/api/beads-viewer/route.ts");
+
+  assert.match(shell, /\/workspace\/beads/, "workspace nav must expose Beads Viewer");
+  assert.match(shell, /Beads Viewer/, "workspace breadcrumbs must name Beads Viewer");
+  assert.match(page, /Beads Viewer/, "workspace page must render Beads Viewer");
+  assert.match(page, /Live `br` ledger rows and `bv` robot triage/, "page must explain the canonical ledger feeds");
+  assert.match(route, /br", \["ready", "--json"\]/, "route must read canonical br ready rows");
+  assert.match(route, /bv", \["-robot-next"\]/, "route must expose bv robot-next");
+  assert.match(route, /bv", \["-robot-triage"\]/, "route must expose bv robot-triage");
+  assert.match(route, /bv", \["-robot-graph"\]/, "route must expose bv robot-graph");
+  assert.match(route, /maxBuffer: MAX_OUTPUT_BYTES/, "route must bound robot command output");
+  assert.match(route, /timeout: COMMAND_TIMEOUT_MS/, "route must timeout robot commands");
 });
 
 test("Starter and beginner routes keep Lab behind Power/System surfaces", () => {
@@ -500,6 +630,7 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   });
 
   [
+    "task_ledger",
     "task_envelope",
     "equivalence_report",
     "bead_routing_decision",
@@ -509,6 +640,9 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
     "memory_promotion_evidence",
     "region_run_report",
     "sidecar_dependency_status",
+    "task_ledger.jsonl",
+    ".beads/issues.jsonl",
+    "company_os.task_ledger_ref.v1",
     "context_cache_snapshot.json",
     "run_evidence.json",
     "metrics.json",

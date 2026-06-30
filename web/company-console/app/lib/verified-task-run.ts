@@ -60,6 +60,25 @@ export type ProviderCostBadge = {
   status: "ok" | "warning" | "unknown";
 };
 
+export type ProofReceiptId =
+  | "memory_used"
+  | "context_used"
+  | "tools_called"
+  | "policy_decision"
+  | "reputation_decision"
+  | "evidence_produced"
+  | "beads_tasks_created"
+  | "learning_saved";
+
+export type ProofReceipt = {
+  id: ProofReceiptId;
+  label: string;
+  captured: boolean;
+  detail: string;
+  signals: string[];
+  tone: "ok" | "review" | "missing";
+};
+
 export type RunExecutionEventRecord = {
   event_seq?: number;
   event_type?: string;
@@ -87,6 +106,7 @@ export type VerifiedTaskRun = {
   };
   contextBudget: VerifiedContextBudget;
   providerCostBadges: ProviderCostBadge[];
+  proofReceipts: ProofReceipt[];
   harnessFlightRecords: HarnessFlightRecord[];
   workflowPlans: CompanyWorkflowPlan[];
   events: RunExecutionEventRecord[];
@@ -126,6 +146,42 @@ function hasEvent(events: RunExecutionEventRecord[], pattern: RegExp): boolean {
 
 function hasPayloadKey(payloads: Record<string, unknown>[], key: string): boolean {
   return payloads.some((payload) => payload[key] != null);
+}
+
+function hasAnyPayloadKey(payloads: Record<string, unknown>[], keys: string[]): boolean {
+  return payloads.some((payload) => keys.some((key) => payload[key] != null));
+}
+
+function hasAnyObjectKey(obj: Record<string, unknown> | null | undefined, keys: string[]): boolean {
+  return !!obj && keys.some((key) => obj[key] != null);
+}
+
+function uniqueNonEmpty(values: Array<string | null | undefined>, limit = 4): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    const clean = text(value);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function eventCount(events: RunExecutionEventRecord[], pattern: RegExp): number {
+  return events.filter((event) => pattern.test(String(event.event_type ?? "")) || pattern.test(String(event.phase ?? ""))).length;
+}
+
+function payloadCount(payloads: Record<string, unknown>[], keys: string[]): number {
+  return payloads.filter((payload) => keys.some((key) => payload[key] != null)).length;
+}
+
+function toolNamesFromEvents(events: RunExecutionEventRecord[], limit = 5): string[] {
+  return uniqueNonEmpty(
+    events.map((event) => text(event.tool_name)),
+    limit,
+  );
 }
 
 function statusFromRun(run: AgentRunRecord, meta: Record<string, unknown>): VerifiedRunStatus {
@@ -340,6 +396,173 @@ function workflowPlansFromEvents(events: RunExecutionEventRecord[]): CompanyWork
   });
 }
 
+function buildProofReceipts(params: {
+  run: AgentRunRecord;
+  meta: Record<string, unknown>;
+  payloads: Record<string, unknown>[];
+  events: RunExecutionEventRecord[];
+  turnPlan: Record<string, unknown> | null;
+  grade: Record<string, unknown> | null;
+  artifacts: Record<string, unknown> | null;
+  evidence: VerifiedEvidenceItem[];
+  contextBudget: VerifiedContextBudget;
+  expensiveRetryGate: { required: boolean; approved: boolean; reason: string };
+  mutationProposals: VerifiedMutationProposal[];
+}): ProofReceipt[] {
+  const {
+    run,
+    meta,
+    payloads,
+    events,
+    turnPlan,
+    grade,
+    artifacts,
+    evidence,
+    contextBudget,
+    expensiveRetryGate,
+    mutationProposals,
+  } = params;
+
+  const toolNames = toolNamesFromEvents(events);
+  const evidencePresent = evidence.filter((item) => item.present).length;
+  const contextSignals = [
+    Object.keys(turnPlan ?? {}).length > 0 ? `turn plan: ${text(turnPlan?.work_mode) ?? "recorded"}` : null,
+    contextBudget.maxContextChars != null || contextBudget.estimatedTokens != null ? contextBudget.summary : null,
+    hasEvent(events, /notebook_sources/i) || hasAnyPayloadKey(payloads, ["notebook_sources", "notebook_context"])
+      ? "notebook sources"
+      : null,
+    hasEvent(events, /reference_atlas_context/i) || hasAnyPayloadKey(payloads, ["reference_atlas_context", "reference_atlas_item_count"])
+      ? "ReferenceAtlas"
+      : null,
+  ];
+
+  const memorySignals = [
+    hasAnyObjectKey(meta, ["memory_context", "memory_sources", "context_notes", "shared_memory", "personal_memory"])
+      ? "memory metadata"
+      : null,
+    eventCount(events, /memory|notebook/i) > 0 ? `${eventCount(events, /memory|notebook/i)} memory/context event(s)` : null,
+    payloadCount(payloads, ["memory", "memory_context", "memory_sources", "context_notes"]) > 0 ? "memory payload" : null,
+    toolNames.some((name) => /memory/i.test(name)) ? "memory tool call" : null,
+  ];
+
+  const policySignals = [
+    truthy(meta.needs_human) ? "human gate requested" : null,
+    truthy(meta.approval_recorded) ? "approval recorded" : null,
+    expensiveRetryGate.required ? `retry gate: ${expensiveRetryGate.approved ? "approved" : "pending"}` : null,
+    mutationProposals.length > 0 ? `${mutationProposals.length} mutation proposal(s)` : null,
+    eventCount(events, /approval|policy|permission|deontic|seb|gate/i) > 0
+      ? `${eventCount(events, /approval|policy|permission|deontic|seb|gate/i)} policy event(s)`
+      : null,
+  ];
+
+  const reputationSignals = [
+    hasAnyObjectKey(meta, ["reputation_score", "reputation", "reputation_observation", "reputation_verdict"])
+      ? `score ${text(meta.reputation_score) ?? "recorded"}`
+      : null,
+    hasAnyPayloadKey(payloads, ["reputation_score", "reputation", "reputation_observation", "reputation_verdict"])
+      ? "reputation payload"
+      : null,
+    eventCount(events, /reputation/i) > 0 ? `${eventCount(events, /reputation/i)} reputation event(s)` : null,
+  ];
+
+  const beadSignals = [
+    run.task_id ? `task ${String(run.task_id).slice(0, 8)}` : null,
+    hasAnyObjectKey(meta, ["task_id", "created_task_id", "bead_id", "beads", "created_beads", "task_ledger"])
+      ? "task/bead metadata"
+      : null,
+    eventCount(events, /task|bead|ledger/i) > 0 ? `${eventCount(events, /task|bead|ledger/i)} task-ledger event(s)` : null,
+    payloadCount(payloads, ["task_id", "bead_id", "beads", "created_tasks", "task_ledger"]) > 0 ? "task-ledger payload" : null,
+  ];
+
+  const learningSignals = [
+    hasAnyObjectKey(meta, ["learning_saved", "learning_extraction", "correction_detection", "corrections", "promotion_gate"])
+      ? "learning metadata"
+      : null,
+    eventCount(events, /learning|correction|promotion|memory_append|memory_add/i) > 0
+      ? `${eventCount(events, /learning|correction|promotion|memory_append|memory_add/i)} learning event(s)`
+      : null,
+    toolNames.some((name) => /company_memory_add|memory_checkpoint|learning/i.test(name)) ? "learning/memory tool" : null,
+  ];
+
+  const evidenceSignals = [
+    evidencePresent > 0 ? `${evidencePresent}/${evidence.length} evidence checks` : null,
+    artifacts && Object.keys(artifacts).length > 0 ? "run artifacts" : null,
+    grade && Object.keys(grade).length > 0 ? "artifact grade" : null,
+  ];
+
+  const receipts: ProofReceipt[] = [
+    {
+      id: "memory_used",
+      label: "Memory used",
+      captured: uniqueNonEmpty(memorySignals).length > 0,
+      detail: "Company, task, or retrieval memory was included in the run envelope.",
+      signals: uniqueNonEmpty(memorySignals),
+      tone: uniqueNonEmpty(memorySignals).length > 0 ? "ok" : "missing",
+    },
+    {
+      id: "context_used",
+      label: "Context used",
+      captured: uniqueNonEmpty(contextSignals).length > 0,
+      detail: "Turn plan, context budget, notebook sources, or ReferenceAtlas context was recorded.",
+      signals: uniqueNonEmpty(contextSignals),
+      tone: uniqueNonEmpty(contextSignals).length > 0 ? "ok" : "missing",
+    },
+    {
+      id: "tools_called",
+      label: "Tools called",
+      captured: toolNames.length > 0 || events.length > 0,
+      detail: toolNames.length > 0 ? toolNames.join(", ") : "Execution events exist, but tool names were not recorded.",
+      signals: toolNames.length > 0 ? toolNames : events.length > 0 ? [`${events.length} execution event(s)`] : [],
+      tone: toolNames.length > 0 || events.length > 0 ? "ok" : "missing",
+    },
+    {
+      id: "policy_decision",
+      label: "Policy decision",
+      captured: uniqueNonEmpty(policySignals).length > 0,
+      detail: "Approval, permission, mutation, or human-gate state was recorded.",
+      signals: uniqueNonEmpty(policySignals),
+      tone: uniqueNonEmpty(policySignals).length > 0 ? (expensiveRetryGate.required || mutationProposals.length > 0 ? "review" : "ok") : "missing",
+    },
+    {
+      id: "reputation_decision",
+      label: "Reputation decision",
+      captured: uniqueNonEmpty(reputationSignals).length > 0,
+      detail: "Reputation score or advisory routing was attached to the run.",
+      signals: uniqueNonEmpty(reputationSignals),
+      tone: uniqueNonEmpty(reputationSignals).length > 0 ? "ok" : "missing",
+    },
+    {
+      id: "evidence_produced",
+      label: "Evidence produced",
+      captured: uniqueNonEmpty(evidenceSignals).length > 0,
+      detail: "Evidence checks, artifacts, or grading data were captured.",
+      signals: uniqueNonEmpty(evidenceSignals),
+      tone: evidencePresent === evidence.length ? "ok" : uniqueNonEmpty(evidenceSignals).length > 0 ? "review" : "missing",
+    },
+    {
+      id: "beads_tasks_created",
+      label: "Beads/tasks created",
+      captured: uniqueNonEmpty(beadSignals).length > 0,
+      detail: "Task ledger or Beads linkage was recorded for this run.",
+      signals: uniqueNonEmpty(beadSignals),
+      tone: uniqueNonEmpty(beadSignals).length > 0 ? "ok" : "missing",
+    },
+    {
+      id: "learning_saved",
+      label: "Learning saved",
+      captured: uniqueNonEmpty(learningSignals).length > 0,
+      detail: "Correction, memory write, or promotion-learning signal was recorded.",
+      signals: uniqueNonEmpty(learningSignals),
+      tone: uniqueNonEmpty(learningSignals).length > 0 ? "ok" : "missing",
+    },
+  ];
+
+  return receipts.map((receipt) => ({
+    ...receipt,
+    signals: receipt.signals.length > 0 ? receipt.signals : ["not recorded yet"],
+  }));
+}
+
 export function buildVerifiedTaskRun(
   run: AgentRunRecord,
   events: RunExecutionEventRecord[] = [],
@@ -453,6 +676,19 @@ export function buildVerifiedTaskRun(
   const missingEvidence = evidence
     .filter((item) => requiredKinds.includes(item.kind) && !item.present)
     .map((item) => item.kind);
+  const proofReceipts = buildProofReceipts({
+    run,
+    meta,
+    payloads,
+    events,
+    turnPlan,
+    grade,
+    artifacts,
+    evidence,
+    contextBudget,
+    expensiveRetryGate,
+    mutationProposals,
+  });
 
   const whyTrustworthy = [
     evidence.find((item) => item.kind === "plan")?.present ? "A structured plan or turn-plan event is attached." : null,
@@ -482,6 +718,7 @@ export function buildVerifiedTaskRun(
     expensiveRetryGate,
     contextBudget,
     providerCostBadges,
+    proofReceipts,
     harnessFlightRecords,
     workflowPlans,
     events,
