@@ -84,6 +84,7 @@ mod runtime_policy_activation;
 pub mod runtime_policy_apply;
 mod runtime_policy_deltas;
 pub mod schema_catalog;
+pub mod searxng;
 pub mod self_improvement;
 mod sentinel;
 mod separate_verifier;

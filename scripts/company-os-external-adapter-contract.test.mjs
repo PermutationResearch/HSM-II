@@ -62,3 +62,32 @@ test("HTTP API exposes external adapter contract and diagnostics", () => {
     "docs-site manifest must sync the external adapter lane doc",
   );
 });
+
+test("Company OS has SearXNG JSON search with bounded fallback behavior", () => {
+  const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
+  const env = read(".env.example");
+  const module = read("src/company_os/mod.rs");
+  const searxng = read("src/company_os/searxng.rs");
+  const tools = read("src/tools/company_os_tools.rs");
+  const registry = read("src/tools/mod.rs");
+
+  assert.match(doc, /SearXNG Search Adapter/);
+  assert.match(doc, /curl -sS/);
+  assert.match(doc, /import requests/);
+  assert.match(env, /SEARXNG_URL=http:\/\/127\.0\.0\.1:8888/);
+  assert.match(module, /pub mod searxng/);
+
+  assert.match(searxng, /format"\s*,\s*"json"/);
+  assert.match(searxng, /categories/);
+  assert.match(searxng, /pageno/);
+  assert.match(searxng, /MAX_SEARXNG_PAGES:\s*u32\s*=\s*5/);
+  assert.match(searxng, /MAX_SEARXNG_BODY_BYTES/);
+  assert.match(searxng, /normalize_searxng_categories/);
+
+  assert.match(tools, /const TOOL_WEB_SEARCH:\s*&str\s*=\s*"company_web_search"/);
+  assert.match(tools, /SearXNG unavailable; fell back to web_search/);
+  assert.match(tools, /SEARXNG_URL is not configured; used fallback web_search/);
+  assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebSearchTool::new/);
+  assert.match(registry, /CompanyWebSearchTool/);
+  assert.match(registry, /registry\.register\(Arc::new\(CompanyWebSearchTool::new\(\)\)\)/);
+});

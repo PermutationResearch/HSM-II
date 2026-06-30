@@ -11,7 +11,12 @@ use std::time::Duration;
 
 use super::{Tool, ToolOutput};
 use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
+use crate::company_os::searxng::{
+    format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
+    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
+};
 use crate::tools::security::validate_outbound_url;
+use crate::tools::web_search::WebSearchTool;
 
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -126,6 +131,7 @@ impl Drop for CompanyToolScopeGuard {
 }
 
 const TOOL_REQUIRES_HUMAN: &str = "company_task_requires_human";
+const TOOL_WEB_SEARCH: &str = "company_web_search";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
 const TOOL_MEMORY_APPEND: &str = "company_memory_append";
 const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
@@ -1196,6 +1202,229 @@ impl Tool for CompanyTaskRequiresHumanTool {
                 }
             }
             Err(e) => ToolOutput::error(format!("company_task_requires_human request failed: {e}")),
+        }
+    }
+}
+
+pub struct CompanyWebSearchTool {
+    client: Client,
+}
+
+impl CompanyWebSearchTool {
+    pub fn new() -> Self {
+        Self {
+            client: searxng_client(),
+        }
+    }
+}
+
+impl Default for CompanyWebSearchTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn resolve_searxng_url(params: &Value) -> Option<String> {
+    params
+        .get("searxng_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("SEARXNG_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn has_explicit_searxng_url_param(params: &Value) -> bool {
+    params
+        .get("searxng_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyWebSearchTool {
+    fn name(&self) -> &str {
+        TOOL_WEB_SEARCH
+    }
+
+    fn description(&self) -> &str {
+        "Search the web for Company OS work. Uses the SearXNG JSON API when \
+         `searxng_url` or SEARXNG_URL is configured, including category filters \
+         and bounded pagination. If SearXNG is missing, unreachable, returns bad \
+         JSON, or fails HTTP, falls back gracefully to the existing web_search \
+         provider. Search-only; use company_memory_ingest_web or web extraction \
+         tools when page content is needed."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search query."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "SearXNG category or comma-separated categories, e.g. general, news, science, it. Defaults to general."
+                },
+                "pages": {
+                    "type": "integer",
+                    "description": "SearXNG result pages to request (default 1, max 5)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum results to return (default 10, max 50)."
+                },
+                "language": {
+                    "type": "string",
+                    "description": "Optional SearXNG language, e.g. en, fr."
+                },
+                "time_range": {
+                    "type": "string",
+                    "description": "Optional SearXNG time range, e.g. day, week, month, year."
+                },
+                "safesearch": {
+                    "type": "integer",
+                    "description": "Optional SearXNG safesearch level 0, 1, or 2."
+                },
+                "searxng_url": {
+                    "type": "string",
+                    "description": "Optional SearXNG base URL. If omitted, SEARXNG_URL is used."
+                }
+            },
+            "required": ["query"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let query = params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if query.is_empty() {
+            return ToolOutput::error("company_web_search: query is required");
+        }
+
+        let categories = match normalize_searxng_categories(
+            params
+                .get("category")
+                .or_else(|| params.get("categories"))
+                .and_then(|v| v.as_str()),
+        ) {
+            Ok(c) => c,
+            Err(e) => return ToolOutput::error(format!("company_web_search: {e}")),
+        };
+        let pages = params
+            .get("pages")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1)
+            .clamp(1, MAX_SEARXNG_PAGES as u64) as u32;
+        let limit = params
+            .get("limit")
+            .or_else(|| params.get("num_results"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10)
+            .clamp(1, MAX_SEARXNG_RESULTS as u64) as usize;
+        let language = params.get("language").and_then(|v| v.as_str());
+        let time_range = params.get("time_range").and_then(|v| v.as_str());
+        let safesearch = params
+            .get("safesearch")
+            .and_then(|v| v.as_u64())
+            .map(|v| v.min(2) as u8);
+
+        if let Some(searxng_url) = resolve_searxng_url(&params) {
+            if has_explicit_searxng_url_param(&params) {
+                if let Err(e) = validate_outbound_url(&searxng_url) {
+                    return ToolOutput::error(format!(
+                        "company_web_search: refused searxng_url parameter: {e}. \
+                         Configure trusted local/self-hosted SearXNG with SEARXNG_URL instead."
+                    ));
+                }
+            }
+            match search_searxng(
+                &self.client,
+                &searxng_url,
+                query,
+                &categories,
+                pages,
+                limit,
+                language,
+                time_range,
+                safesearch,
+            )
+            .await
+            {
+                Ok(report) => {
+                    let result_count = report.results.len();
+                    let body = format_searxng_results(&report);
+                    return ToolOutput::success(body).with_metadata(json!({
+                        "provider": "searxng",
+                        "fallback": false,
+                        "categories": categories,
+                        "pages_requested": pages,
+                        "pages_fetched": report.pages_fetched,
+                        "result_count": result_count,
+                    }));
+                }
+                Err(e) => {
+                    let fallback = WebSearchTool::new()
+                        .execute(json!({
+                            "query": query,
+                            "num_results": limit.min(10),
+                        }))
+                        .await;
+                    if fallback.success {
+                        return ToolOutput::success(format!(
+                            "SearXNG unavailable; fell back to web_search.\nReason: {e}\n\n{}",
+                            fallback.result
+                        ))
+                        .with_metadata(json!({
+                            "provider": "web_search",
+                            "fallback": true,
+                            "fallback_reason": e.to_string(),
+                            "searxng_url_configured": true,
+                        }));
+                    }
+                    return ToolOutput::error(format!(
+                        "company_web_search: SearXNG failed ({e}) and fallback web_search failed ({})",
+                        fallback.error.unwrap_or_else(|| "unknown error".to_string())
+                    ));
+                }
+            }
+        }
+
+        let fallback = WebSearchTool::new()
+            .execute(json!({
+                "query": query,
+                "num_results": limit.min(10),
+            }))
+            .await;
+        if fallback.success {
+            ToolOutput::success(format!(
+                "SEARXNG_URL is not configured; used fallback web_search.\n\n{}",
+                fallback.result
+            ))
+            .with_metadata(json!({
+                "provider": "web_search",
+                "fallback": true,
+                "fallback_reason": "SEARXNG_URL not configured",
+                "searxng_url_configured": false,
+            }))
+        } else {
+            ToolOutput::error(format!(
+                "company_web_search fallback failed: {}",
+                fallback
+                    .error
+                    .unwrap_or_else(|| "unknown error".to_string())
+            ))
         }
     }
 }
@@ -3995,6 +4224,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyToolDiscoverTool::new()));
         ins(Arc::new(CompanyToolDescribeTool::new()));
         ins(Arc::new(CompanyToolCallTool::new()));
+        ins(Arc::new(CompanyWebSearchTool::new()));
         ins(Arc::new(CompanyMemorySearchTool::new()));
         ins(Arc::new(CompanyMemoryAppendTool::new()));
         ins(Arc::new(CompanyMemoryIngestFileTool::new()));
@@ -4034,7 +4264,7 @@ impl super::Tool for CompanyToolsBatchTool {
          are not interdependent. All calls run concurrently by default (mode=parallel). \
          Set mode=sequential to run in order and stop on the first error. \
          Supported tools: company_tool_discover, company_tool_describe, company_tool_call, \
-         company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
+         company_web_search, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
          company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_create_task, \
          company_update_task, company_task_requires_human, company_run_feedback_append, \
          company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."

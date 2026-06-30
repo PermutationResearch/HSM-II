@@ -104,3 +104,85 @@ It reuses:
 Next implementation slice: make the worker dispatcher honor
 `adapter_type = "external"` by producing a no-model wake run, then add bridged
 relay endpoints for `/progress/:runId` and `/complete/:runId`.
+
+## SearXNG Search Adapter
+
+Company OS also has a concrete search-only external adapter path:
+
+- tool: `company_web_search`
+- primary backend: SearXNG JSON API when `SEARXNG_URL` or `searxng_url` is set
+- fallback backend: existing `web_search` when SearXNG is missing, unreachable,
+  returns invalid JSON, exceeds response limits, or fails HTTP
+- bounded behavior: max 5 SearXNG pages, max 50 returned results, 10 second
+  request timeout, and a 2 MiB JSON body cap
+- supported search filters: `category` / `categories`, `language`,
+  `time_range`, and `safesearch`
+
+Direct curl shape:
+
+```bash
+curl -sS \
+  "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science&pageno=1"
+```
+
+Minimal Python shape:
+
+```python
+import requests
+
+base = "http://127.0.0.1:8888"
+results = []
+for page in range(1, 4):
+    response = requests.get(
+        f"{base}/search",
+        params={
+            "q": "agent memory",
+            "format": "json",
+            "categories": "science",
+            "pageno": page,
+        },
+        timeout=10,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    page_results = payload.get("results", [])
+    if not page_results:
+        break
+    results.extend(page_results)
+```
+
+Inside Company OS, agents should call:
+
+```json
+{
+  "query": "latest pgvector indexing guidance",
+  "category": "science",
+  "pages": 2,
+  "limit": 12
+}
+```
+
+If `SEARXNG_URL` is not configured, or the self-hosted instance is down,
+`company_web_search` returns a successful fallback result when the normal
+`web_search` provider works and includes fallback metadata so the run receipt
+still shows what happened.
+
+## Paperclip-Parity Backlog
+
+This SearXNG slice closes the self-hosted search adapter gap, but it does not
+claim full Paperclip parity. The remaining important slices are:
+
+- external runner dispatch: `adapter_type = "external"` should produce a
+  no-model wake run, runner claim, progress relay, completion endpoint, and
+  bounded bridged lifecycle tests
+- routines: first-class routine definitions, routine runs, env/secrets,
+  coalescing, wakeups, UI history, and broad action types
+- per-agent budgets: monthly spend by agent ref, 80 percent warning, 100
+  percent hard pause, override flow, and external-runner cost events
+- role instructions: every hired role should own a canonical instruction/skill
+  bundle with explicit owns/does-not-own scope and assignment validation
+- receipts: task, routine, handoff, tool calls, comments, spend, output,
+  policy, and adapter events should collapse into one operator-readable audit
+  timeline
+- install UX: install/register adapter, inspect capabilities, attach skills,
+  migrate agent, diagnose config, and verify runner health from the product UI
