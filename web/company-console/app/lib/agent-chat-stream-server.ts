@@ -43,6 +43,9 @@ import {
   looksLikeExecutionIntent,
   looksLikeImplicitWorkspacePointer,
   looksLikeQuickToolIntent,
+  looksLikePureAnswerRequest,
+  normalizePureAnswerRequestPrompt,
+  repairPureAnswerFormatting,
   looksLikeRepoInfoQuestion,
   looksLikeSkillsOrCatalogQuestion,
   looksLikeOperatorMetaQuestion,
@@ -134,6 +137,7 @@ import {
   verifyTemporalGrounding,
 } from "@/app/lib/agent-chat-temporal";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
 
 export type AgentChatRequestBody = {
   taskId: string;
@@ -1074,6 +1078,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       companyId,
       lastOperatorText,
     );
+    const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
+      await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
     const ser = createSerializedNdjsonWriter(write);
     const runArtifacts = new Map<string, MutableRunArtifact>();
     const operationalState = makeOperationalAccumulator();
@@ -1112,12 +1118,15 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           compact_context: {
             bytes: compact.bytes,
             sections: compact.sections,
-            text: notebookContextBlock
-              ? `${notebookContextBlock}\n\n---\n\n${compact.compactText}`.slice(0, 12_000)
-              : compact.compactText,
+            text: [notebookContextBlock, referenceAtlasContextBlock, compact.compactText]
+              .filter(Boolean)
+              .join("\n\n---\n\n")
+              .slice(0, 12_000),
           },
           notebook_context: notebookContextBlock.slice(0, 12_000),
           notebook_source_count: notebookSources.length,
+          reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
+          reference_atlas_item_count: referenceAtlasItems.length,
         },
       });
       if (companionBackend) {
@@ -1125,7 +1134,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
           backend: companionBackend,
           messages: [
             { role: "system", content: workerCompanionSystemPrompt(persona, "skill", detectedSkill) },
-            { role: "user", content: (notebookContextBlock ? `${notebookContextBlock}\n\n---\n\n` : "") + lastOperatorText.slice(0, 8000) },
+            {
+              role: "user",
+              content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
+                .filter(Boolean)
+                .join("\n\n---\n\n"),
+            },
           ],
           maxTokens: 640,
           temperature: 0.45,
@@ -1214,6 +1228,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     }
     return;
   }
+
+  const pureAnswerRequest = looksLikePureAnswerRequest(lastOperatorText);
 
   if (!detectedSkill && companyId) {
     // ── Task Management Action Lane ──────────────────────────────────────────
@@ -1436,7 +1452,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     if (
       chatBackend?.provider === "ollama" &&
       !routeWorker &&
-      !looksPurelyConversationalChitChat(lastOperatorText)
+      !looksPurelyConversationalChitChat(lastOperatorText) &&
+      !pureAnswerRequest
     ) {
       routeWorker = true;
       executionIntent = executionIntent || looksLikeExecutionIntent(lastOperatorText);
@@ -1479,13 +1496,15 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
-      const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
-        write,
-        companyId,
-        lastOperatorText,
-      );
+    const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
+      write,
+      companyId,
+      lastOperatorText,
+    );
+    const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
+      await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
 
-      const policy = deriveToolExecutionPolicy(agentAdapterConfig);
+    const policy = deriveToolExecutionPolicy(agentAdapterConfig);
       const compact = await buildCompactedContextBundle({
         companyId,
         taskId,
@@ -1536,12 +1555,15 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
             compact_context: {
               bytes: compact.bytes,
               sections: compact.sections,
-              text: notebookContextBlock
-                ? `${notebookContextBlock}\n\n---\n\n${compact.compactText}`.slice(0, 12_000)
-                : compact.compactText,
+              text: [notebookContextBlock, referenceAtlasContextBlock, compact.compactText]
+                .filter(Boolean)
+                .join("\n\n---\n\n")
+                .slice(0, 12_000),
             },
             notebook_context: notebookContextBlock.slice(0, 12_000),
             notebook_source_count: notebookSources.length,
+            reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
+            reference_atlas_item_count: referenceAtlasItems.length,
           },
         });
         if (companionBackend) {
@@ -1552,7 +1574,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
                 role: "system",
                 content: workerCompanionSystemPrompt(persona, "operator_execution", null),
               },
-              { role: "user", content: (notebookContextBlock ? `${notebookContextBlock}\n\n---\n\n` : "") + lastOperatorText.slice(0, 8000) },
+              {
+                role: "user",
+                content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
+                  .filter(Boolean)
+                  .join("\n\n---\n\n"),
+              },
             ],
             maxTokens: 768,
             temperature: 0.45,
@@ -1739,8 +1766,16 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     companyId,
     lastOperatorText,
   );
+  const { block: referenceAtlasContextBlock } = await emitReferenceAtlasContextForTurn(
+    write,
+    companyId,
+    lastOperatorText,
+  );
   if (notebookContextBlock) {
     enrichedSystem = `${enrichedSystem}\n\n${notebookContextBlock}`;
+  }
+  if (referenceAtlasContextBlock) {
+    enrichedSystem = `${enrichedSystem}\n\n${referenceAtlasContextBlock}`;
   }
 
   // Compact the note history if it has grown large — keeps LLM cost/latency
@@ -1785,11 +1820,16 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     }
   }
 
-  const messages = compaction.messageHistory;
+  let messages = compaction.messageHistory;
 
   if (messages.length === 0 || messages[messages.length - 1].role !== "user") {
     await write({ type: "error", message: "No operator message to respond to" });
     return;
+  }
+  if (pureAnswerRequest) {
+    const latestAnswerPrompt = normalizePureAnswerRequestPrompt(lastOperatorText);
+    messages = [{ role: "user", content: latestAnswerPrompt || lastOperatorText }];
+    enrichedSystem = `${enrichedSystem}\n\n## Direct Answer Request\nAnswer only the latest operator request. Ignore prior thread tasks unless the operator explicitly references them. Preserve requested formatting exactly, including bullet counts and short-answer constraints.`;
   }
 
   let temporalTwoPassUsed = false;
@@ -1877,6 +1917,9 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
 
   reply = repairOperatorMetaReply(lastOperatorText, reply.trim());
+  if (pureAnswerRequest) {
+    reply = repairPureAnswerFormatting(lastOperatorText, reply);
+  }
   if (!reply) {
     await write({ type: "error", message: "Empty response from LLM" });
     return;

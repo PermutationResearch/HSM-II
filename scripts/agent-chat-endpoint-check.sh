@@ -37,7 +37,7 @@ require_cmd curl
 require_cmd python3
 
 echo "[1/6] Verifying Company Console base URL..."
-if ! wait_for_url "$WEB_BASE" "$WEB_WAIT_SECS"; then
+if ! wait_for_url "$WEB_BASE/api/agent-chat-runtime" "$WEB_WAIT_SECS"; then
   echo "error: Company Console is not live at $WEB_BASE" >&2
   echo "hint: start it with npm --prefix web/company-console run dev" >&2
   exit 1

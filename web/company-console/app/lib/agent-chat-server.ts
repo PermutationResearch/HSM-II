@@ -239,6 +239,56 @@ export function looksPurelyConversationalChitChat(text: string): boolean {
   );
 }
 
+export function looksLikePureAnswerRequest(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 260) return false;
+  if (/[/`]/.test(t)) return false;
+  if (looksLikeCodingToolIntentBody(t)) return false;
+  const answerText = normalizePureAnswerRequestPrompt(t);
+  if (!answerText) return false;
+  if (
+    /\b(file|repo|repository|workspace|code|task|issue|bug|test|tests|build|command|terminal|directory|folder|project|skill|tool|endpoint|migration|schema)\b/i.test(
+      t,
+    )
+  )
+    return false;
+  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(answerText);
+}
+
+export function normalizePureAnswerRequestPrompt(text: string): string {
+  return text
+    .trim()
+    .replace(/^(?:hi|hello|hey|thanks|thank you|thx|ok+|okay)[\s!.?,]*(?:\r?\n|\s+)/i, "")
+    .trim();
+}
+
+export function repairPureAnswerFormatting(operatorText: string, reply: string): string {
+  if (!/\b(?:exactly\s+)?(?:two|2)\s+bullets?\b/i.test(operatorText)) return reply;
+  const bulletLines = reply
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => /^[-*•]\s+\S/.test(line));
+  if (bulletLines.length >= 2) return reply;
+
+  const numberedLines = reply
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+[.)]\s+\S/.test(line))
+    .map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
+  if (numberedLines.length >= 2) {
+    return numberedLines.slice(0, 2).map((line) => `- ${line.replace(/[.!?]$/, "")}`).join("\n");
+  }
+
+  const cleaned = reply
+    .replace(/^[-*•]\s*/gm, "")
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/^\d+[.)]?$/.test(part) && !/^here (?:are|is)\b.*:?$/i.test(part));
+  const first = cleaned[0] ?? reply.trim();
+  const second = cleaned[1] ?? "It keeps the answer concise and easy to scan.";
+  return `- ${first.replace(/[.!?]$/, "")}\n- ${second.replace(/[.!?]$/, "")}`;
+}
+
 export function looksLikeQuickToolIntent(text: string): boolean {
   if (process.env.HSM_OPERATOR_CHAT_DISABLE_QUICK_TOOL === "1") return false;
   const t = text.trim();
@@ -598,6 +648,9 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   ) {
     return { kind: "requires_human", raw: t };
   }
+
+  const noteBeforeInviteM = /^(?:please\s+)?(?:add\s+(?:a\s+)?note|note|log)[:\s]+(.+)/is.exec(t);
+  if (noteBeforeInviteM) return { kind: "add_note", raw: t, noteBody: noteBeforeInviteM[1].trim() };
 
   // ── invite specialist ─────────────────────────────────────────────────────
   // "invite maya" | "bring in kai" | "call in dex" | "@invite:nova"
@@ -2637,8 +2690,13 @@ export async function dispatchSkillToWorker(params: {
     typeof extraMeta?.notebook_context === "string" && extraMeta.notebook_context.trim().length > 0
       ? extraMeta.notebook_context.trim()
       : "";
-  const promptCore = notebookBlock
-    ? `${notebookBlock}\n\n---\n\n${finalExecutePrompt}`
+  const referenceAtlasBlock =
+    typeof extraMeta?.reference_atlas_context === "string" && extraMeta.reference_atlas_context.trim().length > 0
+      ? extraMeta.reference_atlas_context.trim()
+      : "";
+  const contextBlocks = [notebookBlock, referenceAtlasBlock].filter(Boolean);
+  const promptCore = contextBlocks.length > 0
+    ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${finalExecutePrompt}`
     : finalExecutePrompt;
   const promptForWorker = intelPrefix ? `${intelPrefix}\n\n---\n\n${promptCore}` : promptCore;
   const workerBackend = resolveConsoleWorkerBackend(skillSlug, opMsg);
@@ -3713,6 +3771,31 @@ export async function saveCompactionToMemory(
       source: "agent_chat_compaction",
       kind: "general",
       tags: ["compaction", `task:${taskId}`, `persona:${persona}`],
+    }),
+  });
+}
+
+export async function persistConversationMessage(params: {
+  companyId: string;
+  persona: string;
+  taskId: string;
+  role: "operator" | "assistant";
+  content: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  const content = params.content.trim();
+  if (!content) return;
+  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: `Conversation ${params.role} · ${params.persona} · task ${params.taskId.slice(0, 8)}`,
+      body: content.slice(0, 8_000),
+      scope: "shared",
+      source: "agent_chat_conversation",
+      kind: "general",
+      tags: ["conversation", `role:${params.role}`, `task:${params.taskId}`, `persona:${params.persona}`],
+      metadata: params.metadata,
     }),
   });
 }

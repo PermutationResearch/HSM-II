@@ -25,6 +25,7 @@ import {
 } from "@/app/lib/agent-chat-temporal";
 import {
   emitNotebookContextForTurn,
+  emitReferenceAtlasContextForTurn,
   fetchJsonOrNull,
   logBestEffortFailure,
   postStigmergicNoteWithRetry,
@@ -73,7 +74,7 @@ export async function handleConversationalTurn(params: {
     await write({ type: "phase", phase: "thin_harness", model: chatBackend.model });
   }
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptPolicyOptions),
+    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin),
     new Promise<string>((resolve) =>
       setTimeout(
         () =>
@@ -122,8 +123,16 @@ export async function handleConversationalTurn(params: {
     companyId,
     lastOperatorText,
   );
+  const { block: referenceAtlasContextBlock } = await emitReferenceAtlasContextForTurn(
+    write,
+    companyId,
+    lastOperatorText,
+  );
   if (notebookContextBlock) {
     enrichedSystem = `${enrichedSystem}\n\n${notebookContextBlock}`;
+  }
+  if (referenceAtlasContextBlock) {
+    enrichedSystem = `${enrichedSystem}\n\n${referenceAtlasContextBlock}`;
   }
 
   // Compact the note history if it has grown large — keeps LLM cost/latency

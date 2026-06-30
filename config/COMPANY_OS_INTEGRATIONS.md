@@ -119,4 +119,12 @@ bash scripts/company-os-up.sh
 bash scripts/company-os-harness.sh smoke-code   # meta-harness smol_code path
 ```
 
+## ReferenceAtlas
+
+Set `HSM_REFERENCE_ATLAS_ENABLED=1` and `HSM_REFERENCE_ATLAS_URL=http://127.0.0.1:7474` to let AgentChat and Company OS fetch bounded file context and graph knowledge for each operator turn.
+
+The integration is best-effort and fail-open: when ReferenceAtlas is not running, normal Company OS context still works. The adapter tries `/api/context`, `/context`, `/search`, and `/api/search`, accepts common response shapes such as `files`, `nodes`, `edges`, `results`, and `context`, emits a `reference_atlas_context` stream event, and adds the formatted block to worker prompts as `reference_atlas_context`.
+
+For remote gateways, keep the default localhost restriction unless the gateway is trusted and set `HSM_REFERENCE_ATLAS_ALLOW_REMOTE=1`.
+
 See also: **`config/COMPANY_OS_HARNESS.md`**, **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`**.

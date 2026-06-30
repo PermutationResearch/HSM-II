@@ -115,6 +115,56 @@ function looksLikeCodingToolIntentBody(text) {
   return false;
 }
 
+function looksLikePureAnswerRequest(text) {
+  const t = text.trim();
+  if (!t || t.length > 260) return false;
+  if (/[/`]/.test(t)) return false;
+  if (looksLikeCodingToolIntentBody(t)) return false;
+  const answerText = normalizePureAnswerRequestPrompt(t);
+  if (!answerText) return false;
+  if (
+    /\b(file|repo|repository|workspace|code|task|issue|bug|test|tests|build|command|terminal|directory|folder|project|skill|tool|endpoint|migration|schema)\b/i.test(
+      t,
+    )
+  )
+    return false;
+  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(answerText);
+}
+
+function normalizePureAnswerRequestPrompt(text) {
+  return text
+    .trim()
+    .replace(/^(?:hi|hello|hey|thanks|thank you|thx|ok+|okay)[\s!.?,]*(?:\r?\n|\s+)/i, "")
+    .trim();
+}
+
+function repairPureAnswerFormatting(operatorText, reply) {
+  if (!/\b(?:exactly\s+)?(?:two|2)\s+bullets?\b/i.test(operatorText)) return reply;
+  const bulletLines = reply
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => /^[-*•]\s+\S/.test(line));
+  if (bulletLines.length >= 2) return reply;
+
+  const numberedLines = reply
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+[.)]\s+\S/.test(line))
+    .map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
+  if (numberedLines.length >= 2) {
+    return numberedLines.slice(0, 2).map((line) => `- ${line.replace(/[.!?]$/, "")}`).join("\n");
+  }
+
+  const cleaned = reply
+    .replace(/^[-*•]\s*/gm, "")
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/^\d+[.)]?$/.test(part) && !/^here (?:are|is)\b.*:?$/i.test(part));
+  const first = cleaned[0] ?? reply.trim();
+  const second = cleaned[1] ?? "It keeps the answer concise and easy to scan.";
+  return `- ${first.replace(/[.!?]$/, "")}\n- ${second.replace(/[.!?]$/, "")}`;
+}
+
 function looksLikeSkillsOrCatalogQuestion(text) {
   const t = text.trim();
   if (!t || t.length > 8000) return false;
@@ -268,6 +318,20 @@ test("classifier: short length threshold is chitchat", () => {
 test("classifier: chitchat never triggers on file paths", () => {
   assert.equal(looksPurelyConversationalChitChat("hi, can you read src/main.rs?"), false);
   assert.equal(looksPurelyConversationalChitChat("ok, please fix the bug"), false);
+});
+
+test("classifier: greeting plus answer request stays conversational", () => {
+  assert.equal(looksLikePureAnswerRequest("hello\nplease answer in two bullets"), true);
+  assert.equal(looksLikePureAnswerRequest("hello please answer in two bullets"), true);
+  assert.equal(looksLikePureAnswerRequest("hello please fix the bug"), false);
+  assert.equal(normalizePureAnswerRequestPrompt("hello\nplease answer in two bullets"), "please answer in two bullets");
+  assert.equal(
+    repairPureAnswerFormatting(
+      "hello\nplease answer in two bullets",
+      "AgentChat shortens escalation paths. It keeps the handoff visible.",
+    ),
+    "- AgentChat shortens escalation paths\n- It keeps the handoff visible",
+  );
 });
 
 test("classifier: execution intent triggers on verb prefix", () => {

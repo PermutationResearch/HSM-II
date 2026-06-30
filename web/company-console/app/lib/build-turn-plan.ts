@@ -6,6 +6,7 @@ import {
   looksLikeExecutionIntent,
   looksLikeOperatorCollaborativePlanning,
   looksLikeOperatorMetaQuestion,
+  looksLikePureAnswerRequest,
   looksPurelyConversationalChitChat,
   looksLikeQuickToolIntent,
   looksLikeRepoInfoQuestion,
@@ -27,15 +28,17 @@ import {
 } from "@/app/lib/work-mode-policy.mjs";
 
 export function buildTurnSignals(text: string): TurnSignals {
+  const pureAnswer = looksLikePureAnswerRequest(text);
   const quickTool = looksLikeQuickToolIntent(text);
-  const execution = looksLikeExecutionIntent(text) || looksLikeCodingToolIntent(text);
-  const actionable = looksLikeActionableWorkTurn(text);
+  const execution = !pureAnswer && (looksLikeExecutionIntent(text) || looksLikeCodingToolIntent(text));
+  const actionable = !pureAnswer && looksLikeActionableWorkTurn(text);
   const repoOrTech =
-    looksLikeRepoInfoQuestion(text) ||
-    looksLikeTechnicalQuestion(text) ||
-    looksLikeOperatorMetaQuestion(text) ||
-    looksLikeOperatorCollaborativePlanning(text);
-  const chitchat = looksPurelyConversationalChitChat(text);
+    !pureAnswer &&
+    (looksLikeRepoInfoQuestion(text) ||
+      looksLikeTechnicalQuestion(text) ||
+      looksLikeOperatorMetaQuestion(text) ||
+      looksLikeOperatorCollaborativePlanning(text));
+  const chitchat = pureAnswer || looksPurelyConversationalChitChat(text);
   const capabilityOnly =
     looksLikeCapabilityQuestion(text) && !repoOrTech && !execution && !actionable;
   return {
@@ -45,7 +48,7 @@ export function buildTurnSignals(text: string): TurnSignals {
     quickTool,
     actionable,
     repoOrTech,
-    coding: looksLikeCodingToolIntent(text),
+    coding: !pureAnswer && looksLikeCodingToolIntent(text),
   };
 }
 
