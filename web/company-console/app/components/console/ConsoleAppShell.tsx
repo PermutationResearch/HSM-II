@@ -75,6 +75,7 @@ const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Start", icon: Rocket, title: "First-run setup and proof demo" },
   { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview: agents, tasks, spend" },
   { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
+  { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Beads task ledger and robot triage" },
   { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
   { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
   { href: "/workspace/quality", label: "Results", icon: ClipboardCheck, title: "Quality, evidence, and promotion readiness" },
@@ -169,6 +170,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
   if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Mission Control", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
+  if (pathname.startsWith("/workspace/beads")) return [root, { label: "Beads Viewer", href: null }];
   if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Approvals", href: null }];
   if (pathname.startsWith("/workspace/quality")) return [root, { label: "Results", href: null }];

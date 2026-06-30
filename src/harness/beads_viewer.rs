@@ -80,24 +80,27 @@ impl BeadsViewer {
         let ready = self.ledger.ready_work();
         let beads = self.ledger_ready_beads();
 
-        ready.iter().map(|rw| {
-            let score = self.score_bead(&rw.bead, &beads);
-            let risk_factors = self.assess_risk(&rw.bead);
-            let effort = self.estimate_effort(&rw.bead);
+        ready
+            .iter()
+            .map(|rw| {
+                let score = self.score_bead(&rw.bead, &beads);
+                let risk_factors = self.assess_risk(&rw.bead);
+                let effort = self.estimate_effort(&rw.bead);
 
-            TriageRecommendation {
-                bead_id: rw.bead.id.clone(),
-                score,
-                reason: if rw.blocked_by.is_empty() {
-                    format!("Ready for work (score: {:.2})", score)
-                } else {
-                    format!("Blocked by: {}", rw.blocked_by.join(", "))
-                },
-                suggested_action: rw.suggested_action.clone(),
-                risk_factors,
-                estimated_effort: effort,
-            }
-        }).collect()
+                TriageRecommendation {
+                    bead_id: rw.bead.id.clone(),
+                    score,
+                    reason: if rw.blocked_by.is_empty() {
+                        format!("Ready for work (score: {:.2})", score)
+                    } else {
+                        format!("Blocked by: {}", rw.blocked_by.join(", "))
+                    },
+                    suggested_action: rw.suggested_action.clone(),
+                    risk_factors,
+                    estimated_effort: effort,
+                }
+            })
+            .collect()
     }
 
     /// Get the top recommended next action.
@@ -110,7 +113,9 @@ impl BeadsViewer {
         let beads = self.ledger_ready_beads();
         let bead = beads.iter().find(|b| b.id == bead_id)?;
 
-        let dependencies: Vec<String> = bead.typed_edges.iter()
+        let dependencies: Vec<String> = bead
+            .typed_edges
+            .iter()
             .filter(|e| e.edge_type == "depends_on" || e.edge_type == "blocks")
             .map(|e| {
                 let target = beads.iter().find(|b| b.id == e.target_id);
@@ -131,8 +136,13 @@ impl BeadsViewer {
             bead.customer_hint.as_deref().unwrap_or("none"),
         );
 
-        let constraints: Vec<String> = bead.notes.iter()
-            .filter(|n| n.kind == super::beads_ledger::NoteKind::Blocker || n.kind == super::beads_ledger::NoteKind::Correction)
+        let constraints: Vec<String> = bead
+            .notes
+            .iter()
+            .filter(|n| {
+                n.kind == super::beads_ledger::NoteKind::Blocker
+                    || n.kind == super::beads_ledger::NoteKind::Correction
+            })
             .map(|n| n.content.clone())
             .collect();
 
@@ -156,40 +166,55 @@ impl BeadsViewer {
         let beads = self.ledger_ready_beads();
 
         // Find bottlenecks
-        let mut blocked_counts: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        let mut blocked_counts: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
         for edge in &graph {
             if edge.edge_type == "blocks" || edge.edge_type == "depends_on" {
-                blocked_counts.entry(edge.to.clone())
+                blocked_counts
+                    .entry(edge.to.clone())
                     .or_default()
                     .push(edge.from.clone());
             }
         }
 
-        let bottlenecks: Vec<Bottleneck> = blocked_counts.iter()
+        let bottlenecks: Vec<Bottleneck> = blocked_counts
+            .iter()
             .filter(|(_, blocked)| blocked.len() > 1)
             .map(|(bead_id, blocked)| Bottleneck {
                 bead_id: bead_id.clone(),
                 blocked_count: blocked.len(),
                 blocked_beads: blocked.clone(),
-                suggestion: format!("Prioritize {} to unblock {} bead(s)", bead_id, blocked.len()),
+                suggestion: format!(
+                    "Prioritize {} to unblock {} bead(s)",
+                    bead_id,
+                    blocked.len()
+                ),
             })
             .collect();
 
         // Find parallelizable groups (beads with no inter-dependencies)
-        let open_beads: Vec<&Bead> = beads.iter().filter(|b| b.state == BeadState::Open).collect();
+        let open_beads: Vec<&Bead> = beads
+            .iter()
+            .filter(|b| b.state == BeadState::Open)
+            .collect();
         let mut parallel_groups: Vec<Vec<String>> = Vec::new();
         let mut visited = std::collections::HashSet::new();
 
         for bead in &open_beads {
-            if visited.contains(&bead.id) { continue; }
+            if visited.contains(&bead.id) {
+                continue;
+            }
             let mut group = vec![bead.id.clone()];
             visited.insert(bead.id.clone());
 
             for other in &open_beads {
-                if visited.contains(&other.id) { continue; }
-                let has_dep = graph.iter().any(|e|
-                    (e.from == bead.id && e.to == other.id) || (e.from == other.id && e.to == bead.id)
-                );
+                if visited.contains(&other.id) {
+                    continue;
+                }
+                let has_dep = graph.iter().any(|e| {
+                    (e.from == bead.id && e.to == other.id)
+                        || (e.from == other.id && e.to == bead.id)
+                });
                 if !has_dep {
                     group.push(other.id.clone());
                     visited.insert(other.id.clone());
@@ -234,7 +259,8 @@ impl BeadsViewer {
             }
         }
 
-        let critical_beads: Vec<String> = beads.iter()
+        let critical_beads: Vec<String> = beads
+            .iter()
             .filter(|b| b.priority == "urgent" && b.state == BeadState::Open)
             .map(|b| b.id.clone())
             .collect();
@@ -251,7 +277,11 @@ impl BeadsViewer {
     }
 
     fn ledger_ready_beads(&self) -> Vec<Bead> {
-        self.ledger.ready_work().into_iter().map(|r| r.bead).collect()
+        self.ledger
+            .ready_work()
+            .into_iter()
+            .map(|r| r.bead)
+            .collect()
     }
 
     fn score_bead(&self, bead: &Bead, all_beads: &[Bead]) -> f64 {
@@ -264,15 +294,22 @@ impl BeadsViewer {
         };
 
         // Boost score if this bead unblocks others
-        let blocking_count = all_beads.iter()
+        let blocking_count = all_beads
+            .iter()
             .filter(|b| b.typed_edges.iter().any(|e| e.target_id == bead.id))
             .count();
         let blocking_boost = (blocking_count as f64 * 0.1).min(0.5);
 
         // Penalty for missing evidence
-        let evidence_penalty = if bead.evidence_refs.is_empty() { -0.1 } else { 0.0 };
+        let evidence_penalty = if bead.evidence_refs.is_empty() {
+            -0.1
+        } else {
+            0.0
+        };
 
-        (priority_score + blocking_boost + evidence_penalty).max(0.0).min(1.0)
+        (priority_score + blocking_boost + evidence_penalty)
+            .max(0.0)
+            .min(1.0)
     }
 
     fn assess_risk(&self, bead: &Bead) -> Vec<String> {
@@ -302,8 +339,16 @@ impl BeadsViewer {
 
     fn suggest_approach(&self, bead: &Bead) -> String {
         if !bead.evidence_refs.is_empty() {
-            format!("Review evidence ({}) first, then execute intent: {}", bead.evidence_refs.join(", "), bead.intent)
-        } else if bead.notes.iter().any(|n| n.kind == super::beads_ledger::NoteKind::Correction) {
+            format!(
+                "Review evidence ({}) first, then execute intent: {}",
+                bead.evidence_refs.join(", "),
+                bead.intent
+            )
+        } else if bead
+            .notes
+            .iter()
+            .any(|n| n.kind == super::beads_ledger::NoteKind::Correction)
+        {
             "Previous correction exists — review before proceeding".into()
         } else {
             format!("Execute: {}", bead.intent)
@@ -319,7 +364,8 @@ impl BeadsViewer {
             let mut current = &bead.id;
 
             loop {
-                let next = graph.iter()
+                let next = graph
+                    .iter()
                     .find(|e| e.from == *current && e.edge_type == "depends_on")
                     .map(|e| e.to.clone());
 
@@ -337,14 +383,17 @@ impl BeadsViewer {
             }
         }
 
-        chains.into_iter().max_by_key(|c| c.len()).unwrap_or_default()
+        chains
+            .into_iter()
+            .max_by_key(|c| c.len())
+            .unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::beads_ledger::{BeadCreateParams, TypedEdge};
+    use super::*;
     use std::sync::Arc;
 
     fn setup() -> (Arc<BeadsLedger>, BeadsViewer) {
@@ -372,7 +421,11 @@ mod tests {
             intent: "feature.implement".into(),
             priority: "normal".into(),
             tags: vec!["persona-assistant".into()],
-            typed_edges: vec![TypedEdge { edge_type: "depends_on".into(), target_id: "bead-1".into(), confidence: None }],
+            typed_edges: vec![TypedEdge {
+                edge_type: "depends_on".into(),
+                target_id: "bead-1".into(),
+                confidence: None,
+            }],
             dedupe_keys: vec![],
             evidence_refs: vec![],
             project_hint: Some("engineering".into()),

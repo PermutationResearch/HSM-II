@@ -18,6 +18,7 @@ const webBase = (process.env.HSM_COMPANY_CONSOLE_URL || "http://127.0.0.1:3050")
 const reportPath = process.env.HSM_E2E_REPORT_PATH || "";
 
 const REQUIRED_SECTIONS = [
+  "task_ledger",
   "task_envelope",
   "equivalence_report",
   "bead_routing_decision",
@@ -66,6 +67,22 @@ async function readJsonIfPresent(path) {
   }
 }
 
+async function readTaskLedgerJsonl() {
+  const sourcePath = join(root, ".beads", "issues.jsonl");
+  try {
+    const jsonl = await readFile(sourcePath, "utf8");
+    return jsonl.trim() ? jsonl : "";
+  } catch (error) {
+    return `${JSON.stringify({
+      schema: "company_os.task_ledger_unavailable.v1",
+      source: "beads_rust.issues_jsonl",
+      path: ".beads/issues.jsonl",
+      available: false,
+      unavailable_reason: error instanceof Error ? error.message : String(error),
+    })}\n`;
+  }
+}
+
 function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
   const reply = endpointReport?.reply ?? {};
   const stream = endpointReport?.stream ?? {};
@@ -92,6 +109,20 @@ function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
   const sidecarDependencyStatus = collectPersonaSidecarDependencyStatus();
   const brDependency = sidecarDependencyStatus.dependencies.find((dependency) => dependency.source === "beads_rust");
   const bvDependency = sidecarDependencyStatus.dependencies.find((dependency) => dependency.source === "beads_viewer");
+  const brInfo = brDependency?.info ?? {};
+  const taskLedger = {
+    schema: "company_os.task_ledger_ref.v1",
+    source: "beads_rust.issues_jsonl",
+    artifact: "task_ledger.jsonl",
+    path: ".beads/issues.jsonl",
+    available: brDependency?.workspace_initialized === true && typeof brInfo.jsonl_path === "string",
+    issue_count: Number.isFinite(brInfo.issue_count) ? brInfo.issue_count : null,
+    jsonl_size: Number.isFinite(brInfo.jsonl_size) ? brInfo.jsonl_size : null,
+    unavailable_reason:
+      brDependency?.workspace_initialized === true && typeof brInfo.jsonl_path === "string"
+        ? null
+        : brDependency?.unavailable_reason ?? "beads_rust did not report an initialized .beads/issues.jsonl ledger.",
+  };
   const brReadyTasks = Array.isArray(brDependency?.ready)
     ? brDependency.ready.map((task) => ({
         id: task.id,
@@ -134,6 +165,7 @@ function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
     generated_at: new Date().toISOString(),
     source_report: reportPath || null,
     required_sections: REQUIRED_SECTIONS,
+    task_ledger: taskLedger,
     task_envelope: taskEnvelope,
     equivalence_report: equivalenceReport,
     bead_routing_decision: {
@@ -177,10 +209,12 @@ async function main() {
     readJsonIfPresent(reportPath),
   ]);
   const pack = buildPersonaEvidencePack({ health, runtime, endpointReport });
+  const taskLedgerJsonl = await readTaskLedgerJsonl();
 
   await writeFile(join(outDir, "health.json"), `${JSON.stringify(health, null, 2)}\n`);
   await writeFile(join(outDir, "runtime.json"), `${JSON.stringify(runtime, null, 2)}\n`);
   await writeFile(join(outDir, "persona-evidence-pack.json"), `${JSON.stringify(pack, null, 2)}\n`);
+  await writeFile(join(outDir, "task_ledger.jsonl"), taskLedgerJsonl.endsWith("\n") ? taskLedgerJsonl : `${taskLedgerJsonl}\n`);
   await writeFile(join(outDir, "task_envelope.json"), `${JSON.stringify(pack.task_envelope, null, 2)}\n`);
   await writeFile(join(outDir, "equivalence_report.json"), `${JSON.stringify(pack.equivalence_report, null, 2)}\n`);
   await writeFile(join(outDir, "bead_routing_decision.json"), `${JSON.stringify(pack.bead_routing_decision, null, 2)}\n`);
