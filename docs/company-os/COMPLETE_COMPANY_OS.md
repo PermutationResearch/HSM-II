@@ -6,6 +6,8 @@ Machine-readable source: [`config/company-os-truth.json`](../../config/company-o
 
 Native harness contract: [`native-snapshot-gepa-harness.md`](./native-snapshot-gepa-harness.md).
 
+Market-facing positioning: [`AGENTCHAT_BRANDING_AND_MARKETING.md`](./AGENTCHAT_BRANDING_AND_MARKETING.md).
+
 ## Product Definition
 
 Company OS is the local-first operating spine for HSM-II:

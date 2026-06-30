@@ -53,6 +53,7 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | I want to… | Go to |
 |------------|--------|
 | The main pitch (agents + companies + direction) | [What this is, in one breath](#what-this-is-one-breath) |
+| Plain-language branding, elevator pitch, and ChatGPT comparison | `docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md` |
 | Why open the repo | [Why you’d actually open the repo](#why-try-it) |
 | Orient in 60s (human or LLM) | [In 60 seconds](#in-60-seconds) |
 | Start workspace + API + chat locally | `curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash` — see [Launch](#bring-up-company-os-one-command) |
