@@ -841,7 +841,18 @@ impl RooDb {
     pub async fn list_snapshots(&self) -> anyhow::Result<Vec<SnapshotSummary>> {
         let mut conn = self.pool.get_conn().await?;
 
-        let rows: Vec<(u64, String, u64, u64, i32, i32, i32, f64, Option<String>, Option<String>)> = conn
+        let rows: Vec<(
+            u64,
+            String,
+            u64,
+            u64,
+            i32,
+            i32,
+            i32,
+            f64,
+            Option<String>,
+            Option<String>,
+        )> = conn
             .query(
                 "SELECT id, version, tick_count, saved_at, \
                  agent_count, edge_count, belief_count, coherence, \
@@ -850,20 +861,36 @@ impl RooDb {
             )
             .await?;
 
-        Ok(rows.into_iter().map(|(id, version, tick_count, saved_at, agent_count, edge_count, belief_count, coherence, summary_json, metadata_json)| {
-            SnapshotSummary {
-                id,
-                version,
-                tick_count,
-                saved_at,
-                agent_count,
-                edge_count,
-                belief_count,
-                coherence,
-                summary_json: summary_json.unwrap_or_default(),
-                metadata_json: metadata_json.unwrap_or_default(),
-            }
-        }).collect())
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    version,
+                    tick_count,
+                    saved_at,
+                    agent_count,
+                    edge_count,
+                    belief_count,
+                    coherence,
+                    summary_json,
+                    metadata_json,
+                )| {
+                    SnapshotSummary {
+                        id,
+                        version,
+                        tick_count,
+                        saved_at,
+                        agent_count,
+                        edge_count,
+                        belief_count,
+                        coherence,
+                        summary_json: summary_json.unwrap_or_default(),
+                        metadata_json: metadata_json.unwrap_or_default(),
+                    }
+                },
+            )
+            .collect())
     }
 
     /// Compare two snapshots by their summary data.
@@ -887,14 +914,12 @@ impl RooDb {
             .await?;
 
         match (row1, row2) {
-            (Some((a1, e1, b1, c1)), Some((a2, e2, b2, c2))) => {
-                Ok(SnapshotDiff {
-                    agent_delta: a2 - a1,
-                    edge_delta: e2 - e1,
-                    belief_delta: b2 - b1,
-                    coherence_delta: c2 - c1,
-                })
-            }
+            (Some((a1, e1, b1, c1)), Some((a2, e2, b2, c2))) => Ok(SnapshotDiff {
+                agent_delta: a2 - a1,
+                edge_delta: e2 - e1,
+                belief_delta: b2 - b1,
+                coherence_delta: c2 - c1,
+            }),
             _ => anyhow::bail!("One or both snapshots not found"),
         }
     }

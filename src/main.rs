@@ -94,9 +94,8 @@ use hyper_stigmergy::{
     ModeSwitcher, ModelServer, PolicyContext, PolicyDecision, PolicyEngine, PromiseStatus,
     Proposal, ProposedAction, Provenance, RecordAgentDeliveryParams,
     RecordToolExecutionEvidenceParams, ReleaseState, ResolveAgentPromiseParams, RiskGate,
-    RiskGateConfig, Role, RuntimeSnapshot, RuntimeThresholds, SkillBank,
-    StigmergicCouncilContext, SubscriptionFilter, Target, ToolExecutor, ToolRegistry,
-    VaultEmbeddingRow, CASS,
+    RiskGateConfig, Role, RuntimeSnapshot, RuntimeThresholds, SkillBank, StigmergicCouncilContext,
+    SubscriptionFilter, Target, ToolExecutor, ToolRegistry, VaultEmbeddingRow, CASS,
 };
 use snapshots::{
     AgentSnapshot, BeliefSnapshot, CASSSnapshot, ChatBroadcast, ChatContextSnapshot,
@@ -8701,8 +8700,7 @@ fn verify_claim_block(
 }
 
 async fn persist_council_claims(
-    #[cfg(feature = "legacy-roodb")]
-    roodb: Option<Arc<RooDb>>,
+    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
     question: &str,
     verification: &VerificationResult,
     confidence: f64,
@@ -9553,8 +9551,7 @@ async fn attempt_semantic_repair(
     grounded: &str,
     agent_context: &str,
     prior: &str,
-    #[cfg(feature = "legacy-roodb")]
-    roodb: Option<Arc<RooDb>>,
+    #[cfg(feature = "legacy-roodb")] roodb: Option<Arc<RooDb>>,
 ) -> Result<String, String> {
     let ctx = DspyContext {
         question,

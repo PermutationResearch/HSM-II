@@ -252,7 +252,7 @@ impl SemanticGraph {
 
     /// Persist graph edges to database
     #[cfg(feature = "legacy-roodb")]
-pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
+    pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
         for edge in &self.edges {
             if !edge.weight.is_finite() {
                 continue;

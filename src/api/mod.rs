@@ -632,8 +632,8 @@ async fn health() -> Json<HealthResponse> {
     }
 
     // Check Ollama
-    let ollama_host = std::env::var("OLLAMA_HOST")
-        .unwrap_or_else(|_| "http://localhost:11434".to_string());
+    let ollama_host =
+        std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
     let ollama_status = match reqwest::get(format!("{}/api/tags", ollama_host)).await {
         Ok(resp) => {
             if resp.status().is_success() {

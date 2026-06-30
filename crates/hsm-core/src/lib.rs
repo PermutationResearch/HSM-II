@@ -141,7 +141,6 @@ impl Agent {
         let w = self.drives.curiosity * self.drives.transcendence * network_amplification;
         (e * eta * w).clamp(0.0, 1.0)
     }
-
 }
 
 // ── Agent Drives ───────────────────────────────────────────────────────

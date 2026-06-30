@@ -370,14 +370,14 @@ pub use persistence::LadybugDb;
 pub use persistence::{ContextSnapshotRow, CouncilDecisionRow, HsmSqliteStore, TrustEdgeRow};
 
 pub use disk_backed_vector_index::DiskBackedVectorIndex;
+#[cfg(feature = "legacy-roodb")]
+pub use dspy::{
+    bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
+};
 pub use dspy::{
     infer_failure_metadata, run_signature, run_signature_traced, Demonstration, DspyContext,
     DspyMutationStyle, DspySignature, OptimizationResult, ResolvedSignature, SignatureStore,
     TraceResult,
-};
-#[cfg(feature = "legacy-roodb")]
-pub use dspy::{
-    bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
 };
 pub use dspy_session::{
     DspySession, DspySessionAdapter, OptimizationExample, SessionConfig, SessionSnapshot,

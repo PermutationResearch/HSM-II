@@ -23,9 +23,9 @@
 pub mod gateway;
 pub mod tasks;
 
+pub use gateway::{Attachment, Message, Platform};
 pub use hsm_core::{
     Agent, AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
     TaskState,
 };
-pub use gateway::{Attachment, Message, Platform};
 pub use tasks::*;
