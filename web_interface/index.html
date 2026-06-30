@@ -3,17 +3,26 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HSM-II — Run Your Company with Durable Agents</title>
-  <meta name="description" content="Run execution with durable agents: assign work, supervise runs, and review auditable outcomes from one operator workflow.">
-  <meta property="og:title" content="HSM-II — Run Your Company with Durable Agents">
-  <meta property="og:description" content="Run your company with durable agents. Delegate execution, track every run, and keep a clear audit trail of what was done.">
+  <title>AgentChat - AI Control Room for Company Work</title>
+  <meta name="description" content="AgentChat turns conversations, voice notes, and company data into verified work handled by AI agents with memory, approvals, evidence, and continuous learning.">
+  <meta property="og:title" content="AgentChat - AI Control Room for Company Work">
+  <meta property="og:description" content="Talk to your company. Company OS checks data, creates tasks, routes agents, asks for approval, records evidence, and remembers what happened.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#000000">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,700;1,400;1,600;1,700&family=Doto:wght@400;700;900&family=Space+Grotesk:wght@300;400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/locomotive-scroll@4.1.4/dist/locomotive-scroll.min.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
 
   <style>
     /* ── RESET ── */
@@ -140,7 +149,7 @@
       overflow-x: hidden;
     }
 
-    /* Noise grain overlay — fixed, pointer-events none, GPU-layer only */
+    /* Noise grain overlay - fixed, pointer-events none, GPU-layer only */
     body::after {
       content: '';
       position: fixed;
@@ -162,11 +171,17 @@
       color: var(--text-display);
     }
     .t-h1 {
+      font-family: var(--font-serif);
       font-size: clamp(2.2rem, 4.5vw, 3.4rem);
-      font-weight: 700;
-      line-height: 1.1;
-      letter-spacing: -0.028em;
+      font-weight: 400;
+      line-height: 1.02;
+      letter-spacing: -0.035em;
       color: var(--text-display);
+    }
+    .t-h1 em {
+      font-family: inherit;
+      font-style: normal;
+      color: var(--coral);
     }
     .t-h2 {
       font-size: clamp(1.4rem, 2.5vw, 1.9rem);
@@ -185,7 +200,7 @@
     .t-body-lg { font-size: 1.1rem; line-height: 1.7; color: var(--text-secondary); }
     .t-small { font-size: 0.875rem; line-height: 1.6; color: var(--text-secondary); }
 
-    /* Mono labels — ALWAYS ALL CAPS */
+    /* Mono labels - ALWAYS ALL CAPS */
     .t-label {
       font-family: var(--font-mono);
       font-size: 0.7rem;
@@ -217,6 +232,22 @@
 
     .section    { padding: 7rem 0; }
     .section-sm { padding: 5rem 0; }
+
+    #stats,
+    #signal-field,
+    .section,
+    .demo-section,
+    .ecosystem-section,
+    #cta,
+    footer {
+      content-visibility: auto;
+      contain-intrinsic-size: 1px 720px;
+    }
+
+    #hero,
+    .signal-field {
+      contain: layout paint style;
+    }
 
     .divider { border: none; border-top: 1px solid var(--border); }
 
@@ -292,7 +323,7 @@
       color: var(--accent);
       border-color: rgba(215,25,33,0.3);
     }
-    /* ASCII bracket label — industrial-brutalist */
+    /* ASCII bracket label - industrial-brutalist */
     .ascii-tag {
       font-family: var(--font-mono);
       font-size: 0.6rem;
@@ -314,7 +345,7 @@
     }
     .card:hover { border-color: var(--border-visible); }
 
-    /* ── NAV — floating pill ── */
+    /* ── NAV - floating pill ── */
     #nav {
       position: fixed;
       top: 16px;
@@ -468,34 +499,30 @@
       margin: 0 0 1.75rem;
     }
     .trusted-overflow {
-      overflow: hidden;
+      overflow: visible;
       width: 100%;
     }
     .trusted-track {
       display: flex;
       align-items: center;
-      white-space: nowrap;
-      width: max-content;
-      animation: trusted-scroll 28s linear infinite;
-      will-change: transform;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.85rem clamp(1rem, 3vw, 2.5rem);
+      width: min(100%, 1080px);
+      margin: 0 auto;
     }
-    .trusted-track:hover { animation-play-state: paused; }
     .trusted-name {
       font-family: var(--font-body);
-      font-size: 0.875rem;
+      font-size: clamp(0.92rem, 1.4vw, 1.08rem);
       font-weight: 500;
       letter-spacing: 0.01em;
-      color: var(--text-secondary);
-      padding: 0 2.75rem;
+      color: rgba(255,255,255,0.62);
+      white-space: nowrap;
     }
     .trusted-dot {
-      color: var(--border-strong);
-      font-size: 0.5rem;
+      color: rgba(255,255,255,0.22);
+      font-size: 0.45rem;
       flex-shrink: 0;
-    }
-    @keyframes trusted-scroll {
-      from { transform: translateX(0); }
-      to   { transform: translateX(-50%); }
     }
 
     /* ── CARD TILT (fixed) ── */
@@ -525,7 +552,7 @@
       transition: transform 0.08s linear, box-shadow 0.2s ease;
     }
 
-    /* ── HERO — coral editorial ── */
+    /* ── HERO - coral editorial ── */
     #hero {
       position: relative;
       min-height: 100svh;
@@ -533,10 +560,10 @@
       flex-direction: column;
       justify-content: center;
       overflow: hidden;
-      background: var(--coral);
+      background: #020203;
     }
 
-    /* Animated horizontal stripes — very subtle */
+    /* Animated horizontal stripes - very subtle */
     #hero::before {
       content: '';
       position: absolute;
@@ -558,7 +585,7 @@
     }
 
 
-    /* Hidden — keep for JS compat, canvas won't render on coral bg */
+    /* Hidden - keep for JS compat, canvas won't render on coral bg */
     #hero-canvas { display: none; }
     .hero-dot-grid { display: none; }
 
@@ -569,6 +596,216 @@
       object-fit: cover;
       z-index: 0;
       pointer-events: none;
+    }
+
+    #crt-frame {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 2.4s cubic-bezier(0.25, 0.1, 0.25, 1) 0.6s;
+    }
+
+    #crt-frame.visible,
+    #hero #crt-frame.visible { opacity: 1 !important; }
+
+    #crt-frame canvas { display: block; width: 100% !important; height: 100% !important; pointer-events: none; }
+
+    .hero-fade {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 68%;
+      background: linear-gradient(to top, #020203 0%, #020203 14%, rgba(2, 2, 3, 0.55) 52%, transparent 100%);
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 2s ease 1s;
+    }
+    .hero-fade.in { opacity: 1; }
+
+    .signal-field {
+      position: relative;
+      min-height: clamp(460px, 56svh, 680px);
+      overflow: hidden;
+      background: #070707;
+      border-top: 1px solid rgba(255,255,255,0.08);
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      isolation: isolate;
+    }
+
+    .signal-field::before,
+    .signal-field::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .signal-field::before {
+      z-index: 4;
+      background:
+        linear-gradient(90deg, rgba(0,0,0,0.94) 0%, rgba(0,0,0,0.76) 31%, rgba(0,0,0,0.26) 58%, rgba(0,0,0,0.82) 100%),
+        linear-gradient(180deg, rgba(0,0,0,0.76) 0%, rgba(0,0,0,0.12) 42%, rgba(0,0,0,0.82) 100%);
+    }
+
+    .signal-field::after {
+      z-index: 5;
+      background:
+        linear-gradient(90deg, rgba(255,255,255,0.16) 0 1px, transparent 1px 100%) 50% 0 / min(1120px, calc(100% - 2rem)) 100% no-repeat,
+        repeating-linear-gradient(180deg, rgba(255,255,255,0.05) 0 1px, transparent 1px 26px);
+      mix-blend-mode: screen;
+      opacity: 0.32;
+    }
+
+    .signal-field #hero-bg-img,
+    .signal-field #hero-canvas,
+    .signal-field #hero-grain,
+    .signal-field .hero-dot-grid {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .signal-field #hero-bg-img {
+      object-fit: cover;
+      opacity: 0.56;
+      filter: saturate(0.72) contrast(1.18) brightness(0.86);
+      transform: scale(1.04);
+      z-index: 0;
+    }
+
+    .signal-field #hero-canvas {
+      display: block;
+      z-index: 1;
+      opacity: 0.5;
+      mix-blend-mode: screen;
+    }
+
+    .signal-field #hero-grain {
+      z-index: 3;
+      opacity: 0.16;
+    }
+
+    .signal-field .hero-dot-grid {
+      display: block;
+      z-index: 2;
+      opacity: 0.16;
+    }
+
+    .signal-field-copy {
+      position: relative;
+      z-index: 6;
+      width: min(1120px, calc(100% - 2rem));
+      min-height: inherit;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: minmax(0, 0.9fr) minmax(260px, 0.42fr);
+      align-items: start;
+      gap: clamp(2rem, 8vw, 7rem);
+      padding: clamp(2.5rem, 4.5vw, 4rem) 0 clamp(4rem, 7vw, 6rem);
+    }
+
+    .signal-field-copy-main {
+      max-width: 650px;
+    }
+
+    .signal-field-kicker {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.62);
+      margin-bottom: 1.35rem;
+    }
+
+    .signal-field-kicker::before {
+      content: '';
+      width: 32px;
+      height: 1px;
+      background: rgba(255,255,255,0.4);
+    }
+
+    .signal-field-title {
+      max-width: 640px;
+      font-family: var(--font-serif);
+      font-size: clamp(2.4rem, 5.5vw, 5.8rem);
+      font-weight: 400;
+      letter-spacing: -0.045em;
+      line-height: 0.92;
+      color: #f4f1eb;
+      text-wrap: balance;
+    }
+
+    .signal-field-subtitle {
+      max-width: 560px;
+      margin-top: 1.35rem;
+      color: rgba(244,241,235,0.72);
+      font-size: clamp(1rem, 1.35vw, 1.15rem);
+      line-height: 1.65;
+    }
+
+    .signal-field-proof {
+      align-self: start;
+      border-left: 1px solid rgba(255,255,255,0.2);
+      padding-left: clamp(1rem, 2vw, 1.5rem);
+      margin-top: clamp(2.2rem, 4.5vw, 4rem);
+    }
+
+    .signal-field-proof-row {
+      display: grid;
+      grid-template-columns: 4.5rem 1fr;
+      gap: 1rem;
+      padding: 1rem 0;
+      border-top: 1px solid rgba(255,255,255,0.12);
+    }
+
+    .signal-field-proof-row:last-child {
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+    }
+
+    .signal-field-proof-key {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.48);
+    }
+
+    .signal-field-proof-value {
+      color: rgba(255,255,255,0.82);
+      font-size: 0.95rem;
+      line-height: 1.45;
+    }
+
+    @media (max-width: 760px) {
+      .signal-field-copy {
+        grid-template-columns: 1fr;
+        gap: 2.75rem;
+        padding: 4.25rem 0;
+      }
+
+      .signal-field-proof {
+        align-self: stretch;
+      }
+
+      .signal-field-title {
+        font-size: clamp(2.25rem, 12vw, 4.1rem);
+      }
+
+      #hero .hero-headline {
+        max-width: 100%;
+        font-size: clamp(2.35rem, 10vw, 3.8rem);
+        line-height: 0.9;
+      }
     }
 
     .hero-wordmark {
@@ -592,7 +829,7 @@
       position: relative;
       z-index: 3;
       width: 100%;
-      margin-top: -6rem;
+      margin-top: 0;
     }
 
     .hero-pre {
@@ -616,7 +853,7 @@
       width: 100%;
       margin-bottom: 2.5rem;
     }
-    /* "Collective" — tight sans bold, slightly receded */
+    /* "Collective" - tight sans bold, slightly receded */
     .hero-hl-sans {
       display: block;
       font-family: var(--font-body);
@@ -625,7 +862,7 @@
       letter-spacing: -0.04em;
       color: rgba(0,0,0,0.72);
     }
-    /* "intelligence" — the signature Playfair italic word */
+    /* "intelligence" - the signature Playfair italic word */
     .hero-hl-serif {
       display: block;
       font-family: var(--font-serif);
@@ -634,7 +871,7 @@
       letter-spacing: -0.03em;
       color: #000000;
     }
-    /* "for AI agents" — small uppercase sans label, low opacity */
+    /* "for AI agents" - small uppercase sans label, low opacity */
     .hero-hl-sub {
       display: block;
       font-family: var(--font-body);
@@ -676,6 +913,60 @@
       background: rgba(0,0,0,0.08) !important;
     }
 
+    #hero .hero-pre-line { background: rgba(255,255,255,0.38); }
+    #hero .hero-pre .t-label { color: rgba(255,255,255,0.68) !important; }
+    #hero .hero-headline {
+      max-width: min(1120px, 96vw);
+      font-family: var(--font-serif);
+      font-size: clamp(3rem, 5.6vw, 6.35rem);
+      font-weight: 400;
+      line-height: 0.86;
+      letter-spacing: -0.045em;
+      color: #f7f4ef;
+      text-shadow: 0 18px 60px rgba(0,0,0,0.55);
+    }
+    #hero .hero-hl-sans,
+    #hero .hero-hl-serif {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      letter-spacing: -0.045em;
+    }
+    #hero .hero-hl-sans {
+      color: #f7f4ef;
+    }
+    #hero .hero-hl-serif {
+      margin-top: 0.1em;
+      color: rgba(247,244,239,0.42);
+      font-style: normal;
+    }
+    #hero .hero-sub { color: rgba(244,247,247,0.72); }
+    #hero .hero-actions .btn-primary {
+      background: #f4f7f7 !important;
+      color: #050607 !important;
+      border-color: #f4f7f7 !important;
+    }
+    #hero .hero-actions .btn-ghost {
+      border-color: rgba(255,255,255,0.35) !important;
+      color: #f4f7f7 !important;
+    }
+    #hero .hero-actions .btn-ghost:hover {
+      border-color: rgba(255,255,255,0.72) !important;
+      background: rgba(255,255,255,0.08) !important;
+    }
+    #hero .hero-wordmark { color: rgba(255,255,255,0.055); }
+    #hero .hero-meta-strip { border-top-color: rgba(255,255,255,0.16); }
+    #hero .hero-meta-num { color: #f4f7f7 !important; }
+    #hero .hero-meta-label { color: rgba(255,255,255,0.58); }
+    #hero .hero-meta-divider { color: rgba(255,255,255,0.24); }
+
+    #hero .hero-content.container {
+      max-width: none;
+      margin-left: 0;
+      margin-right: 0;
+      padding-left: clamp(2rem, 4vw, 5.25rem);
+      padding-right: clamp(1.25rem, 4vw, 5.25rem);
+    }
+
     /* Hero metadata strip */
     .hero-meta-strip {
       position: absolute;
@@ -685,16 +976,20 @@
       z-index: 3;
       padding: 1.25rem var(--container-px, 2rem);
       border-top: 1px solid rgba(0,0,0,0.18);
-      display: flex;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      flex-wrap: wrap;
+      gap: 0;
+      flex-wrap: nowrap;
     }
     .hero-meta-strip-item {
       display: flex;
       align-items: baseline;
       gap: 0.75rem;
+      min-width: 0;
+    }
+    .hero-meta-strip-item:not(:first-child) {
+      padding-left: 2rem;
     }
     .hero-meta-num {
       font-family: var(--font-display);
@@ -710,11 +1005,36 @@
       text-transform: uppercase;
       letter-spacing: 0.1em;
       color: rgba(0,0,0,0.5);
+      white-space: nowrap;
     }
     .hero-meta-divider {
+      position: absolute;
+      top: 50%;
+      transform: translate(-50%, -50%);
       font-family: var(--font-mono);
       font-size: 0.6rem;
       color: rgba(0,0,0,0.25);
+      pointer-events: none;
+    }
+    .hero-meta-divider:nth-of-type(1) { left: calc(var(--container-px, 2rem) + (100% - (var(--container-px, 2rem) * 2)) * 0.25); }
+    .hero-meta-divider:nth-of-type(2) { left: calc(var(--container-px, 2rem) + (100% - (var(--container-px, 2rem) * 2)) * 0.50); }
+    .hero-meta-divider:nth-of-type(3) { left: calc(var(--container-px, 2rem) + (100% - (var(--container-px, 2rem) * 2)) * 0.75); }
+
+    @media (max-width: 760px) {
+      .hero-meta-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      .hero-meta-divider {
+        position: static;
+        transform: none;
+      }
+      .hero-meta-strip-item:not(:first-child) {
+        padding-left: 0;
+      }
     }
 
     /* ── TICKER / TECH STRIP ── */
@@ -810,7 +1130,7 @@
       gap: 0;
     }
     .stat-cell {
-      padding: 3rem 2rem;
+      padding: 2.45rem 2rem 2.65rem;
       border-right: 1px solid var(--border);
       position: relative;
     }
@@ -966,11 +1286,11 @@
       animation: ticker-pulse 2s ease-in-out infinite;
     }
     .demo-headline {
-      font-family: var(--font-body);
+      font-family: var(--font-serif);
       font-size: clamp(2.6rem, 4vw, 4rem);
-      font-weight: 700;
-      line-height: 1.08;
-      letter-spacing: -0.035em;
+      font-weight: 400;
+      line-height: 0.98;
+      letter-spacing: -0.04em;
       color: var(--text-display);
       margin-bottom: 1.5rem;
     }
@@ -1056,7 +1376,7 @@
       box-shadow: -8px 26px 60px rgba(0,0,0,0.58), 0 4px 14px rgba(0,0,0,0.32);
     }
 
-    /* Panel internals — dark theme */
+    /* Panel internals - dark theme */
     .demo-panel-bar {
       display: flex;
       justify-content: space-between;
@@ -1247,15 +1567,17 @@
       flex-wrap: wrap;
     }
     .cap-title {
+      font-family: var(--font-serif);
       font-size: clamp(2rem, 4vw, 3.2rem);
-      line-height: 1.1;
-      letter-spacing: -0.025em;
+      font-weight: 400;
+      line-height: 0.98;
+      letter-spacing: -0.035em;
       color: var(--text-display);
     }
     .cap-title .serif-word {
-      font-family: var(--font-serif);
-      font-style: italic;
-      font-weight: 700;
+      font-family: inherit;
+      font-style: normal;
+      font-weight: 400;
       color: var(--coral);
     }
     .cap-subtitle {
@@ -1493,7 +1815,7 @@
       -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 6%, black 94%, transparent 100%);
       mask-image: linear-gradient(to bottom, transparent 0%, black 6%, black 94%, transparent 100%);
     }
-    /* Sidebar + right panel always dark — pin text to light-on-dark in light mode */
+    /* Sidebar + right panel always dark - pin text to light-on-dark in light mode */
     html[data-theme="light"] .cos-sidebar,
     html[data-theme="light"] .cos-right {
       border-color: rgba(255,255,255,0.08);
@@ -1839,7 +2161,7 @@
     .uc-card-desc  { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.65; margin-bottom: 1rem; }
     .uc-card-list  { list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
     .uc-card-list li { font-size: 0.73rem; color: var(--text-tertiary); line-height: 1.5; display: flex; gap: 0.45rem; }
-    .uc-card-list li::before { content: '—'; color: var(--text-tertiary); opacity: 0.45; flex-shrink: 0; font-family: var(--font-mono); }
+    .uc-card-list li::before { content: '-'; color: var(--text-tertiary); opacity: 0.45; flex-shrink: 0; font-family: var(--font-mono); }
 
     .use-terminal-body {
       padding: 1.25rem;
@@ -1851,7 +2173,7 @@
     .term-out { color: var(--text-secondary); padding-left: 0.75rem; }
     .term-ok { color: var(--text-tertiary); }
 
-    /* animation states — lines hidden until JS reveals them */
+    /* animation states - lines hidden until JS reveals them */
     .use-terminal-body .term-line,
     .use-terminal-body .term-out {
       opacity: 0;
@@ -2158,7 +2480,7 @@
     }
     @media (max-width: 560px) { .tools-grid { grid-template-columns: 1fr; } }
 
-    /* ── OBSERVABILITY — card grid ── */
+    /* ── OBSERVABILITY - card grid ── */
     .obs-frame { position: relative; }
 
     /* Crosshair corner marks (observability frame only) */
@@ -2551,7 +2873,7 @@
       .eco-grid { grid-template-columns: 1fr 1fr; }
     }
 
-    /* ── CTA BANNER — editorial dark ── */
+    /* ── CTA BANNER - editorial dark ── */
     #cta {
       background: var(--bg);
       border-top: 1px solid var(--border);
@@ -2581,9 +2903,10 @@
       background: var(--text-tertiary);
     }
     .cta-title {
+      font-family: var(--font-serif);
       font-size: clamp(3rem, 7vw, 7rem);
-      font-weight: 700;
-      line-height: 0.95;
+      font-weight: 400;
+      line-height: 0.9;
       letter-spacing: -0.04em;
       color: var(--text-display);
       max-width: 900px;
@@ -2620,16 +2943,18 @@
       gap: 2rem;
     }
     .footer-cta-headline {
-      font-size: clamp(2.2rem, 4vw, 3.5rem);
-      font-weight: 700;
-      line-height: 1.1;
-      letter-spacing: -0.02em;
+      font-family: var(--font-serif);
+      font-size: clamp(2rem, 3.5vw, 3.05rem);
+      font-weight: 400;
+      line-height: 0.96;
+      letter-spacing: -0.035em;
       color: #fff;
-      max-width: 520px;
+      max-width: 620px;
     }
     .footer-cta-headline em {
-      font-family: var(--font-serif);
-      font-style: italic;
+      font-family: inherit;
+      font-style: normal;
+      font-weight: 650;
       color: var(--coral);
     }
     .footer-cta-actions {
@@ -2807,7 +3132,7 @@
     }
     .copy-btn:hover { color: var(--text-secondary); border-color: var(--border-visible); }
 
-    /* ── SCROLL REVEAL — with blur lift ── */
+    /* ── SCROLL REVEAL - with blur lift ── */
     .reveal {
       opacity: 0;
       transform: translateY(24px);
@@ -2837,7 +3162,7 @@
     /* Hero content drifts up slightly (classic parallax feel) */
     .hero-content   { will-change: transform; }
 
-    /* Section headings — fade + lift reveal */
+    /* Section headings - fade + lift reveal */
     .section-heading-reveal {
       opacity: 0;
       transform: translateY(32px);
@@ -2898,7 +3223,7 @@
       100%{ opacity: 1; box-shadow: 0 0 0 0 rgba(61,153,112,0); }
     }
 
-    /* ── ARCH LAYER — scan accent ── */
+    /* ── ARCH LAYER - scan accent ── */
     .arch-layer {
       position: relative;
     }
@@ -2941,7 +3266,15 @@
     .code-val { color: var(--text-secondary); }
     .code-fn { color: var(--text-primary); }
 
-  </style>
+/* Hero optical tuning */
+#hero .hero-content.container {
+  padding-top: clamp(4.5rem, 10vh, 6.75rem);
+}
+
+#hero .hero-wordmark {
+  font-size: clamp(8rem, 14.5vw, 17.75rem);
+}
+</style>
 </head>
 <body>
 
@@ -2952,12 +3285,12 @@
   <div class="nav-inner">
     <a href="#" class="nav-logo">HSM<span>-</span>II</a>
     <ul class="nav-links">
-      <li><a href="#protocol">Durable Agents</a></li>
-      <li><a href="#architecture">Execution Stack</a></li>
+      <li><a href="#protocol">Agents</a></li>
+      <li><a href="#architecture">Stack</a></li>
       <li><a href="#deploy">Deploy</a></li>
-      <li><a href="#tools">Action Layer</a></li>
-      <li><a href="docs/">Documentation</a></li>
-      <li><a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener">Github</a></li>
+      <li><a href="#tools">Tools</a></li>
+      <li><a href="docs/">Docs</a></li>
+      <li><a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener">Repo</a></li>
     </ul>
     <button class="theme-toggle" aria-label="Toggle light / dark mode">
       <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -2969,10 +3302,8 @@
 
 <!-- ── HERO ── -->
 <section id="hero">
-  <img id="hero-bg-img" src="635214F0-14F4-4F37-AAE6-3E5F442976EF.png" alt="" />
-  <canvas id="hero-canvas"></canvas>
-  <canvas id="hero-grain"></canvas>
-  <div class="hero-dot-grid"></div>
+  <div id="crt-frame" aria-hidden="true"></div>
+  <div class="hero-fade" aria-hidden="true"></div>
 
   <!-- Giant background wordmark -->
   <div class="hero-wordmark" data-scroll data-scroll-speed="-4">HSM·II</div>
@@ -2980,14 +3311,14 @@
   <div class="hero-content container" data-scroll data-scroll-speed="-1">
     <div class="hero-pre">
       <span class="hero-pre-line"></span>
-      <span class="t-label" style="font-family:var(--font-mono);font-size:0.6rem;text-transform:uppercase;letter-spacing:0.12em;color:rgba(0,0,0,0.55)"><span class="status-dot live"></span>Open Protocol &mdash; v0.9.4-beta</span>
+      <span class="t-label" style="font-family:var(--font-mono);font-size:0.6rem;text-transform:uppercase;letter-spacing:0.12em;color:rgba(0,0,0,0.55)"><span class="status-dot live"></span>Open Protocol - v0.9.4-beta</span>
     </div>
     <h1 class="hero-headline">
       <span class="hero-hl-sans">Run your company</span>
-      <span class="hero-hl-serif">with agents.</span>
+      <span class="hero-hl-serif">with AgentChat.</span>
     </h1>
     <p class="hero-sub">
-      Assign work through chat. Agents execute, track progress, and report back — every run logged and auditable.
+      Turn conversations, voice notes, and company data into verified work handled by AI agents with memory, approvals, evidence, and continuous learning.
     </p>
     <div class="hero-actions">
       <a href="docs/guide/operator-handbook.html" class="btn btn-primary">See how it works</a>
@@ -2998,72 +3329,36 @@
   <!-- Hero metadata strip pinned at bottom -->
   <div class="hero-meta-strip container">
     <div class="hero-meta-strip-item">
-      <span class="hero-meta-num t-doto" data-target="1000" data-suffix="+">000+</span>
-      <span class="hero-meta-label">Delegated work units</span>
+      <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#f7f4ef">CHAT</span>
+      <span class="hero-meta-label">Ask for the outcome</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
-      <span class="hero-meta-num t-doto" data-target="12" data-suffix="ms">&lt;12ms</span>
-      <span class="hero-meta-label">Task routing latency</span>
+      <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#f7f4ef">TASK</span>
+      <span class="hero-meta-label">Work gets owned</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
-      <span class="hero-meta-num t-doto" data-target="99.9" data-suffix="%">00.0%</span>
-      <span class="hero-meta-label">Audit-visible runs</span>
+      <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#f7f4ef">RUN</span>
+      <span class="hero-meta-label">Proof comes back</span>
     </div>
     <span class="hero-meta-divider">/</span>
     <div class="hero-meta-strip-item">
-      <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#000">Rust</span>
-      <span class="hero-meta-label">Core runtime</span>
+      <span class="hero-meta-num" style="font-family:var(--font-mono);font-size:1.4rem;font-weight:700;color:#f7f4ef">REVIEW</span>
+      <span class="hero-meta-label">Approve risky actions</span>
     </div>
   </div>
 </section>
-
-<!-- ── TECH STRIP ── -->
-<div class="ticker-wrap">
-  <div class="ticker-track">
-    <span class="ticker-item">Ollama</span>
-    <span class="ticker-item">OpenAI</span>
-    <span class="ticker-item">Anthropic</span>
-    <span class="ticker-item">LangChain</span>
-    <span class="ticker-item">Docker</span>
-    <span class="ticker-item">Kubernetes</span>
-    <span class="ticker-item">Rust</span>
-    <span class="ticker-item">WASM</span>
-    <span class="ticker-item">Redis</span>
-    <span class="ticker-item">Prometheus</span>
-    <span class="ticker-item">Grafana</span>
-    <span class="ticker-item">OpenTelemetry</span>
-    <span class="ticker-item">Hypergraph Protocol</span>
-    <span class="ticker-item">MCP Server</span>
-    <span class="ticker-item">Tool Use API</span>
-    <span class="ticker-item">Ollama</span>
-    <span class="ticker-item">OpenAI</span>
-    <span class="ticker-item">Anthropic</span>
-    <span class="ticker-item">LangChain</span>
-    <span class="ticker-item">Docker</span>
-    <span class="ticker-item">Kubernetes</span>
-    <span class="ticker-item">Rust</span>
-    <span class="ticker-item">WASM</span>
-    <span class="ticker-item">Redis</span>
-    <span class="ticker-item">Prometheus</span>
-    <span class="ticker-item">Grafana</span>
-    <span class="ticker-item">OpenTelemetry</span>
-    <span class="ticker-item">Hypergraph Protocol</span>
-    <span class="ticker-item">MCP Server</span>
-    <span class="ticker-item">Tool Use API</span>
-  </div>
-</div>
 
 <!-- ── STATS ── -->
 <section id="stats">
   <div class="container stats-grid">
     <div class="stat-cell reveal">
       <span class="stat-number">
-        <span class="t-doto" data-target="1000" data-suffix="+">1000+</span>
+        <span class="t-doto" data-target="1000" data-suffix="+">AI</span>
       </span>
-      <div class="t-label stat-label">Concurrent Agents</div>
-      <p class="stat-desc">Per node, horizontally scalable across federated clusters</p>
+      <div class="t-label stat-label">Control Room</div>
+      <p class="stat-desc">Chat, voice, tasks, agents, approvals, and results</p>
       <div class="seg-bar" aria-hidden="true">
         <div class="seg-bar-fill"></div>
         <div class="seg-bar-fill"></div>
@@ -3074,10 +3369,10 @@
     </div>
     <div class="stat-cell reveal reveal-delay-1">
       <span class="stat-number">
-        <span class="t-doto" data-target="12" data-suffix="ms">&lt;12ms</span>
+        <span class="t-doto" data-target="12" data-suffix="ms">Data</span>
       </span>
-      <div class="t-label stat-label">Propagation Latency</div>
-      <p class="stat-desc">Pheromone signal spread across the full hypergraph</p>
+      <div class="t-label stat-label">Company Aware</div>
+      <p class="stat-desc">SQL, schema, documents, memory, and connectors</p>
       <div class="seg-bar" aria-hidden="true">
         <div class="seg-bar-fill"></div>
         <div class="seg-bar-empty"></div>
@@ -3088,10 +3383,10 @@
     </div>
     <div class="stat-cell reveal reveal-delay-2">
       <span class="stat-number">
-        <span class="t-doto" data-target="5" data-suffix="">L1&ndash;L5</span>
+        <span class="t-doto" data-target="5" data-suffix="">Trust</span>
       </span>
-      <div class="t-label stat-label">Protocol Layers</div>
-      <p class="stat-desc">Cognitive through federation, full-stack architecture</p>
+      <div class="t-label stat-label">Safe Delegation</div>
+      <p class="stat-desc">Policy, reputation, security, and approval gates</p>
       <div class="seg-bar" aria-hidden="true">
         <div class="seg-bar-fill"></div>
         <div class="seg-bar-fill"></div>
@@ -3102,10 +3397,10 @@
     </div>
     <div class="stat-cell reveal reveal-delay-3">
       <span class="stat-number">
-        <span class="t-doto" data-target="100" data-suffix="%">100%</span>
+        <span class="t-doto" data-target="100" data-suffix="%">Loop</span>
       </span>
-      <div class="t-label stat-label">Open Source</div>
-      <p class="stat-desc">MIT licensed, community-driven, no vendor lock-in</p>
+      <div class="t-label stat-label">Continuous Learning</div>
+      <p class="stat-desc">Corrections, outcomes, evidence, and patterns persist</p>
       <div class="seg-bar" aria-hidden="true">
         <div class="seg-bar-fill"></div>
         <div class="seg-bar-fill"></div>
@@ -3118,6 +3413,34 @@
 </section>
 
 <!-- ── FEATURES ── -->
+<section id="signal-field" class="signal-field" aria-label="Agent signal field">
+  <img id="hero-bg-img" src="635214F0-14F4-4F37-AAE6-3E5F442976EF.png" alt="" loading="lazy" decoding="async" fetchpriority="low" />
+  <canvas id="hero-canvas"></canvas>
+  <canvas id="hero-grain"></canvas>
+  <div class="hero-dot-grid"></div>
+  <div class="signal-field-copy">
+    <div class="signal-field-copy-main">
+      <div class="signal-field-kicker">Operating field</div>
+      <h2 class="signal-field-title">This is not another chatbot.</h2>
+      <p class="signal-field-subtitle">AgentChat is the front door. Company OS is the operating layer behind it: memory, policy, tasks, data access, security, reputation, evidence, and learning.</p>
+    </div>
+    <div class="signal-field-proof" aria-label="Company OS work trail">
+      <div class="signal-field-proof-row">
+        <span class="signal-field-proof-key">Ask</span>
+        <span class="signal-field-proof-value">Say what needs to happen in normal language.</span>
+      </div>
+      <div class="signal-field-proof-row">
+        <span class="signal-field-proof-key">Run</span>
+        <span class="signal-field-proof-value">The system checks data and routes the work.</span>
+      </div>
+      <div class="signal-field-proof-row">
+        <span class="signal-field-proof-key">Learn</span>
+        <span class="signal-field-proof-value">Approvals, corrections, and outcomes improve next time.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="protocol" class="section">
   <div class="container">
 
@@ -3131,8 +3454,8 @@
 
     <div class="section-header reveal">
       <div class="section-header-row">
-        <h2 class="t-h1">Built for operators,<br>not demos</h2>
-        <p class="t-body-lg" style="max-width:380px">Everything here is about running real work reliably: assignment, execution, approvals, memory, and accountable outcomes.</p>
+        <h2 class="t-h1">AgentChat in front.<br>Company OS underneath.</h2>
+        <p class="t-body-lg" style="max-width:380px">People get a familiar chat and voice surface. Under it is the company brain that turns intent into tracked, reviewed, evidence-backed work.</p>
       </div>
     </div>
 
@@ -3142,8 +3465,8 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Core</span></div>
-        <h3 class="feature-title">Task-native Coordination</h3>
-        <p class="feature-desc">Agents coordinate through shared task state, signals, and run telemetry so work keeps moving without micromanagement.</p>
+        <h3 class="feature-title">Work Becomes Tasks</h3>
+        <p class="feature-desc">Requests become beads, owners, status, due work, artifacts, and follow-up instead of disappearing as another chat transcript.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-1">
@@ -3151,8 +3474,8 @@
           <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Core</span></div>
-        <h3 class="feature-title">Persistent Company Memory</h3>
-        <p class="feature-desc">Context survives across sessions and agents, so teams do not restart from zero every turn.</p>
+        <h3 class="feature-title">Company Memory</h3>
+        <p class="feature-desc">Procedures, corrections, approvals, customer facts, and useful patterns survive across agents and future work.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-2">
@@ -3160,8 +3483,8 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6M9 12h6M9 15h4"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Protocol</span></div>
-        <h3 class="feature-title">Human-Gated Decisions</h3>
-        <p class="feature-desc">Escalate when confidence is low or risk is high. Operators stay in control for approval-heavy actions.</p>
+        <h3 class="feature-title">Approval Gates</h3>
+        <p class="feature-desc">The system can act quickly on safe work and pause for approval before sensitive customer, finance, legal, HR, or infrastructure actions.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-3">
@@ -3169,8 +3492,8 @@
           <svg viewBox="0 0 24 24"><path d="M12 3v5"/><path d="M6 8h12"/><path d="M6 8v5"/><path d="M18 8v5"/><path d="M12 8v5"/><circle cx="12" cy="3" r="1.5"/><circle cx="6" cy="13" r="1.5"/><circle cx="12" cy="13" r="1.5"/><circle cx="18" cy="13" r="1.5"/><path d="M6 15v3"/><path d="M12 15v3"/><path d="M18 15v3"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Runtime</span></div>
-        <h3 class="feature-title">Dynamic Skill Execution</h3>
-        <p class="feature-desc">Route work to the right capabilities at runtime and expand behavior without rebuilding the whole system.</p>
+        <h3 class="feature-title">Data-Aware Agents</h3>
+        <p class="feature-desc">Agents can use schemas, SQL, documents, connectors, and company records so answers are grounded in how the business actually runs.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-4">
@@ -3178,8 +3501,8 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Network</span></div>
-        <h3 class="feature-title">Model and Runtime Flexibility</h3>
-        <p class="feature-desc">Use local or hosted models, mix providers, and keep routing policy in your hands.</p>
+        <h3 class="feature-title">Security and Reputation</h3>
+        <p class="feature-desc">Permission is not just static role access. Trust can change with outcomes, corrections, approvals, rejections, and rollbacks.</p>
       </div>
 
       <div class="feature-card reveal reveal-delay-5">
@@ -3187,8 +3510,8 @@
           <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         </div>
         <div class="feature-tag"><span class="ascii-tag">Ops</span></div>
-        <h3 class="feature-title">Audit-Ready Traceability</h3>
-        <p class="feature-desc">Every meaningful action is logged so you can explain what happened, why it happened, and what changed.</p>
+        <h3 class="feature-title">Receipts for Work</h3>
+        <p class="feature-desc">Meaningful results carry evidence: run records, data comparisons, eval grades, citations, approvals, and task history.</p>
       </div>
     </div>
   </div>
@@ -3202,10 +3525,10 @@
     <div class="demo-copy">
       <div class="demo-eyebrow">
         <span class="demo-eyebrow-dot"></span>
-        Live coordination
+        AgentChat workflow
       </div>
-      <h2 class="demo-headline">Durable agents that<br>actually ship work.</h2>
-      <p class="demo-sub">Tell the system what outcome you need. It decomposes, assigns, runs tools, and returns results with verifiable proof.</p>
+      <h2 class="demo-headline">ChatGPT helps you think.<br>AgentChat helps your company operate.</h2>
+      <p class="demo-sub">Ask for an outcome. Company OS checks company data, creates work beads, assigns the right agent, attaches evidence, and pauses before risky action.</p>
       <div class="demo-actions">
         <a href="docs/guide/operator-handbook.html" class="demo-btn-primary">Open operator handbook <span>→</span></a>
         <a href="docs/" class="demo-btn-ghost">Read reference docs</a>
@@ -3217,7 +3540,7 @@
 
       <!-- Command input bubble -->
       <div class="demo-bubble">
-        hsmii swarm spawn research --agents 24 --topic "transformer architectures"
+        AgentChat: look at yesterday's customer complaints, find what needs action, draft responses, and ask me before anything goes out
       </div>
 
       <!-- Main panel -->
@@ -3229,35 +3552,35 @@
           </span>
           <span class="demo-panel-status">● Live</span>
         </div>
-        <p class="demo-panel-response">I'll spawn 24 research agents across your federated cluster. Let me initialise the hypergraph and distribute subtasks via stigmergic signalling.</p>
+        <p class="demo-panel-response">I'll check the company data, create tracked work, route the right agent, draft responses with evidence, and pause before sending.</p>
         <div class="demo-panel-rows">
           <div class="demo-panel-row">
             <span class="demo-row-icon ok">✓</span>
-            <span class="demo-row-label">Agents spawned across cluster</span>
-            <span class="demo-row-val demo-row-ok">24 / 24</span>
+            <span class="demo-row-label">Complaint beads created</span>
+            <span class="demo-row-val demo-row-ok">linked</span>
           </div>
           <div class="demo-panel-row">
             <span class="demo-row-icon spin">↻</span>
-            <span class="demo-row-label">Building hypergraph — 1,847 nodes</span>
-            <span class="demo-row-val">92%</span>
+            <span class="demo-row-label">Sensitive replies require approval</span>
+            <span class="demo-row-val">review</span>
           </div>
           <div class="demo-panel-row">
             <span class="demo-row-icon">⊡</span>
-            <span class="demo-row-label">Papers retrieved &amp; indexed</span>
-            <span class="demo-row-val">312</span>
+            <span class="demo-row-label">Evidence and pattern saved</span>
+            <span class="demo-row-val">cited</span>
           </div>
         </div>
       </div>
 
       <!-- Side panel -->
       <div class="demo-panel demo-panel-side">
-        <div class="demo-side-label">Agent cluster</div>
+        <div class="demo-side-label">Control room</div>
         <div class="demo-agent-list">
-          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>agent-01 <span class="demo-agent-task">arxiv</span></div>
-          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>agent-02 <span class="demo-agent-task">citations</span></div>
-          <div class="demo-agent"><span class="demo-agent-dot" style="background:#eab308"></span>agent-07 <span class="demo-agent-task">vote</span></div>
-          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>agent-11 <span class="demo-agent-task">summary</span></div>
-          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>agent-18 <span class="demo-agent-task">merge</span></div>
+          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>memory <span class="demo-agent-task">loaded</span></div>
+          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>data <span class="demo-agent-task">checked</span></div>
+          <div class="demo-agent"><span class="demo-agent-dot" style="background:#eab308"></span>approval <span class="demo-agent-task">waiting</span></div>
+          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>agent <span class="demo-agent-task">assigned</span></div>
+          <div class="demo-agent"><span class="demo-agent-dot" style="background:#22c55e"></span>proof <span class="demo-agent-task">attached</span></div>
         </div>
         <div class="demo-side-footer">+19 more active</div>
       </div>
@@ -3268,7 +3591,7 @@
   <!-- Bottom ticker -->
   <div class="demo-ticker">
     <span class="demo-ticker-dot"></span>
-    <span class="demo-ticker-text">Open protocol · No vendor lock-in · Deploy anywhere →</span>
+    <span class="demo-ticker-text">AI control room · Company memory · Task ledger · Approval gates · Evidence trail · Learning loop →</span>
   </div>
 </section>
 
@@ -3277,8 +3600,8 @@
   <div class="container">
     <div class="section-header reveal">
       <div class="section-header-row">
-      <h2 class="t-h1">Durable agent<br>execution stack</h2>
-      <p class="t-body-lg" style="max-width:380px">A practical control plane: operator intent in, delegated execution out, with memory and governance in the middle.</p>
+      <h2 class="t-h1">The operating layer<br>behind the chat</h2>
+      <p class="t-body-lg" style="max-width:380px">AgentChat is what people use. Company OS is what makes the work real: memory, data, task ledger, policy, security, evidence, and learning.</p>
       </div>
     </div>
 
@@ -3286,52 +3609,52 @@
       <div class="arch-layer">
         <span class="arch-layer-num">L1</span>
         <div>
-          <div class="arch-layer-title">Cognitive Layer</div>
-          <p class="arch-layer-desc">Individual agent reasoning, LLM inference, tool dispatch, and local memory management. Each agent is a stateful process with a private working memory.</p>
+          <div class="arch-layer-title">AgentChat Front Door</div>
+          <p class="arch-layer-desc">Chat and voice capture intent in a form people already understand, then hand it to the operating layer.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">LLM Runtime</span>
-          <span class="tag">Tool Use</span>
+          <span class="tag">AgentChat</span>
+          <span class="tag">Work modes</span>
         </div>
       </div>
       <div class="arch-layer">
         <span class="arch-layer-num">L2</span>
         <div>
-          <div class="arch-layer-title">Stigmergic Layer</div>
-          <p class="arch-layer-desc">Pheromone deposition and evaporation on the shared hypergraph. Encodes collective intent without explicit messaging between agents.</p>
+          <div class="arch-layer-title">Task Ledger</div>
+          <p class="arch-layer-desc">Tasks, goals, beads, owners, state changes, and artifacts make work visible, ranked, assigned, and auditable.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">Pheromones</span>
+          <span class="tag">Tasks</span>
           <span class="tag">Signals</span>
         </div>
       </div>
       <div class="arch-layer">
         <span class="arch-layer-num">L3</span>
         <div>
-          <div class="arch-layer-title">Hypergraph Layer</div>
-          <p class="arch-layer-desc">Persistent shared knowledge base using typed n-ary hyperedges. Versioned, addressable, and queryable by all agents in the swarm.</p>
+          <div class="arch-layer-title">Company Memory and Data</div>
+          <p class="arch-layer-desc">Company memory, SQL, schemas, documents, records, and retrieval citations give agents the business context they need.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">Knowledge</span>
+          <span class="tag">Context</span>
           <span class="tag">Memory</span>
         </div>
       </div>
       <div class="arch-layer">
         <span class="arch-layer-num">L4</span>
         <div>
-          <div class="arch-layer-title">Council Layer</div>
-          <p class="arch-layer-desc">Structured deliberation protocol for multi-agent consensus. Handles conflict resolution, skill arbitration, and collective decision-making.</p>
+          <div class="arch-layer-title">Policy and Approval Layer</div>
+          <p class="arch-layer-desc">Risky actions pause for review, trust can change through reputation, and policy explains why work can or cannot proceed.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">Consensus</span>
+          <span class="tag">Governance</span>
           <span class="tag">Voting</span>
         </div>
       </div>
       <div class="arch-layer">
         <span class="arch-layer-num">L5</span>
         <div>
-          <div class="arch-layer-title">Federation Layer</div>
-          <p class="arch-layer-desc">Cross-cluster synchronization, agent migration, and knowledge exchange between independent HSM-II instances over the open federation protocol.</p>
+          <div class="arch-layer-title">Evidence and Learning Layer</div>
+          <p class="arch-layer-desc">Run records, evals, corrections, approvals, and outcomes become proof and improve the next run.</p>
         </div>
         <div class="arch-layer-tags">
           <span class="tag">Network</span>
@@ -3345,38 +3668,38 @@
 <!-- ── MARQUEE ── -->
 <div class="marquee-strip" aria-hidden="true">
   <div class="marquee-inner">
-    <span class="marquee-item">Multi-Agent</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Federated</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Emergent</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Open Protocol</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Hypergraph</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Stigmergic</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Collective Intelligence</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Multi-Agent</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Federated</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Emergent</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Open Protocol</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Hypergraph</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Stigmergic</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Collective Intelligence</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Multi-Agent</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Federated</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Emergent</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Open Protocol</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Hypergraph</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Stigmergic</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Collective Intelligence</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Multi-Agent</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Federated</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Emergent</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Open Protocol</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Hypergraph</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Stigmergic</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">Collective Intelligence</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
   </div>
 </div>
 
@@ -3394,106 +3717,107 @@
 
     <div class="cap-header reveal">
       <h2 class="cap-title">
-        Built for swarms<br>
-        that <span class="serif-word">think</span> together
+        The company brain<br>
+        agents need to <span class="serif-word">operate</span>
       </h2>
-      <p class="cap-subtitle">Every design decision optimises for collective emergence — not single-agent throughput. Seven properties that set HSM-II apart.</p>
+      <p class="cap-subtitle">Behind the chat is a full operating layer: memory, task graph, policy, data connectors, security, voice, evals, and audit trail.</p>
     </div>
 
     <div class="cap-grid reveal">
 
-      <!-- ① Horizontal scaling — large left -->
+      <!-- ① Work graph - large left -->
       <div class="cap-card cap-card-lg">
-        <div class="cap-card-tag">Topology</div>
-        <div class="cap-card-num">0 → N</div>
-        <div class="cap-card-title">Horizontal scaling</div>
-        <p class="cap-card-body">Start with a single node. Add nodes to the federation at any time — agents and knowledge migrate automatically. No configuration changes required on existing nodes.</p>
+        <div class="cap-card-tag">Work graph</div>
+        <div class="cap-card-num">Chat → task</div>
+        <div class="cap-card-title">AgentChat creates durable work</div>
+        <p class="cap-card-body">Operator messages become tasks, goals, beads, worker runs, and artifacts. The conversation turns into follow-up your company can see.</p>
 
         <div class="cap-bar-row">
           <div class="cap-bar-item">
-            <span class="cap-bar-label">1 node</span>
+            <span class="cap-bar-label">intent</span>
             <div class="cap-bar-track"><div class="cap-bar-fill" style="width:8%"></div></div>
           </div>
           <div class="cap-bar-item">
-            <span class="cap-bar-label">16 nodes</span>
+            <span class="cap-bar-label">task</span>
             <div class="cap-bar-track"><div class="cap-bar-fill" style="width:50%"></div></div>
           </div>
           <div class="cap-bar-item">
-            <span class="cap-bar-label">256 nodes</span>
+            <span class="cap-bar-label">evidence</span>
             <div class="cap-bar-track"><div class="cap-bar-fill" style="width:100%"></div></div>
           </div>
         </div>
       </div>
 
-      <!-- ② Zero-copy — small right -->
+      <!-- ② Context - small right -->
       <div class="cap-card cap-card-md">
-        <div class="cap-card-tag">Rust-native performance</div>
-        <div class="cap-card-title">Zero-copy message passing</div>
-        <p class="cap-card-body">Agents pass hyperedge references, not serialized payloads. No marshalling overhead across the swarm.</p>
+        <div class="cap-card-tag">Memory and context</div>
+        <div class="cap-card-title">Runs remember the business</div>
+        <p class="cap-card-body">Workers can use task context, company memory, native records, and cited retrieval instead of relying on fragile chat history.</p>
         <div class="cap-code">
-<span class="ck">let</span> <span class="cv">edge</span> = hypergraph<span class="ck">.</span>insert(<span class="cs">HyperEdge</span> {<br>
-&nbsp;&nbsp;nodes: vec![agent_a, agent_b, ctx],<br>
-&nbsp;&nbsp;weight: <span class="cs">0.94</span>,<br>
-&nbsp;&nbsp;kind: <span class="cs">EdgeKind::Knowledge</span>,<br>
+<span class="ck">task</span>.<span class="cv">llm_context</span> = {<br>
+&nbsp;&nbsp;memory: cited_entries,<br>
+&nbsp;&nbsp;bead: current_work,<br>
+&nbsp;&nbsp;policy: approval_mode,<br>
+&nbsp;&nbsp;reputation: trust_score,<br>
 });
         </div>
-        <div class="cap-stat"><span class="cap-stat-dot"></span>12ms avg latency</div>
+        <div class="cap-stat"><span class="cap-stat-dot"></span>Provenance attached</div>
       </div>
 
-      <!-- ③ Skill diffusion -->
+      <!-- ③ Tools -->
       <div class="cap-card cap-card-sm">
-        <div class="cap-card-tag">Adaptive</div>
-        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">∞</div>
-        <div class="cap-card-title">Skill diffusion</div>
-        <p class="cap-card-body">New capabilities spread laterally through the swarm without redeployment. Ship once, propagate everywhere.</p>
+        <div class="cap-card-tag">Tools</div>
+        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">API</div>
+        <div class="cap-card-title">Data access that does work</div>
+        <p class="cap-card-body">Agents call explicit Company OS tools for SQL, schemas, documents, tasks, memory, connectors, and evidence write-back.</p>
       </div>
 
-      <!-- ④ No orchestrator -->
+      <!-- ④ Governance -->
       <div class="cap-card cap-card-sm">
-        <div class="cap-card-tag">Emergent</div>
-        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">∅</div>
-        <div class="cap-card-title">No orchestrator</div>
-        <p class="cap-card-body">Coordination emerges from pheromone gradients on the shared hypergraph — not from a central scheduler that can fail.</p>
+        <div class="cap-card-tag">Governance</div>
+        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">Owner</div>
+        <div class="cap-card-title">Owner-aware routing</div>
+        <p class="cap-card-body">Consequential work carries owner, policy, reputation, or escalation context so the system can explain who owns the turn and why.</p>
       </div>
 
-      <!-- ⑤ MIT Licensed -->
+      <!-- ⑤ Local first -->
       <div class="cap-card cap-card-sm">
-        <div class="cap-card-tag">Open</div>
-        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">MIT</div>
-        <div class="cap-card-title">MIT Licensed</div>
-        <p class="cap-card-body">Full source, no telemetry, no phone-home. Deploy on-prem, airgapped, or cloud. You own the runtime.</p>
+        <div class="cap-card-tag">Local first</div>
+        <div class="cap-card-num" style="font-size:clamp(2rem,3vw,3rem)">DB</div>
+        <div class="cap-card-title">Operational state is canonical</div>
+        <p class="cap-card-body">External providers can help, but useful outputs are persisted into Company OS records before they influence future work.</p>
       </div>
 
-      <!-- ⑥ Council Protocol — medium left -->
+      <!-- ⑥ Human review - medium left -->
       <div class="cap-card cap-card-md">
-        <div class="cap-card-tag">Council Protocol</div>
-        <div class="cap-card-title">Deliberation, not dictatorship</div>
-        <p class="cap-card-body">Minority positions are held in the hypergraph and re-evaluated as context changes. The swarm can change its mind — and it keeps a record of why.</p>
+        <div class="cap-card-tag">Human review</div>
+        <div class="cap-card-title">Risk gates before mutation</div>
+        <p class="cap-card-body">Low-risk chat can stay lightweight. Finance, HR, legal, infra, customer, and policy-changing work can require owner evidence or human approval.</p>
         <div class="cap-bar-row" style="margin-top:1.5rem">
           <div class="cap-bar-item">
-            <span class="cap-bar-label">Majority</span>
+            <span class="cap-bar-label">advisory</span>
             <div class="cap-bar-track"><div class="cap-bar-fill" style="width:68%"></div></div>
           </div>
           <div class="cap-bar-item">
-            <span class="cap-bar-label">Minority</span>
+            <span class="cap-bar-label">approval</span>
             <div class="cap-bar-track"><div class="cap-bar-fill" style="width:32%;background:var(--text-tertiary)"></div></div>
           </div>
         </div>
       </div>
 
-      <!-- ⑦ Observability — large right -->
+      <!-- ⑦ Evidence - large right -->
       <div class="cap-card cap-card-lg">
-        <div class="cap-card-tag">Observability Stack</div>
-        <div class="cap-card-title">Every decision is traceable</div>
-        <p class="cap-card-body">From individual LLM token sampling through pheromone deposition to council votes — the full causal chain is recorded. Replay any execution deterministically.</p>
+        <div class="cap-card-tag">Evidence and evals</div>
+        <div class="cap-card-title">Results come with receipts</div>
+        <p class="cap-card-body">Useful tool output becomes a Company OS artifact or native record. Runs, policy events, eval results, and approvals can be reviewed instead of taken on faith.</p>
         <div class="cap-tags">
-          <span class="cap-tag">OpenTelemetry</span>
-          <span class="cap-tag">Prometheus</span>
-          <span class="cap-tag">Grafana</span>
-          <span class="cap-tag">JSON Logs</span>
-          <span class="cap-tag">Trace Replay</span>
+          <span class="cap-tag">Run records</span>
+          <span class="cap-tag">Evidence IDs</span>
+          <span class="cap-tag">Governance</span>
+          <span class="cap-tag">Eval runs</span>
+          <span class="cap-tag">Policy deltas</span>
         </div>
-        <div class="cap-stat" style="margin-top:1rem"><span class="cap-stat-dot"></span>Trace ID: hsm.0042.cncl.vote.3f8a</div>
+        <div class="cap-stat" style="margin-top:1rem"><span class="cap-stat-dot"></span>Artifact cited in answer</div>
       </div>
 
     </div><!-- /.cap-grid -->
@@ -3513,8 +3837,8 @@
     </div>
 
     <div class="section-header reveal">
-      <h2 class="t-h1">What teams run<br>with durable agents</h2>
-      <p class="company-intro-text">Goals, tasks, runs, memory, and approvals in one workflow. Assign work, inspect outcomes, and keep every action traceable.</p>
+      <h2 class="t-h1">What operators run<br>with AgentChat</h2>
+      <p class="company-intro-text">Goals, tasks, beads, runs, memory, policy, and approvals in one workspace. Assign work, inspect evidence, and keep consequential actions reviewable.</p>
     </div>
 
     <!-- Durable agents workspace UI -->
@@ -3525,10 +3849,10 @@
           <span class="cos-dot" style="background:#febc2e"></span>
           <span class="cos-dot" style="background:#28c840"></span>
         </div>
-        <span class="cos-chrome-title">HSM Workspace — <span id="cos-org-name">Stripe</span></span>
+        <span class="cos-chrome-title">HSM Workspace - <span id="cos-org-name">Stripe</span></span>
         <div class="cos-chrome-right">
-          <span class="cos-status-pill"><span class="cos-live-dot"></span>CONNECTED</span>
-          <span class="cos-stat-pill">3 swarms running</span>
+          <span class="cos-status-pill"><span class="cos-live-dot"></span>COMPANY OS</span>
+          <span class="cos-stat-pill">3 work lanes active</span>
         </div>
       </div>
       <div class="cos-body">
@@ -3536,7 +3860,7 @@
         <!-- Sidebar -->
         <div class="cos-sidebar">
           <div class="cos-sidebar-section">
-            <span class="cos-sidebar-label">SWARMS</span>
+            <span class="cos-sidebar-label">LANES</span>
             <div class="cos-swarm-item active" data-swarm="0">
               <span class="cos-swarm-dot running"></span>
               <span class="cos-swarm-name">Research</span>
@@ -3572,7 +3896,7 @@
             <span class="cos-sidebar-label">TASKS</span>
             <div class="cos-task-mini done">✓ Literature scan complete</div>
             <div class="cos-task-mini running">◌ Hypothesis generation</div>
-            <div class="cos-task-mini pending">○ Council review</div>
+            <div class="cos-task-mini pending">○ Operator review</div>
           </div>
           <div class="cos-sidebar-section" style="margin-top:auto;border-bottom:none">
             <span class="cos-sidebar-label">TEAM</span>
@@ -3588,13 +3912,13 @@
         <!-- Main view panes -->
         <div class="cos-main">
 
-          <!-- View 0: Research Automation -->
+          <!-- View 0: Research Briefs -->
           <div class="cos-view active" data-view="0">
             <div class="cos-view-header">
-              <span class="cos-view-title">Research Automation</span>
+              <span class="cos-view-title">Research Briefs</span>
               <div class="cos-view-chips">
-                <span class="cos-chip running">14 agents active</span>
-                <span class="cos-chip">L4 council</span>
+                <span class="cos-chip running">task plan active</span>
+                <span class="cos-chip">review gate</span>
               </div>
             </div>
             <div class="cos-task-table">
@@ -3602,25 +3926,25 @@
                 <span class="cos-task-status done">✓</span>
                 <span class="cos-task-name">Literature scan</span>
                 <span class="cos-task-meta">847 sources</span>
-                <span class="cos-task-agents">12 agents</span>
+                <span class="cos-task-agents">evidence</span>
               </div>
               <div class="cos-task-row">
                 <span class="cos-task-status done">✓</span>
                 <span class="cos-task-name">Citation graph builder</span>
                 <span class="cos-task-meta">2,341 edges</span>
-                <span class="cos-task-agents">3 agents</span>
+                <span class="cos-task-agents">records</span>
               </div>
               <div class="cos-task-row active-task">
                 <span class="cos-task-status running">◌</span>
                 <span class="cos-task-name">Hypothesis generation</span>
                 <span class="cos-task-meta">in progress</span>
-                <span class="cos-task-agents">8 agents</span>
+                <span class="cos-task-agents">worker</span>
               </div>
               <div class="cos-task-row">
                 <span class="cos-task-status pending">○</span>
-                <span class="cos-task-name">Contradiction resolution</span>
+                <span class="cos-task-name">Source conflict review</span>
                 <span class="cos-task-meta">3 detected</span>
-                <span class="cos-task-agents">Council</span>
+                <span class="cos-task-agents">Human</span>
               </div>
             </div>
             <div class="cos-output-bar">
@@ -3633,9 +3957,9 @@
           <!-- View 1: Code Review -->
           <div class="cos-view" data-view="1">
             <div class="cos-view-header">
-              <span class="cos-view-title">Code Review Swarm</span>
+              <span class="cos-view-title">Code Review</span>
               <div class="cos-view-chips">
-                <span class="cos-chip running">4 agents active</span>
+                <span class="cos-chip running">worker run active</span>
                 <span class="cos-chip">PR #471</span>
               </div>
             </div>
@@ -3664,13 +3988,13 @@
             <div class="cos-task-table">
               <div class="cos-task-row critical">
                 <span class="cos-task-status critical">!</span>
-                <span class="cos-task-name">Unvalidated input — auth.ts:47</span>
+                <span class="cos-task-name">Unvalidated input - auth.ts:47</span>
                 <span class="cos-task-meta">CRITICAL</span>
                 <span class="cos-task-agents">Security</span>
               </div>
               <div class="cos-task-row warning">
                 <span class="cos-task-status warning">▲</span>
-                <span class="cos-task-name">O(n²) loop — pagination.ts:12</span>
+                <span class="cos-task-name">O(n²) loop - pagination.ts:12</span>
                 <span class="cos-task-meta">HIGH</span>
                 <span class="cos-task-agents">Perf</span>
               </div>
@@ -3689,17 +4013,17 @@
             </div>
             <div class="cos-output-bar">
               <span class="cos-output-label">REVIEW</span>
-              <span class="cos-output-file">13 → 11 unique findings after dedup</span>
+              <span class="cos-output-file">13 → 11 unique findings after dedupe</span>
               <span class="cos-output-badge warn">2 blocking</span>
             </div>
           </div>
 
-          <!-- View 2: Data Intelligence -->
+          <!-- View 2: Incident Review -->
           <div class="cos-view" data-view="2">
             <div class="cos-view-header">
-              <span class="cos-view-title">Data Intelligence</span>
+              <span class="cos-view-title">Incident Review</span>
               <div class="cos-view-chips">
-                <span class="cos-chip running">8 agents active</span>
+                <span class="cos-chip running">worker active</span>
                 <span class="cos-chip alert">1 anomaly</span>
               </div>
             </div>
@@ -3720,18 +4044,18 @@
                 <span class="cos-task-status critical">⚠</span>
                 <span class="cos-task-name">p99 latency spike detected</span>
                 <span class="cos-task-meta">L2 alert</span>
-                <span class="cos-task-agents">6/8 agree</span>
+                <span class="cos-task-agents">needs review</span>
               </div>
               <div class="cos-task-row active-task">
                 <span class="cos-task-status running">◌</span>
                 <span class="cos-task-name">Root cause analysis</span>
                 <span class="cos-task-meta">cache eviction</span>
-                <span class="cos-task-agents">Council</span>
+                <span class="cos-task-agents">Human</span>
               </div>
             </div>
             <div class="cos-output-bar">
               <span class="cos-output-label">INCIDENT</span>
-              <span class="cos-output-file">Incident #2847 — cache eviction storm</span>
+              <span class="cos-output-file">Incident #2847 - cache eviction storm</span>
               <span class="cos-output-badge alert">open</span>
             </div>
           </div>
@@ -3741,19 +4065,19 @@
         <!-- Right panel -->
         <div class="cos-right">
           <div class="cos-sidebar-section">
-            <span class="cos-sidebar-label">HYPERGRAPH</span>
-            <div class="cos-hg-stat"><span class="cos-hg-num">12,847</span><span class="cos-hg-label">nodes</span></div>
-            <div class="cos-hg-stat"><span class="cos-hg-num">4,291</span><span class="cos-hg-label">hyperedges</span></div>
-            <div class="cos-hg-stat"><span class="cos-hg-num">2.3ms</span><span class="cos-hg-label">propagation</span></div>
+            <span class="cos-sidebar-label">WORK GRAPH</span>
+            <div class="cos-hg-stat"><span class="cos-hg-num">12,847</span><span class="cos-hg-label">tasks</span></div>
+            <div class="cos-hg-stat"><span class="cos-hg-num">4,291</span><span class="cos-hg-label">artifacts</span></div>
+            <div class="cos-hg-stat"><span class="cos-hg-num">Review</span><span class="cos-hg-label">policy mode</span></div>
           </div>
           <div class="cos-sidebar-section">
             <span class="cos-sidebar-label">LIVE EVENTS</span>
             <div class="cos-events-feed">
-              <div class="cos-event"><span class="cos-event-time">now</span><span class="cos-event-text">Agent 3 synced 47 nodes</span></div>
-              <div class="cos-event"><span class="cos-event-time">2s</span><span class="cos-event-text">L2 pheromone trail active</span></div>
-              <div class="cos-event"><span class="cos-event-time">5s</span><span class="cos-event-text">Council convened at L4</span></div>
-              <div class="cos-event"><span class="cos-event-time">9s</span><span class="cos-event-text">2 contradictions resolved</span></div>
-              <div class="cos-event"><span class="cos-event-time">12s</span><span class="cos-event-text">Output written to hypergraph</span></div>
+              <div class="cos-event"><span class="cos-event-time">now</span><span class="cos-event-text">Worker attached evidence</span></div>
+              <div class="cos-event"><span class="cos-event-time">2s</span><span class="cos-event-text">Approval policy checked</span></div>
+              <div class="cos-event"><span class="cos-event-time">5s</span><span class="cos-event-text">Operator review opened</span></div>
+              <div class="cos-event"><span class="cos-event-time">9s</span><span class="cos-event-text">Follow-up task created</span></div>
+              <div class="cos-event"><span class="cos-event-time">12s</span><span class="cos-event-text">Output written to Company OS evidence</span></div>
             </div>
           </div>
         </div>
@@ -3761,7 +4085,7 @@
       </div>
     </div>
 
-    <!-- Use case cards — click to switch view -->
+    <!-- Use case cards - click to switch view -->
     <div class="uc-cards reveal">
       <div class="uc-card active" data-uc="0">
         <div class="uc-card-top">
@@ -3769,23 +4093,23 @@
           <span class="uc-card-num">01</span>
         </div>
         <h3 class="uc-card-title">Research<br>Automation</h3>
-        <p class="uc-card-desc">Distribute literature review, hypothesis generation, and synthesis across a swarm. Results aggregate with full provenance.</p>
+        <p class="uc-card-desc">Turn a research request into a tracked brief with cited sources, task context, artifacts, and reviewable next steps.</p>
       </div>
       <div class="uc-card" data-uc="1">
         <div class="uc-card-top">
           <span class="uc-icon">⬡</span>
           <span class="uc-card-num">02</span>
         </div>
-        <h3 class="uc-card-title">Code Review<br>Swarm</h3>
-        <p class="uc-card-desc">Security, performance, style, and logic agents review in parallel. Findings deduplicated and ranked by council consensus.</p>
+        <h3 class="uc-card-title">Code<br>Review</h3>
+        <p class="uc-card-desc">Run a repo diagnosis through the worker path, dedupe findings, attach evidence, and keep operator approval in the loop.</p>
       </div>
       <div class="uc-card" data-uc="2">
         <div class="uc-card-top">
           <span class="uc-icon">⬡</span>
           <span class="uc-card-num">03</span>
         </div>
-        <h3 class="uc-card-title">Data<br>Intelligence</h3>
-        <p class="uc-card-desc">Monitor streams, detect anomalies, and update a shared hypergraph knowledge model. Alerts propagate via pheromone signals.</p>
+        <h3 class="uc-card-title">Ops<br>Review</h3>
+        <p class="uc-card-desc">Review incidents, customer-impacting work, finance questions, and operational follow-ups without losing task or approval context.</p>
       </div>
     </div>
 
@@ -3796,27 +4120,27 @@
 <section class="section" style="padding-top:0">
   <div class="container">
     <div class="section-header reveal">
-      <h2 class="t-h1">From operator intent<br>to verified delivery</h2>
+      <h2 class="t-h1">From operator message<br>to reviewable work</h2>
     </div>
 
     <div class="steps-grid reveal">
       <div class="step-cell">
         <span class="step-num">1</span>
-        <div class="step-label"><span class="ascii-tag">Spawn</span></div>
-        <h3 class="step-title">Define the objective and delegate execution</h3>
-        <p class="step-desc">The operator states what needs to happen. Durable agents translate intent into tracked tasks and execution context.</p>
+        <div class="step-label"><span class="ascii-tag">Capture</span></div>
+        <h3 class="step-title">Turn chat into a work object</h3>
+        <p class="step-desc">The operator states what needs to happen. Company OS creates or updates the task, bead, goal, and execution context.</p>
       </div>
       <div class="step-cell">
         <span class="step-num">2</span>
-        <div class="step-label"><span class="ascii-tag">Converge</span></div>
-        <h3 class="step-title">Agents execute with tools under policy</h3>
-        <p class="step-desc">Workers use one action layer for file ops, web calls, and runtime tools while the system records telemetry, spend, notes, and state transitions.</p>
+        <div class="step-label"><span class="ascii-tag">Execute</span></div>
+        <h3 class="step-title">Workers use tools under policy</h3>
+        <p class="step-desc">Agents call typed tools, attach evidence, respect owner and approval context, and degrade when consequential work cannot be persisted.</p>
       </div>
       <div class="step-cell">
         <span class="step-num">3</span>
-        <div class="step-label"><span class="ascii-tag">Deliver</span></div>
-        <h3 class="step-title">Operator reviews and closes the loop</h3>
-        <p class="step-desc">The system returns outcomes with audit evidence. Operators can approve, redirect, escalate, or spawn follow-up work without losing context.</p>
+        <div class="step-label"><span class="ascii-tag">Review</span></div>
+        <h3 class="step-title">Operators approve, redirect, or close</h3>
+        <p class="step-desc">The answer cites durable artifacts. Operators can approve, escalate, or create follow-up work without losing context.</p>
       </div>
     </div>
   </div>
@@ -3855,7 +4179,7 @@
           <span class="deploy-term-dot"></span>
           <span class="deploy-term-dot"></span>
           <span class="deploy-term-dot"></span>
-          <span class="deploy-term-name" id="deploy-term-name">hsmii — local</span>
+          <span class="deploy-term-name" id="deploy-term-name">company-os - local</span>
         </div>
         <div class="deploy-term-body">
           <div class="deploy-term-panel active" id="dp-local">
@@ -3864,19 +4188,19 @@
             <span class="deploy-out ok">  ✓ Installed hsmii binary</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">hsmii init --local</span></div>
             <span class="deploy-out ok">  ✓ Config written to ~/.hsmii/config.toml</span>
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">hsmii swarm spawn --agents 4</span></div>
-            <span class="deploy-out ok">  ✓ 4 agents online · hypergraph initialised</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">hsmii swarm agentchat --work-mode task_plan</span></div>
+            <span class="deploy-out ok">  ✓ 1 task online · Company OS ready</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
           <div class="deploy-term-panel" id="dp-docker">
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">docker compose up -d</span></div>
-            <span class="deploy-out">  [+] Running 4/4</span>
-            <span class="deploy-out ok">   ✓ hsmii-node    Started</span>
+            <span class="deploy-out">  [+] Running ready</span>
+            <span class="deploy-out ok">   ✓ company-os-api    Started</span>
             <span class="deploy-out ok">   ✓ redis         Started</span>
             <span class="deploy-out ok">   ✓ prometheus    Started</span>
             <span class="deploy-out ok">   ✓ grafana       Started</span>
-            <span class="deploy-out info">  → Grafana  http://localhost:3000</span>
-            <span class="deploy-out info">  → API      http://localhost:8080</span>
+            <span class="deploy-out info">  → Grafana  http://127.0.0.1:3050</span>
+            <span class="deploy-out info">  → API      http://127.0.0.1:3847</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
           <div class="deploy-term-panel" id="dp-k8s">
@@ -3886,9 +4210,9 @@
             <span class="deploy-out ok">  federation.hsm.io/prod-cluster configured</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">kubectl get pods</span></div>
             <span class="deploy-out">  NAME             READY   STATUS</span>
-            <span class="deploy-out ok">  hsmii-node-0     1/1     Running</span>
-            <span class="deploy-out ok">  hsmii-node-1     1/1     Running</span>
-            <span class="deploy-out ok">  hsmii-node-2     1/1     Running</span>
+            <span class="deploy-out ok">  company-os-api-0     1/1     Running</span>
+            <span class="deploy-out ok">  company-os-api-1     1/1     Running</span>
+            <span class="deploy-out ok">  company-os-api-2     1/1     Running</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
         </div>
@@ -3974,7 +4298,7 @@
 <section class="section-sm" style="padding-top:0">
   <div class="container">
     <div class="section-header reveal">
-      <h2 class="t-h2">Runtime metrics at a glance</h2>
+      <h2 class="t-h2">Proof signals at a glance</h2>
     </div>
     <div class="obs-frame reveal">
       <span class="obs-mark tl"></span><span class="obs-mark tr"></span>
@@ -3985,7 +4309,7 @@
       <div class="obs-grid">
         <!-- Card 1: Latency -->
         <div class="obs-card">
-          <div class="obs-card-index">L1 / Cognitive Layer</div>
+          <div class="obs-card-index">L1 / AgentChat Layer</div>
           <div class="obs-bars">
             <div class="obs-bar" style="height:38%"></div>
             <div class="obs-bar" style="height:55%"></div>
@@ -3998,13 +4322,13 @@
           <div>
             <span class="obs-value">3.2<span class="obs-unit">ms</span></span>
           </div>
-          <div class="obs-label">Avg L1 latency</div>
-          <p class="obs-desc">Pheromone signal processed and written to the hypergraph</p>
+          <div class="obs-label">AgentChat run setup</div>
+          <p class="obs-desc">Evidence artifact persisted and cited in AgentChat</p>
         </div>
 
         <!-- Card 2: Uptime -->
         <div class="obs-card">
-          <div class="obs-card-index">Uptime / 30-day SLA</div>
+          <div class="obs-card-index">Health check</div>
           <div class="obs-uptime-grid">
             <div class="obs-uptime-block ok"></div>
             <div class="obs-uptime-block ok"></div>
@@ -4038,15 +4362,15 @@
             <div class="obs-uptime-block ok"></div>
           </div>
           <div>
-            <span class="obs-value">99.97<span class="obs-unit">%</span></span>
+            <span class="obs-value">live<span class="obs-unit">%</span></span>
           </div>
-          <div class="obs-label">System uptime</div>
-          <p class="obs-desc">Across federated nodes with automatic failover</p>
+          <div class="obs-label">Company OS API</div>
+          <p class="obs-desc">Local-first runtime with visible health checks</p>
         </div>
 
         <!-- Card 3: Signals -->
         <div class="obs-card" style="border-right:none">
-          <div class="obs-card-index">L2 / Stigmergic Layer</div>
+          <div class="obs-card-index">L2 / Work Ledger</div>
           <div class="obs-sparkline">
             <svg viewBox="0 0 160 48" preserveAspectRatio="none" fill="none" xmlns="http://www.w3.org/2000/svg">
               <polyline points="0,38 20,32 40,36 60,22 80,28 100,14 120,18 140,8 160,4"
@@ -4058,8 +4382,8 @@
           <div>
             <span class="obs-value">12M<span class="obs-unit">+</span></span>
           </div>
-          <div class="obs-label">Signals / day</div>
-          <p class="obs-desc">Pheromone depositions across the full hypergraph swarm</p>
+          <div class="obs-label">Evidence events</div>
+          <p class="obs-desc">Task, run, memory, and policy writes</p>
         </div>
       </div>
 
@@ -4070,16 +4394,16 @@
           <span class="obs-sec-label">Traces captured</span>
         </div>
         <div class="obs-sec-item">
-          <span class="obs-sec-value t-doto">0.4MB</span>
-          <span class="obs-sec-label">Binary size</span>
+          <span class="obs-sec-value t-doto">local</span>
+          <span class="obs-sec-label">Startup path</span>
         </div>
         <div class="obs-sec-item">
           <span class="obs-sec-value t-doto">5</span>
-          <span class="obs-sec-label">Protocol layers</span>
+          <span class="obs-sec-label">Company OS lanes</span>
         </div>
         <div class="obs-sec-item">
-          <span class="obs-sec-value t-doto">&lt;50ms</span>
-          <span class="obs-sec-label">Council convergence</span>
+          <span class="obs-sec-value t-doto">Review</span>
+          <span class="obs-sec-label">Approval lane</span>
         </div>
       </div>
     </div>
@@ -4100,85 +4424,85 @@
     </div>
 
     <div class="section-header reveal">
-      <h2 class="t-h1">Why this beats<br>chat-only agents</h2>
+      <h2 class="t-h1">The category difference<br>people can feel</h2>
     </div>
 
     <div class="compare-wrap reveal">
       <table class="compare-table">
         <thead>
           <tr>
-            <th>Capability</th>
-            <th class="col-hsm">HSM-II</th>
-            <th>LangChain Agents</th>
-            <th>AutoGen / CrewAI</th>
+            <th>What matters</th>
+            <th class="col-hsm">AgentChat + Company OS</th>
+            <th>Normal AI Chat</th>
+            <th>Manual Follow-Up</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td class="col-feature">Emergent coordination</td>
-            <td class="col-hsm check">Pheromone-based</td>
-            <td class="cross">Orchestrator-driven</td>
-            <td class="cross">Orchestrator-driven</td>
+            <td class="col-feature">Work after the conversation</td>
+            <td class="col-hsm check">Tasks, owners, agents, due work</td>
+            <td class="cross">User manages it</td>
+            <td class="partial">Spreadsheets and memory</td>
           </tr>
           <tr>
-            <td class="col-feature">Shared hypergraph memory</td>
-            <td class="col-hsm check">Native</td>
-            <td class="partial">Vector store only</td>
-            <td class="partial">Flat key-value</td>
+            <td class="col-feature">Company-specific context</td>
+            <td class="col-hsm check">Memory, SQL, schema, records</td>
+            <td class="partial">Prompt/upload dependent</td>
+            <td class="partial">Scattered across tools</td>
           </tr>
           <tr>
-            <td class="col-feature">Multi-agent consensus</td>
-            <td class="col-hsm check">Council protocol</td>
-            <td class="cross">None</td>
-            <td class="partial">Basic voting</td>
+            <td class="col-feature">Safe delegation</td>
+            <td class="col-hsm check">Policy, approval, reputation gates</td>
+            <td class="cross">No operating policy</td>
+            <td class="partial">Meetings and DMs</td>
           </tr>
           <tr>
-            <td class="col-feature">Federation across clusters</td>
-            <td class="col-hsm check">L5 protocol</td>
-            <td class="cross">Not supported</td>
-            <td class="cross">Not supported</td>
+            <td class="col-feature">Accountability</td>
+            <td class="col-hsm check">Evidence, audit trail, receipts</td>
+            <td class="cross">Mostly transcript only</td>
+            <td class="partial">Manual notes</td>
           </tr>
           <tr>
-            <td class="col-feature">Runtime skill discovery</td>
-            <td class="col-hsm check">Dynamic skill trees</td>
-            <td class="partial">Static tools only</td>
-            <td class="partial">Static tools only</td>
+            <td class="col-feature">Agent routing</td>
+            <td class="col-hsm check">Right agent, context, tools</td>
+            <td class="partial">Single assistant loop</td>
+            <td class="partial">Human dispatch</td>
           </tr>
           <tr>
-            <td class="col-feature">Full execution tracing</td>
-            <td class="col-hsm check">Every decision</td>
-            <td class="partial">Partial</td>
-            <td class="partial">Partial</td>
+            <td class="col-feature">Continuous learning</td>
+            <td class="col-hsm check">Corrections and outcomes persist</td>
+            <td class="partial">Conversation memory at best</td>
+            <td class="cross">Usually lost</td>
           </tr>
           <tr>
-            <td class="col-feature">Language</td>
-            <td class="col-hsm">Rust</td>
-            <td>Python</td>
-            <td>Python</td>
+            <td class="col-feature">Data-backed decisions</td>
+            <td class="col-hsm check">Checks company data before acting</td>
+            <td class="partial">Only if manually provided</td>
+            <td class="partial">Slow handoffs</td>
           </tr>
           <tr>
-            <td class="col-feature">LLM agnostic</td>
-            <td class="col-hsm check">Yes</td>
-            <td class="check">Yes</td>
-            <td class="check">Yes</td>
+            <td class="col-feature">Voice to action</td>
+            <td class="col-hsm check">Dictate intent into structured work</td>
+            <td class="partial">Dictation to chat</td>
+            <td class="cross">Manual capture</td>
           </tr>
           <tr>
-            <td class="col-feature">Single-binary deploy</td>
-            <td class="col-hsm check">Yes</td>
-            <td class="cross">No</td>
-            <td class="cross">No</td>
+            <td class="col-feature">Follow-up</td>
+            <td class="col-hsm check">System tracks what is waiting</td>
+            <td class="cross">User must remember</td>
+            <td class="partial">Depends on process</td>
           </tr>
           <tr>
-            <td class="col-feature">Open source license</td>
-            <td class="col-hsm check">MIT</td>
-            <td class="check">MIT</td>
-            <td class="check">MIT / Apache</td>
+            <td class="col-feature">Business learning loop</td>
+            <td class="col-hsm check">Memory, evals, policy deltas</td>
+            <td class="cross">No real operating loop</td>
+            <td class="partial">Retrospectives</td>
           </tr>
           <tr>
-            <td class="col-feature">Deterministic replay</td>
-            <td class="col-hsm check">Yes</td>
-            <td class="cross">No</td>
-            <td class="cross">No</td>
+            <td class="col-feature">Mental model</td>
+            <td class="col-hsm check">AI control room</td>
+            <td class="partial">Smart assistant</td>
+            <td class="partial">Human coordination</td>
           </tr>
         </tbody>
       </table>
@@ -4205,7 +4529,7 @@
           </svg>
         </div>
         <div class="eco-name">OpenAI</div>
-        <div class="eco-desc">GPT-4o, o1, o3 — plug any model into the swarm</div>
+        <div class="eco-desc">GPT-4o, o1, o3 - plug any model into the swarm</div>
         <div class="eco-tag">LLM</div>
       </div>
 
@@ -4217,7 +4541,7 @@
           </svg>
         </div>
         <div class="eco-name">Anthropic</div>
-        <div class="eco-desc">Claude 3.5 Sonnet &amp; Haiku as reasoning nodes</div>
+        <div class="eco-desc">Claude models can back review, research, and worker lanes</div>
         <div class="eco-tag">LLM</div>
       </div>
 
@@ -4230,7 +4554,7 @@
           </svg>
         </div>
         <div class="eco-name">Gemini</div>
-        <div class="eco-desc">Google Gemini Pro &amp; Flash via API</div>
+        <div class="eco-desc">Gemini models can back selected work modes via API</div>
         <div class="eco-tag">LLM</div>
       </div>
 
@@ -4242,7 +4566,7 @@
           </svg>
         </div>
         <div class="eco-name">Rust Core</div>
-        <div class="eco-desc">Zero-cost abstractions, fearless concurrency</div>
+        <div class="eco-desc">Rust powers the local Company OS API and worker runtime</div>
         <div class="eco-tag">Runtime</div>
       </div>
 
@@ -4267,7 +4591,7 @@
           </svg>
         </div>
         <div class="eco-name">LangChain</div>
-        <div class="eco-desc">Chain HSM-II nodes into multi-step pipelines</div>
+        <div class="eco-desc">Route Company OS tasks into existing agent workflows</div>
         <div class="eco-tag">Framework</div>
       </div>
 
@@ -4280,7 +4604,7 @@
           </svg>
         </div>
         <div class="eco-name">MCP</div>
-        <div class="eco-desc">Model Context Protocol for tool-use federation</div>
+        <div class="eco-desc">Model Context Protocol for governed tool access</div>
         <div class="eco-tag">Protocol</div>
       </div>
 
@@ -4292,11 +4616,11 @@
           </svg>
         </div>
         <div class="eco-name">WebAssembly</div>
-        <div class="eco-desc">Deploy HSM-II agent modules as WASM — run anywhere from browser to edge</div>
+        <div class="eco-desc">Run tool providers and workers behind governed Company OS actions</div>
         <div class="eco-tag">Deploy</div>
       </div>
 
-      <!-- Row 3 — full-width summary cell -->
+      <!-- Row 3 - full-width summary cell -->
       <div class="eco-cell eco-full">
         <div class="eco-icon" style="color:var(--coral)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" xmlns="http://www.w3.org/2000/svg">
@@ -4304,8 +4628,8 @@
           </svg>
         </div>
         <div>
-          <div class="eco-name" style="font-size:0.85rem;margin-bottom:0.3rem">Open API — bring your own stack</div>
-          <div class="eco-desc" style="max-width:600px">HSM-II exposes a language-agnostic gRPC + REST interface. Speak to the swarm from Python, TypeScript, Go, or anything that can send a message.</div>
+          <div class="eco-name" style="font-size:0.85rem;margin-bottom:0.3rem">Open API - bring your own tools</div>
+          <div class="eco-desc" style="max-width:600px">Company OS exposes HTTP, SDK, and MCP surfaces so AgentChat, workers, and external tools can create work, attach evidence, and update policy state.</div>
         </div>
         <div class="eco-tag" style="margin-top:0;margin-left:auto;white-space:nowrap">REST · gRPC · WebSocket</div>
       </div>
@@ -4318,8 +4642,8 @@
 <section id="cta">
   <div class="container">
     <div class="cta-inner">
-      <div class="cta-label">Ready to operate</div>
-      <h2 class="cta-title">Run your company<br>with durable agents</h2>
+      <div class="cta-label">AI control room</div>
+      <h2 class="cta-title">Talk to your company.<br>Watch work happen.</h2>
       <div class="cta-actions">
         <a href="docs/guide/operator-handbook.html" class="btn btn-primary">Start with operator guide →</a>
         <a href="docs/" class="btn btn-outline">Read docs</a>
@@ -4329,22 +4653,16 @@
 </section>
 
 <!-- ── TRUSTED BY BUILDERS ── -->
-<div class="trusted-strip" aria-label="Trusted by builders">
-  <p class="trusted-label">Trusted by builders</p>
+<div class="trusted-strip" aria-label="Built for teams that need proof">
+      <p class="trusted-label">Built for companies that need memory, control, and proof</p>
   <div class="trusted-overflow">
     <div class="trusted-track">
-      <span class="trusted-name">Replicate</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Scale AI</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Vercel</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">AI21 Labs</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Cohere</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Perplexity</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Replicate</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Scale AI</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Vercel</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">AI21 Labs</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Cohere</span><span class="trusted-dot">●</span>
-      <span class="trusted-name">Perplexity</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Local teams</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Ops teams</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Engineering</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Finance</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Support</span><span class="trusted-dot">●</span>
+      <span class="trusted-name">Founders</span>
     </div>
   </div>
 </div>
@@ -4354,7 +4672,7 @@
   <div class="container">
 
     <div class="footer-cta-band">
-      <h2 class="footer-cta-headline">Turn operator intent into<br><em>auditable execution</em>.</h2>
+      <h2 class="footer-cta-headline">Turn conversations into<br><em>company action</em>.</h2>
       <div class="footer-cta-actions">
         <a href="docs/guide/operator-handbook.html" class="footer-cta-primary">Open handbook →</a>
         <a href="docs/" class="footer-cta-secondary">Documentation</a>
@@ -4364,16 +4682,16 @@
     <div class="footer-top">
       <div class="footer-brand-col">
         <span class="footer-logo">HSM<span>-</span>II</span>
-        <p class="footer-tagline">Run your company with durable agents across goals, tasks, runs, memory, and governance, with clear proof of what was executed.</p>
+        <p class="footer-tagline">AgentChat is the AI control room powered by Company OS: memory, tasks, data, policy, security, evidence, and learning behind every run.</p>
         <span class="footer-mit">MIT License · v2.4.1</span>
       </div>
       <div>
         <span class="footer-col-title">Protocol</span>
         <ul class="footer-links">
           <li><a href="#">Specification</a></li>
-          <li><a href="#">Layer Reference</a></li>
-          <li><a href="#">Pheromone API</a></li>
-          <li><a href="#">Federation Protocol</a></li>
+          <li><a href="#">Operator Guide</a></li>
+          <li><a href="#">Governance API</a></li>
+          <li><a href="#">AgentChat Reference</a></li>
         </ul>
       </div>
       <div>
@@ -4406,7 +4724,7 @@
     </div>
 
     <div class="footer-bottom">
-      <span class="footer-copy">HSM-II &mdash; MIT License &mdash; 2024&ndash;2026</span>
+      <span class="footer-copy">HSM-II - MIT License - 2024&ndash;2026</span>
       <div class="footer-meta">
         <a href="#">Privacy</a>
         <a href="#">Terms</a>
@@ -4426,6 +4744,16 @@
 
 <!-- ── LOCOMOTIVE SCROLL ── -->
 <script src="https://cdn.jsdelivr.net/npm/locomotive-scroll@4.1.4/dist/locomotive-scroll.min.js"></script>
+<script type="module" src="space-crt-hero.js?v=space-bg-20260621-original"></script>
+<script>
+  (function () {
+    var fire = function () {
+      document.getElementById('crt-frame')?.classList.add('visible');
+      document.querySelector('.hero-fade')?.classList.add('in');
+    };
+    requestAnimationFrame(function () { requestAnimationFrame(fire); });
+  })();
+</script>
 
 <!-- ── LENIS ── -->
 <script src="https://unpkg.com/lenis@1.1.14/dist/lenis.min.js"></script>
@@ -4465,7 +4793,7 @@
     });
   });
 
-  // Parallax via Lenis scroll event — no rAF polling needed
+  // Parallax via Lenis scroll event - no rAF polling needed
   var wordmark = document.querySelector('.hero-wordmark');
   var heroSec  = document.getElementById('hero');
   lenis.on('scroll', function (e) {
@@ -4481,7 +4809,7 @@
 
 <!-- ── SCRIPTS ── -->
 <script>
-// ── HERO CANVAS — monochrome particle network ──
+// ── HERO CANVAS - monochrome particle network ──
 (function() {
   const canvas = document.getElementById('hero-canvas');
   const ctx = canvas.getContext('2d');
@@ -4791,7 +5119,7 @@
   });
 })();
 
-// ── GRAIN — animated noise canvas over hero ───────────────────────────────
+// ── GRAIN - animated noise canvas over hero ───────────────────────────────
 (function () {
   var canvas = document.getElementById('hero-grain');
   if (!canvas) return;
@@ -4811,7 +5139,7 @@
       data[i]     = v;
       data[i + 1] = v;
       data[i + 2] = v;
-      data[i + 3] = 28; // alpha — controls grain intensity
+      data[i + 3] = 28; // alpha - controls grain intensity
     }
     ctx.putImageData(imageData, 0, 0);
     requestAnimationFrame(grain);
@@ -4822,7 +5150,7 @@
   window.addEventListener('resize', resize, { passive: true });
 })();
 
-// ── TEXT SCRAMBLE — nav links ─────────────────────────────────────────────
+// ── TEXT SCRAMBLE - nav links ─────────────────────────────────────────────
 (function () {
   var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
@@ -4850,7 +5178,7 @@
   });
 })();
 
-// ── CARD TILT (fixed — cap-cards only, overflow handled) ─────────────────
+// ── CARD TILT (fixed - cap-cards only, overflow handled) ─────────────────
 (function () {
   var MAX = 8;
   document.querySelectorAll('.cap-card').forEach(function (card) {
@@ -4908,7 +5236,7 @@
 })();
 
 
-// ── HYPERGRAPH LIVE MONITOR ───────────────────────────────────────────────
+// ── WORK GRAPH LIVE MONITOR ───────────────────────────────────────────────
 (function () {
   var chars = '0123456789';
 
@@ -5003,12 +5331,12 @@
   // Company workspace cycler
   var orgEl = document.getElementById('cos-org-name');
   var companies = [
-    { name: 'Stripe',    projects: [['rgba(255,255,255,0.28)', 'Payments API Audit'], ['rgba(255,255,255,0.28)', 'Fraud Detection'], ['rgba(255,255,255,0.28)', 'Revenue Analytics']], tasks: ['✓ Transaction scan complete', '◌ Anomaly clustering', '○ Council review'] },
+    { name: 'Stripe',    projects: [['rgba(255,255,255,0.28)', 'Payments API Audit'], ['rgba(255,255,255,0.28)', 'Fraud Detection'], ['rgba(255,255,255,0.28)', 'Revenue Analytics']], tasks: ['✓ Transaction scan complete', '◌ Anomaly clustering', '○ Operator review'] },
     { name: 'Notion',    projects: [['rgba(255,255,255,0.28)', 'Docs Research'], ['rgba(255,255,255,0.28)', 'Feature Review'], ['rgba(255,255,255,0.28)', 'Usage Intelligence']], tasks: ['✓ Content indexed', '◌ Gap analysis', '○ Synthesis report'] },
-    { name: 'Linear',    projects: [['rgba(255,255,255,0.28)', 'Issue Triage'], ['rgba(255,255,255,0.28)', 'Code Review'], ['rgba(255,255,255,0.28)', 'Sprint Intelligence']], tasks: ['✓ PR scan complete', '◌ Priority clustering', '○ Council merge'] },
-    { name: 'Vercel',    projects: [['rgba(255,255,255,0.28)', 'Deploy Audit'], ['rgba(255,255,255,0.28)', 'Performance Review'], ['rgba(255,255,255,0.28)', 'Edge Analytics']], tasks: ['✓ Build logs scanned', '◌ Latency analysis', '○ Routing review'] },
+    { name: 'Linear',    projects: [['rgba(255,255,255,0.28)', 'Issue Triage'], ['rgba(255,255,255,0.28)', 'Code Review'], ['rgba(255,255,255,0.28)', 'Sprint Intelligence']], tasks: ['✓ PR scan complete', '◌ Priority clustering', '○ Human merge'] },
+    { name: 'Engineering',    projects: [['rgba(255,255,255,0.28)', 'Deploy Audit'], ['rgba(255,255,255,0.28)', 'Performance Review'], ['rgba(255,255,255,0.28)', 'Edge Analytics']], tasks: ['✓ Build logs scanned', '◌ Latency analysis', '○ Routing review'] },
     { name: 'GitHub',    projects: [['rgba(255,255,255,0.28)', 'PR Analysis'], ['rgba(255,255,255,0.28)', 'Security Scan'], ['rgba(255,255,255,0.28)', 'Traffic Intelligence']], tasks: ['✓ Repo scan done', '◌ Vuln clustering', '○ Report generation'] },
-    { name: 'Figma',     projects: [['rgba(255,255,255,0.28)', 'Design Audit'], ['rgba(255,255,255,0.28)', 'Component Review'], ['rgba(255,255,255,0.28)', 'Usage Patterns']], tasks: ['✓ Asset indexed', '◌ Pattern extraction', '○ Council synthesis'] },
+    { name: 'Figma',     projects: [['rgba(255,255,255,0.28)', 'Design Audit'], ['rgba(255,255,255,0.28)', 'Component Review'], ['rgba(255,255,255,0.28)', 'Usage Patterns']], tasks: ['✓ Asset indexed', '◌ Pattern extraction', '○ Human synthesis'] },
     { name: 'Datadog',   projects: [['rgba(255,255,255,0.28)', 'Alert Research'], ['rgba(255,255,255,0.28)', 'Trace Review'], ['rgba(255,255,255,0.28)', 'Cost Intelligence']], tasks: ['✓ Metrics scanned', '◌ Spike clustering', '○ Root cause report'] },
     { name: 'Snowflake', projects: [['rgba(255,255,255,0.28)', 'Query Audit'], ['rgba(255,255,255,0.28)', 'Pipeline Review'], ['rgba(255,255,255,0.28)', 'Cost Analytics']], tasks: ['✓ Query log scanned', '◌ Perf clustering', '○ Optimization plan'] },
   ];
@@ -5080,7 +5408,7 @@
 (function () {
   var opts = document.querySelectorAll('.deploy-opt');
   var nameEl = document.getElementById('deploy-term-name');
-  var names = ['hsmii — local', 'hsmii — docker', 'hsmii — kubernetes'];
+  var names = ['company-os - local', 'hsmii - docker', 'hsmii - kubernetes'];
   opts.forEach(function (opt, i) {
     opt.addEventListener('click', function () {
       var panelId = opt.getAttribute('data-panel');
@@ -5150,7 +5478,7 @@
   onScroll();
 })();
 
-// ── PARTICLE CANVAS — ambient in protocol section ────────────────────────
+// ── PARTICLE CANVAS - ambient in protocol section ────────────────────────
 (function () {
   var host = document.getElementById('protocol');
   if (!host) return;
