@@ -91,8 +91,7 @@ Diagnostics:
 
 ## Integration Points
 
-This first slice deliberately stops at a safe contract and diagnostic surface.
-It reuses:
+The runtime lane now reuses:
 
 - `company_agents.adapter_type` and `adapter_config`
 - markdown agent definitions and inline runtime declarations
@@ -101,9 +100,63 @@ It reuses:
 - run execution events and verified-run output/cost badges
 - `model_gateway.rs` for paid provider budget enforcement
 
-Next implementation slice: make the worker dispatcher honor
-`adapter_type = "external"` by producing a no-model wake run, then add bridged
-relay endpoints for `/progress/:runId` and `/complete/:runId`.
+When `execute-worker` resolves an agent whose `adapter_type = "external"`, it
+does not start the native LLM worker. It creates a cost-safe `agent_runs` row
+with `external_system = "external_adapter"`, `server_runs_model = false`,
+`emits_usage_or_cost = false`, and `cost_usd = null`, then wakes the external
+runner.
+
+## Runtime Wake API
+
+Company OS can create an external wake directly:
+
+```text
+POST /api/company/companies/:company_id/external-adapter/wake
+```
+
+Body fields:
+
+- `taskId`: optional Company OS task id.
+- `companyAgentId`: optional Company OS agent id.
+- `externalRunId`: optional idempotency key from the runner side.
+- `adapterConfig`: external adapter config, using the same shape as diagnostics.
+- `actor`: operator or agent actor name.
+- `prompt`: task prompt sent to the runner.
+- `context`: structured task/company context.
+- `instructionsBundle`: desired instructions for the external runner.
+- `skills`: desired skills for the external runner to materialize.
+
+The wake creates these receipts in `run_execution_events`:
+
+- `external_adapter_wake_created`
+- `external_adapter_wake_sent` when a webhook/bridged delivery succeeds
+- `external_adapter_wake_failed` when delivery fails
+
+`noop` mode records the wake and returns without sending HTTP. `webhook` and
+`bridged` send a bounded request to the configured URL with redirects disabled.
+
+## Runner Relay API
+
+External runners write their lifecycle back into Company OS with:
+
+```text
+POST /api/company/companies/:company_id/agent-runs/:run_id/external-adapter/claim
+POST /api/company/companies/:company_id/agent-runs/:run_id/external-adapter/progress
+POST /api/company/companies/:company_id/agent-runs/:run_id/external-adapter/complete
+```
+
+These endpoints only accept runs whose metadata marks them as
+`execution_mode = "external_adapter"`.
+
+Runner receipts:
+
+- `external_adapter_runner_claimed`
+- `external_adapter_runner_progress`
+- `external_adapter_runner_completed`
+
+`claim` and `progress` keep the run in `running`. `complete` maps runner status
+to `success`, `cancelled`, or `error`, stamps `finished_at`, and records
+`execution_verified = true` only for successful completion.
 
 ## SearXNG Search Adapter
 
@@ -169,12 +222,12 @@ still shows what happened.
 
 ## Paperclip-Parity Backlog
 
-This SearXNG slice closes the self-hosted search adapter gap, but it does not
-claim full Paperclip parity. The remaining important slices are:
+The SearXNG and runtime wake slices close the self-hosted search and no-model
+external-runner dispatch gaps, but they do not claim full Paperclip parity. The
+remaining important slices are:
 
-- external runner dispatch: `adapter_type = "external"` should produce a
-  no-model wake run, runner claim, progress relay, completion endpoint, and
-  bounded bridged lifecycle tests
+- bridged lifecycle hardening: claim timeout degradation, idle timeout
+  finalization, absolute max lifetime enforcement, and DB-backed smoke tests
 - routines: first-class routine definitions, routine runs, env/secrets,
   coalescing, wakeups, UI history, and broad action types
 - per-agent budgets: monthly spend by agent ref, 80 percent warning, 100

@@ -86,6 +86,7 @@ pub(crate) struct ExecuteTaskRow {
     pub(crate) title: String,
     pub(crate) specification: Option<String>,
     pub(crate) checked_out_by: Option<String>,
+    pub(crate) owner_persona: Option<String>,
     pub(crate) company_id: Uuid,
     pub(crate) goal_ancestry: serde_json::Value,
     pub(crate) context_notes: serde_json::Value,
@@ -821,7 +822,7 @@ pub async fn execute_worker_inner(
         return Err(no_db());
     };
     let task = sqlx::query_as::<_, ExecuteTaskRow>(
-        r#"SELECT title, specification, checked_out_by,
+        r#"SELECT title, specification, checked_out_by, owner_persona,
                   company_id, goal_ancestry, context_notes, capability_refs,
                   primary_goal_id, parent_task_id
            FROM tasks WHERE id = $1"#,
@@ -857,6 +858,77 @@ pub async fn execute_worker_inner(
         })
         .unwrap_or_else(|| "worker-agent-loop".to_string());
 
+    let agent_run_profile = super::agents::resolve_run_profile_for_task(
+        pool,
+        task.company_id,
+        &actor,
+        task.owner_persona.as_deref(),
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let skill_slug = body
+        .skill_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "operator-chat".to_string());
+
+    if agent_run_profile
+        .adapter_type
+        .as_deref()
+        .map(|s| s.trim().eq_ignore_ascii_case("external"))
+        .unwrap_or(false)
+    {
+        let base_prompt = body.prompt.clone().unwrap_or_else(|| {
+            format!(
+                "Execute this task through the external runner.\n\nTitle: {}\n\nSpecification:\n{}",
+                task.title,
+                task.specification
+                    .as_deref()
+                    .unwrap_or("(no specification)")
+            )
+        });
+        let wake = super::external_adapter::ExternalWakeBody {
+            task_id: Some(task_id),
+            company_agent_id: agent_run_profile.agent_id,
+            external_run_id: None,
+            adapter_config: Some(agent_run_profile.adapter_config.clone()),
+            actor: Some(actor.clone()),
+            prompt: Some(base_prompt),
+            context: Some(json!({
+                "source": "execute-worker",
+                "skill_slug": skill_slug,
+                "task_title": task.title,
+                "task_specification": task.specification,
+                "checked_out_by": task.checked_out_by,
+                "owner_persona": task.owner_persona,
+                "agent_run_profile": agent_run_profile,
+            })),
+            instructions_bundle: None,
+            skills: None,
+        };
+        let response = super::external_adapter::dispatch_external_wake(pool, task.company_id, wake)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": format!("external adapter dispatch failed: {e}") })),
+                )
+            })?;
+        return Ok(Json(json!({
+            "status": "running",
+            "execution_mode": "external_adapter",
+            "external_adapter": response,
+        })));
+    }
+
     // Create an agent_runs record so tools can reference the run_id and
     // the governance layer has a canonical execution record.
     // No external_run_id to avoid unique-constraint conflicts on re-dispatch.
@@ -875,14 +947,6 @@ pub async fn execute_worker_inner(
             Json(json!({ "error": format!("failed to create agent_runs record: {e}") })),
         )
     })?;
-
-    let skill_slug = body
-        .skill_slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "operator-chat".to_string());
 
     // Build rich company context prefix (goals, team, skills, memories, handoff notes)
     let context_prefix = build_worker_context_prefix(pool, &task, &actor).await;

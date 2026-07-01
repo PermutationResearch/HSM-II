@@ -63,6 +63,40 @@ test("HTTP API exposes external adapter contract and diagnostics", () => {
   );
 });
 
+test("Company OS runtime dispatches external adapter runs with receipts", () => {
+  const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
+  const externalAdapter = read("src/company_os/external_adapter.rs");
+  const worker = read("src/company_os/http_worker.rs");
+
+  [
+    "/api/company/companies/:company_id/external-adapter/wake",
+    "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/claim",
+    "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/progress",
+    "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/complete",
+  ].forEach((route) => assert.match(externalAdapter, new RegExp(route.replaceAll("/", "\\/"))));
+
+  [
+    "external_adapter_wake_created",
+    "external_adapter_wake_sent",
+    "external_adapter_wake_failed",
+    "external_adapter_runner_claimed",
+    "external_adapter_runner_progress",
+    "external_adapter_runner_completed",
+  ].forEach((eventType) => assert.match(externalAdapter, new RegExp(eventType)));
+
+  assert.match(externalAdapter, /pub async fn dispatch_external_wake/);
+  assert.match(externalAdapter, /external_system,\s*status,\s*summary,\s*meta/);
+  assert.match(externalAdapter, /server_runs_model": false/);
+  assert.match(externalAdapter, /emits_usage_or_cost": false/);
+  assert.match(externalAdapter, /"cost_usd": Value::Null/);
+  assert.match(worker, /resolve_run_profile_for_task/);
+  assert.match(worker, /adapter_type[\s\S]*eq_ignore_ascii_case\("external"\)/);
+  assert.match(worker, /execution_mode": "external_adapter"/);
+  assert.match(doc, /Runtime Wake API/);
+  assert.match(doc, /Runner Relay API/);
+  assert.doesNotMatch(doc, /Next implementation slice: make the worker dispatcher honor/);
+});
+
 test("Company OS has SearXNG JSON search with bounded fallback behavior", () => {
   const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
   const env = read(".env.example");
