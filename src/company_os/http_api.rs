@@ -23,6 +23,7 @@ pub fn router() -> Router<ConsoleState> {
         // GET /api/company/external-adapter/contract
         // POST /api/company/external-adapter/diagnose
         .merge(external_adapter::router())
+        .merge(paperclip_parity::router())
         .merge(dead_star::router())
         .merge(agents::router())
         .merge(agent_runs::router())
@@ -4501,6 +4502,8 @@ pub(crate) async fn enforce_runtime_budget_stop(
     company_id: Uuid,
     agent_ref: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    paperclip_parity::enforce_agent_monthly_budget(pool, company_id, agent_ref).await?;
+
     let company_home: Option<String> =
         sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
             .bind(company_id)

@@ -65,6 +65,7 @@ pub mod native_api;
 pub mod onboarding_contracts;
 mod openapi_connector;
 mod paperclip_import;
+mod paperclip_parity;
 pub mod paperclip_sync;
 mod patch_registry;
 mod pdf_text;

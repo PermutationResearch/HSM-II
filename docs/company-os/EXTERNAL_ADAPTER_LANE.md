@@ -179,6 +179,38 @@ Timed-out runs are marked `error`, stamped with `finished_at`, and patched with
 `reconcile_reason`, `terminal_status = "error"`, and
 `execution_verified = false` in external-adapter metadata.
 
+## Paperclip-Parity Runtime Surfaces
+
+Company OS now exposes productized runtime surfaces for the remaining
+Paperclip-style gaps while keeping `company_agents`, `agent_runs`, tasks,
+skills, spend, and receipts as the canonical ledgers:
+
+- external adapter install/register/migrate/verify:
+  `POST /api/company/companies/:company_id/external-adapter/install`,
+  `POST /api/company/companies/:company_id/external-adapter/:install_id/migrate-agent`,
+  and `POST /api/company/companies/:company_id/external-adapter/:install_id/verify`
+- runner authoring guarantee: migrated external agents carry desired
+  instructions, skills, capabilities, and local writeback-auth requirements in
+  `adapter_config`
+- canonical role contract: migrated agents receive a role-owned
+  `role_instruction_contract` with owns/does-not-own scope
+- first-class routines:
+  `/api/company/companies/:company_id/routines` and
+  `/api/company/companies/:company_id/routines/:routine_id/runs`
+- per-agent monthly budgets:
+  `/api/company/companies/:company_id/agent-budgets/status`, plus 80 percent
+  warning and 100 percent hard pause in runtime budget enforcement
+- unified receipts:
+  `/api/company/companies/:company_id/receipts` combines run events,
+  governance events, and spend events
+- skills store:
+  `/api/company/companies/:company_id/skills-store` and
+  `/api/company/companies/:company_id/skills-store/install`
+- sandbox provider plugin registry:
+  `/api/company/companies/:company_id/sandbox-providers`
+- tenant isolation audit:
+  `/api/company/companies/:company_id/tenant-isolation/audit`
+
 ## SearXNG Search Adapter
 
 Company OS also has a concrete search-only external adapter path:

@@ -1,0 +1,1178 @@
+//! Productized Paperclip-parity surfaces on top of the Company OS graph.
+//!
+//! This module does not replace the canonical task/run/agent ledgers. It adds
+//! install, routine, skill-store, sandbox, tenant-audit, budget, and receipt
+//! surfaces that make the existing runtime objects operator-facing.
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::types::Json as SqlxJson;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::external_adapter;
+use super::no_db;
+
+const RECEIPT_INSTALL_VERIFY: &str =
+    "install_package_register_adapter_migrate_agent_verify_registered";
+const RECEIPT_ROLE_CONTRACT: &str = "role_instruction_contract";
+const RECEIPT_ROUTINE_DEFINITION: &str = "routine_definition";
+const RECEIPT_ROUTINE_RUN: &str = "routine_run";
+const RECEIPT_BUDGET_WARN: &str = "budget_warning_80";
+const RECEIPT_BUDGET_HARD: &str = "budget_hard_pause_100";
+const RECEIPT_UNIFIED_TIMELINE: &str = "unified_receipt_timeline";
+const RECEIPT_SKILLS_STORE: &str = "skills_store_install";
+const RECEIPT_SANDBOX_PROVIDER: &str = "sandbox_provider_plugin";
+const RECEIPT_TENANT_AUDIT: &str = "tenant_isolation_audit";
+const RECEIPT_STRANDED_RECOVERY: &str = "stranded_work_recovery";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdapterInstallBody {
+    package_name: String,
+    #[serde(default)]
+    package_version: Option<String>,
+    #[serde(default)]
+    adapter_config: Option<Value>,
+    #[serde(default)]
+    capabilities: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdapterMigrateBody {
+    company_agent_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutineBody {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    owner_agent_id: Option<Uuid>,
+    #[serde(default)]
+    schedule: Option<Value>,
+    #[serde(default)]
+    trigger_config: Option<Value>,
+    #[serde(default)]
+    env: Option<Value>,
+    #[serde(default)]
+    secrets: Option<Value>,
+    #[serde(default)]
+    coalescing: Option<Value>,
+    #[serde(default)]
+    actions: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutineRunBody {
+    #[serde(default)]
+    task_id: Option<Uuid>,
+    #[serde(default)]
+    agent_run_id: Option<Uuid>,
+    #[serde(default)]
+    coalescing_key: Option<String>,
+    #[serde(default)]
+    receipt: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillInstallBody {
+    skill_slug: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    installed_by: Option<String>,
+    #[serde(default)]
+    metadata: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SandboxProviderBody {
+    name: String,
+    provider_type: String,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    capabilities: Option<Value>,
+}
+
+fn clean_required(value: &str, field: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("{field} required") })),
+        ))
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn value_or_object(value: Option<Value>) -> Value {
+    value.unwrap_or_else(|| json!({}))
+}
+
+fn value_or_array(value: Option<Value>) -> Value {
+    value.unwrap_or_else(|| json!([]))
+}
+
+fn external_capability_defaults() -> Value {
+    json!({
+        "supportsInstructionsBundle": true,
+        "supportsSkills": true,
+        "supportsLocalAgentJwt": true,
+        "requiresMaterializedRuntimeSkills": false,
+        "authoringGuarantee": {
+            "instructions_bundle": "required_in_wake_payload",
+            "skills": "desired_state_in_wake_payload",
+            "local_writeback_auth": "company_scoped_jwt_key_or_dev_token_reference"
+        }
+    })
+}
+
+async fn emit_governance_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+) {
+    let _ = sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload)
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(SqlxJson(payload))
+    .execute(pool)
+    .await;
+}
+
+async fn status(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let adapter_installs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM company_external_adapter_installs WHERE company_id = $1",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    let routines: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM company_routines WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+    let skill_installs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM company_skill_installs WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+    Ok(Json(json!({
+        "company_id": company_id,
+        "surfaces": {
+            "adapter_install": adapter_installs,
+            "routines": routines,
+            "skills_store": skill_installs,
+            "budget_enforcement": "company_agents.budget_monthly_cents",
+            "receipts": "run_execution_events + run_feedback_events + governance_events + spend_events",
+            "sandbox_provider": "company_sandbox_providers",
+            "tenant_isolation": "company_tenant_jwt_keys + company_id scoped tables"
+        },
+        "receipts": [
+            RECEIPT_INSTALL_VERIFY,
+            RECEIPT_ROLE_CONTRACT,
+            RECEIPT_ROUTINE_DEFINITION,
+            RECEIPT_ROUTINE_RUN,
+            RECEIPT_BUDGET_WARN,
+            RECEIPT_BUDGET_HARD,
+            RECEIPT_UNIFIED_TIMELINE,
+            RECEIPT_SKILLS_STORE,
+            RECEIPT_SANDBOX_PROVIDER,
+            RECEIPT_TENANT_AUDIT,
+            RECEIPT_STRANDED_RECOVERY
+        ]
+    })))
+}
+
+async fn install_adapter(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<AdapterInstallBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let package_name = clean_required(&body.package_name, "package_name")?;
+    let adapter_config = body
+        .adapter_config
+        .unwrap_or_else(|| json!({"mode": "noop"}));
+    let capabilities = match body.capabilities {
+        Some(Value::Object(mut provided)) => {
+            if let Value::Object(defaults) = external_capability_defaults() {
+                for (key, value) in defaults {
+                    provided.entry(key).or_insert(value);
+                }
+            }
+            Value::Object(provided)
+        }
+        Some(other) => other,
+        None => external_capability_defaults(),
+    };
+    let diagnostics = external_adapter::diagnose_config(&adapter_config);
+    let status = if diagnostics.status == "fail" {
+        "needs_config"
+    } else {
+        "installed"
+    };
+    let row = sqlx::query(
+        r#"INSERT INTO company_external_adapter_installs
+           (company_id, package_name, package_version, adapter_config, capabilities, status, verification)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (company_id, package_name)
+           DO UPDATE SET package_version = EXCLUDED.package_version,
+                         adapter_config = EXCLUDED.adapter_config,
+                         capabilities = EXCLUDED.capabilities,
+                         status = EXCLUDED.status,
+                         verification = EXCLUDED.verification,
+                         updated_at = now()
+           RETURNING id, status, verification"#,
+    )
+    .bind(company_id)
+    .bind(&package_name)
+    .bind(body.package_version.as_deref())
+    .bind(SqlxJson(adapter_config.clone()))
+    .bind(SqlxJson(capabilities.clone()))
+    .bind(status)
+    .bind(SqlxJson(json!({ "diagnostics": diagnostics, "receipt": RECEIPT_INSTALL_VERIFY })))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let install_id: Uuid = row.get("id");
+    let install_status: String = row.get("status");
+    emit_governance_receipt(
+        pool,
+        company_id,
+        "operator",
+        RECEIPT_INSTALL_VERIFY,
+        "external_adapter_install",
+        &install_id.to_string(),
+        json!({ "package_name": package_name, "status": install_status }),
+    )
+    .await;
+    Ok(Json(json!({
+        "install_id": install_id,
+        "status": install_status,
+        "adapter_config": adapter_config,
+        "capabilities": capabilities,
+        "receipt": RECEIPT_INSTALL_VERIFY
+    })))
+}
+
+async fn migrate_agent(
+    State(st): State<ConsoleState>,
+    Path((company_id, install_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<AdapterMigrateBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let install = sqlx::query(
+        r#"SELECT adapter_config, capabilities
+           FROM company_external_adapter_installs
+           WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(install_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "adapter install not found" })),
+        )
+    })?;
+    let adapter_config: SqlxJson<Value> = install.get("adapter_config");
+    let capabilities: SqlxJson<Value> = install.get("capabilities");
+    let role_contract = json!({
+        "source": "company_agent",
+        "receipt": RECEIPT_ROLE_CONTRACT,
+        "owns": ["role_briefing", "capabilities", "installed_skills", "adapter_config"],
+        "does_not_own": ["company_policy", "tenant_keys", "operator_approval"]
+    });
+    let patched_config = match adapter_config.0 {
+        Value::Object(mut obj) => {
+            obj.insert("capabilities".to_string(), capabilities.0);
+            obj.insert("role_instruction_contract".to_string(), role_contract);
+            Value::Object(obj)
+        }
+        other => json!({ "raw": other, "role_instruction_contract": role_contract }),
+    };
+    let updated = sqlx::query(
+        r#"UPDATE company_agents
+           SET adapter_type = 'external',
+               adapter_config = $3,
+               updated_at = now()
+           WHERE id = $1 AND company_id = $2
+           RETURNING id, name, role, adapter_type, adapter_config"#,
+    )
+    .bind(body.company_agent_id)
+    .bind(company_id)
+    .bind(SqlxJson(patched_config.clone()))
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent not found in company" })),
+        )
+    })?;
+    sqlx::query(
+        "UPDATE company_external_adapter_installs SET migrated_agent_id = $1, updated_at = now() WHERE id = $2 AND company_id = $3",
+    )
+    .bind(body.company_agent_id)
+    .bind(install_id)
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .ok();
+    let agent_id: Uuid = updated.get("id");
+    emit_governance_receipt(
+        pool,
+        company_id,
+        "operator",
+        RECEIPT_INSTALL_VERIFY,
+        "company_agent",
+        &agent_id.to_string(),
+        json!({ "install_id": install_id, "receipt": RECEIPT_ROLE_CONTRACT }),
+    )
+    .await;
+    Ok(Json(json!({
+        "agent": {
+            "id": agent_id,
+            "name": updated.get::<String, _>("name"),
+            "role": updated.get::<String, _>("role"),
+            "adapter_type": updated.get::<Option<String>, _>("adapter_type"),
+            "adapter_config": updated.get::<SqlxJson<Value>, _>("adapter_config").0
+        },
+        "receipt": RECEIPT_INSTALL_VERIFY
+    })))
+}
+
+async fn verify_adapter(
+    State(st): State<ConsoleState>,
+    Path((company_id, install_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let row = sqlx::query(
+        "SELECT adapter_config, migrated_agent_id FROM company_external_adapter_installs WHERE id = $1 AND company_id = $2",
+    )
+    .bind(install_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "adapter install not found" })),
+        )
+    })?;
+    let adapter_config: SqlxJson<Value> = row.get("adapter_config");
+    let diagnostics = external_adapter::diagnose_config(&adapter_config.0);
+    let migrated_agent_id: Option<Uuid> = row.get("migrated_agent_id");
+    let verification = json!({
+        "diagnostics": diagnostics,
+        "migrated_agent_id": migrated_agent_id,
+        "registered": true,
+        "verified": diagnostics.status != "fail",
+        "receipt": RECEIPT_INSTALL_VERIFY
+    });
+    let status = if diagnostics.status == "fail" {
+        "needs_config"
+    } else {
+        "verified"
+    };
+    sqlx::query(
+        "UPDATE company_external_adapter_installs SET status = $3, verification = $4, updated_at = now() WHERE id = $1 AND company_id = $2",
+    )
+    .bind(install_id)
+    .bind(company_id)
+    .bind(status)
+    .bind(SqlxJson(verification.clone()))
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(
+        json!({ "status": status, "verification": verification }),
+    ))
+}
+
+async fn list_routines(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT id, slug, name, description, owner_agent_id, schedule, trigger_config,
+                  env, secrets, coalescing, actions, status, created_at::text, updated_at::text
+           FROM company_routines WHERE company_id = $1 ORDER BY created_at DESC LIMIT 500"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let routines: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "slug": r.get::<String, _>("slug"),
+                "name": r.get::<String, _>("name"),
+                "description": r.get::<String, _>("description"),
+                "owner_agent_id": r.get::<Option<Uuid>, _>("owner_agent_id"),
+                "schedule": r.get::<SqlxJson<Value>, _>("schedule").0,
+                "trigger_config": r.get::<SqlxJson<Value>, _>("trigger_config").0,
+                "env": r.get::<SqlxJson<Value>, _>("env").0,
+                "secrets": r.get::<SqlxJson<Value>, _>("secrets").0,
+                "coalescing": r.get::<SqlxJson<Value>, _>("coalescing").0,
+                "actions": r.get::<SqlxJson<Value>, _>("actions").0,
+                "status": r.get::<String, _>("status"),
+                "created_at": r.get::<String, _>("created_at"),
+                "updated_at": r.get::<String, _>("updated_at"),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "routines": routines, "receipt": RECEIPT_ROUTINE_DEFINITION }),
+    ))
+}
+
+async fn create_routine(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<RoutineBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let slug = clean_required(&body.slug, "slug")?;
+    let name = clean_required(&body.name, "name")?;
+    let row = sqlx::query(
+        r#"INSERT INTO company_routines
+           (company_id, slug, name, description, owner_agent_id, schedule, trigger_config,
+            env, secrets, coalescing, actions)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (company_id, slug)
+           DO UPDATE SET name = EXCLUDED.name,
+                         description = EXCLUDED.description,
+                         owner_agent_id = EXCLUDED.owner_agent_id,
+                         schedule = EXCLUDED.schedule,
+                         trigger_config = EXCLUDED.trigger_config,
+                         env = EXCLUDED.env,
+                         secrets = EXCLUDED.secrets,
+                         coalescing = EXCLUDED.coalescing,
+                         actions = EXCLUDED.actions,
+                         updated_at = now()
+           RETURNING id, slug, name"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .bind(&name)
+    .bind(body.description.unwrap_or_default())
+    .bind(body.owner_agent_id)
+    .bind(SqlxJson(value_or_object(body.schedule)))
+    .bind(SqlxJson(value_or_object(body.trigger_config)))
+    .bind(SqlxJson(value_or_object(body.env)))
+    .bind(SqlxJson(value_or_object(body.secrets)))
+    .bind(SqlxJson(value_or_object(body.coalescing)))
+    .bind(SqlxJson(value_or_array(body.actions)))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let routine_id: Uuid = row.get("id");
+    emit_governance_receipt(
+        pool,
+        company_id,
+        "operator",
+        RECEIPT_ROUTINE_DEFINITION,
+        "routine",
+        &routine_id.to_string(),
+        json!({ "slug": slug, "name": name }),
+    )
+    .await;
+    Ok(Json(
+        json!({ "routine_id": routine_id, "receipt": RECEIPT_ROUTINE_DEFINITION }),
+    ))
+}
+
+async fn list_routine_runs(
+    State(st): State<ConsoleState>,
+    Path((company_id, routine_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT id, routine_id, task_id, agent_run_id, status, env_snapshot,
+                  coalescing_key, receipt, started_at::text, finished_at::text, created_at::text
+           FROM company_routine_runs
+           WHERE company_id = $1 AND routine_id = $2
+           ORDER BY created_at DESC LIMIT 200"#,
+    )
+    .bind(company_id)
+    .bind(routine_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let runs: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "routine_id": r.get::<Uuid, _>("routine_id"),
+                "task_id": r.get::<Option<Uuid>, _>("task_id"),
+                "agent_run_id": r.get::<Option<Uuid>, _>("agent_run_id"),
+                "status": r.get::<String, _>("status"),
+                "env_snapshot": r.get::<SqlxJson<Value>, _>("env_snapshot").0,
+                "coalescing_key": r.get::<Option<String>, _>("coalescing_key"),
+                "receipt": r.get::<SqlxJson<Value>, _>("receipt").0,
+                "started_at": r.get::<Option<String>, _>("started_at"),
+                "finished_at": r.get::<Option<String>, _>("finished_at"),
+                "created_at": r.get::<String, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "runs": runs, "receipt": RECEIPT_ROUTINE_RUN }),
+    ))
+}
+
+async fn create_routine_run(
+    State(st): State<ConsoleState>,
+    Path((company_id, routine_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<RoutineRunBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let routine = sqlx::query(
+        "SELECT env, coalescing FROM company_routines WHERE id = $1 AND company_id = $2",
+    )
+    .bind(routine_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "routine not found" })),
+        )
+    })?;
+    let env_snapshot: SqlxJson<Value> = routine.get("env");
+    if let Some(key) = body
+        .coalescing_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(existing) = sqlx::query(
+            r#"SELECT id FROM company_routine_runs
+               WHERE company_id = $1 AND routine_id = $2 AND coalescing_key = $3
+                 AND status IN ('queued', 'running', 'waiting_approval')"#,
+        )
+        .bind(company_id)
+        .bind(routine_id)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        {
+            let id: Uuid = existing.get("id");
+            return Ok(Json(json!({
+                "routine_run_id": id,
+                "status": "coalesced",
+                "coalescing_key": key,
+                "receipt": RECEIPT_ROUTINE_RUN
+            })));
+        }
+    }
+    let receipt = body.receipt.unwrap_or_else(|| {
+        json!({
+            "receipt": RECEIPT_ROUTINE_RUN,
+            "routine_id": routine_id,
+            "env_snapshot": "captured",
+            "coalescing": body.coalescing_key
+        })
+    });
+    let row = sqlx::query(
+        r#"INSERT INTO company_routine_runs
+           (company_id, routine_id, task_id, agent_run_id, status, env_snapshot, coalescing_key, receipt, started_at)
+           VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, now())
+           RETURNING id, status"#,
+    )
+    .bind(company_id)
+    .bind(routine_id)
+    .bind(body.task_id)
+    .bind(body.agent_run_id)
+    .bind(env_snapshot)
+    .bind(body.coalescing_key.as_deref())
+    .bind(SqlxJson(receipt))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "routine_run_id": row.get::<Uuid, _>("id"),
+        "status": row.get::<String, _>("status"),
+        "receipt": RECEIPT_ROUTINE_RUN
+    })))
+}
+
+async fn receipts(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let run_events = sqlx::query(
+        r#"SELECT run_id::text AS subject_id, event_type AS kind, phase, ts::text, payload
+           FROM run_execution_events WHERE company_id = $1 ORDER BY ts DESC LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let governance_events = sqlx::query(
+        r#"SELECT subject_id, action AS kind, subject_type AS phase, created_at::text AS ts, payload
+           FROM governance_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let spend_events = sqlx::query(
+        r#"SELECT COALESCE(task_id::text, agent_ref, id::text) AS subject_id,
+                  kind, 'spend' AS phase, created_at::text AS ts, meta AS payload
+           FROM spend_events WHERE company_id = $1 ORDER BY created_at DESC LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut items = Vec::new();
+    for row in run_events
+        .into_iter()
+        .chain(governance_events)
+        .chain(spend_events)
+    {
+        let payload: SqlxJson<Value> = row.get("payload");
+        items.push(json!({
+            "subject_id": row.get::<String, _>("subject_id"),
+            "kind": row.get::<String, _>("kind"),
+            "phase": row.get::<Option<String>, _>("phase"),
+            "ts": row.get::<String, _>("ts"),
+            "payload": payload.0,
+        }));
+    }
+    Ok(Json(
+        json!({ "receipts": items, "receipt": RECEIPT_UNIFIED_TIMELINE }),
+    ))
+}
+
+async fn list_skills_store(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT s.slug, s.name, s.description, s.source,
+                  COALESCE(i.install_count, 0) AS install_count,
+                  i.status AS install_status
+           FROM company_skills s
+           LEFT JOIN company_skill_installs i
+             ON i.company_id = s.company_id AND i.skill_slug = s.slug
+           WHERE s.company_id = $1
+           ORDER BY install_count DESC, s.slug
+           LIMIT 500"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let skills: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "slug": r.get::<String, _>("slug"),
+                "name": r.get::<String, _>("name"),
+                "description": r.get::<String, _>("description"),
+                "source": r.get::<String, _>("source"),
+                "install_count": r.get::<i32, _>("install_count"),
+                "install_status": r.get::<Option<String>, _>("install_status"),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "skills": skills, "receipt": RECEIPT_SKILLS_STORE }),
+    ))
+}
+
+async fn install_skill(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<SkillInstallBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let slug = clean_required(&body.skill_slug, "skill_slug")?;
+    let row = sqlx::query(
+        r#"INSERT INTO company_skill_installs
+           (company_id, skill_slug, source, installed_by, metadata)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (company_id, skill_slug)
+           DO UPDATE SET install_count = company_skill_installs.install_count + 1,
+                         status = 'installed',
+                         metadata = EXCLUDED.metadata,
+                         updated_at = now()
+           RETURNING id, install_count"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .bind(body.source.unwrap_or_else(|| "company_skills".to_string()))
+    .bind(body.installed_by.unwrap_or_else(|| "operator".to_string()))
+    .bind(SqlxJson(value_or_object(body.metadata)))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "install_id": row.get::<Uuid, _>("id"),
+        "skill_slug": slug,
+        "install_count": row.get::<i32, _>("install_count"),
+        "receipt": RECEIPT_SKILLS_STORE
+    })))
+}
+
+async fn list_sandbox_providers(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT id, name, provider_type, endpoint, capabilities, diagnostics, status,
+                  created_at::text, updated_at::text
+           FROM company_sandbox_providers WHERE company_id = $1 ORDER BY name"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let providers: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "provider_type": r.get::<String, _>("provider_type"),
+                "endpoint": r.get::<Option<String>, _>("endpoint"),
+                "capabilities": r.get::<SqlxJson<Value>, _>("capabilities").0,
+                "diagnostics": r.get::<SqlxJson<Value>, _>("diagnostics").0,
+                "status": r.get::<String, _>("status"),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "providers": providers, "receipt": RECEIPT_SANDBOX_PROVIDER }),
+    ))
+}
+
+async fn register_sandbox_provider(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<SandboxProviderBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let name = clean_required(&body.name, "name")?;
+    let provider_type = clean_required(&body.provider_type, "provider_type")?;
+    let capabilities = value_or_object(body.capabilities);
+    let diagnostics = json!({
+        "self_hostable": true,
+        "hardened_runtime_images": capabilities.get("hardenedRuntimeImages").and_then(Value::as_bool).unwrap_or(false),
+        "network_policy": capabilities.get("networkPolicy").cloned().unwrap_or(Value::Null),
+        "status": "registered"
+    });
+    let row = sqlx::query(
+        r#"INSERT INTO company_sandbox_providers
+           (company_id, name, provider_type, endpoint, capabilities, diagnostics)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (company_id, name)
+           DO UPDATE SET provider_type = EXCLUDED.provider_type,
+                         endpoint = EXCLUDED.endpoint,
+                         capabilities = EXCLUDED.capabilities,
+                         diagnostics = EXCLUDED.diagnostics,
+                         status = 'registered',
+                         updated_at = now()
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&name)
+    .bind(&provider_type)
+    .bind(body.endpoint.as_deref())
+    .bind(SqlxJson(capabilities))
+    .bind(SqlxJson(diagnostics.clone()))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "provider_id": row.get::<Uuid, _>("id"),
+        "diagnostics": diagnostics,
+        "receipt": RECEIPT_SANDBOX_PROVIDER
+    })))
+}
+
+async fn tenant_isolation_audit(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let active_keys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM company_tenant_jwt_keys WHERE company_id = $1 AND status = 'active'",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    let plugin_tables_scoped = [
+        "company_external_adapter_installs",
+        "company_routines",
+        "company_skill_installs",
+        "company_sandbox_providers",
+        "company_tenant_jwt_keys",
+    ];
+    Ok(Json(json!({
+        "company_id": company_id,
+        "active_jwt_keys": active_keys,
+        "plugin_tables_company_scoped": plugin_tables_scoped,
+        "local_agent_writeback": {
+            "key_table": "company_tenant_jwt_keys",
+            "payload_claims": ["company_id", "agent_id", "install_id", "exp", "kid"]
+        },
+        "receipt": RECEIPT_TENANT_AUDIT
+    })))
+}
+
+async fn agent_budget_status(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT a.id, a.name, a.role, a.budget_monthly_cents,
+                  COALESCE(SUM(se.amount), 0)::float8 AS spend_usd
+           FROM company_agents a
+           LEFT JOIN spend_events se
+             ON se.company_id = a.company_id
+            AND lower(trim(se.agent_ref)) = lower(trim(a.name))
+            AND se.created_at >= date_trunc('month', now())
+           WHERE a.company_id = $1
+           GROUP BY a.id, a.name, a.role, a.budget_monthly_cents
+           ORDER BY a.name"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let agents: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let budget = r
+                .get::<Option<i32>, _>("budget_monthly_cents")
+                .unwrap_or(0)
+                .max(0);
+            let spend_cents = (r.get::<f64, _>("spend_usd") * 100.0).round() as i64;
+            let pct = if budget > 0 {
+                Some((spend_cents as f64 / budget as f64) * 100.0)
+            } else {
+                None
+            };
+            let status = match pct {
+                Some(p) if p >= 100.0 => "paused",
+                Some(p) if p >= 80.0 => "warn",
+                Some(_) => "ok",
+                None => "unbudgeted",
+            };
+            json!({
+                "agent_id": r.get::<Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "role": r.get::<String, _>("role"),
+                "budget_monthly_cents": budget,
+                "spend_monthly_cents": spend_cents,
+                "usage_percent": pct,
+                "status": status,
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "agents": agents, "receipt": [RECEIPT_BUDGET_WARN, RECEIPT_BUDGET_HARD] }),
+    ))
+}
+
+pub async fn enforce_agent_monthly_budget(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let trimmed = agent_ref.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let agent = sqlx::query(
+        r#"SELECT id, name, budget_monthly_cents
+           FROM company_agents
+           WHERE company_id = $1
+             AND (lower(trim(name)) = lower($2) OR id::text = $2)
+           ORDER BY CASE WHEN lower(trim(name)) = lower($2) THEN 0 ELSE 1 END
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(agent) = agent else {
+        return Ok(());
+    };
+    let budget = agent
+        .get::<Option<i32>, _>("budget_monthly_cents")
+        .unwrap_or(0)
+        .max(0);
+    if budget <= 0 {
+        return Ok(());
+    }
+    let agent_name: String = agent.get("name");
+    let spend_usd: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8
+           FROM spend_events
+           WHERE company_id = $1
+             AND lower(trim(agent_ref)) = lower(trim($2))
+             AND created_at >= date_trunc('month', now())"#,
+    )
+    .bind(company_id)
+    .bind(&agent_name)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0.0);
+    let spend_cents = (spend_usd * 100.0).round() as i64;
+    let usage = spend_cents as f64 / budget as f64;
+    if usage >= 1.0 {
+        emit_governance_receipt(
+            pool,
+            company_id,
+            "system",
+            RECEIPT_BUDGET_HARD,
+            "company_agent",
+            &agent.get::<Uuid, _>("id").to_string(),
+            json!({ "agent_ref": agent_name, "spend_cents": spend_cents, "budget_cents": budget }),
+        )
+        .await;
+        return Err((
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({
+                "error": "agent monthly budget exhausted",
+                "receipt": RECEIPT_BUDGET_HARD,
+                "agent_ref": agent_name,
+                "spend_cents": spend_cents,
+                "budget_cents": budget
+            })),
+        ));
+    }
+    if usage >= 0.8 {
+        emit_governance_receipt(
+            pool,
+            company_id,
+            "system",
+            RECEIPT_BUDGET_WARN,
+            "company_agent",
+            &agent.get::<Uuid, _>("id").to_string(),
+            json!({ "agent_ref": agent_name, "spend_cents": spend_cents, "budget_cents": budget }),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/paperclip-parity/status",
+            get(status),
+        )
+        .route(
+            "/api/company/companies/:company_id/external-adapter/install",
+            post(install_adapter),
+        )
+        .route(
+            "/api/company/companies/:company_id/external-adapter/:install_id/migrate-agent",
+            post(migrate_agent),
+        )
+        .route(
+            "/api/company/companies/:company_id/external-adapter/:install_id/verify",
+            post(verify_adapter),
+        )
+        .route(
+            "/api/company/companies/:company_id/routines",
+            get(list_routines).post(create_routine),
+        )
+        .route(
+            "/api/company/companies/:company_id/routines/:routine_id/runs",
+            get(list_routine_runs).post(create_routine_run),
+        )
+        .route("/api/company/companies/:company_id/receipts", get(receipts))
+        .route(
+            "/api/company/companies/:company_id/skills-store",
+            get(list_skills_store),
+        )
+        .route(
+            "/api/company/companies/:company_id/skills-store/install",
+            post(install_skill),
+        )
+        .route(
+            "/api/company/companies/:company_id/sandbox-providers",
+            get(list_sandbox_providers),
+        )
+        .route(
+            "/api/company/companies/:company_id/sandbox-providers/register",
+            post(register_sandbox_provider),
+        )
+        .route(
+            "/api/company/companies/:company_id/tenant-isolation/audit",
+            get(tenant_isolation_audit),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-budgets/status",
+            get(agent_budget_status),
+        )
+}

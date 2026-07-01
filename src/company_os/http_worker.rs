@@ -858,6 +858,8 @@ pub async fn execute_worker_inner(
         })
         .unwrap_or_else(|| "worker-agent-loop".to_string());
 
+    super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &actor).await?;
+
     let agent_run_profile = super::agents::resolve_run_profile_for_task(
         pool,
         task.company_id,
@@ -886,6 +888,28 @@ pub async fn execute_worker_inner(
         .map(|s| s.trim().eq_ignore_ascii_case("external"))
         .unwrap_or(false)
     {
+        let external_adapter_config = agent_run_profile.adapter_config.clone();
+        let role_instruction_contract = external_adapter_config
+            .get("role_instruction_contract")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let desired_skills = external_adapter_config
+            .get("skills")
+            .or_else(|| {
+                external_adapter_config
+                    .get("paperclip")
+                    .and_then(|paperclip| paperclip.get("skills"))
+            })
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let local_writeback_auth = json!({
+            "required": true,
+            "scope": "company_agent",
+            "company_id": task.company_id,
+            "company_agent_id": agent_run_profile.agent_id,
+            "token_source": "company_tenant_jwt_keys"
+        });
+        let system_context_addon = agent_run_profile.system_context_addon.clone();
         let base_prompt = body.prompt.clone().unwrap_or_else(|| {
             format!(
                 "Execute this task through the external runner.\n\nTitle: {}\n\nSpecification:\n{}",
@@ -899,7 +923,7 @@ pub async fn execute_worker_inner(
             task_id: Some(task_id),
             company_agent_id: agent_run_profile.agent_id,
             external_run_id: None,
-            adapter_config: Some(agent_run_profile.adapter_config.clone()),
+            adapter_config: Some(external_adapter_config.clone()),
             actor: Some(actor.clone()),
             prompt: Some(base_prompt),
             context: Some(json!({
@@ -909,10 +933,21 @@ pub async fn execute_worker_inner(
                 "task_specification": task.specification,
                 "checked_out_by": task.checked_out_by,
                 "owner_persona": task.owner_persona,
-                "agent_run_profile": agent_run_profile,
+                "agent_run_profile": {
+                    "resolved": agent_run_profile.resolved,
+                    "agent_id": agent_run_profile.agent_id,
+                    "matched_as": agent_run_profile.matched_as,
+                    "matched_agent_name": agent_run_profile.matched_agent_name,
+                    "adapter_type": agent_run_profile.adapter_type,
+                },
             })),
-            instructions_bundle: None,
-            skills: None,
+            instructions_bundle: Some(json!({
+                "schema": "hsm.company_os.external_runner.instructions.v1",
+                "role_instruction_contract": role_instruction_contract,
+                "system_context_addon": system_context_addon,
+                "local_writeback_auth": local_writeback_auth,
+            })),
+            skills: Some(desired_skills),
         };
         let response = super::external_adapter::dispatch_external_wake(pool, task.company_id, wake)
             .await

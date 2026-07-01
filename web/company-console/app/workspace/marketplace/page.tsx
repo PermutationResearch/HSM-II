@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { Sparkles, Wand2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Sparkles, Store, Wand2 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { PackMarketplacePanel } from "@/app/components/PackMarketplacePanel";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
@@ -15,6 +15,39 @@ export default function WorkspaceMarketplacePage() {
   const [coErr, setCoErr] = useState<string | null>(null);
   const [packOk, setPackOk] = useState<string | null>(null);
   const [importingHermes, setImportingHermes] = useState(false);
+  const [skillsStore, setSkillsStore] = useState<Array<{
+    slug: string;
+    name?: string;
+    description?: string;
+    source?: string;
+    install_count?: number;
+    install_status?: string | null;
+  }>>([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+
+  const refreshSkillsStore = useCallback(async () => {
+    if (!companyId || !postgresConfigured) {
+      setSkillsStore([]);
+      return;
+    }
+    setSkillsLoading(true);
+    try {
+      const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/skills-store`), {
+        cache: "no-store",
+      });
+      const j = (await r.json().catch(() => ({}))) as { skills?: typeof skillsStore; error?: string };
+      if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+      setSkillsStore(Array.isArray(j.skills) ? j.skills : []);
+    } catch (e) {
+      setCoErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, [apiBase, companyId, postgresConfigured]);
+
+  useEffect(() => {
+    void refreshSkillsStore();
+  }, [refreshSkillsStore]);
 
   const createFromCatalog = useCallback(
     async (item: CompaniesShItem) => {
@@ -54,12 +87,37 @@ export default function WorkspaceMarketplacePage() {
       const j = (await r.json().catch(() => ({}))) as { error?: string; imported?: number; attempted?: number };
       if (!r.ok) throw new Error(j.error ?? `${r.status}`);
       setPackOk(`Imported Hermes skills: ${j.imported ?? 0}/${j.attempted ?? 0} into company skill bank.`);
+      await refreshSkillsStore();
     } catch (e) {
       setCoErr(e instanceof Error ? e.message : String(e));
     } finally {
       setImportingHermes(false);
     }
-  }, [apiBase, companyId]);
+  }, [apiBase, companyId, refreshSkillsStore]);
+
+  const installSkill = useCallback(
+    async (skillSlug: string) => {
+      if (!companyId) {
+        setCoErr("Select a company first to install a skill.");
+        return;
+      }
+      setCoErr(null);
+      try {
+        const r = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/skills-store/install`), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skillSlug, source: "company_skills", installedBy: "operator" }),
+        });
+        const j = (await r.json().catch(() => ({}))) as { error?: string; install_count?: number };
+        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+        setPackOk(`Installed ${skillSlug}. Install count: ${j.install_count ?? 1}.`);
+        await refreshSkillsStore();
+      } catch (e) {
+        setCoErr(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [apiBase, companyId, refreshSkillsStore],
+  );
 
   return (
     <div className="space-y-4">
@@ -95,6 +153,50 @@ export default function WorkspaceMarketplacePage() {
           </div>
         </div>
       </div>
+      <section className="rounded-xl border border-admin-border bg-admin-card/70 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Store className="size-4 text-[#79b8ff]" aria-hidden />
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">Skills Store</h2>
+              <p className="text-xs text-muted-foreground">
+                Company-scoped skill installs with install counts and reusable agent capability receipts.
+              </p>
+            </div>
+          </div>
+          <Button size="sm" variant="outline" onClick={refreshSkillsStore} disabled={skillsLoading || !companyId}>
+            {skillsLoading ? "Refreshing..." : "Refresh"}
+          </Button>
+        </div>
+        <div className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+          {skillsStore.slice(0, 9).map((skill) => (
+            <div key={skill.slug} className="rounded-lg border border-admin-border bg-black/10 p-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">{skill.name || skill.slug}</p>
+                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{skill.description || "No description recorded."}</p>
+                </div>
+                <span className="shrink-0 rounded border border-admin-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  {skill.install_count ?? 0}
+                </span>
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[10px] uppercase text-muted-foreground">
+                  {skill.install_status || skill.source || "available"}
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => installSkill(skill.slug)} disabled={!companyId}>
+                  Install
+                </Button>
+              </div>
+            </div>
+          ))}
+          {!skillsLoading && skillsStore.length === 0 ? (
+            <div className="rounded-lg border border-admin-border bg-black/10 p-3 text-sm text-muted-foreground">
+              Import skills to populate the company catalog.
+            </div>
+          ) : null}
+        </div>
+      </section>
       {coErr ? (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive-foreground">
           {coErr}

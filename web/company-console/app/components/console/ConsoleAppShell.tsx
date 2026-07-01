@@ -103,7 +103,7 @@ const WORKSPACE_NAV_MORE: NavItem[] = [
   { href: "/workspace/workflows", label: "Flows", icon: GitBranch, title: "Multi-step pipelines" },
   { href: "/workspace/council", label: "Council", icon: Users, title: "Multi-agent decisions" },
   { href: "/workspace/playbooks", label: "Playbooks", icon: BookOpen, title: "SOPs and procedures" },
-  { href: "/workspace/marketplace", label: "Packs", icon: Store, title: "Install company packs" },
+  { href: "/workspace/marketplace", label: "Skills", icon: Store, title: "Install company packs and skills" },
   { href: "/workspace/credentials", label: "Connectors", icon: PlugZap, title: "API keys and integrations" },
   { href: "/workspace/intelligence", label: "Activity", icon: BrainCircuit, title: "Goals and workflow feed" },
   { href: "/workspace/graph", label: "Map", icon: Network, title: "How knowledge connects" },

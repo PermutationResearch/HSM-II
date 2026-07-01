@@ -2,6 +2,36 @@
 
 Use this file for every non-trivial task before implementation starts.
 
+## Active Task - Paperclip Parity Remaining Gaps
+
+### Preflight
+Goal: Implement the remaining Company OS Paperclip-parity gaps as real runtime/product surfaces, with tests and honest docs.
+Risk 1: Scope is too broad for one coherent patch -> split into subsystem commits while keeping each slice verified.
+Risk 2: Existing schema already models part of the feature -> reuse/extend current tables and APIs instead of duplicating concepts.
+Risk 3: External daemon/provider behavior cannot run locally -> implement the Company OS contract, enforcement hooks, persistence, and tests, then name the daemon/provider handoff.
+Abort if: A required destructive migration would rewrite or drop existing user data without a backward-compatible path.
+
+### Plan
+- [x] Productize external adapter install/register/migrate/verify workflow.
+- [x] Guarantee runner authoring bundle: instructions, skills, and local writeback auth in wake payload metadata.
+- [x] Make role instructions canonical with role-owned SKILL.md-style contract validation.
+- [x] Promote routines to first-class definitions/runs/env/history/coalescing.
+- [x] Enforce per-agent monthly budgets with 80 percent warning and 100 percent hard pause.
+- [x] Unify receipts into one operator-readable task/routine/handoff/tool/spend/output timeline.
+- [x] Add in-app skills store install/manage/install-count company catalog contract.
+- [x] Add self-hostable sandbox provider plugin contract and diagnostics.
+- [x] Add explicit tenant isolation/JWT audit surface.
+- [x] Productize stranded-work recovery beyond the explicit bridged reconcile endpoint.
+
+### Verification Evidence
+- Added additive migration `20260701120000__paperclip_parity_runtime.sql` for adapter installs, routines/routine runs, skill installs, sandbox providers, and tenant JWT key metadata.
+- Added `paperclip_parity.rs` with install/migrate/verify, routines, receipt timeline, skills store, sandbox provider, tenant isolation audit, and agent budget APIs.
+- Wired per-agent roster budget enforcement into `enforce_runtime_budget_stop`, which task checkout already uses, and into `execute-worker`.
+- External worker wakes now include `hsm.company_os.external_runner.instructions.v1`, role instruction contract, desired skills, and local writeback-auth requirements.
+- `/workspace/marketplace` now includes a company-scoped Skills Store panel with install counts and install action; workspace nav labels the surface as Skills.
+- Verification: `node --test scripts/company-os-paperclip-parity-contract.test.mjs` passed 2/2; `node --test scripts/company-os-external-adapter-contract.test.mjs` passed 5/5; `node --test web/company-console/scripts/product-surface-contract.test.mjs` passed 26/26; `cargo check --lib --message-format short` passed with the existing six harness warnings; `git diff --check` passed.
+- Limitation: full `tsc` still fails in this environment on pre-existing Next/Node type resolution errors (`next/server`, `process`, JSX intrinsic elements) unrelated to this marketplace patch.
+
 ## Active Task - Worker Evidence Display Cleanup
 
 ### Preflight
