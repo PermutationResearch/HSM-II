@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
@@ -434,6 +435,30 @@ struct ExternalRunRow {
     meta: SqlxJson<Value>,
 }
 
+#[derive(sqlx::FromRow)]
+struct ReconcileRunRow {
+    id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    company_agent_id: Option<Uuid>,
+    external_run_id: Option<String>,
+    status: String,
+    started_at: DateTime<Utc>,
+    last_runner_event_at: Option<DateTime<Utc>>,
+    claimed: bool,
+    meta: SqlxJson<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReconcileDecision {
+    event_type: &'static str,
+    phase: &'static str,
+    summary: &'static str,
+    reason: &'static str,
+    elapsed_ms: u64,
+    limit_ms: u64,
+}
+
 fn body_adapter_config(body: &ExternalWakeBody) -> Value {
     body.adapter_config.clone().unwrap_or_else(|| json!({}))
 }
@@ -505,6 +530,96 @@ fn mark_external_meta(mut meta: Value, patch: Value) -> Value {
         obj.insert("adapter_type".to_string(), json!("external"));
     }
     meta
+}
+
+fn external_run_from_reconcile(row: &ReconcileRunRow) -> ExternalRunRow {
+    ExternalRunRow {
+        id: row.id,
+        company_id: row.company_id,
+        task_id: row.task_id,
+        company_agent_id: row.company_agent_id,
+        external_run_id: row.external_run_id.clone(),
+        status: row.status.clone(),
+        meta: row.meta.clone(),
+    }
+}
+
+fn meta_u64(meta: &Value, path: &[&str], default: u64) -> u64 {
+    let mut cur = meta;
+    for key in path {
+        let Some(next) = cur.get(*key) else {
+            return default;
+        };
+        cur = next;
+    }
+    cur.as_u64().unwrap_or(default)
+}
+
+fn elapsed_ms(now: DateTime<Utc>, since: DateTime<Utc>) -> u64 {
+    now.signed_duration_since(since).num_milliseconds().max(0) as u64
+}
+
+fn classify_bridged_timeout(
+    row: &ReconcileRunRow,
+    now: DateTime<Utc>,
+) -> Option<ReconcileDecision> {
+    let claim_grace_ms = meta_u64(
+        &row.meta.0,
+        &["external_adapter", "wake_plan", "claim_grace_ms"],
+        DEFAULT_CLAIM_GRACE_MS,
+    );
+    let idle_timeout_ms = meta_u64(
+        &row.meta.0,
+        &["external_adapter", "wake_plan", "bridged_timeout_ms"],
+        DEFAULT_BRIDGED_IDLE_TIMEOUT_MS,
+    );
+    let max_lifetime_ms = meta_u64(
+        &row.meta.0,
+        &["external_adapter", "wake_plan", "bridged_max_ms"],
+        DEFAULT_BRIDGED_MAX_MS,
+    );
+
+    let lifetime_ms = elapsed_ms(now, row.started_at);
+    if lifetime_ms >= max_lifetime_ms {
+        return Some(ReconcileDecision {
+            event_type: "external_adapter_max_lifetime_timeout",
+            phase: "reconcile",
+            summary: "External bridged wake exceeded its maximum lifetime.",
+            reason: "max_lifetime_timeout",
+            elapsed_ms: lifetime_ms,
+            limit_ms: max_lifetime_ms,
+        });
+    }
+
+    if !row.claimed {
+        let unclaimed_ms = elapsed_ms(now, row.started_at);
+        if unclaimed_ms >= claim_grace_ms {
+            return Some(ReconcileDecision {
+                event_type: "external_adapter_claim_timeout",
+                phase: "reconcile",
+                summary: "External bridged wake timed out waiting for runner claim.",
+                reason: "claim_timeout",
+                elapsed_ms: unclaimed_ms,
+                limit_ms: claim_grace_ms,
+            });
+        }
+        return None;
+    }
+
+    let last_activity = row.last_runner_event_at.unwrap_or(row.started_at);
+    let idle_ms = elapsed_ms(now, last_activity);
+    if idle_ms >= idle_timeout_ms {
+        return Some(ReconcileDecision {
+            event_type: "external_adapter_idle_timeout",
+            phase: "reconcile",
+            summary: "External bridged wake timed out after runner silence.",
+            reason: "idle_timeout",
+            elapsed_ms: idle_ms,
+            limit_ms: idle_timeout_ms,
+        });
+    }
+
+    None
 }
 
 async fn append_external_event(
@@ -784,6 +899,102 @@ fn existing_to_json(run: &ExternalRunRow) -> Value {
     })
 }
 
+pub async fn reconcile_bridged_runs(pool: &PgPool, company_id: Uuid) -> Result<Value, String> {
+    let now = Utc::now();
+    let rows = sqlx::query_as::<_, ReconcileRunRow>(
+        r#"SELECT ar.id, ar.company_id, ar.task_id, ar.company_agent_id, ar.external_run_id,
+                  ar.status, ar.started_at, ar.meta,
+                  (
+                    SELECT MAX(ree.ts)
+                    FROM run_execution_events ree
+                    WHERE ree.run_id = ar.id
+                      AND ree.event_type IN (
+                        'external_adapter_runner_claimed',
+                        'external_adapter_runner_progress'
+                      )
+                  ) AS last_runner_event_at,
+                  EXISTS (
+                    SELECT 1
+                    FROM run_execution_events ree
+                    WHERE ree.run_id = ar.id
+                      AND ree.event_type = 'external_adapter_runner_claimed'
+                  ) AS claimed
+           FROM agent_runs ar
+           WHERE ar.company_id = $1
+             AND ar.external_system = 'external_adapter'
+             AND ar.status = 'running'
+             AND ar.meta->>'execution_mode' = 'external_adapter'
+             AND ar.meta #>> '{external_adapter,wake_plan,mode}' = 'bridged'
+           ORDER BY ar.started_at ASC
+           LIMIT 500"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut reconciled = Vec::new();
+    for row in rows {
+        let Some(decision) = classify_bridged_timeout(&row, now) else {
+            continue;
+        };
+        let run = external_run_from_reconcile(&row);
+        let payload = json!({
+            "reason": decision.reason,
+            "elapsed_ms": decision.elapsed_ms,
+            "limit_ms": decision.limit_ms,
+            "started_at": row.started_at,
+            "last_runner_event_at": row.last_runner_event_at,
+            "claimed": row.claimed,
+        });
+        append_external_event(
+            pool,
+            &run,
+            decision.event_type,
+            decision.phase,
+            payload.clone(),
+        )
+        .await;
+        let meta = mark_external_meta(
+            row.meta.0.clone(),
+            json!({
+                "last_event": decision.event_type,
+                "last_event_payload": payload,
+                "reconcile_reason": decision.reason,
+                "terminal_status": "error",
+                "execution_verified": false,
+            }),
+        );
+        let updated = sqlx::query_as::<_, ExternalRunRow>(
+            r#"UPDATE agent_runs
+               SET status = 'error', summary = $2, finished_at = now(), meta = $3
+               WHERE id = $1 AND status = 'running'
+               RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
+        )
+        .bind(row.id)
+        .bind(decision.summary)
+        .bind(SqlxJson(meta))
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Some(updated) = updated {
+            reconciled.push(json!({
+                "run": existing_to_json(&updated),
+                "event": decision.event_type,
+                "reason": decision.reason,
+            }));
+        }
+    }
+
+    let count = reconciled.len();
+    Ok(json!({
+        "checked_at": now,
+        "reconciled": reconciled,
+        "count": count,
+    }))
+}
+
 async fn post_wake(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -801,6 +1012,24 @@ async fn post_wake(
         StatusCode::CREATED
     };
     Ok((status, Json(response)))
+}
+
+async fn post_reconcile(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let response = reconcile_bridged_runs(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+        })?;
+    Ok(Json(response))
 }
 
 async fn post_claim(
@@ -969,6 +1198,10 @@ pub fn router() -> Router<ConsoleState> {
             post(post_wake),
         )
         .route(
+            "/api/company/companies/:company_id/external-adapter/reconcile",
+            post(post_reconcile),
+        )
+        .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/claim",
             post(post_claim),
         )
@@ -985,6 +1218,37 @@ pub fn router() -> Router<ConsoleState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bridged_reconcile_row(
+        now: DateTime<Utc>,
+        started_age_ms: i64,
+        last_runner_age_ms: Option<i64>,
+        claimed: bool,
+    ) -> ReconcileRunRow {
+        ReconcileRunRow {
+            id: Uuid::nil(),
+            company_id: Uuid::nil(),
+            task_id: None,
+            company_agent_id: None,
+            external_run_id: Some("external-test".to_string()),
+            status: "running".to_string(),
+            started_at: now - chrono::Duration::milliseconds(started_age_ms),
+            last_runner_event_at: last_runner_age_ms
+                .map(|age| now - chrono::Duration::milliseconds(age)),
+            claimed,
+            meta: SqlxJson(json!({
+                "execution_mode": "external_adapter",
+                "external_adapter": {
+                    "wake_plan": {
+                        "mode": "bridged",
+                        "claim_grace_ms": 1_000,
+                        "bridged_timeout_ms": 2_000,
+                        "bridged_max_ms": 5_000
+                    }
+                }
+            })),
+        }
+    }
 
     #[test]
     fn noop_plan_is_cost_safe_and_has_no_usage() {
@@ -1038,5 +1302,41 @@ mod tests {
             .checks
             .iter()
             .any(|check| check.code == "external_webhook_unauthenticated"));
+    }
+
+    #[test]
+    fn classify_bridged_timeout_marks_unclaimed_runs_after_claim_grace() {
+        let now = Utc::now();
+        let row = bridged_reconcile_row(now, 1_500, None, false);
+
+        let decision = classify_bridged_timeout(&row, now).expect("claim timeout");
+
+        assert_eq!(decision.event_type, "external_adapter_claim_timeout");
+        assert_eq!(decision.reason, "claim_timeout");
+        assert_eq!(decision.limit_ms, 1_000);
+    }
+
+    #[test]
+    fn classify_bridged_timeout_marks_claimed_runs_after_idle_timeout() {
+        let now = Utc::now();
+        let row = bridged_reconcile_row(now, 3_000, Some(2_500), true);
+
+        let decision = classify_bridged_timeout(&row, now).expect("idle timeout");
+
+        assert_eq!(decision.event_type, "external_adapter_idle_timeout");
+        assert_eq!(decision.reason, "idle_timeout");
+        assert_eq!(decision.limit_ms, 2_000);
+    }
+
+    #[test]
+    fn classify_bridged_timeout_prefers_max_lifetime_over_idle_timeout() {
+        let now = Utc::now();
+        let row = bridged_reconcile_row(now, 6_000, Some(2_500), true);
+
+        let decision = classify_bridged_timeout(&row, now).expect("max lifetime timeout");
+
+        assert_eq!(decision.event_type, "external_adapter_max_lifetime_timeout");
+        assert_eq!(decision.reason, "max_lifetime_timeout");
+        assert_eq!(decision.limit_ms, 5_000);
     }
 }

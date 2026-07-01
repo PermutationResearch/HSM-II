@@ -158,6 +158,27 @@ Runner receipts:
 to `success`, `cancelled`, or `error`, stamps `finished_at`, and records
 `execution_verified = true` only for successful completion.
 
+## Bridged Recovery API
+
+Bridged runs can be swept explicitly:
+
+```text
+POST /api/company/companies/:company_id/external-adapter/reconcile
+```
+
+The reconciler scans running `external_adapter` runs whose wake plan mode is
+`bridged` and finalizes stranded work with operator-readable receipts:
+
+- `external_adapter_claim_timeout`: no runner claimed the wake before
+  `claimGraceMs`.
+- `external_adapter_idle_timeout`: a claimed runner stopped reporting progress
+  before `bridgedTimeoutMs`.
+- `external_adapter_max_lifetime_timeout`: the run exceeded `bridgedMaxMs`.
+
+Timed-out runs are marked `error`, stamped with `finished_at`, and patched with
+`reconcile_reason`, `terminal_status = "error"`, and
+`execution_verified = false` in external-adapter metadata.
+
 ## SearXNG Search Adapter
 
 Company OS also has a concrete search-only external adapter path:
@@ -226,8 +247,8 @@ The SearXNG and runtime wake slices close the self-hosted search and no-model
 external-runner dispatch gaps, but they do not claim full Paperclip parity. The
 remaining important slices are:
 
-- bridged lifecycle hardening: claim timeout degradation, idle timeout
-  finalization, absolute max lifetime enforcement, and DB-backed smoke tests
+- bridged lifecycle productization: scheduling the reconcile sweep from a daemon,
+  UI surfacing for stranded wakes, and DB-backed smoke tests
 - routines: first-class routine definitions, routine runs, env/secrets,
   coalescing, wakeups, UI history, and broad action types
 - per-agent budgets: monthly spend by agent ref, 80 percent warning, 100

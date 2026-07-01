@@ -73,6 +73,7 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
     "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/claim",
     "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/progress",
     "/api/company/companies/:company_id/agent-runs/:run_id/external-adapter/complete",
+    "/api/company/companies/:company_id/external-adapter/reconcile",
   ].forEach((route) => assert.match(externalAdapter, new RegExp(route.replaceAll("/", "\\/"))));
 
   [
@@ -82,9 +83,13 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
     "external_adapter_runner_claimed",
     "external_adapter_runner_progress",
     "external_adapter_runner_completed",
+    "external_adapter_claim_timeout",
+    "external_adapter_idle_timeout",
+    "external_adapter_max_lifetime_timeout",
   ].forEach((eventType) => assert.match(externalAdapter, new RegExp(eventType)));
 
   assert.match(externalAdapter, /pub async fn dispatch_external_wake/);
+  assert.match(externalAdapter, /pub async fn reconcile_bridged_runs/);
   assert.match(externalAdapter, /external_system,\s*status,\s*summary,\s*meta/);
   assert.match(externalAdapter, /server_runs_model": false/);
   assert.match(externalAdapter, /emits_usage_or_cost": false/);
@@ -94,6 +99,7 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
   assert.match(worker, /execution_mode": "external_adapter"/);
   assert.match(doc, /Runtime Wake API/);
   assert.match(doc, /Runner Relay API/);
+  assert.match(doc, /Bridged Recovery API/);
   assert.doesNotMatch(doc, /Next implementation slice: make the worker dispatcher honor/);
 });
 
