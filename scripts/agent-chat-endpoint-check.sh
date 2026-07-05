@@ -7,11 +7,13 @@ WEB_BASE="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:3050}"
 WEB_BASE="${WEB_BASE%/}"
 WEB_WAIT_SECS="${HSM_E2E_WEB_WAIT_SECS:-30}"
 API_WAIT_SECS="${HSM_E2E_API_WAIT_SECS:-30}"
+PROBE_TIMEOUT_SECS="${HSM_E2E_PROBE_TIMEOUT_SECS:-10}"
 STREAM_TIMEOUT_SECS="${HSM_E2E_STREAM_TIMEOUT_SECS:-180}"
 REPLY_TIMEOUT_SECS="${HSM_E2E_REPLY_TIMEOUT_SECS:-120}"
 REPLY_RETRIES="${HSM_E2E_REPLY_RETRIES:-2}"
 REPLY_RETRY_DELAY_SECS="${HSM_E2E_REPLY_RETRY_DELAY_SECS:-2}"
 REPORT_PATH="${HSM_E2E_REPORT_PATH:-/tmp/agent-chat-endpoint-check.json}"
+WEB_HEALTH_PATH="${HSM_E2E_WEB_HEALTH_PATH:-/workspace/start}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -25,7 +27,7 @@ wait_for_url() {
   local max_secs="$2"
   local i
   for i in $(seq 1 "$max_secs"); do
-    if curl -sfS -m 3 "$url" >/dev/null 2>&1; then
+    if curl -sfS -m "$PROBE_TIMEOUT_SECS" "$url" >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -37,7 +39,7 @@ require_cmd curl
 require_cmd python3
 
 echo "[1/6] Verifying Company Console base URL..."
-if ! wait_for_url "$WEB_BASE/api/agent-chat-runtime" "$WEB_WAIT_SECS"; then
+if ! wait_for_url "$WEB_BASE$WEB_HEALTH_PATH" "$WEB_WAIT_SECS"; then
   echo "error: Company Console is not live at $WEB_BASE" >&2
   echo "hint: start it with npm --prefix web/company-console run dev" >&2
   exit 1

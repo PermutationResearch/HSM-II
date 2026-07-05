@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# Friendly Company OS + AgentChat launcher.
+#
+# Default:
+#   bash scripts/company-os-agentchat.sh
+#
+# Aliases:
+#   bash scripts/company-os
+#   bash scripts/agentchat
+#
+# Useful flags:
+#   --no-open          Start/reuse the stack without opening a browser.
+#   --force-restart   Stop repo-owned listeners before starting.
+#   --smoke           Run the new-operator AgentChat smoke after the stack is ready.
+#   --status          Print health and exit.
+#   --stop            Stop repo-owned Company OS listeners and exit.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+for path_prefix in \
+  "$HOME/.cargo/bin" \
+  "$HOME/.local/bin" \
+  "/opt/homebrew/opt/postgresql@16/bin" \
+  "/opt/homebrew/bin" \
+  "/usr/local/opt/postgresql@16/bin" \
+  "/usr/local/bin"; do
+  if [[ -d "$path_prefix" ]]; then
+    PATH="$path_prefix:$PATH"
+  fi
+done
+export PATH
+
+HSM_CONSOLE_PORT="${HSM_CONSOLE_PORT:-3847}"
+HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT:-3050}"
+API_BASE="${HSM_CONSOLE_URL:-http://127.0.0.1:${HSM_CONSOLE_PORT}}"
+WEB_BASE="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}}"
+API_BASE="${API_BASE%/}"
+WEB_BASE="${WEB_BASE%/}"
+API_HEALTH_URL="${API_BASE}/api/company/health"
+WEB_HEALTH_URL="${WEB_BASE}/api/agent-chat-runtime"
+OPEN_PATH="${HSM_AGENTCHAT_OPEN_PATH:-/workspace/start}"
+OPEN_URL="${WEB_BASE}${OPEN_PATH}"
+STACK_LOG="${HSM_AGENTCHAT_STACK_LOG:-/tmp/hsm-company-os-agentchat.log}"
+WAIT_SECS="${HSM_AGENTCHAT_WAIT_SECS:-240}"
+PROBE_TIMEOUT_SECS="${HSM_AGENTCHAT_PROBE_TIMEOUT_SECS:-30}"
+
+OPEN_BROWSER=1
+FORCE_RESTART="${HSM_AGENTCHAT_FORCE_RESTART:-0}"
+RUN_SMOKE=0
+MODE="launch"
+
+usage() {
+  cat <<EOF
+Friendly Company OS + AgentChat launcher.
+
+Default:
+  bash scripts/company-os
+
+Aliases:
+  bash scripts/company-os-agentchat.sh
+  bash scripts/agentchat
+
+Useful flags:
+  --no-open          Start/reuse the stack without opening a browser.
+  --force-restart   Stop repo-owned listeners before starting.
+  --smoke           Run the new-operator AgentChat smoke after the stack is ready.
+  --status          Print health and exit.
+  --stop            Stop repo-owned Company OS listeners and exit.
+
+Environment:
+  HSM_AGENTCHAT_OPEN_PATH=/workspace/start
+  HSM_COMPANY_CONSOLE_PORT=3050
+  HSM_CONSOLE_PORT=3847
+  HSM_AGENTCHAT_PROBE_TIMEOUT_SECS=30
+  HSM_AGENTCHAT_FORCE_RESTART=1
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-open)
+      OPEN_BROWSER=0
+      ;;
+    --force-restart)
+      FORCE_RESTART=1
+      ;;
+    --smoke)
+      RUN_SMOKE=1
+      ;;
+    --status)
+      MODE="status"
+      ;;
+    --stop)
+      MODE="stop"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
+
+http_ok() {
+  curl -sfS -m "$PROBE_TIMEOUT_SECS" "$1" >/dev/null 2>&1
+}
+
+stack_healthy() {
+  http_ok "$API_HEALTH_URL" && http_ok "$WEB_HEALTH_URL"
+}
+
+listener_pids() {
+  local port="$1"
+  lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true
+}
+
+pid_cwd() {
+  local pid="$1"
+  lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1
+}
+
+pid_command() {
+  local pid="$1"
+  ps -p "$pid" -o command= 2>/dev/null || true
+}
+
+is_repo_pid() {
+  local pid="$1"
+  local cwd cmd
+  cwd="$(pid_cwd "$pid" || true)"
+  case "$cwd" in
+    "$ROOT"|"$ROOT"/*)
+      return 0
+      ;;
+  esac
+  cmd="$(pid_command "$pid")"
+  case "$cmd" in
+    *"$ROOT"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+stop_pid() {
+  local pid="$1"
+  local label="$2"
+  echo "Stopping stale Company OS ${label} process pid=${pid}"
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "Force stopping pid=${pid}"
+  kill -9 "$pid" 2>/dev/null || true
+}
+
+stop_repo_listeners() {
+  local port label pid pids
+  for port in "$HSM_COMPANY_CONSOLE_PORT" "$HSM_CONSOLE_PORT" "${HSM_CLAUDE_HARNESS_PORT:-3848}" "${HSM_EXECUTOR_PORT:-3849}" "${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"; do
+    pids="$(listener_pids "$port")"
+    [[ -n "$pids" ]] || continue
+    label="on port ${port}"
+    for pid in $pids; do
+      if is_repo_pid "$pid"; then
+        stop_pid "$pid" "$label"
+      else
+        echo "error: port ${port} is held by non-repo pid=${pid}; refusing to stop it." >&2
+        echo "Set HSM_COMPANY_CONSOLE_PORT / HSM_CONSOLE_PORT to another port, or stop that process yourself." >&2
+        return 1
+      fi
+    done
+  done
+}
+
+maybe_start_homebrew_postgres() {
+  local db_url
+  [[ "${HSM_AGENTCHAT_START_POSTGRES:-1}" == "1" ]] || return 0
+  command -v brew >/dev/null 2>&1 || return 0
+  db_url="${HSM_COMPANY_OS_DATABASE_URL:-}"
+  if [[ -n "$db_url" ]]; then
+    case "$db_url" in
+      *"@127.0.0.1:"*|*"@localhost:"*|*"@/hsm_company_os"*|*"host=127.0.0.1"*|*"host=localhost"*)
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  fi
+  if [[ -d "/opt/homebrew/opt/postgresql@16" || -d "/usr/local/opt/postgresql@16" ]]; then
+    echo "Ensuring local Homebrew postgresql@16 is started..."
+    brew services start postgresql@16 >/dev/null 2>&1 || true
+    sleep 1
+  fi
+}
+
+open_workspace() {
+  [[ "$OPEN_BROWSER" == "1" ]] || return 0
+  if command -v open >/dev/null 2>&1; then
+    open "$OPEN_URL" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$OPEN_URL" >/dev/null 2>&1 || true
+  fi
+}
+
+print_ready() {
+  cat <<EOF
+
+Company OS AgentChat is ready.
+  Workspace:  ${OPEN_URL}
+  Runtime:    ${WEB_HEALTH_URL}
+  API health: ${API_HEALTH_URL}
+
+Keep this terminal open if this script started the stack. Ctrl+C stops it.
+EOF
+}
+
+run_smoke_if_requested() {
+  [[ "$RUN_SMOKE" == "1" ]] || return 0
+  echo "Running live AgentChat smoke..."
+  HSM_NEW_OPERATOR_AUTO_UP=0 \
+    HSM_NEW_OPERATOR_REQUIRE_GRADE="${HSM_NEW_OPERATOR_REQUIRE_GRADE:-1}" \
+    HSM_NEW_OPERATOR_INITIAL_WAIT_SECS="${HSM_NEW_OPERATOR_INITIAL_WAIT_SECS:-20}" \
+    HSM_NEW_OPERATOR_WAIT_SECS="${HSM_NEW_OPERATOR_WAIT_SECS:-240}" \
+    bash "$ROOT/scripts/company-os-new-operator-smoke.sh"
+}
+
+if [[ "$MODE" == "status" ]]; then
+  if stack_healthy; then
+    echo "Company OS AgentChat is healthy: ${OPEN_URL}"
+    exit 0
+  fi
+  echo "Company OS AgentChat is not healthy."
+  echo "  API:     ${API_HEALTH_URL}"
+  echo "  Runtime: ${WEB_HEALTH_URL}"
+  exit 1
+fi
+
+if [[ "$MODE" == "stop" ]]; then
+  stop_repo_listeners
+  echo "Company OS repo-owned listeners stopped."
+  exit 0
+fi
+
+if [[ "$FORCE_RESTART" == "1" ]]; then
+  stop_repo_listeners
+fi
+
+if stack_healthy; then
+  print_ready
+  open_workspace
+  run_smoke_if_requested
+  exit 0
+fi
+
+if [[ -n "$(listener_pids "$HSM_COMPANY_CONSOLE_PORT")$(listener_pids "$HSM_CONSOLE_PORT")" ]]; then
+  echo "Existing Company OS ports are occupied but health checks failed; clearing repo-owned stale listeners."
+  stop_repo_listeners
+fi
+
+maybe_start_homebrew_postgres
+
+echo "Starting Company OS AgentChat..."
+echo "  log: ${STACK_LOG}"
+echo "  open: ${OPEN_URL}"
+
+bash "$ROOT/scripts/company-os-up.sh" >"$STACK_LOG" 2>&1 &
+STACK_PID=$!
+
+cleanup() {
+  if [[ -n "${STACK_PID:-}" ]] && kill -0 "$STACK_PID" 2>/dev/null; then
+    kill "$STACK_PID" 2>/dev/null || true
+    wait "$STACK_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup INT TERM
+
+for _ in $(seq 1 "$WAIT_SECS"); do
+  if stack_healthy; then
+    print_ready
+    open_workspace
+    run_smoke_if_requested
+    wait "$STACK_PID"
+    exit $?
+  fi
+  if ! kill -0 "$STACK_PID" 2>/dev/null; then
+    echo "error: Company OS stack exited before AgentChat became ready." >&2
+    echo "Last log lines from ${STACK_LOG}:" >&2
+    tail -80 "$STACK_LOG" >&2 || true
+    wait "$STACK_PID" 2>/dev/null || true
+    exit 1
+  fi
+  sleep 1
+done
+
+echo "error: Company OS AgentChat did not become ready within ${WAIT_SECS}s." >&2
+echo "API: ${API_HEALTH_URL}" >&2
+echo "Runtime: ${WEB_HEALTH_URL}" >&2
+echo "Last log lines from ${STACK_LOG}:" >&2
+tail -100 "$STACK_LOG" >&2 || true
+exit 1

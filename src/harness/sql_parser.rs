@@ -4,8 +4,6 @@
 //! table understanding, lineage extraction, and pattern detection.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-
 // ── AST Types ──────────────────────────────────────────────────────────
 
 /// A parsed SQL statement.

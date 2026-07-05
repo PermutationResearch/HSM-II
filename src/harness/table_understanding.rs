@@ -5,8 +5,6 @@
 //! never surface in SQL or metadata.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-
 // ── Pipeline Understanding ─────────────────────────────────────────────
 
 /// A code-level understanding of how a table is produced.
@@ -50,7 +48,7 @@ pub fn extract_understanding_from_code(
     code: &str,
     language: &str,
 ) -> TableUnderstanding {
-    let mut understanding = TableUnderstanding {
+    let understanding = TableUnderstanding {
         table_name: table_name.to_string(),
         producer: identify_producer(language, code),
         business_intent: extract_business_intent(code),

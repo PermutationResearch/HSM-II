@@ -91,13 +91,35 @@ export async function POST(req: NextRequest) {
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const streamWriter = writable.getWriter();
+  let streamClosed = false;
+  let terminalEmitted = false;
 
   const writeLine = async (obj: Record<string, unknown>) => {
+    if (streamClosed) return;
+    if (obj.type === "done") terminalEmitted = true;
     await streamWriter.write(encoder.encode(`${JSON.stringify(obj)}\n`));
   };
 
   void (async () => {
+    const heartbeat = setInterval(() => {
+      void writeLine({
+        type: "phase",
+        phase: "stream_heartbeat",
+        ok: true,
+        at: new Date().toISOString(),
+      }).catch(() => {
+        streamClosed = true;
+        clearInterval(heartbeat);
+      });
+    }, 15_000);
     try {
+      await writeLine({
+        type: "phase",
+        phase: "stream_open",
+        ok: true,
+        task_id: body.taskId,
+        persona: body.persona,
+      });
       await runAgentChatNdjsonStream(
         {
           ...body,
@@ -114,6 +136,21 @@ export async function POST(req: NextRequest) {
         /* ignore */
       }
     } finally {
+      clearInterval(heartbeat);
+      if (!terminalEmitted && !streamClosed) {
+        try {
+          await writeLine({
+            type: "done",
+            ok: false,
+            outcome: "stream_error",
+            reply: "AgentChat stream ended before the worker produced a verified final response.",
+            at: new Date().toISOString(),
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      streamClosed = true;
       try {
         await streamWriter.close();
       } catch {

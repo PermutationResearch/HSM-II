@@ -34,7 +34,7 @@ export function ExecutionProfileControl() {
   );
   const harnessUp = registry.some((b) => b.id === "claude_harness" && b.available);
   const subtitle =
-    profileId === "auto" ? autoLanePreview : profile.description.slice(0, 48);
+    profileId === "auto" ? `recommended · ${autoLanePreview}` : profile.backendName;
 
   return (
     <DropdownMenu>
@@ -43,8 +43,8 @@ export function ExecutionProfileControl() {
           type="button"
           variant="outline"
           size="sm"
-          className="inline-flex h-8 max-w-[min(220px,42vw)] gap-1.5 rounded-lg border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-2.5 font-sans text-[12px]"
-          title="Execution lane for worker dispatch (Auto uses harness when healthy)"
+          className="inline-flex h-8 max-w-[min(270px,46vw)] gap-1.5 rounded-lg border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-2.5 font-sans text-[12px]"
+          title="Choose how Company OS runs agent work. Auto is recommended."
         >
           <span
             className={cn(
@@ -63,12 +63,12 @@ export function ExecutionProfileControl() {
           <ChevronDown className="size-3 shrink-0 opacity-50" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
+      <DropdownMenuContent align="end" className="w-96">
         <DropdownMenuLabel className="font-sans text-xs">Execution lane</DropdownMenuLabel>
-        <p className="px-2 pb-2 text-[10px] leading-snug text-muted-foreground">
-          Like dynamic workflow plans: when the company harness is healthy, substantive work uses{" "}
-          <span className="font-mono">/run</span> automatically. Override only when you need a fixed
-          backend.
+        <p className="px-2 pb-2 text-[11px] leading-snug text-muted-foreground">
+          Pick how Company OS should run agent work. Most people should leave this on{" "}
+          <span className="font-medium text-foreground">Auto</span>; connected advanced runners will
+          be used automatically when they are the best fit.
         </p>
         <DropdownMenuSeparator />
         {choices.map((p) => {
@@ -78,20 +78,34 @@ export function ExecutionProfileControl() {
               key={p.id}
               disabled={!avail.ok && p.id !== "auto" && p.id !== "standard"}
               onSelect={() => setProfileId(p.id as ExecutionProfileId)}
-              className={cn(profileId === p.id && "bg-accent")}
+              className={cn(
+                "items-start py-2",
+                profileId === p.id && "bg-accent",
+              )}
             >
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium">
-                  {p.label}
+              <div className="flex w-full flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">{p.label}</span>
                   {p.isAuto ? (
-                    <span className="ml-1 font-normal text-muted-foreground">
-                      → {previewAutoLaneLabel(registry)}
+                    <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.08em] text-emerald-600">
+                      Recommended
                     </span>
                   ) : null}
+                  {!avail.ok ? (
+                    <span className="ml-auto rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.08em] text-amber-600">
+                      Connect first
+                    </span>
+                  ) : null}
+                </div>
+                <span className="text-[11px] leading-snug text-muted-foreground">{p.description}</span>
+                <span className="text-[10px] leading-snug text-muted-foreground">
+                  Use this for: {p.useWhen}
                 </span>
-                <span className="text-[10px] text-muted-foreground">{p.description}</span>
+                <span className="font-mono text-[10px] text-muted-foreground/80">
+                  Backend: {p.isAuto ? previewAutoLaneLabel(registry) : p.backendName}
+                </span>
                 {!avail.ok ? (
-                  <span className="text-[10px] text-amber-600">{avail.reason}</span>
+                  <span className="text-[10px] leading-snug text-amber-600">{avail.reason}</span>
                 ) : null}
               </div>
             </DropdownMenuItem>
@@ -99,23 +113,23 @@ export function ExecutionProfileControl() {
         })}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground">
-          Registry {registryLoading ? "…" : "(refreshes every 30s)"}
+          Online runners {registryLoading ? "..." : "(refreshes every 30s)"}
         </DropdownMenuLabel>
         <div className="max-h-28 overflow-y-auto px-2 pb-2">
           <ul className="space-y-0.5 font-mono text-[10px]">
             {registry.map((b) => (
               <li key={b.id} className={b.available ? "text-emerald-600" : "text-muted-foreground"}>
-                {b.available ? "●" : "○"} {b.id}
+                {b.available ? "online " : "offline"} {b.id}
               </li>
             ))}
           </ul>
         </div>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <Link href="/workspace/trace">Execution trace</Link>
+          <Link href="/workspace/trace">Debug task routing in Execution trace</Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link href="/workspace/dynamic-plans">Dynamic workflow plans</Link>
+          <Link href="/workspace/dynamic-plans">Split goals in Dynamic workflow plans</Link>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -13,6 +13,8 @@
 #   HSM_COMPANY_OS_SKIP_CONSOLE=1 — do not start hsm_console (Next only); API must already listen on HSM_CONSOLE_PORT
 #   HSM_OPERATOR_CHAT_WORKER_FIRST=0 — chat-first / heuristic routing only (opt out of agentic-default)
 #   HSM_COMPANY_OS_RELEASE=1      — run `cargo build --release` then target/release/hsm_console
+#   HSM_CARGO_NO_DEFAULT_FEATURES=1 — build hsm_console without default Cargo features
+#                                   (skips legacy RooDB/MySQL for Postgres-only runtime QA)
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
 #   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; set `ollama` only with an explicit installed local model
 #   HSM_EXECUTE_WORKER_BACKEND    — default `native_hermes` (HSM-II native ReAct worker; historical token)
@@ -384,12 +386,16 @@ ensure_company_os_database_url() {
   # Next prefer Docker unless explicitly skipped.
   if [[ "${HSM_COMPANY_OS_SKIP_DOCKER:-0}" != "1" ]]; then
     if command -v docker &>/dev/null; then
-      ensure_docker_postgres
-      export HSM_COMPANY_OS_DATABASE_URL="$DOCKER_DB_URL"
-      echo "Exported HSM_COMPANY_OS_DATABASE_URL for this session: $(redact_database_url "$DOCKER_DB_URL")"
-      return 0
+      if docker info >/dev/null 2>&1; then
+        ensure_docker_postgres
+        export HSM_COMPANY_OS_DATABASE_URL="$DOCKER_DB_URL"
+        echo "Exported HSM_COMPANY_OS_DATABASE_URL for this session: $(redact_database_url "$DOCKER_DB_URL")"
+        return 0
+      fi
+      echo "warning: Docker CLI found but daemon is unavailable; trying local Postgres bootstrap." >&2
+    else
+      echo "warning: Docker not found; trying local Postgres bootstrap." >&2
     fi
-    echo "warning: Docker not found; trying local Postgres bootstrap." >&2
   fi
 
   # Last fallback: local (Homebrew) Postgres bootstrap.
@@ -796,7 +802,11 @@ trap stop_console EXIT
 start_hsm_console() {
   local sandbox_mode="$1" # "default" | "fallback_nosrt"
   if [[ "${HSM_COMPANY_OS_RELEASE:-0}" == "1" ]]; then
-    cargo build --release --bin hsm_console
+    if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
+      cargo build --release --bin hsm_console --no-default-features
+    else
+      cargo build --release --bin hsm_console
+    fi
     if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
       echo "Starting hsm_console (release) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
       env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$ROOT/target/release/hsm_console" --port "$HSM_CONSOLE_PORT" &
@@ -805,7 +815,11 @@ start_hsm_console() {
       "$ROOT/target/release/hsm_console" --port "$HSM_CONSOLE_PORT" &
     fi
   else
-    cargo build --bin hsm_console
+    if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
+      cargo build --bin hsm_console --no-default-features
+    else
+      cargo build --bin hsm_console
+    fi
     if [[ "$sandbox_mode" == "fallback_nosrt" ]]; then
       echo "Starting hsm_console (debug) on ${CONSOLE_ORIGIN} with fallback sandbox mode (HSM_SRT=0)…"
       env HSM_SRT=0 HSM_TOOL_SANDBOX=docker "$ROOT/target/debug/hsm_console" --port "$HSM_CONSOLE_PORT" &
@@ -927,8 +941,20 @@ cd "$CC"
 # HSM_CONSOLE_URL / NEXT_PUBLIC_API_BASE already exported for this shell + child.
 # Run Next in the background so this shell stays in the foreground process group and
 # receives Ctrl+C; then we stop Next and hsm_console reliably.
-bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
-NEXT_PID=$!
-trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 130' INT
-trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 143' TERM
-wait "$NEXT_PID" || true
+NEXT_PID=""
+if command -v nc &>/dev/null && nc -z 127.0.0.1 "$HSM_COMPANY_CONSOLE_PORT" 2>/dev/null; then
+  echo "company-console already listening on http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}; reusing existing UI."
+  trap 'stop_console; exit 130' INT
+  trap 'stop_console; exit 143' TERM
+  if [[ -n "${HSM_PID:-}" ]]; then
+    wait "$HSM_PID" || true
+  else
+    while true; do sleep 3600; done
+  fi
+else
+  bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
+  NEXT_PID=$!
+  trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 130' INT
+  trap 'kill "$NEXT_PID" 2>/dev/null || true; wait "$NEXT_PID" 2>/dev/null || true; stop_console; exit 143' TERM
+  wait "$NEXT_PID" || true
+fi

@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
-import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
@@ -15,13 +15,31 @@ import { useOperatorInbox } from "@/app/lib/hsm-queries";
 export default function WorkspaceApprovalsPage() {
   const qc = useQueryClient();
   const { apiBase, companyId, setPropertiesSelection } = useWorkspace();
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const operatorInbox = useOperatorInbox(apiBase, companyId);
   const isLoading = operatorInbox.isLoading;
   const error = operatorInbox.error;
   const items = operatorInbox.data?.items ?? [];
-  const taskItems = items.filter((item) => item.kind === "task");
-  const emailItems = items.filter((item) => item.kind === "email");
-  const failureItems = items.filter((item) => item.kind === "failure");
+  const taskItems = useMemo(() => items.filter((item) => item.kind === "task"), [items]);
+  const emailItems = useMemo(() => items.filter((item) => item.kind === "email"), [items]);
+  const failureItems = useMemo(() => items.filter((item) => item.kind === "failure"), [items]);
+
+  useEffect(() => {
+    setFocusTaskId(new URLSearchParams(window.location.search).get("focus"));
+  }, []);
+
+  useEffect(() => {
+    if (!focusTaskId || taskItems.length === 0) return;
+    const task = taskItems.find((item) => String(item.id) === focusTaskId);
+    if (!task) return;
+    setPropertiesSelection({ kind: "task", id: String(task.id), title: String(task.title ?? "Task") });
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-approval-task-row="${CSS.escape(focusTaskId)}"]`)
+        ?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }, [focusTaskId, taskItems, setPropertiesSelection]);
+
   const runInbox = useQuery({
     queryKey: ["hsm", "agent-runs-inbox", apiBase, companyId],
     queryFn: async () => {
@@ -168,7 +186,7 @@ export default function WorkspaceApprovalsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <ScrollArea className="h-[min(70vh,560px)]">
+          <div className="h-[min(70vh,560px)] max-w-full overflow-auto">
             <div className="min-w-[720px]">
               <div className="pc-table-header grid-cols-[120px_1fr_56px_120px_220px]">
                 <span>Key</span>
@@ -193,7 +211,10 @@ export default function WorkspaceApprovalsPage() {
                   : taskItems.map((task) => (
                       <div
                         key={task.id}
-                        className="pc-table-row grid grid-cols-[120px_1fr_56px_120px_220px] gap-2 items-center"
+                        data-approval-task-row={String(task.id)}
+                        className={`pc-table-row grid grid-cols-[120px_1fr_56px_120px_220px] gap-2 items-center ${
+                          focusTaskId === String(task.id) ? "bg-amber-500/10 ring-1 ring-amber-400/40" : ""
+                        }`}
                       >
                         <span className="font-mono text-xs text-primary">{String(task.id).slice(0, 8)}</span>
                         <button
@@ -241,7 +262,7 @@ export default function WorkspaceApprovalsPage() {
                       </div>
                     ))}
             </div>
-          </ScrollArea>
+          </div>
         </CardContent>
       </Card>
 

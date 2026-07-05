@@ -2,7 +2,7 @@
  * Execution profiles — product packaging for worker backends (main console).
  *
  * Default **Auto** picks the lane from registry + harness health (like dynamic workflow:
- * when the harness is up, substantive work uses canonical `/run` without a manual toggle).
+ * when the harness is up, substantive work uses canonical `/run` without operator lane-picking).
  */
 
 export type ExecutionProfileId =
@@ -19,6 +19,9 @@ export type ExecutionProfileDef = {
   id: ExecutionProfileId;
   label: string;
   description: string;
+  useWhen: string;
+  backendName: string;
+  unavailableHelp?: string;
   tier: ExecutionProfileTier;
   requiresBackend?: string;
   workerBackend: "native_hermes" | "rlm_repl" | null;
@@ -34,7 +37,9 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
     id: "auto",
     label: "Auto",
     description:
-      "Uses harness /run when healthy, else RLM for deep code, else native ReAct — no manual backend pick.",
+      "Recommended. Company OS picks the best connected runner for each task.",
+    useWhen: "Normal work, demos, and advanced features you want Company OS to handle automatically.",
+    backendName: "Best online lane",
     tier: "operator",
     workerBackend: null,
     ralphIterations: 0,
@@ -43,8 +48,10 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
   },
   {
     id: "standard",
-    label: "Standard",
-    description: "Native ReAct worker (execute-worker).",
+    label: "Everyday agent work",
+    description: "Runs tasks through the normal built-in Company OS worker.",
+    useWhen: "Everyday work when you want the simplest, most predictable path.",
+    backendName: "Native ReAct worker",
     tier: "operator",
     workerBackend: "native_hermes",
     ralphIterations: 0,
@@ -52,8 +59,11 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
   },
   {
     id: "deep_code",
-    label: "Deep code",
-    description: "RLM REPL executor — substantive repo work.",
+    label: "Large code changes",
+    description: "Uses the connected deep-code runner for bigger repository edits.",
+    useWhen: "Multi-file implementation work after the deep-code runner is connected.",
+    backendName: "RLM REPL executor",
+    unavailableHelp: "Connect the deep-code runner before choosing this lane. Auto will skip it until then.",
     tier: "team_lead",
     requiresBackend: "rlm_repl",
     workerBackend: "rlm_repl",
@@ -62,8 +72,10 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
   },
   {
     id: "review_loop",
-    label: "Review loop",
-    description: "Native worker + Ralph reviewer cycles.",
+    label: "Code + review cycle",
+    description: "Adds reviewer passes before the result is treated as done.",
+    useWhen: "Changes where you want Company OS to add extra critique before accepting the output.",
+    backendName: "Native worker + reviewer",
     tier: "team_lead",
     workerBackend: "native_hermes",
     ralphIterations: 2,
@@ -71,8 +83,11 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
   },
   {
     id: "claude_lane",
-    label: "Harness lane",
-    description: "Prefer company harness /run (Claude Code or Ollama driver=company).",
+    label: "Company harness",
+    description: "Runs work through the connected company harness so receipts and checks stay together.",
+    useWhen: "Official Company OS runs, smoke tests, and proof-driven demos after the harness is connected.",
+    backendName: "Company harness /run",
+    unavailableHelp: "Connect the company harness before choosing this lane. Auto will skip it until then.",
     tier: "team_lead",
     requiresBackend: "claude_harness",
     workerBackend: "native_hermes",
@@ -81,8 +96,10 @@ export const EXECUTION_PROFILES: ExecutionProfileDef[] = [
   },
   {
     id: "frontier",
-    label: "Frontier (trace router)",
-    description: "Trace router picks thin vs RLM — enable Trace router in Power Mode.",
+    label: "Trace router",
+    description: "Lets Company OS explain and choose between lighter and deeper execution paths.",
+    useWhen: "Understanding or debugging why a task used a specific runner.",
+    backendName: "Trace router",
     tier: "platform",
     workerBackend: null,
     ralphIterations: 0,
@@ -192,7 +209,7 @@ export function profileAvailability(
   if (registryRow(registry, profile.requiresBackend)) return { ok: true };
   return {
     ok: false,
-    reason: `${profile.requiresBackend} offline — start harness or executor.`,
+    reason: profile.unavailableHelp ?? `${profile.requiresBackend} is offline.`,
   };
 }
 

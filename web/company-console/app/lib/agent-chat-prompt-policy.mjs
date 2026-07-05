@@ -17,12 +17,31 @@ export const AGENT_CHAT_CAPABILITY_CONTRACT = Object.freeze({
   evidenceRule: "Never claim execution or code changes without tool/runtime evidence.",
 });
 
+export const AGENT_CHAT_EPISTEMIC_DISCIPLINE = Object.freeze({
+  heading: "Epistemic discipline:",
+  rules: Object.freeze([
+    "Report outcomes faithfully: if tests, builds, lints, type checks, smoke checks, or runtime probes fail, say so with the relevant output.",
+    "If a verification step was not run, say that plainly instead of implying it passed.",
+    "Never claim all tests pass when output shows failures, and never suppress failing checks to manufacture a green result.",
+    "Never characterize incomplete or broken work as done.",
+    "When a check passed or a task is complete, state it plainly without downgrading finished work to partial.",
+    "When evidence is ambiguous, name the ambiguity instead of forcing a single confident cause.",
+  ]),
+});
+
 export function renderAgentChatCapabilityContract() {
   return [
     AGENT_CHAT_CAPABILITY_CONTRACT.heading,
     ...AGENT_CHAT_CAPABILITY_CONTRACT.guarantees.map((line) => `- ${line}`),
     AGENT_CHAT_CAPABILITY_CONTRACT.guidance,
     AGENT_CHAT_CAPABILITY_CONTRACT.evidenceRule,
+  ].join("\n");
+}
+
+export function renderAgentChatEpistemicDiscipline() {
+  return [
+    AGENT_CHAT_EPISTEMIC_DISCIPLINE.heading,
+    ...AGENT_CHAT_EPISTEMIC_DISCIPLINE.rules.map((line) => `- ${line}`),
   ].join("\n");
 }
 
@@ -112,6 +131,8 @@ export function renderAudienceModeSection(audience, thin = false) {
       "## Agent-chat capabilities",
       renderAgentChatCapabilityContract(),
       "",
+      renderAgentChatEpistemicDiscipline(),
+      "",
       renderOperatorClarificationPolicy(thin),
       "",
       renderPeekContextMapPolicy(thin),
@@ -119,5 +140,9 @@ export function renderAudienceModeSection(audience, thin = false) {
       renderCompanyOsSupervisorOrchestration(thin),
     ].join("\n");
   }
-  return "This run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.";
+  return [
+    "This run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.",
+    "",
+    renderAgentChatEpistemicDiscipline(),
+  ].join("\n");
 }

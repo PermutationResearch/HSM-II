@@ -15,6 +15,127 @@
 #
 set -euo pipefail
 
+for pg_prefix in /opt/homebrew/opt/postgresql@16 /usr/local/opt/postgresql@16; do
+  if [[ -x "$pg_prefix/bin/psql" ]]; then
+    export PATH="$pg_prefix/bin:$PATH"
+    break
+  fi
+done
+
+pgvector_sdk_path() {
+  local sdk
+
+  if command -v xcrun &>/dev/null; then
+    sdk="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+    if [[ -n "$sdk" && -d "$sdk" ]]; then
+      printf '%s\n' "$sdk"
+      return 0
+    fi
+  fi
+
+  for sdk in \
+    /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk \
+    /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk; do
+    if [[ -d "$sdk" ]]; then
+      printf '%s\n' "$sdk"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+pg_config_invalid_sysroot() {
+  local pg_config_bin="$1"
+  local previous="" token
+
+  for token in $("${pg_config_bin}" --ldflags 2>/dev/null || true); do
+    if [[ "$previous" == "-isysroot" && ! -d "$token" ]]; then
+      printf '%s\n' "$token"
+      return 0
+    fi
+    previous="$token"
+  done
+
+  return 1
+}
+
+print_pgvector_build_help() {
+  local pg_config_bin="$1"
+  local sdk_path="$2"
+  local invalid_sysroot="${3:-}"
+
+  echo "pgvector is not installed for this local Postgres." >&2
+  echo "" >&2
+  if [[ -n "$invalid_sysroot" ]]; then
+    echo "Detected pg_config linker flags that reference a missing SDK:" >&2
+    echo "  $invalid_sysroot" >&2
+    echo "" >&2
+  fi
+  echo "Install pgvector from its source checkout with a valid macOS SDK:" >&2
+  echo "" >&2
+  echo "  cd /path/to/pgvector" >&2
+  echo "  make PG_CONFIG=\"$pg_config_bin\" PG_SYSROOT=\"$sdk_path\" clean" >&2
+  echo "  make PG_CONFIG=\"$pg_config_bin\" PG_SYSROOT=\"$sdk_path\"" >&2
+  echo "  make PG_CONFIG=\"$pg_config_bin\" PG_SYSROOT=\"$sdk_path\" install" >&2
+  echo "" >&2
+  echo "Then rerun: $0" >&2
+}
+
+install_pgvector_from_source_if_requested() {
+  local pg_config_bin="$1"
+  local sdk_path="$2"
+  local source_dir="${HSM_PGVECTOR_SOURCE_DIR:-}"
+
+  [[ -n "$source_dir" ]] || return 1
+  if [[ ! -f "$source_dir/Makefile" || ! -d "$source_dir/src" ]]; then
+    echo "HSM_PGVECTOR_SOURCE_DIR does not look like a pgvector source checkout: $source_dir" >&2
+    return 1
+  fi
+
+  echo "Installing pgvector from $source_dir with PG_SYSROOT=$sdk_path"
+  (
+    cd "$source_dir"
+    make PG_CONFIG="$pg_config_bin" PG_SYSROOT="$sdk_path" clean
+    make PG_CONFIG="$pg_config_bin" PG_SYSROOT="$sdk_path"
+    make PG_CONFIG="$pg_config_bin" PG_SYSROOT="$sdk_path" install
+  )
+}
+
+ensure_pgvector_available() {
+  local pg_config_bin sdk_path invalid_sysroot
+
+  if [[ "$(psql -d postgres -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'vector';" 2>/dev/null | tr -d '[:space:]')" == "1" ]]; then
+    return 0
+  fi
+
+  pg_config_bin="${PG_CONFIG:-}"
+  if [[ -z "$pg_config_bin" ]]; then
+    pg_config_bin="$(command -v pg_config || true)"
+  fi
+  if [[ -z "$pg_config_bin" || ! -x "$pg_config_bin" ]]; then
+    echo "pgvector is not installed and pg_config was not found on PATH." >&2
+    echo "Install Homebrew Postgres or export PG_CONFIG=/path/to/pg_config, then rerun." >&2
+    return 1
+  fi
+
+  sdk_path="$(pgvector_sdk_path || true)"
+  if [[ -z "$sdk_path" ]]; then
+    echo "pgvector is not installed and no macOS SDK path could be found." >&2
+    echo "Install Xcode Command Line Tools, then rerun: xcode-select --install" >&2
+    return 1
+  fi
+
+  invalid_sysroot="$(pg_config_invalid_sysroot "$pg_config_bin" || true)"
+  if install_pgvector_from_source_if_requested "$pg_config_bin" "$sdk_path"; then
+    [[ "$(psql -d postgres -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'vector';" 2>/dev/null | tr -d '[:space:]')" == "1" ]]
+    return $?
+  fi
+
+  print_pgvector_build_help "$pg_config_bin" "$sdk_path" "$invalid_sysroot"
+  return 1
+}
+
 if ! command -v psql &>/dev/null; then
   echo "psql not found. Install and start Postgres, e.g.:" >&2
   echo "  brew install postgresql@16" >&2
@@ -32,6 +153,8 @@ if ! psql -d postgres -c "SELECT 1" &>/dev/null; then
   echo "Start the service: brew services start postgresql@16" >&2
   exit 1
 fi
+
+ensure_pgvector_available
 
 psql -d postgres -v ON_ERROR_STOP=1 <<'SQL'
 DO $$

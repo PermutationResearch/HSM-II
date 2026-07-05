@@ -90,6 +90,92 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
   );
 });
 
+test("Beads Viewer mirrors upstream bv robot-mode workbench breadth", () => {
+  const page = read("web/company-console/app/workspace/beads/page.tsx");
+  const route = read("web/company-console/app/api/beads-viewer/route.ts");
+  const flowGraph = read("web/company-console/app/components/workspace/BeadsFlowGraph.tsx");
+  const layout = read("web/company-console/app/layout.tsx");
+  const packageJson = read("web/company-console/package.json");
+
+  assert.match(route, /COMMAND_SPECS/, "route must keep upstream bv robot commands in an explicit registry");
+  [
+    "-robot-docs",
+    "-robot-schema",
+    "-robot-next",
+    "-robot-triage",
+    "-robot-triage-by-label",
+    "-robot-triage-by-track",
+    "-robot-graph",
+    "-robot-insights",
+    "-robot-plan",
+    "-robot-priority",
+    "-robot-suggest",
+    "-robot-alerts",
+    "-robot-label-health",
+    "-robot-label-flow",
+    "-robot-label-attention",
+    "-robot-history",
+    "-robot-orphans",
+    "-robot-file-hotspots",
+    "-robot-forecast",
+    "-robot-capacity",
+    "-robot-sprint-list",
+    "-robot-metrics",
+  ].forEach((flag) => {
+    assert.match(route, new RegExp(flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `route missing bv ${flag}`);
+  });
+
+  [
+    "overview",
+    "ready",
+    "planning",
+    "graph",
+    "labels",
+    "history",
+    "forecast",
+    "alerts",
+    "exports",
+    "raw",
+  ].forEach((tab) => {
+    assert.match(page, new RegExp(tab), `page missing ${tab} tab surface`);
+  });
+
+  assert.match(page, /beads-viewer-tabs/, "page must expose stable tab test id");
+  assert.match(page, /GraphPreview/, "page must render a graph preview instead of JSON only");
+  assert.match(page, /CommandMatrix/, "page must expose command coverage matrix");
+  assert.match(route, /projection/, "route must return graph projection data for UI rendering");
+  assert.match(route, /renderGraphMermaid/, "route must render Mermaid graph output");
+  assert.match(page, /\/api\/beads-viewer\?format=mermaid/, "page must expose Mermaid export action");
+  assert.match(route, /export async function POST/, "route must expose first-class Beads action POST endpoint");
+  [
+    "create",
+    "claim",
+    "close",
+    "reopen",
+    "update",
+    "add_dependency",
+    "add_comment",
+    "defer",
+    "doctor",
+    "sync_status",
+    "sync_flush",
+  ].forEach((action) => {
+    assert.match(route, new RegExp(`"${action}"`), `route missing Beads action ${action}`);
+  });
+  assert.match(page, /BeadsActionPanel/, "page must expose the first-class Beads actions panel");
+  assert.match(page, /actionBusy/, "page must show action execution state");
+  assert.match(page, /actionResult/, "page must show action receipts");
+  assert.match(packageJson, /"@xyflow\/react"/, "Company OS Beads must use mgalpert-style React Flow graph dependency");
+  assert.match(packageJson, /"@dnd-kit\/core"/, "Company OS Beads must use mgalpert-style drag board dependency");
+  assert.match(layout, /@xyflow\/react\/dist\/style\.css/, "React Flow global styles must be loaded");
+  assert.match(flowGraph, /ReactFlow/, "graph camera must render with React Flow");
+  assert.match(flowGraph, /MiniMap/, "graph camera must expose upstream-style minimap");
+  assert.match(flowGraph, /Controls/, "graph camera must expose upstream-style graph controls");
+  assert.match(flowGraph, /localStorage/, "graph camera must save dragged node positions");
+  assert.match(page, /BeadsKanbanBoard/, "page must expose mgalpert-style Kanban board");
+  assert.match(page, /DndContext/, "Kanban board must use dnd-kit drag-and-drop");
+});
+
 test("ReferenceAtlas context is wired into live AgentChat and worker prompts", () => {
   const streamContext = read("web/company-console/app/lib/agent-chat-stream-context.ts");
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
@@ -116,6 +202,52 @@ test("ReferenceAtlas context is wired into live AgentChat and worker prompts", (
   assert.match(envExample, /HSM_REFERENCE_ATLAS_URL/, "env example must document ReferenceAtlas URL");
   assert.match(integrationsDoc, /ReferenceAtlas/, "integration guide must document ReferenceAtlas");
   assert.match(integrationsDoc, /file context and graph knowledge/, "integration guide must describe file and graph context");
+});
+
+test("AgentChat runtime prompt carries epistemic discipline", () => {
+  const promptPolicy = read("web/company-console/app/lib/agent-chat-prompt-policy.mjs");
+
+  assert.match(promptPolicy, /AGENT_CHAT_EPISTEMIC_DISCIPLINE/, "prompt policy must define runtime epistemic discipline");
+  assert.match(promptPolicy, /Report outcomes faithfully/, "runtime prompt must require faithful outcome reporting");
+  assert.match(promptPolicy, /verification step was not run/, "runtime prompt must require disclosure of skipped verification");
+  assert.match(promptPolicy, /Never claim all tests pass when output shows failures/, "runtime prompt must forbid fake green test reports");
+  assert.match(promptPolicy, /never suppress failing checks/, "runtime prompt must forbid hiding failed checks");
+  assert.match(promptPolicy, /Never characterize incomplete or broken work as done/, "runtime prompt must forbid calling broken work done");
+  assert.match(promptPolicy, /When evidence is ambiguous/, "runtime prompt must require ambiguity disclosure");
+  assert.match(promptPolicy, /renderAgentChatEpistemicDiscipline\(\)/, "runtime discipline must be rendered into AgentChat prompts");
+});
+
+test("integrations.sh-style discovery is exposed as Company OS integration intelligence", () => {
+  const lib = read("web/company-console/app/lib/integration-discovery.ts");
+  const route = read("web/company-console/app/api/integrations-discovery/route.ts");
+  const doc = read("docs/company-os/INTEGRATIONS_DISCOVERY.md");
+  const tools = read("src/tools/company_os_tools.rs");
+  const mod = read("src/tools/mod.rs");
+  const registry = read("src/tools/registry.rs");
+
+  assert.match(lib, /hsm\.company_os\.integration_discovery\.v1/, "integration discovery schema missing");
+  assert.match(route, /integration_discovery_response\.v1/, "integration discovery response schema missing");
+  assert.match(route, /MAX_REQUEST_BYTES/, "integration discovery route must cap request size");
+  assert.match(route, /invalid JSON body/, "integration discovery route must handle invalid JSON");
+  assert.match(lib, /toolBlueprints/, "integration discovery must emit tool blueprints");
+  assert.match(lib, /routeThroughToolRegistry/, "integration discovery must route through ToolRegistry policy");
+  assert.match(lib, /routeThroughReputation/, "integration discovery must route through reputation");
+  assert.match(lib, /requireApprovalForMutations/, "integration discovery must mark risky mutations for approval");
+  assert.match(lib, /allowedHosts/, "integration discovery must include allowed hosts");
+  assert.match(doc, /connector_accounts/, "integration discovery docs must map credentials to connector_accounts");
+  assert.match(doc, /company_tool_catalog/, "integration discovery docs must map surfaces to company_tool_catalog");
+  assert.match(doc, /external-adapter/, "integration discovery docs must map adapters to the external-adapter lane");
+  assert.match(tools, /CompanyIntegrationDiscoverTool/, "integration discovery must be exposed as a Rust tool");
+  assert.match(tools, /\/api\/integrations-discovery/, "Rust tool must call the discovery route");
+  assert.match(mod, /CompanyIntegrationDiscoverTool/, "integration discovery tool must be registered/exported");
+  assert.match(registry, /company_integration_discover/, "integration discovery tool must be policy-classified");
+
+  ["github", "slack", "notion", "stripe", "linear", "google_workspace", "openai", "openrouter", "firecrawl", "searxng", "baselayer"].forEach((provider) => {
+    assert.match(lib, new RegExp(`key: "${provider}"`), `seed catalog missing ${provider}`);
+  });
+  ["http", "openapi", "graphql", "mcp", "cli", "webhook", "rss", "browser"].forEach((surface) => {
+    assert.match(lib, new RegExp(`"${surface}"`), `surface kind missing ${surface}`);
+  });
 });
 
 test("workspace health copy distinguishes API, Postgres, and OpenRouter failures", () => {
@@ -339,6 +471,28 @@ test("agent chat harness response reads stay bounded", () => {
   });
 });
 
+test("AgentChat observability turns past runs into reviewable prompt and skill proposals", () => {
+  const continual = read("web/company-console/app/lib/agent-chat-continual-stack.ts");
+  const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
+  const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
+  const runtimeBadge = read("web/company-console/app/components/console/AgentChatRuntimeBadge.tsx");
+
+  assert.match(continual, /AgentChatObservabilityInsight/, "continual stack must model observability insights");
+  assert.match(continual, /analyzeAgentChatPastRuns/, "continual stack must inspect past AgentChat runs");
+  assert.match(continual, /redundant_tool_calls/, "analysis must detect redundant tool calls");
+  assert.match(continual, /tool_error_loop/, "analysis must detect tool error loops");
+  assert.match(continual, /prompt_delta/, "analysis must produce prompt delta proposals");
+  assert.match(continual, /skill_proposal/, "analysis must produce skill proposals");
+  assert.match(continual, /review_required/, "analysis outputs must remain review-gated");
+  assert.match(continual, /agent_chat_observability\.v1/, "analysis artifacts must have a stable schema");
+  assert.match(continual, /observability:/, "Fil One payload must persist observability receipts");
+  assert.match(streamServer, /observability:\s*stack\.observability/, "stream finalizer must surface observability receipts");
+  assert.match(streamServer, /agent_observability/, "stream NDJSON must emit an agent_observability event");
+  assert.match(runtime, /observability/, "runtime snapshot must expose observability status");
+  assert.match(runtime, /agent_chat_observability\.v1/, "runtime snapshot must name the observability schema");
+  assert.match(runtimeBadge, /observability/, "runtime badge must show observability wiring");
+});
+
 test("agent chat intel context subprocess output stays bounded", () => {
   [
     {
@@ -365,6 +519,31 @@ test("dictation server error body reads stay bounded", () => {
   const source = read("web/company-console/app/lib/operator-dictation-server.ts");
   assert.match(source, /readTextCapped/, "dictation server must import/use capped response reads");
   assert.doesNotMatch(source, /await res\.text\(\)/, "dictation server must not read full error bodies");
+});
+
+test("FluidVoice is wired into the live AgentChat composer", () => {
+  const composer = read("web/company-console/app/components/console/WorkspaceRightRail.tsx");
+  const hook = read("web/company-console/app/lib/use-operator-dictation.ts");
+  const route = read("web/company-console/app/api/operator-dictation/route.ts");
+  const processor = read("web/company-console/app/lib/operator-dictation-server.ts");
+  const nextConfig = read("web/company-console/next.config.mjs");
+  const voicePage = read("web/company-console/app/workspace/voice/page.tsx");
+  const docs = read("config/FREEFLOW_COMPANY_OS.md");
+
+  assert.match(composer, /useOperatorDictation/, "AgentChat composer must use the dictation hook");
+  assert.match(composer, /Dictate with FluidVoice/, "AgentChat mic must expose FluidVoice as a user-facing feature");
+  assert.match(composer, /FluidVoice voice input/, "AgentChat composer hint must explain the voice affordance");
+  assert.match(hook, /SpeechRecognition/, "FluidVoice must support browser speech recognition");
+  assert.match(hook, /MediaRecorder/, "FluidVoice must support browser audio capture fallback");
+  assert.match(hook, /\/api\/operator-dictation/, "FluidVoice hook must post to the dictation API");
+  assert.match(route, /MAX_AUDIO_BYTES/, "Dictation API must bound uploaded audio");
+  assert.match(route, /MAX_TRANSCRIPT_CHARS/, "Dictation API must bound browser transcripts");
+  assert.match(processor, /transcribeAudioWithGroq/, "FluidVoice must support server STT fallback");
+  assert.match(processor, /HSM_DICTATION_CLEANUP/, "FluidVoice cleanup must remain environment-controlled");
+  assert.match(nextConfig, /microphone=\(self\)/, "Console security headers must allow same-origin microphone capture");
+  assert.match(voicePage, /VoiceToVerifiedTaskPanel/, "Workspace must keep the reviewed voice-to-task surface");
+  assert.match(docs, /In-console dictation/, "FluidVoice docs must describe the AgentChat path");
+  assert.match(docs, /Voice-to-Verified-Task/, "FluidVoice docs must describe the reviewed task path");
 });
 
 test("memory source citation fallback ids are deterministic", () => {
@@ -407,6 +586,19 @@ test("workspace exposes Beads Viewer as the task ledger surface", () => {
   assert.match(route, /bv", \["-robot-graph"\]/, "route must expose bv robot-graph");
   assert.match(route, /maxBuffer: MAX_OUTPUT_BYTES/, "route must bound robot command output");
   assert.match(route, /timeout: COMMAND_TIMEOUT_MS/, "route must timeout robot commands");
+  assert.match(route, /format.*dot/s, "route must support DOT graph export");
+  assert.match(route, /format.*csv/s, "route must support CSV graph export");
+  assert.match(route, /format.*stats/s, "route must support graph stats export");
+  assert.match(route, /renderGraphDot/, "route must render Graphviz DOT output");
+  assert.match(route, /renderGraphCsv/, "route must render CSV graph output");
+  assert.match(route, /buildGraphStats/, "route must expose graph stats");
+  assert.match(route, /Content-Disposition.*beads-viewer-graph\.dot/s, "DOT export must download a named graph file");
+  assert.match(route, /Content-Disposition.*beads-viewer-graph\.csv/s, "CSV export must download a named graph file");
+  assert.match(page, /\/api\/beads-viewer\?format=dot/, "page must expose DOT export action");
+  assert.match(page, /\/api\/beads-viewer\?format=csv/, "page must expose CSV export action");
+  assert.match(page, /\/api\/beads-viewer\?format=stats/, "page must expose graph stats action");
+  assert.match(page, /Graph export pack/, "page must render graph export stats panel");
+  assert.match(page, /relation_counts/, "page must show relation-count evidence");
 });
 
 test("Starter and beginner routes keep Lab behind Power/System surfaces", () => {

@@ -8,7 +8,7 @@
  * - live turn JSONL for refiner passes (2605.09998 eval-side loop)
  * - Fil One blob persistence for turn artifacts
  */
-import { access, appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import { access, appendFile, mkdir, open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 
@@ -42,7 +42,32 @@ export type ContinualTurnRecord = {
   ship?: string;
 };
 
+export type AgentChatObservabilityProposal = {
+  kind: "prompt_delta" | "skill_proposal" | "routing_context_policy" | "verification_checklist";
+  title: string;
+  body: string;
+  target: string;
+  evidence: string[];
+  review: "review_required";
+};
+
+export type AgentChatObservabilityInsight = {
+  schema: "agent_chat_observability.v1";
+  generated_at: string;
+  task_id: string;
+  company_id?: string;
+  window_turns: number;
+  signals: Array<"redundant_tool_calls" | "tool_error_loop" | "missing_context" | "weak_finalization">;
+  inefficiencies: string[];
+  errors: string[];
+  redundant_tool_calls: number;
+  proposals: AgentChatObservabilityProposal[];
+  review_required: true;
+  evidence: string[];
+};
+
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
+const MAX_OBSERVABILITY_JSONL_BYTES = 512 * 1024;
 
 export function resolveMetaHarnessDataDir(): string {
   const explicit = (process.env.HSM_META_HARNESS_DATA_DIR ?? "").trim();
@@ -296,6 +321,133 @@ export async function appendLiveContinualTurn(record: ContinualTurnRecord): Prom
   return outPath;
 }
 
+async function readRecentContinualTurns(outPath: string, maxTurns = 24): Promise<ContinualTurnRecord[]> {
+  try {
+    const info = await stat(outPath);
+    const readBytes = Math.min(info.size, MAX_OBSERVABILITY_JSONL_BYTES);
+    let raw = "";
+    if (info.size <= MAX_OBSERVABILITY_JSONL_BYTES) {
+      raw = await readFile(outPath, "utf8");
+    } else {
+      const handle = await open(outPath, "r");
+      try {
+        const buffer = new Uint8Array(readBytes);
+        await handle.read(buffer, 0, readBytes, info.size - readBytes);
+        raw = Buffer.from(buffer).toString("utf8");
+      } finally {
+        await handle.close();
+      }
+    }
+    return raw
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(-maxTurns)
+      .flatMap((line) => {
+        try {
+          const record = JSON.parse(line) as ContinualTurnRecord;
+          return record?.task_id ? [record] : [];
+        } catch {
+          return [];
+        }
+      });
+  } catch {
+    return [];
+  }
+}
+
+function containsToolError(text: string | undefined): boolean {
+  return /\b(error|failed|failure|timeout|unavailable|refus|no tool calls|all tool calls failed|without verified tool evidence|max turns)\b/i.test(
+    text ?? "",
+  );
+}
+
+function repeatedOperatorIntent(turns: ContinualTurnRecord[], current: ContinualTurnRecord): boolean {
+  const normalized = current.operator_text.trim().toLowerCase().slice(0, 160);
+  if (!normalized) return false;
+  return turns
+    .filter((turn) => turn.task_id === current.task_id)
+    .slice(0, -1)
+    .some((turn) => turn.operator_text.trim().toLowerCase().slice(0, 160) === normalized);
+}
+
+export async function analyzeAgentChatPastRuns(params: {
+  companyId: string;
+  taskId: string;
+  continualPath: string | null;
+  current: ContinualTurnRecord;
+}): Promise<AgentChatObservabilityInsight> {
+  const turns = params.continualPath ? await readRecentContinualTurns(params.continualPath) : [params.current];
+  const currentToolCalls = params.current.tool_calls ?? 0;
+  const recentTaskTurns = turns.filter((turn) => turn.task_id === params.taskId);
+  const repeatedIntent = repeatedOperatorIntent(turns, params.current);
+  const errorTurns = recentTaskTurns.filter((turn) => containsToolError(turn.reply));
+  const signals: AgentChatObservabilityInsight["signals"] = [];
+  const inefficiencies: string[] = [];
+  const errors: string[] = [];
+  const evidence: string[] = [];
+
+  if (currentToolCalls >= 4 || repeatedIntent) {
+    signals.push("redundant_tool_calls");
+    inefficiencies.push("Possible redundant tool calls or repeated operator intent in the recent AgentChat window.");
+    evidence.push(`current_tool_calls=${currentToolCalls}`);
+    if (repeatedIntent) evidence.push("same_task_repeated_operator_intent=true");
+  }
+  if (errorTurns.length >= 1 || containsToolError(params.current.reply)) {
+    signals.push("tool_error_loop");
+    errors.push("Recent AgentChat run text contains tool/runtime failure language.");
+    evidence.push(`tool_error_turns=${errorTurns.length}`);
+  }
+  if (/missing context|not enough context|cannot find|unknown file|schema/i.test(params.current.reply ?? "")) {
+    signals.push("missing_context");
+    inefficiencies.push("Run appears to ask for context that was not available in the prompt bundle.");
+  }
+  if (params.current.finalized === false || /pending|handoff|not verified/i.test(params.current.reply ?? "")) {
+    signals.push("weak_finalization");
+    inefficiencies.push("Run did not produce a strong verified terminal outcome.");
+  }
+
+  const uniqueSignals = Array.from(new Set(signals));
+  const proposals: AgentChatObservabilityProposal[] = [];
+  if (uniqueSignals.includes("redundant_tool_calls") || uniqueSignals.includes("tool_error_loop")) {
+    proposals.push({
+      kind: "prompt_delta",
+      title: "Tighten AgentChat tool-use budget and recovery language",
+      target: "web/company-console/app/lib/agent-chat-prompt-policy.mjs",
+      body:
+        "Add a review-gated prompt delta that asks the worker to batch related reads, avoid repeating failed tools, and finalize after evidence is attached.",
+      evidence,
+      review: "review_required",
+    });
+  }
+  if (uniqueSignals.includes("missing_context") || uniqueSignals.includes("weak_finalization")) {
+    proposals.push({
+      kind: "skill_proposal",
+      title: "Create an AgentChat run-repair skill",
+      target: "skills/agentchat-run-repair/SKILL.md",
+      body:
+        "Draft a skill that teaches agents to inspect run artifacts, identify missing context, attach proof receipts, and rerun only the smallest failing slice.",
+      evidence,
+      review: "review_required",
+    });
+  }
+
+  return {
+    schema: "agent_chat_observability.v1",
+    generated_at: new Date().toISOString(),
+    task_id: params.taskId,
+    company_id: params.companyId,
+    window_turns: turns.length,
+    signals: uniqueSignals,
+    inefficiencies,
+    errors,
+    redundant_tool_calls: uniqueSignals.includes("redundant_tool_calls") ? Math.max(currentToolCalls - 3, 1) : 0,
+    proposals,
+    review_required: true,
+    evidence,
+  };
+}
+
 export async function persistTurnArtifactToFilOne(params: {
   companyId: string;
   taskId: string;
@@ -354,6 +506,7 @@ export async function finalizeAgentChatContinualStack(params: {
   toolCalls?: number;
 }): Promise<{
   axGate: AxGateResult | null;
+  observability: AgentChatObservabilityInsight;
   continualPath: string | null;
   filOneKey: string | null;
   replySuffix: string;
@@ -374,7 +527,7 @@ export async function finalizeAgentChatContinualStack(params: {
     }
   }
 
-  const continualPath = await appendLiveContinualTurn({
+  const turnRecord: ContinualTurnRecord = {
     ts: new Date().toISOString(),
     task_id: params.taskId,
     company_id: params.companyId,
@@ -384,7 +537,17 @@ export async function finalizeAgentChatContinualStack(params: {
     finalized: params.finalized,
     tool_calls: params.toolCalls,
     ship: axGate?.ship,
+  };
+  const continualPath = await appendLiveContinualTurn(turnRecord);
+  const observability = await analyzeAgentChatPastRuns({
+    companyId: params.companyId,
+    taskId: params.taskId,
+    continualPath,
+    current: turnRecord,
   });
+  if (observability.proposals.length > 0) {
+    replySuffix += `\n\n*Agent observability: ${observability.proposals.length} review-gated improvement proposal(s) from past-run signals.*`;
+  }
 
   const fil = await persistTurnArtifactToFilOne({
     companyId: params.companyId,
@@ -395,11 +558,13 @@ export async function finalizeAgentChatContinualStack(params: {
       reply: params.reply.slice(0, 4000),
       ax_gate: axGate,
       continual_path: continualPath,
+      observability: observability,
     },
   });
 
   return {
     axGate,
+    observability,
     continualPath,
     filOneKey: fil.ok ? fil.key ?? null : null,
     replySuffix,

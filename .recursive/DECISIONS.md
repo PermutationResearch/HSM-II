@@ -16,3 +16,5 @@
 - 2026-06-04T17:48:43.326Z: run 006a3a05-4716-4bfc-99a1-eebd8b7d4f87 uses recursive artifacts in `.recursive/run/2026-06-04-operator-operator-chat-006a3a05` and requires worker evidence for completion.
 - 2026-06-15T21:38:40.894Z: run b9ad21ad-2da0-42d1-8b44-1bb1fafbebbd uses recursive artifacts in `.recursive/run/2026-06-15-operator-operator-chat-b9ad21ad` and requires worker evidence for completion.
 - 2026-06-15T23:00:05.743Z: run 5a9c64c8-f176-4e34-a863-adad06395685 uses recursive artifacts in `.recursive/run/2026-06-15-operator-operator-chat-5a9c64c8` and requires worker evidence for completion.
+- 2026-07-04T01:34:16.684Z: run 7d719878-89bd-4022-a789-cd58204a17ba uses recursive artifacts in `.recursive/run/2026-07-04-operator-operator-chat-7d719878` and requires worker evidence for completion.
+- 2026-07-04T01:37:16.594Z: run 332fd298-1e83-4180-b308-3280ff90a48d uses recursive artifacts in `.recursive/run/2026-07-04-operator-operator-chat-332fd298` and requires worker evidence for completion.

@@ -1,10 +1,15 @@
-# FreeFlow + Company OS
+# FluidVoice + Company OS
+
+FluidVoice is the Company OS voice-input layer for AgentChat. It uses the
+in-browser mic when available, falls back to server speech-to-text for browsers
+without native recognition, and can also pair with macOS FreeFlow as an external
+dictation app.
 
 [FreeFlow](https://github.com/zachlatta/freeflow) is a free macOS dictation app (Wispr Flow alternative): hold-to-talk, context-aware cleanup, custom vocabulary, and OpenAI-compatible LLM providers.
 
 Company OS integrates FreeFlow in two ways:
 
-1. **In-console dictation** — mic button in the operator agent-chat composer (`WorkspaceRightRail`).
+1. **FluidVoice in-console dictation** — mic button in the operator agent-chat composer (`WorkspaceRightRail`).
 2. **macOS FreeFlow setup** — point FreeFlow’s LLM cleanup at your local Ollama stack and import Company OS vocabulary.
 
 It also includes a **Voice-to-Verified-Task** workspace surface at `/workspace/voice`.
@@ -16,7 +21,7 @@ manual paste and the in-browser mic path are first-class fallbacks.
 
 ---
 
-## In-console dictation (browser)
+## FluidVoice in-console dictation (browser)
 
 **Flow:** browser STT (Web Speech API) or Groq whisper → optional Ollama cleanup (FreeFlow-style prompt) → append to composer.
 
@@ -40,7 +45,7 @@ HSM_DICTATION_STT_MODEL=whisper-large-v3
 HSM_DICTATION_GROQ_BASE_URL=https://api.groq.com/openai/v1
 ```
 
-With Company OS up (`bash scripts/company-os-up.sh`), click the mic in agent-chat, speak, click again to stop. Cleaned text lands in the message box; send as usual.
+With Company OS up (`bash scripts/company-os-up.sh`), click **Dictate with FluidVoice** in agent-chat, speak, click again to stop. Cleaned text lands in the message box; send as usual.
 
 ---
 

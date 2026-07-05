@@ -6,8 +6,6 @@
 //! investigation and self-correction.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-
 // ── Verification Result ────────────────────────────────────────────────
 
 /// Outcome of a result verification check.

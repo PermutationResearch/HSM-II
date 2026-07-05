@@ -103,6 +103,13 @@ export type AgentChatRuntimeSnapshot = {
   /** Secondary demo copy */
   demoLine: string;
   smallModelDemo: boolean;
+  observability: {
+    schema: "agent_chat_observability.v1";
+    liveJsonl: boolean;
+    reviewGated: boolean;
+    detects: string[];
+    produces: string[];
+  };
   sidecars?: AgentChatSidecarRuntimeSnapshot | null;
   sidecarSummary?: AgentChatSidecarSummary | null;
 };
@@ -358,5 +365,12 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
 
   const sidecars = readSidecarRuntimeSnapshot();
   const sidecarSummary = summarizeSidecarRuntimeSnapshot(sidecars);
-  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars, sidecarSummary };
+  const observability = {
+    schema: "agent_chat_observability.v1" as const,
+    liveJsonl: process.env.HSM_CONTINUAL_HARNESS_LIVE !== "0",
+    reviewGated: true,
+    detects: ["redundant_tool_calls", "tool_error_loop", "missing_context", "weak_finalization"],
+    produces: ["prompt_delta", "skill_proposal", "routing_context_policy", "verification_checklist"],
+  };
+  return { chat, worker, label, demoLine, smallModelDemo, observability, integrations, unifiedStack, sidecars, sidecarSummary };
 }

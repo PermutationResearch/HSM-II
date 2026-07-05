@@ -14,7 +14,7 @@ export type LabCapabilityLane = {
 };
 
 export const LOCAL_FIRST_FALLBACK_COPY =
-  "Local/non-frontier users stay first-class: every Lab lane has a local read-only or review fallback, and providers never become the default route.";
+  "Advanced features are additive: Company OS keeps working locally, and richer runners/providers only become active after they are connected.";
 
 export const PROMOTION_FIREWALL_COPY =
   "Promotion contract: Lab output is candidate evidence until verifier rerun plus explicit human approval promotes it.";
@@ -46,9 +46,9 @@ export const LAB_CAPABILITY_LANES: LabCapabilityLane[] = [
     feature: "promotionExperiments",
     label: "Promotion experiments",
     status: "env-gated",
-    badge: "Review gate",
+    badge: "Approval ready",
     route: "/workspace/promotion",
-    fallback: "Falls back to manual review; candidates remain inert until verified and approved.",
+    fallback: "Falls back to human review; candidates remain inert until verified and approved.",
     providerRequirement: "Requires promotion tables, not a frontier model.",
     defaultEnabledInLab: true,
   },
@@ -56,7 +56,7 @@ export const LAB_CAPABILITY_LANES: LabCapabilityLane[] = [
     feature: "gepa",
     label: "GEPA optimizer",
     status: "provider-required",
-    badge: "Provider required",
+    badge: "Connect provider",
     route: "/workspace/gepa",
     fallback: "Falls back to local prompt edits, snapshots, and reviewer notes.",
     providerRequirement: "Requires explicit optimizer/provider configuration.",
@@ -95,8 +95,8 @@ export const LAB_CAPABILITY_LANES: LabCapabilityLane[] = [
     feature: "browserSnapshots",
     label: "Browser snapshots",
     status: "env-gated",
-    badge: "Harness gate",
-    fallback: "Falls back to text proof output and manual browser verification.",
+    badge: "Connect harness",
+    fallback: "Falls back to text proof output and operator browser verification.",
     providerRequirement: "Requires the browser harness; no frontier provider is implied.",
     defaultEnabledInLab: false,
   },
@@ -104,18 +104,18 @@ export const LAB_CAPABILITY_LANES: LabCapabilityLane[] = [
     feature: "rlmRepl",
     label: "RLM REPL executor",
     status: "disabled",
-    badge: "Manual only",
-    fallback: "Falls back to native-worker chat and explicit task runs.",
-    providerRequirement: "Requires a deliberate operator enablement path.",
+    badge: "Connect runner",
+    fallback: "Falls back to the normal Company OS runner until the deep-code runner is connected.",
+    providerRequirement: "Connect the deep-code runner once; Company OS can route work to it after that.",
     defaultEnabledInLab: false,
   },
   {
     feature: "ralphLoop",
     label: "Ralph refinement loop",
     status: "disabled",
-    badge: "Manual only",
-    fallback: "Falls back to single-pass native-worker execution with review.",
-    providerRequirement: "Requires a deliberate operator enablement path.",
+    badge: "Connect reviewer",
+    fallback: "Falls back to single-pass execution plus the normal review surfaces.",
+    providerRequirement: "Connect the reviewer loop once; Company OS can add review passes after that.",
     defaultEnabledInLab: false,
   },
 ];

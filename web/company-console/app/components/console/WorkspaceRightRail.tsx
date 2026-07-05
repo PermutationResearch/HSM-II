@@ -3891,7 +3891,7 @@ export function WorkspaceRightRail() {
               <button
                 type="button"
                 disabled={sending || dictation.busy}
-                title={dictation.listening ? "Stop dictation" : "Dictate (FreeFlow-style)"}
+                title={dictation.listening ? "Stop FluidVoice dictation" : "Dictate with FluidVoice"}
                 aria-pressed={dictation.listening}
                 className={cn(
                   "absolute bottom-2.5 right-11 flex size-8 items-center justify-center rounded-lg transition-colors",
@@ -3922,7 +3922,7 @@ export function WorkspaceRightRail() {
             </div>
             <p className="chat-composer__hint">
               <kbd className="font-sans">↵</kbd> send · <kbd className="font-sans">⇧↵</kbd> new line
-              {dictation.busy ? " · dictating…" : " · mic for voice input"}
+              {dictation.busy ? " · FluidVoice listening…" : " · FluidVoice voice input"}
             </p>
           </div>
         </div>

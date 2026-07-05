@@ -22,7 +22,9 @@ BASE="${HSM_CONSOLE_URL:-http://127.0.0.1:3847}"
 BASE="${BASE%/}"
 WEB_BASE="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:3050}"
 WEB_BASE="${WEB_BASE%/}"
+WEB_HEALTH_URL="${WEB_BASE}/api/agent-chat-runtime"
 REPORT="${HSM_NEW_OPERATOR_REPORT:-/tmp/hsm-company-os-new-operator-smoke.json}"
+INITIAL_WAIT_SECS="${HSM_NEW_OPERATOR_INITIAL_WAIT_SECS:-15}"
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -47,7 +49,7 @@ wait_for_url() {
 need curl
 need python3
 
-if ! wait_for_url "$BASE/api/company/health" 3 || ! wait_for_url "$WEB_BASE" 3; then
+if ! wait_for_url "$BASE/api/company/health" "$INITIAL_WAIT_SECS" || ! wait_for_url "$WEB_HEALTH_URL" "$INITIAL_WAIT_SECS"; then
   if [[ "${HSM_NEW_OPERATOR_AUTO_UP:-0}" != "1" ]]; then
     echo "error: Company OS is not fully reachable." >&2
     echo "hint: run 'bash scripts/company-os-up.sh', then re-run this smoke." >&2
@@ -63,7 +65,7 @@ fi
 
 echo "[1/5] Waiting for Company OS API and Console..."
 wait_for_url "$BASE/api/company/health" "${HSM_NEW_OPERATOR_WAIT_SECS:-180}"
-wait_for_url "$WEB_BASE" "${HSM_NEW_OPERATOR_WAIT_SECS:-180}"
+wait_for_url "$WEB_HEALTH_URL" "${HSM_NEW_OPERATOR_WAIT_SECS:-180}"
 echo "ok: API=$BASE Console=$WEB_BASE"
 
 echo "[2/5] Resolving company and task..."

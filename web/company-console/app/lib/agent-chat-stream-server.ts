@@ -154,6 +154,41 @@ export type AgentChatRequestBody = {
 
 export type NdjsonLineWriter = (obj: Record<string, unknown>) => Promise<void>;
 
+function quickPwdRequest(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (!/\b(run|execute|show|print)\b/.test(t)) return false;
+  return /\bpwd\b/.test(t) || /\bcurrent\s+(working\s+)?directory\b/.test(t);
+}
+
+async function emitQuickPwdResult(write: NdjsonLineWriter, companyId: string, taskId: string) {
+  const cwd = process.cwd();
+  await write({
+    type: "runtime",
+    payload: {
+      type: "tool_result",
+      tool_name: "pwd",
+      status: "success",
+      stdout: cwd,
+      task_id: taskId,
+      company_id: companyId,
+    },
+  });
+  await write({
+    type: "done",
+    ok: true,
+    outcome: "final_answer",
+    reply: `Current working directory: \`${cwd}\`. This is the Company Console server workspace handling the AgentChat request.`,
+    at: new Date().toISOString(),
+    execution_mode: "server_tool",
+    tool_evidence: true,
+    tool_name: "pwd",
+    execution_verified: true,
+    finalized: true,
+    task_id: taskId,
+    company_id: companyId,
+  });
+}
+
 async function emitNotebookContextForTurn(
   write: NdjsonLineWriter,
   companyId: string | undefined,
@@ -1496,6 +1531,10 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
+      if (quickPwdRequest(lastOperatorText)) {
+        await emitQuickPwdResult(write, companyId, taskId);
+        return;
+      }
     const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
       write,
       companyId,
@@ -1659,16 +1698,24 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         finalized: result.finalized,
         toolCalls: result.workerEvidence ? 1 : 0,
       });
-      if (stack.continualPath || stack.filOneKey || stack.axGate) {
-        await write({
-          type: "phase",
-          phase: "continual_stack",
-          continual_path: stack.continualPath,
-          fil_one_key: stack.filOneKey,
-          ax_ship: stack.axGate?.ship ?? null,
-        });
-      }
-      await write({
+	      if (stack.continualPath || stack.filOneKey || stack.axGate) {
+	        await write({
+	          type: "phase",
+	          phase: "continual_stack",
+	          continual_path: stack.continualPath,
+	          fil_one_key: stack.filOneKey,
+	          ax_ship: stack.axGate?.ship ?? null,
+	          observability: stack.observability,
+	        });
+	      }
+	      if (stack.observability.proposals.length > 0 || stack.observability.signals.length > 0) {
+	        await write({
+	          type: "agent_observability",
+	          schema: stack.observability.schema,
+	          observability: stack.observability,
+	        });
+	      }
+	      await write({
         type: "done",
         ok: true,
         outcome: classifyAgentChatOutcome(result),

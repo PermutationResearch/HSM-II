@@ -100,6 +100,37 @@ const BACKGROUND_JOBS = [
   { name: "cost meter", detail: "token budget", status: "armed" },
 ] as const;
 
+const PRIMARY_SURFACES = [
+  {
+    label: "Chat",
+    title: "Tell AgentChat what needs to happen.",
+    detail: "Use the right rail to turn a request into work with company context.",
+    href: "/workspace/dashboard",
+    icon: MessageSquare,
+  },
+  {
+    label: "Task ledger",
+    title: "See the work become beads.",
+    detail: "Ready work, dependencies, comments, and graph view stay in one ledger.",
+    href: "/workspace/beads",
+    icon: GitBranch,
+  },
+  {
+    label: "Approvals",
+    title: "Only risky decisions wait on you.",
+    detail: "Sensitive actions route to a clear yes/no inbox instead of disappearing.",
+    href: "/workspace/approvals",
+    icon: ShieldCheck,
+  },
+  {
+    label: "Proof receipts",
+    title: "Every run leaves evidence.",
+    detail: "Inspect tools used, context, policy decisions, and verification outcome.",
+    href: "/workspace/runs",
+    icon: CheckCircle2,
+  },
+] as const;
+
 const TASK_ENVELOPE_FIELDS = [
   { label: "source", value: "agentchat.operator" },
   { label: "intent", value: "evidence_workflow" },
@@ -319,8 +350,79 @@ export function FirstRunOnboarding() {
   return (
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-5" data-testid="first-run-onboarding">
       <section
-        className="grid min-h-[620px] overflow-hidden rounded-lg border border-[#24272d] bg-[#050608] shadow-[0_18px_60px_rgba(0,0,0,0.32)] lg:grid-cols-[250px_minmax(0,1fr)_340px]"
+        className="overflow-hidden rounded-lg border border-[#24272d] bg-[#080a0d]"
         data-testid="first-run-hero"
+      >
+        <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_360px]">
+          <div className="p-5 md:p-7">
+            <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
+              First run path
+            </Badge>
+            <h1 className="mt-4 max-w-3xl text-[30px] font-semibold leading-tight tracking-normal text-[#f5f5f7] md:text-[42px]" data-testid="first-run-title">
+              Start with chat. Watch it become verified company work.
+            </h1>
+            <p className="mt-4 max-w-2xl text-sm leading-6 text-[#aab2bf] md:text-base">
+              AgentChat is the front door. Company OS turns the request into a task ledger entry, asks for approval when
+              needed, and saves proof receipts so the work can be trusted later.
+            </p>
+            <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {PRIMARY_SURFACES.map((surface) => {
+                const Icon = surface.icon;
+                return (
+                  <Link
+                    key={surface.label}
+                    href={surface.href}
+                    className="group rounded-lg border border-[#252a32] bg-black/20 p-3 transition-colors hover:border-[#79b8ff]/60 hover:bg-[#0b2545]/25"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#7d8590]">{surface.label}</span>
+                      <Icon className="size-4 text-[#79b8ff]" aria-hidden />
+                    </div>
+                    <p className="mt-3 text-sm font-medium text-[#f5f5f7]">{surface.title}</p>
+                    <p className="mt-2 text-xs leading-5 text-[#8b949e]">{surface.detail}</p>
+                  </Link>
+                );
+              })}
+            </div>
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <Button
+                onClick={() => void runProofDemo()}
+                disabled={busy === "demo" || modelChoice === "ui-only"}
+                className="gap-2 bg-emerald-500 text-black hover:bg-emerald-400"
+              >
+                {busy === "demo" ? <Loader2 className="size-4 animate-spin" /> : <Rocket className="size-4" />}
+                Run first proof
+              </Button>
+              <Link href="/workspace/beads" className="text-sm text-[#79b8ff] underline-offset-4 hover:underline">
+                Open the task ledger
+              </Link>
+              <Link href="/workspace/approvals" className="text-sm text-[#79b8ff] underline-offset-4 hover:underline">
+                Review approvals
+              </Link>
+            </div>
+          </div>
+          <aside className="border-t border-[#24272d] bg-black/20 p-5 lg:border-l lg:border-t-0">
+            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#7d8590]">What success looks like</p>
+            <div className="mt-4 space-y-2">
+              {[
+                ["Ask", "The user gives intent in chat or voice."],
+                ["Ledger", "Company OS creates or updates the bead."],
+                ["Approval", "Risky work pauses for a human decision."],
+                ["Receipt", "The final answer shows evidence and verification."],
+              ].map(([label, detail]) => (
+                <div key={label} className="rounded-md border border-[#252a32] bg-[#080a0d] px-3 py-2">
+                  <p className="text-sm font-medium text-[#f5f5f7]">{label}</p>
+                  <p className="mt-1 text-xs leading-5 text-[#8b949e]">{detail}</p>
+                </div>
+              ))}
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section
+        className="grid min-h-[620px] overflow-hidden rounded-lg border border-[#24272d] bg-[#050608] shadow-[0_18px_60px_rgba(0,0,0,0.32)] lg:grid-cols-[250px_minmax(0,1fr)_340px]"
+        data-testid="advanced-proof-trace"
       >
         <aside className="border-b border-[#24272d] bg-[#080a0d] lg:border-b-0 lg:border-r">
           <div className="border-b border-[#24272d] p-3">
@@ -372,11 +474,11 @@ export function FirstRunOnboarding() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <Badge variant="outline" className="mb-3 border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
-                  Observability-first workspace
+                  Advanced proof trace
                 </Badge>
-                <h1 className="text-[26px] font-semibold tracking-normal text-[#f5f5f7] md:text-[30px]" data-testid="first-run-title">
+                <h2 className="text-[26px] font-semibold tracking-normal text-[#f5f5f7] md:text-[30px]">
                   Your agents remember, verify, and improve.
-                </h1>
+                </h2>
                 <p className="mt-2 max-w-3xl text-sm leading-6 text-[#9ca3af]">
                   Prompt in plain language, then watch the task tree, subagents, background processes, evidence, and verifier state unfold in one operator view.
                 </p>
