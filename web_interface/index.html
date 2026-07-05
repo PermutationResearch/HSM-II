@@ -2754,6 +2754,91 @@
       .compare-table td:nth-child(4) { display: none; }
     }
 
+    /* ── SALES PROOF STRIP ── */
+    .sales-proof-strip {
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      padding: 3.5rem 0;
+    }
+    .sales-proof-header {
+      display: grid;
+      grid-template-columns: minmax(0, 0.9fr) minmax(260px, 0.45fr);
+      gap: 2rem;
+      align-items: end;
+      margin-bottom: 2rem;
+    }
+    .sales-proof-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-tertiary);
+      margin-bottom: 0.8rem;
+    }
+    .sales-proof-title {
+      max-width: 780px;
+      font-family: var(--font-serif);
+      font-size: clamp(2rem, 4vw, 4.8rem);
+      font-weight: 400;
+      letter-spacing: -0.04em;
+      line-height: 0.96;
+      color: var(--text-display);
+    }
+    .sales-proof-copy {
+      color: var(--text-secondary);
+      line-height: 1.7;
+      font-size: 0.95rem;
+    }
+    .sales-proof-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border: 1px solid var(--border-visible);
+      background: var(--border);
+      gap: 1px;
+    }
+    .sales-proof-cell {
+      background: var(--bg);
+      padding: 1.25rem;
+      min-height: 180px;
+    }
+    .sales-proof-label {
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-tertiary);
+    }
+    .sales-proof-name {
+      margin-top: 0.9rem;
+      color: var(--text-display);
+      font-size: 1rem;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    .sales-proof-detail {
+      margin-top: 0.7rem;
+      color: var(--text-secondary);
+      font-size: 0.86rem;
+      line-height: 1.6;
+    }
+    .sales-proof-link {
+      display: inline-flex;
+      margin-top: 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--coral);
+    }
+    @media (max-width: 980px) {
+      .sales-proof-header { grid-template-columns: 1fr; }
+      .sales-proof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 620px) {
+      .sales-proof-grid { grid-template-columns: 1fr; }
+    }
+
     /* ── ECOSYSTEM BENTO ── */
     #ecosystem {
       padding: 6rem 0 5rem;
@@ -4506,6 +4591,48 @@
           </tr>
         </tbody>
       </table>
+    </div>
+  </div>
+</section>
+
+<!-- ── PROOF LEDGER ── -->
+<section id="sales-proof" class="sales-proof-strip" aria-label="Proof that AgentChat is more than a chatbot">
+  <div class="container">
+    <div class="sales-proof-header reveal">
+      <div>
+        <p class="sales-proof-eyebrow">/ Proof ledger</p>
+        <h2 class="sales-proof-title">Every public claim maps to a working Company OS surface.</h2>
+      </div>
+      <p class="sales-proof-copy">
+        The demo is not a slide-only story: AgentChat, Beads, approvals, and verified runs are visible product paths
+        backed by tests, runtime checks, and operator receipts.
+      </p>
+    </div>
+    <div class="sales-proof-grid reveal">
+      <article class="sales-proof-cell">
+        <span class="sales-proof-label">AgentChat</span>
+        <h3 class="sales-proof-name">Intent becomes work.</h3>
+        <p class="sales-proof-detail">The first-run proof sends a real task through the AgentChat worker stream and shows the outcome.</p>
+        <a class="sales-proof-link" href="docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md">Launch path</a>
+      </article>
+      <article class="sales-proof-cell">
+        <span class="sales-proof-label">Beads ledger</span>
+        <h3 class="sales-proof-name">Work stays visible.</h3>
+        <p class="sales-proof-detail">Task graph, ready work, dependencies, comments, and actions live in the Workspace Beads viewer.</p>
+        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/beads">Open beads</a>
+      </article>
+      <article class="sales-proof-cell">
+        <span class="sales-proof-label">Approvals</span>
+        <h3 class="sales-proof-name">Risk waits for review.</h3>
+        <p class="sales-proof-detail">Sensitive decisions route to an operator inbox instead of letting agents mutate blindly.</p>
+        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/approvals">Review inbox</a>
+      </article>
+      <article class="sales-proof-cell">
+        <span class="sales-proof-label">Receipts</span>
+        <h3 class="sales-proof-name">Results carry evidence.</h3>
+        <p class="sales-proof-detail">Verified run surfaces expose context, tool calls, policy, reputation, evidence, and final outcome.</p>
+        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/runs">See runs</a>
+      </article>
     </div>
   </div>
 </section>

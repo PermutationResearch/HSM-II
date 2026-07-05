@@ -1,0 +1,147 @@
+# AgentChat Sales Proof Pack
+
+This pack keeps the pitch tied to working Company OS surfaces. Use it for founder calls, investor updates, short demos, and first customer conversations.
+
+## One-Line Positioning
+
+AgentChat is the AI control room for company work: people talk, Company OS turns intent into tasks, approvals, evidence, memory, and learning.
+
+## Five-Minute Demo Script
+
+### 0:00-0:30 - The Problem
+
+Most AI tools stop at the answer. Companies need work to continue after the conversation: tasks, ownership, approval, evidence, and memory.
+
+Say:
+
+> ChatGPT helps a person think. AgentChat helps a company operate.
+
+### 0:30-1:20 - The Front Door
+
+Open `/workspace/start`.
+
+Show the four default surfaces:
+
+- Chat: operator intent enters AgentChat.
+- Task ledger: work becomes Beads.
+- Approvals: risky actions wait for review.
+- Proof receipts: completed work has evidence.
+
+Say:
+
+> The first screen is intentionally simple. Chat is the front door. Company OS is the operating layer underneath.
+
+### 1:20-2:15 - Run The Proof
+
+Click `Run first proof` or use the proof demo in `/workspace/start`.
+
+Narrate:
+
+- AgentChat captures intent.
+- Company OS creates or updates a task.
+- The worker stream runs with bounded context.
+- The output is treated as incomplete until it has evidence.
+
+### 2:15-3:00 - Show The Ledger
+
+Open `/workspace/beads`.
+
+Show:
+
+- Ready work.
+- Graph view.
+- Bead actions.
+- Comments/dependencies.
+
+Say:
+
+> This is the difference from a chatbot. The conversation becomes operational state.
+
+### 3:00-3:45 - Show Control
+
+Open `/workspace/approvals`.
+
+Say:
+
+> Agents should not be trusted blindly. Company OS separates normal automation from risky decisions that require review.
+
+### 3:45-4:30 - Show Receipts
+
+Open `/workspace/runs`.
+
+Show:
+
+- Context used.
+- Tool calls.
+- Policy or reputation decisions.
+- Evidence and final outcome.
+
+Say:
+
+> The value is not just doing work. It is doing work the company can inspect later.
+
+### 4:30-5:00 - Close
+
+Say:
+
+> AgentChat is the AI control room. Company OS is the memory, task, policy, data, security, and learning layer that makes AI useful inside a business.
+
+Ask:
+
+> Which workflow in your company currently falls through the cracks after someone says, "I'll follow up"?
+
+## 10-Slide VC Deck Outline
+
+1. Title: AgentChat, the AI control room for company work.
+2. Problem: AI answers do not become accountable work.
+3. Category: Company OS turns conversations into operations.
+4. Product: Chat, task ledger, approvals, receipts.
+5. Demo: one spoken request becomes verified work.
+6. Moat: memory, policy, reputation, Beads, evals, voice, connectors.
+7. Technical proof: tests, runtime checks, evidence receipts, sandboxing.
+8. Buyer: teams that need delegation without losing control.
+9. Wedge: customer support, ops, founder chief-of-staff, engineering triage.
+10. Ask: capital/customer pilots to turn repeat workflows into proof-backed agent operations.
+
+## Homepage Proof Strip
+
+The public landing page should always contain a compact proof ledger:
+
+- AgentChat: intent becomes work.
+- Beads ledger: work stays visible.
+- Approvals: risk waits for review.
+- Receipts: results carry evidence.
+
+Current implementation: `web_interface/index.html` section `#sales-proof`.
+
+## Claim-To-Proof Map
+
+| Public claim | Code/module surface | Test/evidence gate | Demo screen |
+|---|---|---|---|
+| Intent becomes work | `web/company-console/app/api/agent-chat-reply/stream/route.ts`, `web/company-console/app/lib/agent-chat-stream-server.ts` | `scripts/agent-chat-endpoint-check.sh`, `web/company-console/scripts/agent-chat-e2e.test.mjs` | `/workspace/start` |
+| Work becomes a task ledger | `src/harness/beads_ledger.rs`, `src/harness/beads_viewer.rs`, `web/company-console/app/workspace/beads/page.tsx` | `web/company-console/scripts/product-surface-contract.test.mjs` | `/workspace/beads` |
+| Risky actions pause | `web/company-console/app/workspace/approvals/page.tsx`, task human-gate APIs | `company-os-e2e-smoke.sh`, inbox route checks | `/workspace/approvals` |
+| Results carry evidence | `web/company-console/app/components/console/VerifiedRunTimeline.tsx`, `web/company-console/app/lib/verified-task-run.ts` | `web/company-console/scripts/verified-task-run-contract.test.mjs` | `/workspace/runs` |
+| Voice can become reviewed work | `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`, `config/FREEFLOW_COMPANY_OS.md` | `web/company-console/scripts/voice-to-verified-task-contract.test.mjs` | `/workspace/voice` |
+| Reputation changes control | `src/company_os/reputation.rs`, `web/company-console/app/api/sentinel/reputation/[[...path]]` | reputation product-surface tests | Agent cards, Beads triage, Sentinel panels |
+| Market readiness is measurable | `scripts/company-os-market-readiness.sh`, `scripts/company-os-browser-smoke.mjs` | `runs/market-readiness/*/report.md` | report artifact |
+
+## Business Panel Synthesis
+
+- Christensen: the job is not "answer my prompt"; it is "make sure important company work does not get dropped."
+- Godin: the repeatable story is "your company learns every time work gets done."
+- Taleb: the differentiator is controlled delegation, not reckless autonomy.
+- Meadows: the system leverage point is converting chat into persistent operating state.
+- Doumont: for nontechnical buyers, lead with the visible path: chat -> task -> approval -> receipt.
+
+## Quality Check
+
+```yaml
+evidence: strong
+tradeoffs: explicit
+actionability: high
+missing_data:
+  - customer proof metrics
+  - pricing validation
+  - deployment/security review for production buyers
+```
