@@ -1,0 +1,90 @@
+{
+  "schema": "company_os.pixel_office.layout.v1",
+  "tile_size": 16,
+  "canvas": {
+    "width": 1240,
+    "height": 700
+  },
+  "rooms": [
+    {
+      "id": "running",
+      "name": "Execution desks",
+      "x": 282,
+      "y": 126,
+      "w": 456,
+      "h": 278,
+      "floor": "#6d4729",
+      "floor_alt": "#7b5230",
+      "wall": "#111923",
+      "accent": "#7dd3fc"
+    },
+    {
+      "id": "ready",
+      "name": "Ready lounge",
+      "x": 78,
+      "y": 414,
+      "w": 366,
+      "h": 210,
+      "floor": "#7c4a73",
+      "floor_alt": "#89577f",
+      "wall": "#111923",
+      "accent": "#d8dee9"
+    },
+    {
+      "id": "learning",
+      "name": "Learning archive",
+      "x": 762,
+      "y": 82,
+      "w": 312,
+      "h": 188,
+      "floor": "#34546a",
+      "floor_alt": "#3d6077",
+      "wall": "#111923",
+      "accent": "#86efac"
+    },
+    {
+      "id": "waiting_approval",
+      "name": "Approval table",
+      "x": 772,
+      "y": 356,
+      "w": 392,
+      "h": 222,
+      "floor": "#35576d",
+      "floor_alt": "#3e637b",
+      "wall": "#111923",
+      "accent": "#fbbf24"
+    },
+    {
+      "id": "blocked",
+      "name": "Blocked bay",
+      "x": 1046,
+      "y": 150,
+      "w": 160,
+      "h": 176,
+      "floor": "#7d7369",
+      "floor_alt": "#8b8178",
+      "wall": "#111923",
+      "accent": "#fb7185"
+    }
+  ],
+  "furniture": [
+    { "kind": "desk_cluster", "lane": "running", "x": 334, "y": 200, "w": 138, "h": 58 },
+    { "kind": "desk_cluster", "lane": "running", "x": 548, "y": 194, "w": 138, "h": 58 },
+    { "kind": "desk_cluster", "lane": "running", "x": 414, "y": 310, "w": 138, "h": 58 },
+    { "kind": "bookshelf", "lane": "running", "x": 320, "y": 152, "w": 66, "h": 70 },
+    { "kind": "bookshelf", "lane": "running", "x": 620, "y": 150, "w": 70, "h": 70 },
+    { "kind": "plant", "lane": "running", "x": 304, "y": 286, "w": 34, "h": 58 },
+    { "kind": "pool", "lane": "ready", "x": 226, "y": 482, "w": 132, "h": 58 },
+    { "kind": "arcade", "lane": "ready", "x": 136, "y": 452, "w": 42, "h": 76 },
+    { "kind": "plant", "lane": "ready", "x": 118, "y": 552, "w": 34, "h": 58 },
+    { "kind": "sofa", "lane": "learning", "x": 842, "y": 132, "w": 128, "h": 46 },
+    { "kind": "coffee_table", "lane": "learning", "x": 876, "y": 196, "w": 70, "h": 34 },
+    { "kind": "plant", "lane": "learning", "x": 1000, "y": 126, "w": 34, "h": 58 },
+    { "kind": "board_table", "lane": "waiting_approval", "x": 856, "y": 430, "w": 200, "h": 76 },
+    { "kind": "whiteboard", "lane": "waiting_approval", "x": 898, "y": 380, "w": 136, "h": 30 },
+    { "kind": "plant", "lane": "waiting_approval", "x": 1110, "y": 486, "w": 34, "h": 58 },
+    { "kind": "server_rack", "lane": "blocked", "x": 1070, "y": 188, "w": 38, "h": 74 },
+    { "kind": "server_rack", "lane": "blocked", "x": 1122, "y": 188, "w": 38, "h": 74 },
+    { "kind": "water_cooler", "lane": "blocked", "x": 1170, "y": 204, "w": 28, "h": 60 }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "company_os.vendor_asset_source.v1",
+  "name": "Agent-Pixels",
+  "source": "https://github.com/gcampton/Agent-Pixels",
+  "copied_at": "2026-07-01",
+  "asset_root": "/assets/company-os-pixels/vendor/agent-pixels",
+  "contents": {
+    "characters": "Character sprite sheets copied from upstream public/assets/characters.",
+    "furniture": "Pixel furniture PNGs copied from upstream public/assets/furniture.",
+    "floors": "Floor sprite PNGs copied from upstream public/assets/floors.",
+    "walls": "Wall sprite PNGs copied from upstream public/assets/walls.",
+    "layouts": "Agent-Pixels layout JSON copied from upstream public/assets.",
+    "brand": "Upstream screenshots and logo assets kept for visual reference."
+  }
+}

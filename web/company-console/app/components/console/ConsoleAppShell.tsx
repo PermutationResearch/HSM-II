@@ -92,7 +92,10 @@ const WORKSPACE_NAV_MORE: NavItem[] = [
   { href: "/workspace/voice", label: "Voice", icon: Mic, title: "Reviewed dictation to verified task evidence" },
   { href: "/workspace/review", label: "Review", icon: ClipboardCheck, title: "Diff review and worktree recovery" },
   { href: "/workspace/runs", label: "Verified runs", icon: Activity, title: "Evidence-backed task run envelopes" },
+  { href: "/workspace/browser-lab", label: "Browser Lab", icon: Cpu, title: "Browser-local agent workspace, checkpoints, and receipts" },
+  { href: "/workspace/pixels", label: "Agent Pixels", icon: Camera, title: "Pixel operations map for agents, tasks, proof, and approvals" },
   { href: "/workspace/routines", label: "Routines", icon: GitBranch, title: "Routine runs, env, and coalescing" },
+  { href: "/workspace/squads", label: "Squads", icon: Users, title: "Stable agent-team routing" },
   { href: "/workspace/permissions", label: "Grants", icon: ShieldCheck, title: "Protected assignment permissions" },
   { href: "/workspace/sync", label: "Sync", icon: TrendingUp, title: "Import, export, and local-cloud activation" },
   { href: "/workspace/notifications", label: "Notify", icon: Zap, title: "Slack and Discord notifications" },
@@ -172,6 +175,9 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
   if (pathname.startsWith("/workspace/beads")) return [root, { label: "Beads Viewer", href: null }];
   if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
+  if (pathname.startsWith("/workspace/browser-lab")) return [root, { label: "Browser Agent Lab", href: null }];
+  if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];
+  if (pathname.startsWith("/workspace/squads")) return [root, { label: "Squads", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Approvals", href: null }];
   if (pathname.startsWith("/workspace/quality")) return [root, { label: "Results", href: null }];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
@@ -319,6 +325,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [rightRailResizing, setRightRailResizing] = useState(false);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const rightRailResizingRef = useRef(false);
+  const onDashboard = pathname === "/workspace/dashboard";
+  const showWorkspaceGuides = mounted && !onDashboard;
+  const canToggleRightRail = mounted && (!onDashboard || Boolean(propertiesSelection));
+  const showRightRail = propsOpen && (!onDashboard || Boolean(propertiesSelection));
 
   useEffect(() => {
     try {
@@ -396,6 +406,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     if (propertiesSelection) setPropsOpen(true);
   }, [propertiesSelection]);
 
+  useEffect(() => {
+    if (onDashboard && !propertiesSelection) setPropsOpen(false);
+  }, [onDashboard, propertiesSelection]);
+
   const defaultCrumbs = breadcrumbsForPath(pathname ?? "");
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
@@ -412,7 +426,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       suppressHydrationWarning
     >
       {sidebarOpen ? (
-        <aside className="flex h-full min-h-0 w-[14.5rem] shrink-0 flex-col overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)]">
+        <aside className="fixed inset-y-0 left-0 z-40 flex h-[100dvh] min-h-0 w-[min(20rem,calc(100vw-3rem))] shrink-0 flex-col overflow-hidden border-r border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] shadow-2xl md:relative md:inset-auto md:z-auto md:h-full md:w-[14.5rem] md:shadow-none">
           <div className="shrink-0 border-b border-[color:var(--apple-sidebar-border)] px-3 py-3">
             <div className="flex items-start gap-1">
               <Link
@@ -625,7 +639,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-4">
+        <header className="flex h-12 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-2 sm:gap-2.5 sm:px-4">
           {!sidebarOpen ? (
             <Button
               type="button"
@@ -650,7 +664,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           <PowerModeControl />
           <ExecutionProfileControl />
 
-          <div className="flex w-[min(100%,200px)] shrink-0 items-center gap-2">
+          <div className="flex min-w-0 max-w-[11rem] flex-1 items-center gap-2 sm:w-[min(100%,200px)] sm:flex-none">
             <label htmlFor="workspace-company-select" className="sr-only">
               Company
             </label>
@@ -687,22 +701,24 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <span className="ml-1">⌘K</span>
           </Button>
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
-            title={propsOpen ? "Hide agents rail" : "Show agents rail"}
-            onClick={() => setPropsOpen((o) => !o)}
-          >
-            {propsOpen ? (
-              <PanelRightClose className="size-4" aria-hidden />
-            ) : (
-              <PanelRight className="size-4" aria-hidden />
-            )}
-            <span className="sr-only">{propsOpen ? "Hide agents rail" : "Show agents rail"}</span>
-          </Button>
-          {propsOpen && mounted ? (
+            {canToggleRightRail ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="hidden border border-transparent text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)] lg:inline-flex"
+                title={propsOpen ? "Hide agents rail" : "Show agents rail"}
+                onClick={() => setPropsOpen((o) => !o)}
+              >
+                {propsOpen ? (
+                  <PanelRightClose className="size-4" aria-hidden />
+                ) : (
+                  <PanelRight className="size-4" aria-hidden />
+                )}
+                <span className="sr-only">{propsOpen ? "Hide agents rail" : "Show agents rail"}</span>
+              </Button>
+            ) : null}
+            {showRightRail && mounted ? (
             <>
               <Button
                 type="button"
@@ -734,25 +750,29 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <main className="pc-workspace-canvas nd-ws-main min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 md:pl-8 md:pr-8">
-            <section className="pc-orientation-strip" aria-label="Workspace operating loop">
-              <p className="pc-orientation-step">
-                <span aria-hidden>1</span>
-                Start with the smallest clear next step
-              </p>
-              <p className="pc-orientation-step">
-                <span aria-hidden>2</span>
-                Document the proof
-              </p>
-              <p className="pc-orientation-step">
-                <span aria-hidden>3</span>
-                Ask for approval before mutation
-              </p>
-            </section>
-            <WorkspaceHubLinks />
-            {children}
-          </main>
+          {showWorkspaceGuides ? (
+            <>
+              <section className="pc-orientation-strip" aria-label="Workspace operating loop">
+                <p className="pc-orientation-step">
+                  <span aria-hidden>1</span>
+                  Start with the smallest clear next step
+                </p>
+                <p className="pc-orientation-step">
+                  <span aria-hidden>2</span>
+                  Document the proof
+                </p>
+                <p className="pc-orientation-step">
+                  <span aria-hidden>3</span>
+                  Ask for approval before mutation
+                </p>
+              </section>
+              <WorkspaceHubLinks />
+            </>
+          ) : null}
+          {children}
+        </main>
 
-          {propsOpen ? (
+          {showRightRail ? (
             <>
               <div
                 role="separator"
