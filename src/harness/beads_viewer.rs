@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::beads_ledger::{Bead, BeadState, BeadsLedger, DependencyEdge, ReadyWork};
+use super::beads_ledger::{Bead, BeadState, BeadsLedger, DependencyEdge};
 
 // ── Types ─────────────────────────────────────────────────────────────
 

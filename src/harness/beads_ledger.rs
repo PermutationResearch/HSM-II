@@ -6,7 +6,7 @@
 //! Key invariant: **Beads stay flat. Hierarchy is tags, typed edges, filters, and saved views.**
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 // ── Types ─────────────────────────────────────────────────────────────

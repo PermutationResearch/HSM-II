@@ -79,7 +79,12 @@ const securityHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-XSS-Protection", value: "1; mode=block" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" },
+];
+
+const beadsViewerFrameHeaders = [
+  ...securityHeaders.filter((header) => header.key !== "X-Frame-Options"),
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
 ];
 
 /** @type {import('next').NextConfig} */
@@ -110,7 +115,11 @@ const nextConfig = {
   async headers() {
     return [
       {
-        source: "/(.*)",
+        source: "/api/beads-viewer",
+        headers: beadsViewerFrameHeaders,
+      },
+      {
+        source: "/((?!api/beads-viewer).*)",
         headers: securityHeaders,
       },
     ];
