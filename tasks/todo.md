@@ -2,6 +2,247 @@
 
 Use this file for every non-trivial task before implementation starts.
 
+## Active Task - Market Readiness Commit Cut
+
+### Preflight
+
+Goal: cut the dirty Company OS worktree into thematic commits with a passing official market-readiness gate and a clean final `git status --short`.
+Risk 1: mixing unrelated changes into one commit -> if this happens: stage by explicit path groups and inspect each cached diff before committing.
+Risk 2: committing generated run artifacts or secrets -> if this happens: keep generated readiness reports out of git and inspect staged file lists before each commit.
+Risk 3: the readiness gate depends on live local services -> if this happens: run the gate, report the exact failing service/log, and do not claim market readiness until it passes.
+Abort if: a staged group contains destructive, secret-bearing, or unrelated user work that cannot be classified safely.
+
+### Verification Evidence
+
+- Pending.
+
+## Active Task - Integrations.sh-Style Integration Discovery
+
+### Preflight
+
+Goal: adapt integrations.sh-style integration discovery into Company OS as a callable, bounded discovery contract that returns surfaces, credentials, tool blueprints, install plan, policy, and receipts for external services.
+Risk 1: copying a public directory instead of making it Company OS-native -> if this happens: keep the output mapped to Company OS connectors, OpenAPI ingestion, external adapters, policy, reputation, receipts, and Beads/task actions.
+Risk 2: overbuilding network crawling in the first slice -> if this happens: ship a deterministic seeded catalog plus request normalization first, then leave live crawling/import to a later governed worker path.
+Risk 3: dirty worktree makes unrelated changes easy to disturb -> if this happens: touch only the integration-discovery lib/API/docs/contracts and report focused verification.
+Abort if: implementing live credential connection or destructive connector mutation is required.
+
+### Verification Evidence
+
+- Implemented integrations.sh-style discovery as deterministic Company OS integration intelligence.
+- Added `web/company-console/app/lib/integration-discovery.ts` with seeded provider catalog, surface detection, credential hints, tool blueprints, policy, install plan, and receipts.
+- Added `/api/integrations-discovery` with bounded GET/POST parsing, malformed JSON handling, and no live crawling or connector mutation.
+- Added AgentChat-callable Rust tool `company_integration_discover` and registered it in `ToolRegistry` plus `company_tools_batch`.
+- Marked `company_integration_discover` as a network request in runtime tool-effect classification so policy/reputation can treat it correctly.
+- Added `docs/company-os/INTEGRATIONS_DISCOVERY.md` documenting the API, tool, Company OS mapping, and next slices.
+- Added focused contract coverage in `web/company-console/scripts/integration-discovery-contract.test.mjs` and wired coverage into `product-surface-contract.test.mjs`.
+- Boundary: this first slice discovers and describes integrations; it does not create connector accounts, install tools, crawl public docs, or mutate credentials.
+- Verification passed: `node --test web/company-console/scripts/integration-discovery-contract.test.mjs`.
+- Verification passed: `node --test web/company-console/scripts/product-surface-contract.test.mjs` -> 31/31 pass.
+- Verification passed: `web/company-console/node_modules/.bin/tsc -p web/company-console/tsconfig.json --noEmit --pretty false`.
+- Verification passed: behavior smoke with `node --experimental-strip-types` -> `integration discovery behavior smoke: PASS`; Node printed the expected experimental type-stripping/module-type warnings.
+- Verification passed: `rustfmt --edition 2021 --check src/tools/company_os_tools.rs src/tools/mod.rs src/tools/registry.rs`.
+- Verification passed: `bash scripts/cargo-reliable.sh check --lib`.
+- Verification passed: focused `git diff --check` for touched integration-discovery files.
+- Verification passed: `bash scripts/agent-red-squigglies.sh` -> `agent red-squigglies: PASS`.
+
+## Active Task - Strands-Style Company OS Developer Kit
+
+### Preflight
+
+Goal: adapt Strands-style public developer ergonomics into Company OS with SDK-facing Agent, hook, A2A, graph/workflow, session, realtime voice, eval experiment, and tool catalog contracts that map to existing Company OS runtime primitives.
+Risk 1: copying Strands abstractions without Company OS semantics -> if this happens: keep every new surface wired to Company OS concepts such as company_id, tasks, Beads, policy, receipts, memory, and AgentChat.
+Risk 2: overbuilding a fake runtime in one slice -> if this happens: implement public SDK contracts, examples, docs, and contract tests first, then leave live backend execution to existing Company OS APIs.
+Risk 3: dirty worktree and nested SDK repo confusion -> if this happens: touch only the public SDK/docs/contracts needed for this slice and report verification against those files.
+Abort if: adapting the SDK requires changing hosted API authentication or destructive database/runtime behavior.
+
+### Verification Evidence
+
+- Implemented the Strands-style public developer-kit contract in `company-os-sdk` for TypeScript and Python.
+- Company OS Agent Hook Bus now exposes the core order: `before_invocation`, `before_model_call`, `after_model_call`, `before_tool_call`, `after_tool_call`, `before_agent_route`, `after_agent_route`, `before_bead_transition`, `after_bead_transition`.
+- Hook decisions now support observing, blocking/cancelling, bounded retry requests, `params`/`rewriteParams`, approval escalation, metadata, and receipts.
+- A2A compatibility now includes Company OS agent cards, remote A2A-as-tool manifests, and A2A-to-external-adapter manifests that route through policy, reputation, and ledger.
+- `CompanyOSGraphBuilder` now compiles graph/workflow nodes into Beads/task creation and fires route plus bead-transition hooks around task creation.
+- `EvalExperimentGenerator` now supports both prompt-based evals and company-signal eval generation from tools, roles, policies, past failures/corrections, and Beads history.
+- `RealtimeVoiceAgent` now describes FluidVoice/local and provider-native realtime lanes with live transcript, interruptions, tool calls, approval pauses, and receipts.
+- Tool/Skill Store manifests now expose capability cards, permissions, reputation score, install count, health check, and attach-to-agent metadata.
+- Docs/examples updated: `company-os-sdk/docs/developer-kit.md`, `company-os-sdk/README.md`, `docs/company-os/STRANDS_STYLE_DEVELOPER_KIT.md`, and TS/Python developer-kit examples.
+- Boundary: this completes the SDK/dev-kit contract layer and focused behavior smokes. Full hosted/server-wide hook execution through every live Rust/Workspace runtime path remains a separate wiring slice unless verified in a later live-runtime pass.
+- Verification passed: `npm --prefix company-os-sdk/typescript run typecheck`.
+- Verification passed: `npm --prefix company-os-sdk/typescript run build`.
+- Verification passed: `PYTHONPYCACHEPREFIX=/tmp/hsm-pycache python3 -m py_compile company-os-sdk/python/company_os_sdk/kit.py company-os-sdk/python/company_os_sdk/__init__.py company-os-sdk/scripts/developer_kit_contract.py`.
+- Verification passed: `python3 company-os-sdk/scripts/check_contract.py` -> `contract ok: 44 important operations covered`.
+- Verification passed: `python3 company-os-sdk/scripts/developer_kit_contract.py` -> `developer kit contract: PASS`.
+- Verification passed: TypeScript in-memory developer-kit smoke -> `typescript developer kit smoke: PASS`.
+- Verification passed: Python in-memory developer-kit smoke -> `python developer kit smoke: PASS`.
+- Verification passed: `git -C company-os-sdk diff --check`.
+- Verification passed: `git diff --check -- docs/company-os/STRANDS_STYLE_DEVELOPER_KIT.md tasks/todo.md company-os-sdk`.
+- Verification passed: `bash scripts/agent-red-squigglies.sh` -> `agent red-squigglies: PASS`.
+
+## Active Task - One Command AgentChat Launcher
+
+### Preflight
+
+Goal: make Company OS AgentChat directly usable with one simple command that starts/reuses the local stack, opens the Workspace, and gives clear status without manual port/Postgres/debug ceremony.
+Risk 1: hiding real startup failures behind a "magic" script -> if this happens: print the failing health check and point to the stack log.
+Risk 2: killing unrelated user processes on shared ports -> if this happens: only stop processes whose cwd/command points at this repo or require `HSM_AGENTCHAT_FORCE_RESTART=1`.
+Risk 3: duplicating the canonical stack launcher -> if this happens: keep `company-os-up.sh` as the source of truth and make the new command a humane wrapper.
+Abort if: the existing launcher contract has moved enough that wrapping it would require a larger product decision.
+
+### Verification Evidence
+
+- Added `scripts/company-os-agentchat.sh` as the friendly launcher, with `scripts/company-os` and `scripts/agentchat` delegating to it.
+- Launcher behavior: start/reuse Company OS, wait for `/api/company/health` and `/api/agent-chat-runtime`, open `/workspace/start`, support `--status`, `--stop`, `--no-open`, `--force-restart`, and `--smoke`.
+- Launcher safety: stale listeners are stopped only when their cwd/command belongs to this repo; broad `lsof | xargs kill` behavior is guarded against.
+- Launcher convenience: local `HSM_COMPANY_OS_DATABASE_URL` values now still trigger a best-effort `brew services start postgresql@16`; remote DB URLs are left alone.
+- Docs updated: `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md` and `docs/QUICKSTART.md` now point users to `bash scripts/company-os`.
+- Contract updated: `scripts/company-os-infra-contracts.sh` now checks the friendly launcher entrypoints, health probes, workspace path, safe stop behavior, and existing infrastructure invariants.
+- Verification passed: `bash -n scripts/company-os-agentchat.sh scripts/company-os scripts/agentchat scripts/company-os-up.sh scripts/company-os-new-operator-smoke.sh scripts/company-os-infra-contracts.sh`.
+- Verification passed: `bash scripts/company-os-infra-contracts.sh` -> `Company OS infrastructure contracts: PASS`.
+- Verification passed: `git diff --check -- scripts/company-os-agentchat.sh scripts/company-os scripts/agentchat scripts/company-os-up.sh scripts/company-os-new-operator-smoke.sh scripts/company-os-infra-contracts.sh docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md docs/QUICKSTART.md tasks/todo.md`.
+- Verification passed: `bash scripts/company-os --help` prints the concise launcher help.
+- Live launch: sandboxed launch could not reach local Postgres (`Operation not permitted` / no reachable DB), then the same `HSM_AGENTCHAT_WAIT_SECS=180 bash scripts/company-os --no-open` run outside the sandbox reached ready state at Workspace `http://127.0.0.1:3050/workspace/start`.
+- Live status: outside the sandbox, `bash scripts/company-os --status` returned `Company OS AgentChat is healthy: http://127.0.0.1:3050/workspace/start`.
+- Browser first-run smoke: opened `http://127.0.0.1:3050/workspace/start` in the in-app browser, verified all required first-run anchors, clicked `Use workspace`, selected the Ollama local lane, clicked `Run sample task`, verified proof/trust output without visible app errors or leaked lab runtime names, and opened the generated task at `/workspace/issues?focus=90353ba3-5767-40ff-90ab-924524af6fc6`.
+- Browser smoke evidence updated: `runs/browser-harness/company-os-first-run-smoke.json`.
+- Cleanup: `bash scripts/company-os --stop` outside the sandbox returned `Company OS repo-owned listeners stopped`; ports `3050`, `3847`, `3848`, `3849`, and `3850` were clear afterward.
+- Red-squigglies: after the fresh browser harness marker, `bash scripts/agent-red-squigglies.sh` returned `agent red-squigglies: PASS`.
+
+## Active Task - AgentChat Epistemic Discipline Check
+
+### Preflight
+
+Goal: verify whether `AGENTS.md` and live AgentChat prompts carry the requested epistemic discipline, then compare the instruction shape against current agent-instruction research.
+Risk 1: confusing Codex project instructions with AgentChat runtime prompts -> if this happens: separate what Codex reads from what AgentChat injects.
+Risk 2: overclaiming research alignment -> if this happens: cite the concrete guidance and name any local gaps.
+Risk 3: finding a gap in AgentChat prompt wiring -> if this happens: report it plainly and patch only if it is a small safe instruction-surface fix.
+Abort if: AgentChat prompt policy has moved enough that changing it would require a product decision.
+
+### Verification Evidence
+
+- `AGENTS.md` already carries the requested epistemic discipline at the top of the canonical coding-agent instruction file.
+- Before this slice, live AgentChat runtime prompts had a narrower evidence rule ("Never claim execution or code changes without tool/runtime evidence") but not the full failed-check / skipped-verification / ambiguity discipline.
+- Added `AGENT_CHAT_EPISTEMIC_DISCIPLINE` plus `renderAgentChatEpistemicDiscipline()` to `web/company-console/app/lib/agent-chat-prompt-policy.mjs`.
+- The AgentChat runtime prompt now injects the discipline for both operator-chat and automation/API audiences.
+- Added product contract coverage in `web/company-console/scripts/product-surface-contract.test.mjs`.
+- Verification: `node --check web/company-console/app/lib/agent-chat-prompt-policy.mjs` passed. `node --test web/company-console/scripts/product-surface-contract.test.mjs` passed 30/30. Render probe returned `true true true` for operator discipline, fake-green guard, and automation discipline. `git diff --check -- AGENTS.md web/company-console/app/lib/agent-chat-prompt-policy.mjs web/company-console/scripts/product-surface-contract.test.mjs tasks/todo.md` passed. `bash scripts/agent-red-squigglies.sh` passed.
+- Broader verification after request: `npm --prefix web/company-console test` passed with 50 tests passing and 16 live tests skipped by config; the output still includes the known Node experimental type-stripping / module-type warnings.
+- Live harness verification after request: first full harness attempt exposed local startup blockers, not prompt-policy failures: stale/hung console on `3050`, local Postgres service needing restart, `company-os-up.sh` failing on macOS Bash 3 empty-array expansion, and `company-os-new-operator-smoke.sh` probing the slow/hung console homepage instead of the runtime API.
+- Fixed `scripts/company-os-up.sh` to avoid empty Bash array expansion under `set -u` and fixed `scripts/company-os-new-operator-smoke.sh` to probe `/api/agent-chat-runtime` with a configurable initial wait.
+- Verified live AgentChat path twice: direct `bash scripts/company-os-new-operator-smoke.sh` produced run `7d719878-89bd-4022-a789-cd58204a17ba` and passed; full `bash scripts/company-os-harness.sh smoke` produced run `332fd298-1e83-4180-b308-3280ff90a48d` and passed with `SUCCESS: new-operator Company OS proof passed.`
+- Post-harness cleanup/checks: harness-owned stack exited and no listeners remained on `3050` or `3847`; `bash -n scripts/company-os-up.sh scripts/company-os-new-operator-smoke.sh` passed; `git diff --check -- AGENTS.md tasks/todo.md web/company-console/app/lib/agent-chat-prompt-policy.mjs web/company-console/scripts/product-surface-contract.test.mjs scripts/company-os-up.sh scripts/company-os-new-operator-smoke.sh` passed; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - AgentChat Observability Introspection Loop
+
+### Preflight
+
+Goal: make Company OS AgentChat's live path expose agent observability as a real inspect-and-improve loop for past runs, redundant tool calls, errors, prompt deltas, and skill proposals.
+Risk 1: observability exists only as docs/artifacts -> if this happens: wire it into the AgentChat/runtime API/UI path with a focused contract test.
+Risk 2: agents start auto-mutating prompts or skills unsafely -> if this happens: keep outputs as proposals gated by review/promotion evidence.
+Risk 3: repo has dirty unrelated work -> if this happens: touch only AgentChat observability files and task-trail notes.
+Abort if: the current AgentChat runtime has moved enough that adding this safely requires a product decision.
+
+### Verification Evidence
+
+- Added `AgentChatObservabilityInsight` and `analyzeAgentChatPastRuns` to the live continual stack.
+- The finalizer now reads recent AgentChat JSONL, detects `redundant_tool_calls`, `tool_error_loop`, `missing_context`, and `weak_finalization`, and emits review-gated `prompt_delta` / `skill_proposal` proposals.
+- Streamed AgentChat turns now surface an `agent_observability` NDJSON event and include observability receipts in the `continual_stack` phase.
+- Runtime snapshot and `AgentChatRuntimeBadge` expose observability as review-gated past-run introspection for prompt/skill proposals.
+- Fil One turn artifacts now persist the observability receipt when object storage is enabled.
+- Verification: first ran `node --test web/company-console/scripts/product-surface-contract.test.mjs` and saw the new AgentChat observability contract fail on the missing `AgentChatObservabilityInsight`; after implementation the same test passed 29/29. `web/company-console/node_modules/.bin/tsc -p web/company-console/tsconfig.json --noEmit --pretty false` passed. `node --test web/company-console/scripts/agent-chat-stream-shaping.test.mjs` passed 11/11. `npm --prefix web/company-console test` passed with existing experimental/module-type warnings and 16 live tests skipped by configuration. `git diff --check` passed for touched files; trailing-whitespace scan returned no matches; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - Agent Observability Doctrine
+
+### Preflight
+
+Goal: add the agent observability/self-improvement doctrine to `AGENTS.md` so past-run introspection drives better prompts, skills, and policies.
+Risk 1: making agents over-autonomous with prompt/skill changes -> if this happens: require evidence, tests, and review gates before durable promotion.
+Risk 2: duplicating existing runbook content -> if this happens: keep the root instruction short and link to deeper docs.
+Risk 3: vague self-improvement wording -> if this happens: name concrete artifacts such as traces, tool calls, task trail, run logs, prompt deltas, and skills.
+Abort if: repo docs already define a conflicting promotion path for prompts/skills.
+
+### Verification Evidence
+
+- Added `Agent Observability And Improvement` to `AGENTS.md`.
+- The section tells agents to inspect past runs, task trail, run artifacts, traces, tool calls, approvals, failures, corrections, and spend.
+- It requires concrete improvements such as prompt deltas, skill edits, routing/context policy changes, tests, or verification checklists.
+- It gates durable prompt/skill promotion behind trace-backed diagnosis, focused diff, smoke/regression check, and task-trail note.
+- Verification: `AGENTS.md` remains compact at 9,778 bytes / 1,271 words / 232 lines; section-anchor scan found the new observability doctrine; `git diff --check -- AGENTS.md tasks/todo.md CLAUDE.md` passed; trailing-whitespace scan returned no matches; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - AGENTS.md Codex And 2026 Guidance Review
+
+### Preflight
+
+Goal: verify `AGENTS.md` against current Codex guidance and 2026 agent-instruction research, then patch only actionable gaps.
+Risk 1: confusing "research-backed" with speculative claims -> if this happens: separate verified guidance from judgment calls.
+Risk 2: overloading `AGENTS.md` with theory -> if this happens: keep only commands and rules agents will actually use.
+Risk 3: stale Codex guidance -> if this happens: check official OpenAI Codex docs before changing the file.
+Abort if: official guidance conflicts with repo-specific instructions in a way that needs a product decision.
+
+### Verification Evidence
+
+- Reviewed official Codex/AGENTS.md guidance and the 2026 "Configuration Smells in AI Coding Agent Instructions" paper against the current file.
+- Added explicit Codex scope, repository map, and common setup/build/test/smoke commands to `AGENTS.md`.
+- Kept `AGENTS.md` compact enough for prompt loading: 8,660 bytes / 1,140 words / 214 lines after the patch.
+- Verification: command entries match existing scripts and `web/company-console` package scripts; `git diff --check -- AGENTS.md CLAUDE.md tasks/todo.md` passed; trailing-whitespace scan returned no matches; required section anchors are present; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - Agent Instruction Single Source Cleanup
+
+### Preflight
+
+Goal: make `AGENTS.md` the single canonical project instruction file for agent behavior and verification discipline.
+Risk 1: stale references to removed instruction files could confuse future agents -> if this happens: replace them in active docs and task trail.
+Risk 2: collapsing duplicate guidance could weaken the reporting discipline -> if this happens: keep the discipline inline in `AGENTS.md` with explicit must/must-not rules.
+Risk 3: deleting a previously untracked file may not appear in git diff -> if this happens: verify deletion with a filesystem check.
+Abort if: another generated canonical instruction source would overwrite these manual edits.
+
+### Verification Evidence
+
+- Collapsed the epistemic/reporting discipline directly into `AGENTS.md`.
+- Updated `CLAUDE.md` so Claude agents also treat `AGENTS.md` as the canonical project instruction file.
+- Removed the duplicate separate Codex instruction file and cleaned stale active task-trail references to it.
+- Verification: stale-reference scans over the instruction files and repo returned no matches; filesystem deletion check passed; `git diff --check -- AGENTS.md CLAUDE.md tasks/todo.md` passed; trailing-whitespace scan returned no matches; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - FluidVoice AgentChat Runtime Check
+
+### Preflight
+
+Goal: verify AgentChat/Company OS user paths and make FluidVoice voice input usable from the live AgentChat composer.
+Risk 1: voice code already exists but is only partially wired -> if this happens: wire the smallest missing UI/API/runtime bridge and avoid duplicating the voice stack.
+Risk 2: browser mic constraints differ from local FluidVoice daemon behavior -> if this happens: expose graceful states and fallback to typed input.
+Risk 3: full live Company OS verification may depend on local secrets/providers -> if this happens: run the available local checks and separate verified from not verified.
+Abort if: AgentChat or voice routing has moved enough that safe wiring requires a product decision.
+
+### Verification Evidence
+
+- Renamed the AgentChat composer mic affordance to FluidVoice and documented the in-console voice path.
+- Fixed the console `Permissions-Policy` header from `microphone=()` to `microphone=(self)` so browser mic capture is allowed on the console origin.
+- Added product contract coverage for AgentChat composer -> `useOperatorDictation` -> `/api/operator-dictation` -> cleanup/STT fallback -> `/workspace/voice`.
+- Verification: `node --test web/company-console/scripts/product-surface-contract.test.mjs` passed 28/28; `bash scripts/agent-chat-endpoint-check.sh` passed; live headers show `Permissions-Policy: camera=(), microphone=(self), geolocation=()`; live dictation JSON returned 200; `bash scripts/agent-red-squigglies.sh` passed.
+
+## Active Task - Local pgvector SDK Fix
+
+### Preflight
+
+Goal: fix the pgvector/Homebrew Postgres build failure caused by an invalid macOS SDK sysroot and verify the repo helper catches it.
+Risk 1: the compile log belongs to external pgvector source rather than this repo -> if this happens: patch the repo's local Postgres helper to produce the correct build invocation instead of editing external source.
+Risk 2: Homebrew/Postgres paths differ across machines -> if this happens: detect common Homebrew prefixes and fall back to PATH/PG_CONFIG.
+Risk 3: installing pgvector may require writing outside the workspace -> if this happens: provide the deterministic command and avoid running privileged install without approval.
+Abort if: no local Postgres/pg_config path can be found and the failing SDK cannot be reproduced.
+
+### Plan
+
+- [x] Detect invalid PGXS `PG_SYSROOT`/`pg_config --ldflags` output.
+- [x] Patch the local Postgres helper to build pgvector with a valid SDK path.
+- [x] Add a regression contract and run focused verification.
+
+### Verification Evidence
+
+- Reproduced the local `pg_config --ldflags` problem: Homebrew Postgres reports missing `/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`.
+- Patched `scripts/company_os_postgres_local.sh` to detect missing pgvector, find a valid macOS SDK, warn on invalid `pg_config` sysroots, and build pgvector with `PG_SYSROOT`.
+- Added `HSM_PGVECTOR_SOURCE_DIR=/path/to/pgvector` for optional one-command local source install; otherwise the helper prints the exact `make PG_CONFIG=... PG_SYSROOT=...` commands.
+- Verification: `bash -n scripts/company_os_postgres_local.sh` passed; `bash -n scripts/company-os-infra-contracts.sh` passed; `bash scripts/company-os-infra-contracts.sh` passed; `git diff --check -- scripts/company_os_postgres_local.sh scripts/company-os-infra-contracts.sh tasks/todo.md` passed; `bash scripts/agent-red-squigglies.sh` passed.
+- Live local bootstrap stopped before DB setup because Homebrew Postgres is not running on port 5432 in this shell.
+
 ## Active Task - Paperclip Parity Remaining Gaps
 
 ### Preflight
@@ -2694,3 +2935,16 @@ Abort if: OpenRouter auth/credits fail on both a direct provider probe and the A
 - Verification after fix: sampled `/workspace/start`, `/workspace/issues`, focused issue URL, `/workspace/files`, agent workspace URL, `/workspace/models`, `/workspace/runs`, `/workspace/trace`, and `/workspace/quality`; all returned 200 and zero matches for known failure strings.
 - Verification commands: `npx tsc -p web/company-console/tsconfig.json --noEmit` passed; product + verified-run contract tests passed 12/12.
 - Report: `runs/openrouter-agentchat-sweep/REPORT.md`.
+2026-07-05 - Market-readiness skill sequence preflight
+Goal:    Run the agreed readiness sequence across code review, dogfood, audit, hardening, business positioning, onboarding, frontend polish, and presentation readiness, then report verified findings and next fixes.
+Risk 1:  Local services are down -> if this happens: verify static/build/test slices that do not require services and report the exact service blocker.
+Risk 2:  Dirty worktree includes unrelated work -> if this happens: inspect and avoid reverting user changes, and separate findings from edits.
+Risk 3:  Skill instructions conflict or are too broad -> if this happens: use the minimal applicable guidance and state any skipped scope.
+Abort if: A required verification would need destructive cleanup or secret-changing action without explicit approval.
+
+2026-07-05 - Universal Auditor skill preflight
+Goal:    Produce an evidence-based Universal Auditor report for the current Company OS / AgentChat system, covering readiness, quality, security/control, UX, and marketability.
+Risk 1:  The worktree is broad and dirty -> if this happens: separate verified runtime/test evidence from uncommitted-release risk.
+Risk 2:  Recent checks may not cover every live path -> if this happens: state assurance limits rather than overclaiming market readiness.
+Risk 3:  Audit scope can balloon into generic advice -> if this happens: keep findings tied to files, commands, and observed behavior.
+Abort if: The audit requires destructive cleanup, staging, or changing product behavior.

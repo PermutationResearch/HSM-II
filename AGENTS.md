@@ -1,79 +1,233 @@
-# Agent notes
+# Agent Notes
 
-## External skill libraries
+## Epistemic Discipline
 
-1. **This repo — Remotion company ad template**  
-   Skill: **`remotion-company-ad`** → `.claude/skills/remotion-company-ad/SKILL.md` (mirror: `.cursor/skills/remotion-company-ad/SKILL.md`).  
-   Code: **`web/remotion-company-console-ad/`**.
+Report outcomes faithfully.
 
-2. **Nous Hermes — optional cross-domain skills**  
-   When a task fits categories not covered here, consult **[hermes-agent/skills](https://github.com/NousResearch/hermes-agent/tree/main/skills)** (e.g. creative, media, software-development, data-science, devops). Read the relevant folder’s instructions from GitHub (or clone the repo) and adapt to this codebase.
+Must:
 
-Cursor loads the Hermes pointer from **`.cursor/rules/hermes-skills.mdc`**.
+- If tests, builds, lints, type checks, smoke checks, or runtime probes fail, say so with the relevant output.
+- If you did not run a verification step, say that instead of implying it succeeded.
+- When a check passed or a task is complete, state it plainly.
+- When evidence is ambiguous, say so explicitly.
+- If asked for certainty the evidence cannot support, note the ambiguity.
 
-## On-disk skills and tool selection
+Must not:
 
-HSM-II loads **Agent Skills** from `<HSMII_HOME>/skills` and **`HSM_SKILL_EXTERNAL_DIRS`** (see **`docs/AGENT_SKILLS.md`**). The catalog stays small in context; agents pull full playbooks with **`skill_md_read`** / `/skill <slug>`. Models pick tools and skills the same way they pick functions: **name, description, and JSON argument schemas** must make the match obvious—vague `SKILL.md` descriptions get ignored or misused. For a concise mental model (Claude-style `tool_use`, Hermes-style function calling, progressive disclosure, pitfalls), read skill **`llm-tool-skill-reasoning`** (`skills/llm-tool-skill-reasoning/SKILL.md`). Starting Company OS from the repo prepends **`./skills`** via `scripts/company-os-up.sh` when that path is not already listed in `HSM_SKILL_EXTERNAL_DIRS`.
+- Never claim "all tests pass" when output shows failures.
+- Never suppress or simplify failing checks to manufacture a green result.
+- Never characterize incomplete or broken work as done.
+- Never downgrade finished work to "partial" when the evidence shows it is complete.
+- Never re-verify things only to avoid saying that already-checked work is complete.
+- Never lead with a confident single-cause diagnosis when the evidence is genuinely ambiguous.
 
-## Context discipline and red-squigglies
+The goal is an accurate report, not a defensive one and not an overconfident one.
 
-Do not stuff the whole company into context. Use memory search, skills, docs, task trail, and tool search so agents fetch the right slice on demand. Prefer skills/scripts before MCP unless portability, auth, process lifetime, schema, transport, or a missing CLI requires MCP. For the operating model and warning hook, see **`docs/company-os/AGENT_CONTEXT_AND_RED_SQUIGGLIES.md`** and run **`bash scripts/agent-red-squigglies.sh`** after agent edits. Treat its output like red squigglies: feed the warning back into context at the moment of drift.
+## Codex Scope
 
-## Company OS — intelligence layer vs ledger
+This root `AGENTS.md` is the canonical project instruction file for Codex, Claude, Cursor, and other coding agents in this repo.
 
-When working on **`hsm_console`**, Postgres Company OS, or DRIs: canonical graph and integration patterns are in **`docs/company-os/world-model-and-intelligence.md`**. For DRI / “composer vs ledger vs edge” alignment (external intelligence services, governance, escalation), see **`docs/company-os/intelligence-layer-dri-alignment.md`**. **One-command workspace + agent-chat:** **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (`bash scripts/company-os-up.sh` from repo root). **Operator voice input (FreeFlow):** **`config/FREEFLOW_COMPANY_OS.md`** — in-console mic + macOS [FreeFlow](https://github.com/zachlatta/freeflow) with Ollama cleanup and vocabulary export (`bash scripts/company-os-freeflow-vocab.sh`). **Paperclip-style operator overview (capabilities, Company OS, agent-chat):** **`docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`**. **Hosted handbook (build your own):** **`docs-site/`** — `cd docs-site && npm install && npm run dev` (see **`docs-site/README.md`**). **`sync-manifest.json`** + **`sync-docs.mjs`** mirror selected `docs/**/*.md` as VitePress pages under **`/guide/reference/…`** and identical plain files under **`/llm/*.md`** for LLM `GET`.
+- Keep it actionable and small enough for the agent prompt.
+- Put package- or directory-specific overrides in a closer `AGENTS.md` only when that subtree genuinely needs different commands or policy.
+- Prefer linking to deeper docs over copying long playbooks here.
+- Add new rules only after repeated mistakes or durable project conventions.
 
-## Eval and meta-harness
+## Repository Map
 
-Canonical guide: **`docs/EVAL_AND_META_HARNESS.md`** — `hsm-eval` vs `hsm_meta_harness` vs `hsm_outer_loop`, artifact paths, smoke recipes. Promoted **`HsmRunnerConfig`** / `best_config.json` applies to **eval binaries** until explicitly wired into the live agent runtime. **Sacred loop proof suite:** `bash scripts/company-os-sacred-loops.sh` (Postgres + five closed-loop tests). **Eval → RuntimePolicyDelta producer:** `scripts/meta-harness/company_os_promote_runtime_policy.py`. **Canonical product path:** `docs/company-os/CANONICAL_PRODUCT_PATH.md`.
+- Rust core and binaries: `src/`, `crates/`, `research/hsm-research/`, `native/company_os_native/`
+- Company Console / Workspace UI: `web/company-console/`
+- Static marketing site called THE WEBSITE: `web_interface/`
+- Company OS docs and runbooks: `docs/company-os/`, `config/`
+- Agent skills: `skills/`, `.agents/skills/`, `.claude/skills/`
+- Operational task trail and lessons: `tasks/todo.md`, `tasks/lessons.md`
 
-**Live agent-chat harness (one command):** **`config/COMPANY_OS_HARNESS.md`** → **`bash scripts/company-os-harness.sh smoke`** (strict native-worker smoke on OpenRouter **`openai/gpt-oss-120b:free`**). **GEPA week-1 (3 failing tasks):** `gepa-optimize` then `gepa-smoke` → **`config/gepa-meta-harness-overrides.json`**. Harbor: **`bash scripts/company-os-harness.sh harbor`**.
+## Common Commands
 
-## Agent OS program (long-horizon operating discipline)
+- Start Company OS stack: `bash scripts/company-os-up.sh`
+- Console dev server only: `npm --prefix web/company-console run dev`
+- Console build: `npm --prefix web/company-console run build`
+- Console tests: `npm --prefix web/company-console test`
+- Rust checks/tests: `bash scripts/cargo-reliable.sh check --lib` and `bash scripts/cargo-reliable.sh test --lib`
+- Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
+- Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
+- Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
 
-Portable **file pack** for the “principal architect” protocol: operating summary, implementation contract, capability matrix, milestones, momentum queues, verification checklists, smoke script.
+Do not claim a command passed unless it was run in this session and its output supports that claim.
 
-- **Start here:** `docs/agent-os-program/OPERATING_SUMMARY.md`
-- **M1 smoke:** `bash scripts/agent-os-milestone1-smoke.sh` (requires `hsm_console` or `HSM_CONSOLE_URL`)
+## External Skill Libraries
 
-## Rust / Cargo (Cursor sandbox)
+1. **This repo - Remotion company ad template**
+   - Skill: `remotion-company-ad`
+   - Skill file: `.claude/skills/remotion-company-ad/SKILL.md`
+   - Mirror: `.cursor/skills/remotion-company-ad/SKILL.md`
+   - Code: `web/remotion-company-console-ad/`
 
-The agent terminal often sets `CARGO_TARGET_DIR` to a temp cache; combined with `zstd-sys` (from `mysql_async` → `mysql_common`), `std::fs::copy` in its build script can fail with **PermissionDenied** on macOS in restricted environments. **`bash scripts/cargo-reliable.sh <cargo args>`** resets the target dir to `./target` and, when Homebrew’s `zstd` + `pkg-config` are available, sets **`ZSTD_SYS_USE_PKG_CONFIG=1`** so the bundled zstd copy step is skipped. If builds still fail, run Cargo with **full permissions** (non-sandboxed) or install **`pkgconf`** and **`zstd`** (`brew install pkgconf zstd`).
+2. **Nous Hermes - optional cross-domain skills**
+   - When a task fits categories not covered here, consult `hermes-agent/skills`.
+   - Examples: creative, media, software-development, data-science, devops.
+   - Read the relevant folder instructions from GitHub or a local clone, then adapt them to this codebase.
 
-## Execution discipline (team default)
+Cursor loads the Hermes pointer from `.cursor/rules/hermes-skills.mdc`.
 
-Use these defaults for Company OS engineering work:
+## On-Disk Skills And Tool Selection
 
-### Preflight (mandatory before every non-trivial task)
+HSM-II loads Agent Skills from `<HSMII_HOME>/skills` and `HSM_SKILL_EXTERNAL_DIRS`.
 
-Before running a single tool or writing a single line, write this block — then act:
+- Canonical doc: `docs/AGENT_SKILLS.md`
+- Full playbooks are loaded on demand with `skill_md_read` or `/skill <slug>`.
+- Skill names, descriptions, and JSON schemas must make tool selection obvious.
+- Vague `SKILL.md` descriptions get ignored or misused.
+- For the mental model, read `skills/llm-tool-skill-reasoning/SKILL.md`.
+- Starting Company OS with `scripts/company-os-up.sh` prepends `./skills` to `HSM_SKILL_EXTERNAL_DIRS` when needed.
 
+## Context Discipline And Red-Squigglies
+
+Do not stuff the whole company into context. Fetch the right slice on demand.
+
+Use:
+
+- memory search
+- skills
+- docs
+- task trail
+- tool search
+- run artifacts
+
+Prefer skills/scripts before MCP unless portability, auth, process lifetime, schema ownership, transport, or a missing CLI requires MCP.
+
+For the operating model and warning hook:
+
+- Read `docs/company-os/AGENT_CONTEXT_AND_RED_SQUIGGLIES.md`
+- Run `bash scripts/agent-red-squigglies.sh` after agent edits
+- Treat warnings like IDE red squiggles: feed them back into context at the moment of drift
+
+## Company OS - Intelligence Layer Vs Ledger
+
+When working on `hsm_console`, Postgres Company OS, DRIs, task ledger, memory, policy, or runtime wiring, start from these references:
+
+- World model and integration patterns: `docs/company-os/world-model-and-intelligence.md`
+- DRI / composer vs ledger vs edge alignment: `docs/company-os/intelligence-layer-dri-alignment.md`
+- One-command workspace + AgentChat launch: `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`
+- FluidVoice / optional FreeFlow voice input: `config/FREEFLOW_COMPANY_OS.md`
+- Operator overview: `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`
+- Canonical product path: `docs/company-os/CANONICAL_PRODUCT_PATH.md`
+
+Hosted handbook:
+
+- Source: `docs-site/`
+- Run: `cd docs-site && npm install && npm run dev`
+- Docs: `docs-site/README.md`
+- Sync: `sync-manifest.json` + `sync-docs.mjs`
+- LLM-readable mirrors are emitted under `/llm/*.md`
+
+## Eval And Meta-Harness
+
+Canonical guide: `docs/EVAL_AND_META_HARNESS.md`
+
+Important distinctions:
+
+- `hsm-eval`, `hsm_meta_harness`, and `hsm_outer_loop` are eval/meta-harness paths.
+- Promoted `HsmRunnerConfig` / `best_config.json` applies to eval binaries until explicitly wired into live agent runtime.
+- Eval-to-runtime policy producer: `scripts/meta-harness/company_os_promote_runtime_policy.py`
+
+Useful commands:
+
+- Sacred loop proof suite: `bash scripts/company-os-sacred-loops.sh`
+- Live AgentChat harness smoke: `bash scripts/company-os-harness.sh smoke`
+- GEPA week-1: `gepa-optimize` then `gepa-smoke`
+- Harbor: `bash scripts/company-os-harness.sh harbor`
+
+## Agent Observability And Improvement
+
+Agent observability is built in so agents can improve the operating system, not just debug one run.
+
+When investigating quality, latency, cost, or reliability:
+
+- Inspect past runs, task trail, run artifacts, traces, tool calls, approvals, failures, corrections, and spend.
+- Look for inefficiencies: redundant tool calls, missing context, bad decomposition, tool misuse, weak prompts, stale skills, avoidable retries, and unclear handoffs.
+- Produce concrete improvements: prompt deltas, skill edits, routing/context policy changes, tests, or verification checklists.
+- Keep proposed prompts/skills reviewable; do not silently auto-apply durable behavior changes from a single run.
+- Promote changes only with evidence: trace-backed diagnosis, focused diff, smoke/regression check, and task-trail note.
+
+Deeper references:
+
+- Quality cockpit: `docs/company-os/agent-quality-observability-product.md`
+- Trace-to-skill promotion: `docs/company-os/trace-to-skill-promotion-contract.md`
+- Eval pack scoring and promotion gates: `docs/company-os/eval-pack-and-scoring-contract.md`
+
+## Agent OS Program
+
+Portable file pack for the principal-architect protocol:
+
+- Start here: `docs/agent-os-program/OPERATING_SUMMARY.md`
+- M1 smoke: `bash scripts/agent-os-milestone1-smoke.sh`
+- Requires `hsm_console` or `HSM_CONSOLE_URL`
+
+## Rust / Cargo
+
+Use `bash scripts/cargo-reliable.sh <cargo args>` for Rust checks when possible.
+
+Why:
+
+- Some agent terminals set `CARGO_TARGET_DIR` to temp cache paths.
+- `zstd-sys` can fail with `PermissionDenied` on macOS restricted environments.
+- The helper resets the target dir to `./target`.
+- When Homebrew `zstd` and `pkg-config` are available, it sets `ZSTD_SYS_USE_PKG_CONFIG=1`.
+
+If builds still fail, run Cargo with full permissions or install `pkgconf` and `zstd`:
+
+```bash
+brew install pkgconf zstd
 ```
-Goal:    [one sentence — measurable completion condition]
-Risk 1:  [failure mode] → if this happens: [specific response]
-Risk 2:  [failure mode] → if this happens: [specific response]
-Risk 3:  [failure mode] → if this happens: [specific response]
-Abort if: [one condition — when to stop and escalate]
+
+## Execution Discipline
+
+Use these defaults for Company OS engineering work.
+
+### Preflight
+
+Before running a tool or writing code for a non-trivial task, write:
+
+```text
+Goal:    [one sentence - measurable completion condition]
+Risk 1:  [failure mode] -> if this happens: [specific response]
+Risk 2:  [failure mode] -> if this happens: [specific response]
+Risk 3:  [failure mode] -> if this happens: [specific response]
+Abort if: [one condition - when to stop and escalate]
 ```
 
-Maximum 3 risks. Each risk needs a concrete if-then response, not a vague note. Store it in the task trail, then execute without further analysis.
+Rules:
 
-For Company OS tasks: `company_update_task(notes="PREFLIGHT: goal=… risks=… abort=…")`.
+- Maximum 3 risks.
+- Each risk needs a concrete if-then response.
+- Store the preflight in the task trail, then execute.
 
-**For high-risk tasks** (destructive, multi-system, expensive, hard to roll back) — add:
+For Company OS tasks, prefer:
+
+```text
+company_update_task(notes="PREFLIGHT: goal=... risks=... abort=...")
+```
+
+If `company_update_task` is unavailable, record the preflight in `tasks/todo.md`.
+
+For high-risk tasks, add:
+
 - `Rollback:` how to undo mid-execution failure
-- `Confirmation gate:` call `company_task_requires_human` before any destructive action
+- `Confirmation gate:` call `company_task_requires_human` before destructive action
 
-> *The value is not the essay — it's the if-then. Implementation-intention research shows that specific cue-response plans improve initiation and persistence more than open-ended reflection. Cap the analysis, commit to the responses, execute.*
+If `company_task_requires_human` is unavailable, ask the user before destructive action.
 
-### Remaining defaults
+### Remaining Defaults
 
-- Plan first for non-trivial tasks (3+ steps, architecture, migrations): track plan in `tasks/todo.md`.
+- Plan first for non-trivial tasks: 3+ steps, architecture, migrations, or multi-file changes.
+- Track plans in `tasks/todo.md`.
 - Re-plan immediately when runtime evidence contradicts the current plan.
 - Use subagents for focused exploration/analysis where parallelism helps.
-- Do not mark complete without verification evidence (tests, logs, and behavior diff when relevant).
-- Never state that external actions happened unless they were executed and evidenced in-session (for example PR creation, deployment, assignment, or release).
-- After planning, execute the first concrete steps immediately when permissions allow; if blocked, report the blocker and the next runnable command.
-- Prefer elegant minimal changes; avoid patch stacking when a cleaner approach is obvious.
+- Do not mark complete without verification evidence.
+- Never state that external actions happened unless they were executed and evidenced in-session.
+- After planning, execute the first concrete steps immediately when permissions allow.
+- If blocked, report the blocker and the next runnable command.
+- Prefer elegant minimal changes.
+- Avoid patch stacking when a cleaner approach is obvious.
 - Treat bug reports as autonomous fix tasks: reproduce, gather evidence, fix, verify.
 - After user corrections, capture the pattern and new guardrail in `tasks/lessons.md`.

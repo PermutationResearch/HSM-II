@@ -1,6 +1,6 @@
 # Run your first task in 5 minutes
 
-Get Company OS running locally, create a workspace, and dispatch one agent task — without hand-editing a dozen env vars.
+Get Company OS running locally, open the Workspace, and dispatch one agent task without hand-editing a dozen env vars.
 
 ## Prerequisites
 
@@ -16,24 +16,39 @@ Fresh machine or no checkout:
 curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 ```
 
-From the repo root:
+From an existing repo checkout, use the friendly launcher:
 
 ```bash
-bash install.sh
+bash scripts/company-os
 ```
 
-The installer:
+That command starts or reuses the local Company OS stack, waits for the API and AgentChat runtime, and opens `/workspace/start`.
+
+For a fresh install, the installer:
 
 1. Clones or updates HSM-II when needed
 2. Checks Docker, Rust, Node, npm, and curl
 3. Normalizes the local Company OS `.env` for Docker Postgres on **55432**
-4. Starts the canonical stack with `scripts/company-os-up.sh`
+4. Starts the same stack underneath the friendly launcher
 
-If no model key is present, it starts UI/API-only degraded mode. Add `OPENROUTER_API_KEY` to `.env`, or run `bash install.sh --ollama <installed-model>`, for worker chat.
+`scripts/company-os-up.sh` is still the canonical low-level stack script. Use it when you are debugging startup internals; use `bash scripts/company-os` when you just want AgentChat usable.
+
+If no model key is present, startup can fall back to UI/API-only degraded mode. Add `OPENROUTER_API_KEY` to `.env`, or run `bash install.sh --ollama <installed-model>`, for worker chat.
 
 ## 2. Open the console
 
-Open `http://127.0.0.1:3050`.
+The launcher opens `http://127.0.0.1:3050/workspace/start`.
+
+Useful commands:
+
+```bash
+bash scripts/company-os --status
+bash scripts/company-os --stop
+bash scripts/company-os --smoke
+bash scripts/company-os-market-readiness.sh
+```
+
+`company-os-market-readiness.sh` writes one report under `runs/market-readiness/<timestamp>/report.md`. It checks live status, TypeScript, console tests, Rust library compile, red-squigglies, AgentChat endpoint behavior, and a mobile browser smoke.
 
 ## 3. Add a model (no `.env` surgery)
 
@@ -75,5 +90,6 @@ Open **Costs** (`/workspace/costs`) for recorded LLM spend, 7-day burn, projecte
 ## What’s next
 
 - Full stack: `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`
+- Sales proof pack: `docs/company-os/AGENTCHAT_SALES_PROOF_PACK.md`
 - Execution substrate (fork, controller): `docs/company-os/execution-controller.md`
 - Roadmap: `docs/ROADMAP_TO_MARKET.md`
