@@ -273,6 +273,47 @@ If `SEARXNG_URL` is not configured, or the self-hosted instance is down,
 `web_search` provider works and includes fallback metadata so the run receipt
 still shows what happened.
 
+### Web Extract Companion
+
+SearXNG is search-only, so Company OS pairs it with a separate extraction tool:
+
+- tool: `company_web_extract`
+- preferred backend: Firecrawl via `FIRECRAWL_API_KEY` or self-hosted
+  `FIRECRAWL_API_URL`
+- fallback backend: bounded direct HTTP extraction when Firecrawl is not
+  configured or `backend = "direct"` is requested
+- bounded behavior: max 5 URLs per call, 2 MiB direct-fetch body cap, no
+  automatic redirects, and 5k returned characters per URL by default
+- backend override: `backend = "auto" | "firecrawl" | "direct"` or
+  `HSM_WEB_EXTRACT_BACKEND`
+
+Typical Company OS agent flow:
+
+```json
+{
+  "tool": "company_web_search",
+  "params": {
+    "query": "latest pgvector indexing guidance",
+    "category": "science",
+    "pages": 2,
+    "limit": 12
+  }
+}
+```
+
+Then extract the chosen result URLs:
+
+```json
+{
+  "tool": "company_web_extract",
+  "params": {
+    "urls": ["https://example.com/relevant-result"],
+    "backend": "auto",
+    "max_chars": 8000
+  }
+}
+```
+
 ## Paperclip-Parity Backlog
 
 The SearXNG and runtime wake slices close the self-hosted search and no-model

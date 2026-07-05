@@ -33,6 +33,7 @@ const RECEIPT_SKILLS_STORE: &str = "skills_store_install";
 const RECEIPT_SANDBOX_PROVIDER: &str = "sandbox_provider_plugin";
 const RECEIPT_TENANT_AUDIT: &str = "tenant_isolation_audit";
 const RECEIPT_STRANDED_RECOVERY: &str = "stranded_work_recovery";
+const RECEIPT_SQUAD_ROUTING: &str = "squad_stable_routing";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +87,45 @@ struct RoutineRunBody {
     coalescing_key: Option<String>,
     #[serde(default)]
     receipt: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SquadBody {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    leader_agent_id: Option<Uuid>,
+    #[serde(default)]
+    routing_policy: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SquadMemberBody {
+    #[serde(default)]
+    member_agent_id: Option<Uuid>,
+    #[serde(default)]
+    member_ref: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    routing_weight: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SquadRouteBody {
+    #[serde(default)]
+    task_id: Option<Uuid>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    required_skills: Option<Value>,
+    #[serde(default)]
+    risk_level: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +229,12 @@ async fn status(
             .fetch_one(pool)
             .await
             .unwrap_or(0);
+    let squads: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM company_agent_squads WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
     let skill_installs: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM company_skill_installs WHERE company_id = $1")
             .bind(company_id)
@@ -201,6 +247,7 @@ async fn status(
         "surfaces": {
             "adapter_install": adapter_installs,
             "routines": routines,
+            "squads": squads,
             "skills_store": skill_installs,
             "budget_enforcement": "company_agents.budget_monthly_cents",
             "receipts": "run_execution_events + run_feedback_events + governance_events + spend_events",
@@ -218,7 +265,8 @@ async fn status(
             RECEIPT_SKILLS_STORE,
             RECEIPT_SANDBOX_PROVIDER,
             RECEIPT_TENANT_AUDIT,
-            RECEIPT_STRANDED_RECOVERY
+            RECEIPT_STRANDED_RECOVERY,
+            RECEIPT_SQUAD_ROUTING
         ]
     })))
 }
@@ -714,6 +762,373 @@ async fn create_routine_run(
     })))
 }
 
+async fn list_squads(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = sqlx::query(
+        r#"SELECT s.id, s.slug, s.name, s.description, s.leader_agent_id,
+                  leader.name AS leader_name, s.routing_policy, s.status, s.created_at::text,
+                  COUNT(m.id)::bigint AS member_count
+           FROM company_agent_squads s
+           LEFT JOIN company_agents leader ON leader.id = s.leader_agent_id AND leader.company_id = s.company_id
+           LEFT JOIN company_agent_squad_members m ON m.squad_id = s.id AND m.status = 'active'
+           WHERE s.company_id = $1
+           GROUP BY s.id, leader.name
+           ORDER BY s.created_at DESC
+           LIMIT 500"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let mut squads = Vec::new();
+    for row in rows {
+        let squad_id: Uuid = row.get("id");
+        let member_rows = sqlx::query(
+            r#"SELECT m.id, m.member_agent_id, m.member_ref, m.role, m.routing_weight, m.status,
+                      a.name AS agent_name, a.role AS agent_role, a.title AS agent_title
+               FROM company_agent_squad_members m
+               LEFT JOIN company_agents a ON a.id = m.member_agent_id AND a.company_id = m.company_id
+               WHERE m.company_id = $1 AND m.squad_id = $2
+               ORDER BY m.routing_weight DESC, m.created_at ASC"#,
+        )
+        .bind(company_id)
+        .bind(squad_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        let members: Vec<Value> = member_rows
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "id": m.get::<Uuid, _>("id"),
+                    "member_agent_id": m.get::<Option<Uuid>, _>("member_agent_id"),
+                    "member_ref": m.get::<String, _>("member_ref"),
+                    "role": m.get::<String, _>("role"),
+                    "routing_weight": m.get::<i32, _>("routing_weight"),
+                    "status": m.get::<String, _>("status"),
+                    "agent_name": m.get::<Option<String>, _>("agent_name"),
+                    "agent_role": m.get::<Option<String>, _>("agent_role"),
+                    "agent_title": m.get::<Option<String>, _>("agent_title"),
+                })
+            })
+            .collect();
+        squads.push(json!({
+            "id": squad_id,
+            "slug": row.get::<String, _>("slug"),
+            "name": row.get::<String, _>("name"),
+            "description": row.get::<String, _>("description"),
+            "leader_agent_id": row.get::<Option<Uuid>, _>("leader_agent_id"),
+            "leader_name": row.get::<Option<String>, _>("leader_name"),
+            "routing_policy": row.get::<SqlxJson<Value>, _>("routing_policy").0,
+            "status": row.get::<String, _>("status"),
+            "member_count": row.get::<i64, _>("member_count"),
+            "members": members,
+            "created_at": row.get::<String, _>("created_at"),
+        }));
+    }
+    Ok(Json(
+        json!({ "squads": squads, "receipt": RECEIPT_SQUAD_ROUTING }),
+    ))
+}
+
+async fn create_squad(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<SquadBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let slug = clean_required(&body.slug, "slug")?;
+    let name = clean_required(&body.name, "name")?;
+    if let Some(leader_id) = body.leader_agent_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(leader_id)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if !exists {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "leader_agent_id does not belong to this company" })),
+            ));
+        }
+    }
+    let row = sqlx::query(
+        r#"INSERT INTO company_agent_squads
+           (company_id, slug, name, description, leader_agent_id, routing_policy)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (company_id, slug)
+           DO UPDATE SET name = EXCLUDED.name,
+                         description = EXCLUDED.description,
+                         leader_agent_id = EXCLUDED.leader_agent_id,
+                         routing_policy = EXCLUDED.routing_policy,
+                         status = 'active',
+                         updated_at = now()
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&slug)
+    .bind(&name)
+    .bind(body.description.unwrap_or_default())
+    .bind(body.leader_agent_id)
+    .bind(SqlxJson(value_or_object(body.routing_policy)))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let squad_id: Uuid = row.get("id");
+    emit_governance_receipt(
+        pool,
+        company_id,
+        "operator",
+        RECEIPT_SQUAD_ROUTING,
+        "squad",
+        &squad_id.to_string(),
+        json!({ "slug": slug, "name": name, "leader_agent_id": body.leader_agent_id }),
+    )
+    .await;
+    Ok(Json(
+        json!({ "squad_id": squad_id, "receipt": RECEIPT_SQUAD_ROUTING }),
+    ))
+}
+
+async fn add_squad_member(
+    State(st): State<ConsoleState>,
+    Path((company_id, squad_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<SquadMemberBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let squad_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agent_squads WHERE id = $1 AND company_id = $2)",
+    )
+    .bind(squad_id)
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if !squad_exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "squad not found" })),
+        ));
+    }
+    if let Some(agent_id) = body.member_agent_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(agent_id)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if !exists {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "member_agent_id does not belong to this company" })),
+            ));
+        }
+    }
+    let member_ref = body.member_ref.unwrap_or_default();
+    if body.member_agent_id.is_none() && member_ref.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "member_agent_id or member_ref required" })),
+        ));
+    }
+    let row = sqlx::query(
+        r#"INSERT INTO company_agent_squad_members
+           (company_id, squad_id, member_agent_id, member_ref, role, routing_weight)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (company_id, squad_id, member_agent_id) WHERE member_agent_id IS NOT NULL
+           DO UPDATE SET member_ref = EXCLUDED.member_ref,
+                         role = EXCLUDED.role,
+                         routing_weight = EXCLUDED.routing_weight,
+                         status = 'active',
+                         updated_at = now()
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(squad_id)
+    .bind(body.member_agent_id)
+    .bind(member_ref.trim())
+    .bind(body.role.unwrap_or_else(|| "member".to_string()))
+    .bind(body.routing_weight.unwrap_or(100).clamp(1, 1000))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "member_id": row.get::<Uuid, _>("id"),
+        "receipt": RECEIPT_SQUAD_ROUTING
+    })))
+}
+
+fn strings_from_value(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+async fn route_squad(
+    State(st): State<ConsoleState>,
+    Path((company_id, squad_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<SquadRouteBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let squad = sqlx::query(
+        r#"SELECT s.id, s.name, s.leader_agent_id, leader.name AS leader_name
+           FROM company_agent_squads s
+           LEFT JOIN company_agents leader ON leader.id = s.leader_agent_id AND leader.company_id = s.company_id
+           WHERE s.id = $1 AND s.company_id = $2 AND s.status = 'active'"#,
+    )
+    .bind(squad_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(squad) = squad else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "squad not found" })),
+        ));
+    };
+    let required = strings_from_value(body.required_skills.as_ref());
+    let members = sqlx::query(
+        r#"SELECT m.member_agent_id, m.member_ref, m.role, m.routing_weight,
+                  a.name AS agent_name, a.role AS agent_role, a.capabilities
+           FROM company_agent_squad_members m
+           LEFT JOIN company_agents a ON a.id = m.member_agent_id AND a.company_id = m.company_id
+           WHERE m.company_id = $1 AND m.squad_id = $2 AND m.status = 'active'
+           ORDER BY m.routing_weight DESC, m.created_at ASC"#,
+    )
+    .bind(company_id)
+    .bind(squad_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut best: Option<Value> = None;
+    let mut best_score = i32::MIN;
+    for member in members {
+        let mut score = member.get::<i32, _>("routing_weight");
+        let searchable = format!(
+            "{} {} {} {}",
+            member
+                .get::<Option<String>, _>("agent_name")
+                .unwrap_or_default(),
+            member
+                .get::<Option<String>, _>("agent_role")
+                .unwrap_or_default(),
+            member.get::<String, _>("role"),
+            member
+                .get::<Option<String>, _>("capabilities")
+                .unwrap_or_default()
+        )
+        .to_ascii_lowercase();
+        for needle in &required {
+            if searchable.contains(needle) {
+                score += 40;
+            }
+        }
+        if body
+            .risk_level
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("high"))
+            .unwrap_or(false)
+            && member
+                .get::<String, _>("role")
+                .to_ascii_lowercase()
+                .contains("review")
+        {
+            score += 25;
+        }
+        if score > best_score {
+            best_score = score;
+            best = Some(json!({
+                "member_agent_id": member.get::<Option<Uuid>, _>("member_agent_id"),
+                "member_ref": member.get::<String, _>("member_ref"),
+                "agent_name": member.get::<Option<String>, _>("agent_name"),
+                "role": member.get::<String, _>("role"),
+                "routing_score": score,
+            }));
+        }
+    }
+    let decision = best.unwrap_or_else(|| {
+        json!({
+            "member_agent_id": squad.get::<Option<Uuid>, _>("leader_agent_id"),
+            "member_ref": "",
+            "agent_name": squad.get::<Option<String>, _>("leader_name"),
+            "role": "leader",
+            "routing_score": 0,
+        })
+    });
+    emit_governance_receipt(
+        pool,
+        company_id,
+        "system",
+        RECEIPT_SQUAD_ROUTING,
+        "squad",
+        &squad_id.to_string(),
+        json!({
+            "task_id": body.task_id,
+            "title": body.title,
+            "required_skills": required,
+            "risk_level": body.risk_level,
+            "decision": decision,
+        }),
+    )
+    .await;
+    Ok(Json(json!({
+        "squad_id": squad_id,
+        "squad_name": squad.get::<String, _>("name"),
+        "decision": decision,
+        "receipt": RECEIPT_SQUAD_ROUTING
+    })))
+}
+
 async fn receipts(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1149,6 +1564,18 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/routines/:routine_id/runs",
             get(list_routine_runs).post(create_routine_run),
+        )
+        .route(
+            "/api/company/companies/:company_id/squads",
+            get(list_squads).post(create_squad),
+        )
+        .route(
+            "/api/company/companies/:company_id/squads/:squad_id/members",
+            post(add_squad_member),
+        )
+        .route(
+            "/api/company/companies/:company_id/squads/:squad_id/route",
+            post(route_squad),
         )
         .route("/api/company/companies/:company_id/receipts", get(receipts))
         .route(

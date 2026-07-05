@@ -1,6 +1,7 @@
 "use client";
 
 import { MeshPairingPanel } from "@/app/components/console/MeshPairingPanel";
+import { AppleContainerSandboxPanel } from "@/app/components/console/AppleContainerSandboxPanel";
 import { RuntimeConsolePanel } from "@/app/components/console/RuntimeConsolePanel";
 import { RuntimeDashboardPanel } from "@/app/components/console/RuntimeDashboardPanel";
 
@@ -14,6 +15,7 @@ export default function WorkspaceRuntimePage() {
         </p>
       </div>
       <RuntimeConsolePanel />
+      <AppleContainerSandboxPanel />
       <MeshPairingPanel taskId={null} />
       <RuntimeDashboardPanel />
     </div>

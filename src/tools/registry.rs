@@ -117,9 +117,21 @@ fn classify_runtime_tool_effect(tool_name: &str, params: &Value) -> RuntimeToolE
         "bash" | "exec" | "rlm_process" | "dap_bridge_request" | "lsp_bridge_request" => {
             RuntimeToolEffect::CodeExecution
         }
-        "http" | "fetch" | "curl" | "http_request" | "webhook_send" | "web_search"
-        | "firecrawl_scrape" | "browser_use_run" | "browser_navigate" | "browser_click"
-        | "browser_type" | "browser_screenshot" | "browser_get_text" | "browser_wait"
+        "http"
+        | "fetch"
+        | "curl"
+        | "http_request"
+        | "webhook_send"
+        | "web_search"
+        | "firecrawl_scrape"
+        | "company_integration_discover"
+        | "browser_use_run"
+        | "browser_navigate"
+        | "browser_click"
+        | "browser_type"
+        | "browser_screenshot"
+        | "browser_get_text"
+        | "browser_wait"
         | "browser_close" => RuntimeToolEffect::NetworkRequest,
         "company_memory_add"
         | "company_memory_search"
@@ -364,6 +376,39 @@ fn enforce_runtime_permissions(
         RuntimeToolEffect::UnclassifiedMutation => {
             Err("TinyContainer denied unclassified mutating tool".into())
         }
+    }
+}
+
+fn apple_container_sandbox_policy(
+    tool_name: &str,
+    effect: RuntimeToolEffect,
+    low_reputation: bool,
+) -> Option<String> {
+    let provider_is_apple_container = std::env::var("HSM_SANDBOX_PROVIDER")
+        .map(|v| v.trim().eq_ignore_ascii_case("apple_container"))
+        .unwrap_or(false);
+    if !provider_is_apple_container || tool_name == "company_sandbox_exec" {
+        return None;
+    }
+
+    let risky_effect = matches!(
+        effect,
+        RuntimeToolEffect::CodeExecution
+            | RuntimeToolEffect::UnclassifiedMutation
+            | RuntimeToolEffect::FileModification
+            | RuntimeToolEffect::DatabaseMutation
+    );
+    if risky_effect || low_reputation {
+        Some(format!(
+            "Tool `{tool_name}` requires Apple Container sandbox; rerun through company_sandbox_exec because HSM_SANDBOX_PROVIDER=apple_container{}",
+            if low_reputation {
+                " and reputation-api returned low_reputation"
+            } else {
+                ""
+            }
+        ))
+    } else {
+        None
     }
 }
 
@@ -630,6 +675,9 @@ impl ToolRegistry {
         registry.register(Arc::new(super::file_tools::WriteTool::new()));
         registry.register(Arc::new(super::file_tools::EditTool::new()));
         registry.register(Arc::new(super::shell_tools::BashTool::new()));
+        registry.register(Arc::new(
+            super::apple_container_tool::AppleContainerSandboxExecTool::new(),
+        ));
         registry.register(Arc::new(super::shell_tools::GrepTool::new()));
         registry.register(Arc::new(super::shell_tools::FindTool::new()));
 
@@ -784,6 +832,33 @@ impl ToolRegistry {
             None
         };
 
+        let low_reputation = reputation_gate
+            .as_ref()
+            .map(|obs| obs.low_reputation)
+            .unwrap_or(false);
+        if let Some(reason) =
+            apple_container_sandbox_policy(&call.name, runtime_preflight.effect, low_reputation)
+        {
+            crate::runtime_control::publish_completion(
+                crate::runtime_control::CompletionEvent::tool_error(
+                    &call.name,
+                    &call.call_id,
+                    reason.clone(),
+                ),
+            );
+            crate::runtime_control::mark_runtime_idle();
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(reason).with_metadata(json!({
+                    "sandbox_provider": "apple_container",
+                    "required_tool": "company_sandbox_exec",
+                    "low_reputation": low_reputation,
+                })),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
+        }
+
         {
             let list_str = std::env::var("HSM_TOOL_APPROVAL_LIST").unwrap_or_default();
             let set: HashSet<String> = list_str
@@ -791,10 +866,7 @@ impl ToolRegistry {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let approval_required_by_reputation = reputation_gate
-                .as_ref()
-                .map(|obs| obs.low_reputation)
-                .unwrap_or(false);
+            let approval_required_by_reputation = low_reputation;
             if (!set.is_empty() && set.contains(&call.name)) || approval_required_by_reputation {
                 let appr = crate::harness::ApprovalService::from_env();
                 let key = format!(

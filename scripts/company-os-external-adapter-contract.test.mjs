@@ -109,6 +109,7 @@ test("Company OS has SearXNG JSON search with bounded fallback behavior", () => 
   const module = read("src/company_os/mod.rs");
   const searxng = read("src/company_os/searxng.rs");
   const tools = read("src/tools/company_os_tools.rs");
+  const extract = read("src/tools/company_web_extract.rs");
   const registry = read("src/tools/mod.rs");
 
   assert.match(doc, /SearXNG Search Adapter/);
@@ -128,6 +129,13 @@ test("Company OS has SearXNG JSON search with bounded fallback behavior", () => 
   assert.match(tools, /SearXNG unavailable; fell back to web_search/);
   assert.match(tools, /SEARXNG_URL is not configured; used fallback web_search/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebSearchTool::new/);
+  assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebExtractTool::new/);
+  assert.match(extract, /company_web_extract/);
+  assert.match(extract, /FirecrawlScrapeTool/);
+  assert.match(extract, /direct HTTP extract/);
+  assert.match(extract, /MAX_EXTRACT_URLS:\s*usize\s*=\s*5/);
   assert.match(registry, /CompanyWebSearchTool/);
+  assert.match(registry, /CompanyWebExtractTool/);
   assert.match(registry, /registry\.register\(Arc::new\(CompanyWebSearchTool::new\(\)\)\)/);
+  assert.match(registry, /registry\.register\(Arc::new\(CompanyWebExtractTool::new\(\)\)\)/);
 });

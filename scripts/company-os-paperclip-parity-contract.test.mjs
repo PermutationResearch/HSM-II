@@ -16,6 +16,7 @@ test("Company OS exposes productized Paperclip parity surfaces", () => {
   const migration = read("migrations/20260701120000__paperclip_parity_runtime.sql");
   const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
   const marketplace = read("web/company-console/app/workspace/marketplace/page.tsx");
+  const squadsPage = read("web/company-console/app/workspace/squads/page.tsx");
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
 
   assert.match(module, /mod paperclip_parity/);
@@ -28,6 +29,9 @@ test("Company OS exposes productized Paperclip parity surfaces", () => {
     "/api/company/companies/:company_id/external-adapter/:install_id/verify",
     "/api/company/companies/:company_id/routines",
     "/api/company/companies/:company_id/routines/:routine_id/runs",
+    "/api/company/companies/:company_id/squads",
+    "/api/company/companies/:company_id/squads/:squad_id/members",
+    "/api/company/companies/:company_id/squads/:squad_id/route",
     "/api/company/companies/:company_id/receipts",
     "/api/company/companies/:company_id/skills-store",
     "/api/company/companies/:company_id/skills-store/install",
@@ -40,6 +44,8 @@ test("Company OS exposes productized Paperclip parity surfaces", () => {
   [
     "company_external_adapter_installs",
     "company_routines",
+    "company_agent_squads",
+    "company_agent_squad_members",
     "company_routine_runs",
     "company_skill_installs",
     "company_sandbox_providers",
@@ -58,12 +64,17 @@ test("Company OS exposes productized Paperclip parity surfaces", () => {
     "sandbox_provider_plugin",
     "tenant_isolation_audit",
     "stranded_work_recovery",
+    "squad_stable_routing",
   ].forEach((receipt) => assert.match(parity, new RegExp(receipt)));
 
   assert.match(doc, /Paperclip-Parity Runtime Surfaces/);
   assert.match(marketplace, /Skills Store/);
   assert.match(marketplace, /skills-store\/install/);
   assert.match(marketplace, /install_count/);
+  assert.match(squadsPage, /Stable routing/);
+  assert.match(squadsPage, /squads\/\$\{squadId\}\/route/);
+  assert.match(squadsPage, /squad_stable_routing/);
+  assert.match(shell, /label: "Squads"/);
   assert.match(shell, /label: "Skills"/);
 });
 

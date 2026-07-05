@@ -47,6 +47,49 @@ CREATE TABLE IF NOT EXISTS company_routines (
 CREATE INDEX IF NOT EXISTS idx_company_routines_company
     ON company_routines(company_id, status, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS company_agent_squads (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id          UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    slug                TEXT NOT NULL,
+    name                TEXT NOT NULL,
+    description         TEXT NOT NULL DEFAULT '',
+    leader_agent_id     UUID REFERENCES company_agents(id) ON DELETE SET NULL,
+    routing_policy      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT company_agent_squads_status_chk
+        CHECK (status IN ('active', 'paused', 'disabled')),
+    CONSTRAINT uq_company_agent_squad_slug UNIQUE (company_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_company_agent_squads_company
+    ON company_agent_squads(company_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS company_agent_squad_members (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id          UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    squad_id            UUID NOT NULL REFERENCES company_agent_squads(id) ON DELETE CASCADE,
+    member_agent_id     UUID REFERENCES company_agents(id) ON DELETE CASCADE,
+    member_ref          TEXT NOT NULL DEFAULT '',
+    role                TEXT NOT NULL DEFAULT 'member',
+    routing_weight      INTEGER NOT NULL DEFAULT 100,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT company_agent_squad_members_status_chk
+        CHECK (status IN ('active', 'paused', 'disabled')),
+    CONSTRAINT company_agent_squad_member_ref_chk
+        CHECK (member_agent_id IS NOT NULL OR length(trim(member_ref)) > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_company_agent_squad_members_squad
+    ON company_agent_squad_members(company_id, squad_id, status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_company_agent_squad_member_agent
+    ON company_agent_squad_members(company_id, squad_id, member_agent_id)
+    WHERE member_agent_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS company_routine_runs (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id          UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

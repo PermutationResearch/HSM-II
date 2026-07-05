@@ -64,12 +64,14 @@ pub mod tool_permissions;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;
+pub mod company_web_extract;
 pub mod firecrawl_tool;
 pub mod web_ingest;
 pub mod web_search;
 
 // New comprehensive tool modules
 pub mod api_tools;
+pub mod apple_container_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
@@ -83,6 +85,7 @@ pub use coding_primitives_tools::{
     CompanyUriResolveTool, DapBridgeRequestTool, EditPreviewCreateTool, EditResolveApplyTool,
     LspBridgeRequestTool, MemoryCheckpointActionTool, WorktreeSwarmPlanTool,
 };
+pub use company_web_extract::CompanyWebExtractTool;
 pub use file_tools::{EditTool, ReadTool, WriteTool};
 pub use firecrawl_tool::FirecrawlScrapeTool;
 pub use integrated_executor::IntegratedToolExecutor;
@@ -113,6 +116,7 @@ pub use api_tools::{
     Base64Tool, CsvGenerateTool, CsvParseTool, HttpRequestTool, JsonParseTool, JsonValidateTool,
     MarkdownTool, UrlTool, WebhookSendTool,
 };
+pub use apple_container_tool::{AppleContainerProvider, AppleContainerSandboxExecTool};
 
 // Calculation tools
 pub use calculation_tools::{
@@ -161,13 +165,14 @@ pub use finalize_tool::FinalizeResponseTool;
 pub mod company_os_tools;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentRunFeedbackTool, CompanyBrowserSnapshotCaptureTool,
-    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyListTasksTool,
-    CompanyMemoryAppendTool, CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool,
-    CompanyMemoryListArtifactsTool, CompanyMemorySearchTool, CompanyPersonaSidecarStatusTool,
-    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool,
-    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
-    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
-    CompanyWebSearchTool, CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
+    CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
+    CompanyListTasksTool, CompanyMemoryAppendTool, CompanyMemoryIngestFileTool,
+    CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool, CompanyMemorySearchTool,
+    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
+    CompanyRetrievalProgramRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
+    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
+    CompanyUpdateTaskTool, CompanyWebSearchTool, CompanyWorkspaceSessionRunTool,
+    WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -345,10 +350,12 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     // Core tools
     registry.register(Arc::new(WebSearchTool::new()));
     registry.register(Arc::new(FirecrawlScrapeTool::new()));
+    registry.register(Arc::new(CompanyWebExtractTool::new()));
     registry.register(Arc::new(ReadTool));
     registry.register(Arc::new(WriteTool));
     registry.register(Arc::new(EditTool));
     registry.register(Arc::new(BashTool));
+    registry.register(Arc::new(AppleContainerSandboxExecTool::new()));
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
     registry.register(Arc::new(ExecuteToolsBatchTool::new()));
@@ -392,6 +399,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(HttpRequestTool::new()));
     registry.register(Arc::new(CompanyTaskRequiresHumanTool::new()));
     registry.register(Arc::new(CompanyToolDiscoverTool::new()));
+    registry.register(Arc::new(CompanyIntegrationDiscoverTool::new()));
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));

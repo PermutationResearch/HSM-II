@@ -15,6 +15,7 @@ use crate::company_os::searxng::{
     format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
     MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
 };
+use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
 use crate::tools::web_search::WebSearchTool;
 
@@ -142,6 +143,7 @@ const TOOL_WORKSPACE_COLGREP: &str = "workspace_colgrep";
 const TOOL_RUN_FEEDBACK: &str = "company_run_feedback_append";
 const TOOL_PROMOTE_FEEDBACK: &str = "company_promote_feedback_to_task";
 const TOOL_CATALOG_DISCOVER: &str = "company_tool_discover";
+const TOOL_INTEGRATION_DISCOVER: &str = "company_integration_discover";
 const TOOL_CATALOG_DESCRIBE: &str = "company_tool_describe";
 const TOOL_CATALOG_CALL: &str = "company_tool_call";
 const TOOL_BASELAYER_SESSION: &str = "baselayer_browser_session";
@@ -156,6 +158,15 @@ pub(crate) fn company_api_base() -> String {
         .or_else(|_| std::env::var("HSM_API_URL"))
         .or_else(|_| std::env::var("HSM_HYPERGRAPH_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:3847".to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn company_console_base() -> String {
+    std::env::var("HSM_COMPANY_CONSOLE_URL")
+        .or_else(|_| std::env::var("HSM_CONSOLE_WEB_URL"))
+        .or_else(|_| std::env::var("NEXT_PUBLIC_COMPANY_CONSOLE_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:3050".to_string())
         .trim_end_matches('/')
         .to_string()
 }
@@ -806,6 +817,118 @@ impl Tool for CompanyToolDiscoverTool {
                 ToolOutput::success("tool discover complete").with_metadata(json!({ "body": text }))
             }
             Err(e) => ToolOutput::error(format!("company_tool_discover request failed: {e}")),
+        }
+    }
+}
+
+pub struct CompanyIntegrationDiscoverTool {
+    client: Client,
+}
+
+impl CompanyIntegrationDiscoverTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyIntegrationDiscoverTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyIntegrationDiscoverTool {
+    fn name(&self) -> &str {
+        TOOL_INTEGRATION_DISCOVER
+    }
+
+    fn description(&self) -> &str {
+        "Discover integration surfaces for a domain/service. Returns Company OS-native surfaces, credentials, tool blueprints, policy, install plan, and receipts via /api/integrations-discovery."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "query":{"type":"string","description":"Intent or service query, e.g. 'stripe billing refunds'."},
+                "domain":{"type":"string","description":"Provider domain, e.g. github.com."},
+                "url":{"type":"string","description":"Provider or docs URL."},
+                "declaredName":{"type":"string","description":"Optional provider display name."},
+                "category":{"type":"string","description":"Optional category filter such as finance, dev, ai, research."},
+                "desiredSurfaces":{
+                    "type":"array",
+                    "items":{"type":"string","enum":["http","openapi","graphql","mcp","cli","webhook","rss","browser"]},
+                    "description":"Preferred surfaces to return."
+                },
+                "limit":{"type":"integer","description":"Max matches (default 8)."}
+            }
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let query = params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let domain = params
+            .get("domain")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let url_param = params
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if query.is_none() && domain.is_none() && url_param.is_none() {
+            return ToolOutput::error(
+                "company_integration_discover: provide query, domain, or url",
+            );
+        }
+        let desired_surfaces = params
+            .get("desiredSurfaces")
+            .or_else(|| params.get("desired_surfaces"))
+            .or_else(|| params.get("surfaces"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let body = json!({
+            "query": query,
+            "domain": domain,
+            "url": url_param,
+            "declaredName": params.get("declaredName").or_else(|| params.get("declared_name")),
+            "category": params.get("category").and_then(|v| v.as_str()),
+            "desiredSurfaces": desired_surfaces,
+            "limit": params.get("limit").and_then(|v| v.as_i64()).unwrap_or(8).clamp(1, 25),
+        });
+        let base = company_console_base();
+        let req = self
+            .client
+            .post(format!("{base}/api/integrations-discovery"))
+            .header("Content-Type", "application/json")
+            .json(&body);
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "company_integration_discover failed HTTP {}: {}",
+                        status.as_u16(),
+                        text.chars().take(600).collect::<String>()
+                    ));
+                }
+                ToolOutput::success("integration discovery complete")
+                    .with_metadata(json!({ "body": text }))
+            }
+            Err(e) => {
+                ToolOutput::error(format!("company_integration_discover request failed: {e}"))
+            }
         }
     }
 }
@@ -4222,9 +4345,11 @@ impl CompanyToolsBatchTool {
             tools.insert(t.name().to_string(), t);
         };
         ins(Arc::new(CompanyToolDiscoverTool::new()));
+        ins(Arc::new(CompanyIntegrationDiscoverTool::new()));
         ins(Arc::new(CompanyToolDescribeTool::new()));
         ins(Arc::new(CompanyToolCallTool::new()));
         ins(Arc::new(CompanyWebSearchTool::new()));
+        ins(Arc::new(CompanyWebExtractTool::new()));
         ins(Arc::new(CompanyMemorySearchTool::new()));
         ins(Arc::new(CompanyMemoryAppendTool::new()));
         ins(Arc::new(CompanyMemoryIngestFileTool::new()));
@@ -4263,8 +4388,8 @@ impl super::Tool for CompanyToolsBatchTool {
          of sequential individual calls. Use when you already know all inputs and the results \
          are not interdependent. All calls run concurrently by default (mode=parallel). \
          Set mode=sequential to run in order and stop on the first error. \
-         Supported tools: company_tool_discover, company_tool_describe, company_tool_call, \
-         company_web_search, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
+         Supported tools: company_tool_discover, company_integration_discover, company_tool_describe, company_tool_call, \
+         company_web_search, company_web_extract, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
          company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_create_task, \
          company_update_task, company_task_requires_human, company_run_feedback_append, \
          company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
