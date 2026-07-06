@@ -2,6 +2,56 @@
 
 Use this file for every non-trivial task before implementation starts.
 
+## Active Task - Company Intelligence Data Layer V1
+
+### Preflight
+
+Goal: add a first-class Company Intelligence Data Layer v1 with canonical business entities, sync metadata, business definitions, data quality, analytics summaries, forecast/anomaly/optimization proof surfaces, and workspace/API wiring that Scenario Lab can use.
+Risk 1: creating an isolated demo surface instead of live Company OS infrastructure -> wire API/UI and scenario proof to the same canonical data/analytics summary contract.
+Risk 2: overclaiming real CRM/ERP/finance sync before connectors exist -> model sync jobs, connector kinds, status, and sampled payloads honestly, with no claim of external vendor sync unless configured.
+Risk 3: adding broad migrations that break existing Postgres state -> use additive tables/indexes and keep defaults nullable or safe.
+Abort if: the existing Company OS API/schema patterns conflict with this model enough that a safe additive migration is not possible in one slice.
+
+### Verification Evidence
+
+- Implemented additive Company Intelligence Data Layer v1 migration `20260706124500__company_business_data_layer.sql`.
+- Added native Company OS API module `business_data.rs` for source lanes, sync receipts, canonical entity ingestion, business definitions, quality checks, analytics-store configs, analytics signals, and entity listing.
+- Registered `/api/company/companies/:company_id/intelligence/business-data...` routes in the Company OS router.
+- Wired Scenario Lab proof to include `canonical_business_data_summary` from the new data layer, or an explicit unavailable receipt if the snapshot cannot be loaded.
+- Added `/workspace/business-data` with canonical entity counts, live sync lanes, data quality, business definitions, analytics lane controls, and sync receipts.
+- Added workspace sidebar/breadcrumb entry for Business Data.
+- Verification passed: `node --test web/company-console/scripts/workspace-page-pattern-contract.test.mjs` -> 5/5 pass.
+- Verification passed: `web/company-console/node_modules/.bin/tsc -p web/company-console/tsconfig.json --noEmit --pretty false`.
+- Verification passed: `bash scripts/cargo-reliable.sh check --lib`.
+- Verification passed: `git diff --check` for the touched Company Intelligence / Scenario Tool routing files.
+- Verification passed: `bash scripts/agent-red-squigglies.sh` -> `agent red-squigglies: PASS`.
+- Boundary: no live external CRM/ERP/finance/order/inventory/support connector smoke was run; this slice provides the canonical landing zone and sync API those connectors/adapters can write to.
+
+## Active Task - Scenario Lab Tool-Call Routing
+
+### Preflight
+
+Goal: register Scenario Lab as a first-class `company_scenario_run` Company OS tool with schema/description metadata and route AgentChat scenario requests through tool retrieval, policy/reputation receipt metadata, and the existing Scenario Lab API while keeping keyword matching only as a deterministic fast lane.
+Risk 1: replacing the working deterministic command lane with an unproven classifier -> keep the existing keyword/slash path and add the schema tool route as the product-grade path.
+Risk 2: creating a fake tool schema that is not executable -> wire the tool manifest, AgentChat routing, Scenario Lab API call, and receipts together with contract tests.
+Risk 3: overclaiming model-native function calling without a live provider smoke -> implement provider-agnostic tool-call planning metadata and report whether live OpenRouter/OpenAI execution was run.
+Abort if: the current AgentChat route is too divergent to add tool-call routing without risking existing chat behavior.
+
+### Verification Evidence
+
+- Added Rust `CompanyScenarioRunTool` as `company_scenario_run` with JSON schema, description, bounded prompt validation, Scenario Lab API execution, proof receipt metadata, and policy/reputation gate metadata.
+- Registered `company_scenario_run` in the default tool registry and `company_tools_batch`.
+- Classified `company_scenario_run` as a database mutation in `ToolRegistry` so central policy/checkpoint/reputation wiring can treat it as mutating work.
+- Added AgentChat `COMPANY_SCENARIO_RUN_TOOL_SCHEMA`, schema retrieval/scoring, `planScenarioToolCall`, and `executeScenarioToolCall`.
+- Updated AgentChat reply routing so normal scenario/forecast/what-if intent routes through `company_scenario_run` with confidence, retrieved tool, policy, reputation, and proof receipts.
+- Kept explicit `/simulate`, `/forecast`, `/scenario`, and leading command syntax as the deterministic command lane, now labeled `deterministic_command_lane`.
+- Verification passed: `node --test web/company-console/scripts/workspace-page-pattern-contract.test.mjs` -> 5/5 pass.
+- Verification passed: `web/company-console/node_modules/.bin/tsc -p web/company-console/tsconfig.json --noEmit --pretty false`.
+- Verification passed: `bash scripts/cargo-reliable.sh check --lib`.
+- Verification passed: `git diff --check` for the touched Company Intelligence / Scenario Tool routing files.
+- Verification passed: `bash scripts/agent-red-squigglies.sh` -> `agent red-squigglies: PASS`.
+- Boundary: provider-native OpenAI/OpenRouter `tool_choice` live execution was not run in this session; the implemented planner is provider-agnostic schema routing with receipts and can be swapped for native tool calls later.
+
 ## Active Task - Market Readiness Commit Cut
 
 ### Preflight
@@ -2948,3 +2998,67 @@ Risk 1:  The worktree is broad and dirty -> if this happens: separate verified r
 Risk 2:  Recent checks may not cover every live path -> if this happens: state assurance limits rather than overclaiming market readiness.
 Risk 3:  Audit scope can balloon into generic advice -> if this happens: keep findings tied to files, commands, and observed behavior.
 Abort if: The audit requires destructive cleanup, staging, or changing product behavior.
+2026-07-06 - THE WEBSITE copy revamp preflight
+Goal: Revamp the static THE WEBSITE copy so a nontechnical visitor understands AgentChat as an AI control room for company work and wants to try it.
+Risk 1: Copy becomes too technical -> if this happens: rewrite around outcomes, proof, approvals, and company work instead of internal module names.
+Risk 2: Copy becomes too hype-heavy -> if this happens: keep only claims that map to visible Company OS surfaces like AgentChat, Beads, approvals, receipts, memory, and data.
+Risk 3: Longer lines break the existing hero/card layout -> if this happens: shorten labels and verify the live page visually.
+Abort if: The revamp requires a broad design/CSS rebuild instead of a scoped copy pass.
+
+2026-07-06 - Company OS Scenario Lab implementation preflight
+Goal: Build a native Scenario Lab path with Postgres tables, Rust API routes, AgentChat simulate/forecast intent routing, Beads task creation, and a Workspace proof UI.
+Risk 1: Existing task/Beads schemas differ from assumptions -> if this happens: use the current `company_tasks` contract and keep scenario links in JSON metadata instead of inventing a parallel task model.
+Risk 2: Full MiroFish-style swarm simulation is too broad for one slice -> if this happens: ship deterministic Company OS-native scenario runs with structured agents, events, recommendations, and receipts, leaving MiroFish as an external-adapter follow-up.
+Risk 3: AgentChat route has multiple streaming paths -> if this happens: wire the simple command detection into the primary reply route and leave deeper streaming parity as documented follow-up.
+Abort if: Implementing this requires copying AGPL MiroFish code directly into the repo.
+
+2026-07-06 - Enterprise AI scenario simulation analysis preflight
+Goal: Analyze the Enterprise AI Factory scenario-simulation idea and MiroFish fit for Company OS, ending with a concrete implementation recommendation.
+Risk 1: The GitHub repo differs from the name/expectation -> if this happens: base the recommendation on verified repo contents and state the mismatch.
+Risk 2: The image suggests broad enterprise architecture but the useful slice is narrower -> if this happens: map only the scenario simulation layer into Company OS without over-scoping infra/data platform work.
+Risk 3: Existing Company OS already has overlapping modules -> if this happens: recommend wiring into current memory, policy, Beads, evidence, and eval paths rather than adding a parallel system.
+Abort if: Network access blocks repo verification and no local copy exists.
+
+2026-07-06 - Company OS Scenario Lab implementation result
+Goal achieved: native Scenario Lab is implemented across schema, Rust API, AgentChat command path, task ledger/bead integration, and Workspace UI.
+- Added migration `20260706120000__company_scenario_lab.sql` for `company_scenarios`, `company_scenario_runs`, `company_scenario_events`, and `company_scenario_reports`.
+- Added `src/company_os/scenario_lab.rs` with list/create/get/run routes under `/api/company/companies/:company_id/scenarios`.
+- Wired the module into the Company OS router and added AgentChat deterministic commands for `simulate`, `forecast`, `scenario`, and `what if`.
+- Added `/workspace/scenarios` with proof panels for assumptions, data used, simulated agents, timeline, recommendations, and task beads created.
+- Added workspace sidebar and breadcrumb entry for Scenario Lab.
+- Did not vendor or copy MiroFish code; the shipped path is native Company OS logic with a future sandboxed adapter lane left explicit in the proof metadata.
+- Verification passed: `git diff --check`; `npx tsc -p web/company-console/tsconfig.json --noEmit`; `bash scripts/cargo-reliable.sh check --lib`; `node --test scripts/product-surface-contract.test.mjs` 31/31; `node --test scripts/workspace-page-pattern-contract.test.mjs` 3/3.
+
+2026-07-06 - External memory and loop skill install preflight
+Goal: Install the Paperclip para-memory-files skill and codex-loop skill into the repo-local `skills/` tree, then wire root and folder-scoped `AGENTS.md` guidance to make memory and heartbeat behavior discoverable.
+Risk 1: Upstream repo layout differs from the requested paths -> if this happens: inspect the fetched repos and add a small wrapper skill only when the intended behavior is clear.
+Risk 2: `git subtree add` would merge into a dirty worktree -> if this happens: vendor the relevant skill files from a temp clone and report that true subtree history should wait for a clean tree.
+Risk 3: Folder AGENTS files become generic noise -> if this happens: keep them short and scoped to durable rules for `src`, `src/api`, and `web`.
+Abort if: Fetching the external repos fails and no local source can verify the skill contents.
+
+2026-07-06 - External memory and loop skill install result
+Goal achieved: repo-local memory and heartbeat skills are installed and discoverable from root and folder-scoped agent guidance.
+- Added Paperclip `para-memory-files` under `skills/para-memory-files/` with `SKILL.md` and `references/schemas.md`.
+- Added `codex-loop` under `skills/codex-loop/` with `SKILL.md`, prompt templates, license, example PRD, and agent config.
+- Updated root `AGENTS.md` with a `Memory And Heartbeat Skills` section that points to both skills and clarifies repo memory vs Company OS runtime memory.
+- Added scoped agent guidance at `src/AGENTS.md`, `src/api/AGENTS.md`, and `web/AGENTS.md`.
+- Did not run literal `git subtree add` because the worktree was already dirty and subtree would perform merge/commit-like operations; the upstream skill files were fetched and vendored safely instead.
+- Verification passed: installed file listing, guidance `rg` check, `git diff --check`, and `bash scripts/agent-red-squigglies.sh`.
+
+2026-07-06 - Skill verification sequence result
+Goal achieved: ran the requested verification sequence over the memory/loop skill install and the product confidence path.
+- `effective-agent-skills`: removed the human-facing `skills/codex-loop/README.md`, confirmed skill folder names match frontmatter names, no scripts are present, no install/changelog docs remain, and referenced files exist.
+- `folder-specific-claude-and-agents-md`: reviewed root and scoped `AGENTS.md`; kept repo-standard direct `AGENTS.md` files rather than CLAUDE symlinks because this repo declares root `AGENTS.md` as canonical for Codex/Claude/Cursor.
+- `requesting-code-review`: static scan found no secret assignment patterns or dangerous code patterns in this slice; JSON/frontmatter parsing passed; independent subagent reviewer was not spawned because current tool policy requires explicit user delegation permission.
+- `universal-auditor`: qualified-green result for the skill/AGENTS slice; main residual risk is broad dirty worktree scope, not the skill install itself.
+- `dogfood`: browser sweep passed for `/workspace/start`, `/workspace/beads`, `/workspace/pixels`, `/workspace/scenarios`, `/workspace/business-data`, `/workspace/settings`, and THE WEBSITE; all returned 200 with no failure strings and no missing resources after fixing the stale API/migration issue.
+- `audit`: targeted technical audit passed for this slice via route probes, TypeScript, workspace/product contracts, and accessibility/focus contract coverage; THE WEBSITE still emits WebGL GPU performance warnings from the animated hero.
+- `systematic-debugging`: found Scenario Lab and Business Data UI 404s caused by a stale Rust API plus a non-additive migration over the older `company_customers` table; patched `20260706124500__company_business_data_layer.sql` to add missing columns with `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` and backfill `external_id` from `external_ref`.
+- Verification passed: `web/company-console/node_modules/.bin/tsc -p web/company-console/tsconfig.json --noEmit --pretty false`; `node --test web/company-console/scripts/workspace-page-pattern-contract.test.mjs` 5/5; `node --test web/company-console/scripts/product-surface-contract.test.mjs` 31/31; `bash scripts/cargo-reliable.sh check --lib`; `git diff --check`; `bash scripts/agent-red-squigglies.sh`.
+
+2026-07-06 - Dirty tree commit consolidation preflight
+Goal: inspect the current dirty tree, group related Company OS / AgentChat / website / skill changes, run focused checks, stage only the intended files, and create a clean commit.
+Risk 1: broad dirty tree mixes unrelated edits -> if this happens: group by feature surface and leave any unrelated file unstaged with a clear note.
+Risk 2: live-route verification changed migrations after previous checks -> if this happens: rerun Rust/TS/contract checks before committing.
+Risk 3: staging misses new untracked feature files -> if this happens: use explicit path groups and verify `git status --short` before commit.
+Abort if: any required check fails or a changed file cannot be explained by the current Company OS / AgentChat / website / skill work.

@@ -32,8 +32,9 @@ test("high-traffic workspace routes use the shared page pattern", () => {
   const runs = read("app/workspace/runs/page.tsx");
   const search = read("app/components/workspace/CompanySearchSurface.tsx");
   const routines = read("app/components/workspace/RoutineEnginePanel.tsx");
+  const businessData = read("app/workspace/business-data/page.tsx");
 
-  for (const source of [runs, search, routines]) {
+  for (const source of [runs, search, routines, businessData]) {
     assert.match(source, /WorkspacePagePattern/);
     assert.match(source, /routeState/);
   }
@@ -41,6 +42,54 @@ test("high-traffic workspace routes use the shared page pattern", () => {
   assert.match(runs, /Open latest run|Start a task/);
   assert.match(search, /Focus search/);
   assert.match(routines, /Run routine/);
+  assert.match(businessData, /Business Data/);
+  assert.match(businessData, /Canonical entities/);
+  assert.match(businessData, /Live sync lanes/);
+  assert.match(businessData, /Data quality/);
+  assert.match(businessData, /Business definitions/);
+  assert.match(businessData, /Analytics lane/);
+  assert.match(businessData, /\/intelligence\/business-data\/quality\/run/);
+  assert.match(businessData, /\/intelligence\/business-data\/analytics\/run/);
+});
+
+test("business data layer is reachable from workspace and scenario proof", () => {
+  const shell = read("app/components/console/ConsoleAppShell.tsx");
+  const scenarioLab = read("../../src/company_os/scenario_lab.rs");
+  const businessData = read("../../src/company_os/business_data.rs");
+  const httpApi = read("../../src/company_os/http_api.rs");
+
+  assert.match(shell, /\/workspace\/business-data/);
+  assert.match(shell, /Business Data/);
+  assert.match(httpApi, /business_data::router\(\)/);
+  assert.match(businessData, /company_customers/);
+  assert.match(businessData, /company_products/);
+  assert.match(businessData, /company_orders/);
+  assert.match(businessData, /company_tickets/);
+  assert.match(businessData, /company_invoices/);
+  assert.match(businessData, /scenario_data_snapshot/);
+  assert.match(scenarioLab, /scenario_data_snapshot/);
+  assert.match(scenarioLab, /canonical_business_data_unavailable/);
+});
+
+test("Scenario Lab is registered as a schema-routed AgentChat tool", () => {
+  const agentChat = read("app/lib/agent-chat-server.ts");
+  const replyRoute = read("app/api/agent-chat-reply/route.ts");
+  const rustTools = read("../../src/tools/company_os_tools.rs");
+  const rustMod = read("../../src/tools/mod.rs");
+  const registry = read("../../src/tools/registry.rs");
+
+  assert.match(agentChat, /COMPANY_SCENARIO_RUN_TOOL_SCHEMA/);
+  assert.match(agentChat, /planScenarioToolCall/);
+  assert.match(agentChat, /executeScenarioToolCall/);
+  assert.match(replyRoute, /tool_call_route:\s*scenarioToolCall\.route/);
+  assert.match(replyRoute, /tool_name:\s*"company_scenario_run"/);
+  assert.match(replyRoute, /deterministic_command_lane/);
+  assert.match(replyRoute, /reputation_gate/);
+  assert.match(rustTools, /TOOL_SCENARIO_RUN:\s*&str\s*=\s*"company_scenario_run"/);
+  assert.match(rustTools, /pub struct CompanyScenarioRunTool/);
+  assert.match(rustTools, /company_scenario_run completed/);
+  assert.match(rustMod, /CompanyScenarioRunTool::new\(\)/);
+  assert.match(registry, /"company_scenario_run"/);
 });
 
 test("workspace page pattern has minimalist CSS hooks and accessible focus semantics", () => {

@@ -169,10 +169,10 @@ pub use company_os_tools::{
     CompanyListTasksTool, CompanyMemoryAppendTool, CompanyMemoryIngestFileTool,
     CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool, CompanyMemorySearchTool,
     CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyRetrievalProgramRunTool, CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool,
-    CompanyToolCallTool, CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool,
-    CompanyUpdateTaskTool, CompanyWebSearchTool, CompanyWorkspaceSessionRunTool,
-    WorkspaceColgrepTool,
+    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySnapshotSessionRunTool,
+    CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
+    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool, CompanyWebSearchTool,
+    CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -428,6 +428,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanySnapshotSessionRunTool::new()));
     registry.register(Arc::new(CompanyWorkspaceSessionRunTool::new()));
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
+    registry.register(Arc::new(CompanyScenarioRunTool::new()));
     registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));

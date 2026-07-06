@@ -879,6 +879,278 @@ export async function executeTaskAction(params: {
 
 // ─── End Task Management Action Lane ────────────────────────────────────────
 
+export type ScenarioCommandKind = "simulate" | "forecast" | "what_if";
+
+export type ScenarioCommand = {
+  kind: ScenarioCommandKind;
+  prompt: string;
+  raw: string;
+};
+
+export const COMPANY_SCENARIO_RUN_TOOL_SCHEMA = {
+  name: "company_scenario_run",
+  description:
+    "Run Company OS Scenario Lab when the operator asks to simulate, forecast, rehearse a what-if, assess risk/capacity/demand, or compare decisions. Creates or updates a Beads task and returns proof: assumptions, data used, simulated agents, timeline, recommendations, and tasks created.",
+  parameters: {
+    type: "object",
+    properties: {
+      prompt: {
+        type: "string",
+        description: "Scenario, forecast, what-if, risk, capacity, demand, or decision question.",
+      },
+      scenario_type: {
+        type: "string",
+        enum: ["what_if", "forecast", "risk", "capacity", "demand", "decision"],
+      },
+      source_task_id: {
+        type: "string",
+        description: "Optional task/bead UUID to attach the scenario proof to.",
+      },
+      create_tasks: {
+        type: "boolean",
+        description: "Create follow-up task beads from recommendations.",
+      },
+    },
+    required: ["prompt"],
+  },
+} as const;
+
+export type ScenarioToolCallPlan = {
+  route: "schema_tool_call";
+  toolName: "company_scenario_run";
+  confidence: number;
+  toolChoice: "auto";
+  reasoning: string;
+  retrievedTools: Array<{ name: string; score: number; description: string }>;
+  parameters: {
+    prompt: string;
+    scenario_type: "what_if" | "forecast" | "risk" | "capacity" | "demand" | "decision";
+    create_tasks: boolean;
+  };
+};
+
+export type ScenarioCommandResult = {
+  ok: boolean;
+  status: number;
+  message: string;
+  data?: unknown;
+  scenarioId?: string;
+  runId?: string;
+  reportId?: string;
+  taskId?: string;
+};
+
+const SCENARIO_TOOL_RETRIEVAL_TERMS = [
+  "simulate",
+  "simulation",
+  "forecast",
+  "prediction",
+  "scenario",
+  "what if",
+  "what-if",
+  "rehearse",
+  "risk",
+  "capacity",
+  "demand",
+  "decision",
+  "projection",
+  "customer impact",
+  "support load",
+  "tickets",
+  "orders",
+  "inventory",
+  "revenue",
+  "cash",
+  "staffing",
+  "bottleneck",
+  "next week",
+  "next month",
+];
+
+function inferScenarioTypeFromPrompt(text: string): ScenarioToolCallPlan["parameters"]["scenario_type"] {
+  const t = text.toLowerCase();
+  if (/\bforecast|predict|projection|next\s+(week|month|quarter|year)\b/.test(t)) return "forecast";
+  if (/\bdemand|pipeline|sales volume|ticket volume|order volume\b/.test(t)) return "demand";
+  if (/\bcapacity|staffing|bandwidth|throughput|queue|load\b/.test(t)) return "capacity";
+  if (/\brisk|failure|rollback|incident|approval|sensitive\b/.test(t)) return "risk";
+  if (/\bwhat\s*-?\s*if\b/.test(t)) return "what_if";
+  return "decision";
+}
+
+function scenarioToolRetrievalScore(text: string): number {
+  const t = text.toLowerCase();
+  let score = 0;
+  for (const term of SCENARIO_TOOL_RETRIEVAL_TERMS) {
+    if (t.includes(term)) score += term.includes(" ") ? 0.12 : 0.08;
+  }
+  if (/\b(should we|can we|would it|what happens|how would|compare|option)\b/.test(t)) score += 0.16;
+  if (/\b(increase|decrease|spike|drop|double|halve|30%|50%|2x|3x)\b/.test(t)) score += 0.14;
+  if (/\b(customer|support|sales|finance|orders|inventory|supplier|invoice|cash|revenue)\b/.test(t)) score += 0.12;
+  if (/\?$/.test(t.trim())) score += 0.04;
+  return Math.min(0.98, score);
+}
+
+export function planScenarioToolCall(text: string): ScenarioToolCallPlan | null {
+  const prompt = text.trim();
+  if (!prompt || prompt.length > 8_000) return null;
+  if (/^\/(simulate|forecast|scenario|what-?if)\b/i.test(prompt)) return null;
+  const score = scenarioToolRetrievalScore(prompt);
+  if (score < 0.46) return null;
+  const scenarioType = inferScenarioTypeFromPrompt(prompt);
+  return {
+    route: "schema_tool_call",
+    toolName: "company_scenario_run",
+    confidence: Number(score.toFixed(2)),
+    toolChoice: "auto",
+    reasoning:
+      "Retrieved company_scenario_run because the operator request asks for a forward-looking scenario, forecast, capacity/risk rehearsal, or decision comparison.",
+    retrievedTools: [
+      {
+        name: COMPANY_SCENARIO_RUN_TOOL_SCHEMA.name,
+        score: Number(score.toFixed(2)),
+        description: COMPANY_SCENARIO_RUN_TOOL_SCHEMA.description,
+      },
+    ],
+    parameters: {
+      prompt,
+      scenario_type: scenarioType,
+      create_tasks: true,
+    },
+  };
+}
+
+export function parseScenarioCommand(text: string): ScenarioCommand | null {
+  const t = text.trim();
+  if (!t || t.length > 8_000) return null;
+  const slash = /^\/(simulate|forecast|scenario|what-?if)\s+(.+)$/is.exec(t);
+  if (slash?.[1] && slash?.[2]?.trim()) {
+    const token = slash[1].toLowerCase();
+    return {
+      kind: token.includes("forecast") ? "forecast" : token.includes("what") ? "what_if" : "simulate",
+      prompt: slash[2].trim(),
+      raw: t,
+    };
+  }
+  const leading = /^(?:please\s+)?(simulate|forecast|rehearse)\b[:\s]*(.+)$/is.exec(t);
+  if (leading?.[1] && leading?.[2]?.trim()) {
+    const token = leading[1].toLowerCase();
+    return {
+      kind: token === "forecast" ? "forecast" : "simulate",
+      prompt: leading[2].trim(),
+      raw: t,
+    };
+  }
+  if (/^(?:please\s+)?(?:run\s+)?(?:a\s+)?scenario\b[:\s]+(.+)$/is.test(t)) {
+    const prompt = t.replace(/^(?:please\s+)?(?:run\s+)?(?:a\s+)?scenario\b[:\s]*/i, "").trim();
+    if (prompt) return { kind: "simulate", prompt, raw: t };
+  }
+  return null;
+}
+
+function scenarioTypeForCommand(kind: ScenarioCommandKind): string {
+  if (kind === "forecast") return "forecast";
+  if (kind === "what_if") return "what_if";
+  return "decision";
+}
+
+function scenarioIdFromPayload(payload: unknown, path: "scenario" | "run" | "report" | "task"): string | undefined {
+  const obj = toObject(payload);
+  const target =
+    path === "task"
+      ? toObject(obj?.proof)?.ledger_task_id
+      : toObject(obj?.[path])?.id;
+  return typeof target === "string" && target.trim() ? target.trim() : undefined;
+}
+
+async function executeScenarioRunApi(params: {
+  companyId: string;
+  taskId: string;
+  persona: string;
+  prompt: string;
+  scenarioType: string;
+  createTasks: boolean;
+}): Promise<ScenarioCommandResult> {
+  const { companyId, taskId, persona, prompt, scenarioType, createTasks } = params;
+  const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt,
+      scenario_type: scenarioType,
+      source_task_id: taskId,
+      created_by: persona,
+      create_tasks: createTasks,
+    }),
+  });
+  const payload = await readJsonCapped<unknown>(res).catch(() => ({}));
+  const payloadObj = toObject(payload);
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      message: String(payloadObj?.error ?? `Scenario Lab failed (${res.status})`),
+      data: payload,
+    };
+  }
+  const scenarioId = scenarioIdFromPayload(payload, "scenario");
+  const runId = scenarioIdFromPayload(payload, "run");
+  const reportId = scenarioIdFromPayload(payload, "report");
+  const ledgerTaskId = scenarioIdFromPayload(payload, "task");
+  const report = toObject(payloadObj?.report);
+  const summary = typeof report?.summary === "string" ? report.summary : "Scenario run completed.";
+  const taskCount = Array.isArray(payloadObj?.tasks_created) ? payloadObj.tasks_created.length : 0;
+  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: `Scenario Lab completed${runId ? ` run ${runId.slice(0, 8)}` : ""}: ${summary}`,
+      actor: persona,
+    }),
+  }).catch((error) => logBestEffortFailure("scenario lab source task note", error));
+  return {
+    ok: true,
+    status: res.status,
+    message: `Scenario Lab completed. ${summary}${taskCount ? ` Created ${taskCount} follow-up task${taskCount === 1 ? "" : "s"}.` : ""}`,
+    data: payload,
+    scenarioId,
+    runId,
+    reportId,
+    taskId: ledgerTaskId,
+  };
+}
+
+export async function executeScenarioCommand(params: {
+  command: ScenarioCommand;
+  companyId: string;
+  taskId: string;
+  persona: string;
+}): Promise<ScenarioCommandResult> {
+  return executeScenarioRunApi({
+    companyId: params.companyId,
+    taskId: params.taskId,
+    persona: params.persona,
+    prompt: params.command.prompt,
+    scenarioType: scenarioTypeForCommand(params.command.kind),
+    createTasks: true,
+  });
+}
+
+export async function executeScenarioToolCall(params: {
+  toolCall: ScenarioToolCallPlan;
+  companyId: string;
+  taskId: string;
+  persona: string;
+}): Promise<ScenarioCommandResult> {
+  return executeScenarioRunApi({
+    companyId: params.companyId,
+    taskId: params.taskId,
+    persona: params.persona,
+    prompt: params.toolCall.parameters.prompt,
+    scenarioType: params.toolCall.parameters.scenario_type,
+    createTasks: params.toolCall.parameters.create_tasks,
+  });
+}
+
 export function parseOptimizeCommand(text: string): OptimizeCommand | null {
   const t = text.trim();
   if (!/^optimize\b/i.test(t)) return null;

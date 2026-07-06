@@ -137,6 +137,7 @@ fn classify_runtime_tool_effect(tool_name: &str, params: &Value) -> RuntimeToolE
         | "company_memory_search"
         | "company_task_create"
         | "company_task_update"
+        | "company_scenario_run"
         | "memory_checkpoint_action" => RuntimeToolEffect::DatabaseMutation,
         name if name.contains("notify") || name.contains("email") => {
             RuntimeToolEffect::Notification

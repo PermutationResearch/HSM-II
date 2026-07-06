@@ -151,6 +151,7 @@ const TOOL_RETRIEVAL_PROGRAM_RUN: &str = "company_retrieval_program_run";
 const TOOL_SNAPSHOT_SESSION_RUN: &str = "company_snapshot_session_run";
 const TOOL_WORKSPACE_SESSION_RUN: &str = "company_workspace_session_run";
 const TOOL_DYNAMIC_WORKFLOW_RUN: &str = "company_dynamic_workflow_run";
+const TOOL_SCENARIO_RUN: &str = "company_scenario_run";
 const TOOL_BROWSER_SNAPSHOT_CAPTURE: &str = "company_browser_snapshot_capture";
 
 pub(crate) fn company_api_base() -> String {
@@ -3978,6 +3979,163 @@ impl Default for CompanyDynamicWorkflowRunTool {
     }
 }
 
+// ── company_scenario_run ────────────────────────────────────────────────────
+/// Product-grade Scenario Lab tool-call surface for AgentChat and workers.
+pub struct CompanyScenarioRunTool {
+    client: Client,
+}
+
+impl CompanyScenarioRunTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyScenarioRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyScenarioRunTool {
+    fn name(&self) -> &str {
+        TOOL_SCENARIO_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Run Company OS Scenario Lab as a structured tool call. Use when the operator asks to simulate, forecast, rehearse a what-if, assess risk/capacity/demand, or compare decisions. The tool creates/updates a Beads task, writes a proof report with assumptions/data/timeline/recommendations, and returns receipt metadata."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": {
+                    "type": "string",
+                    "description": "Company UUID. Falls back to HSM_COMPANY_ID / current Company OS scope."
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Scenario, forecast, what-if, risk, capacity, demand, or decision question to rehearse."
+                },
+                "scenario_type": {
+                    "type": "string",
+                    "enum": ["what_if", "forecast", "risk", "capacity", "demand", "decision"],
+                    "description": "Optional explicit Scenario Lab mode."
+                },
+                "source_task_id": {
+                    "type": "string",
+                    "description": "Optional task/bead UUID to attach the scenario proof to. Defaults to task_id/current task scope when available."
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "Current task UUID; used as source_task_id when source_task_id is omitted."
+                },
+                "create_tasks": {
+                    "type": "boolean",
+                    "description": "Create follow-up task beads from recommendations. Defaults to true."
+                },
+                "actor": {
+                    "type": "string",
+                    "description": "Actor/persona requesting the run."
+                }
+            },
+            "required": ["prompt"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let Some(company_id) = resolve_company_id_param(&p) else {
+            return ToolOutput::error(
+                "company_scenario_run: company_id required (param or HSM_COMPANY_ID)",
+            );
+        };
+        let Some(prompt) = p
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return ToolOutput::error("company_scenario_run: prompt is required");
+        };
+        if prompt.chars().count() > 8_000 {
+            return ToolOutput::error("company_scenario_run: prompt exceeds 8000 characters");
+        }
+        let scenario_type = p
+            .get("scenario_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("decision");
+        if !matches!(
+            scenario_type,
+            "what_if" | "forecast" | "risk" | "capacity" | "demand" | "decision"
+        ) {
+            return ToolOutput::error(
+                "company_scenario_run: scenario_type must be what_if|forecast|risk|capacity|demand|decision",
+            );
+        }
+        let source_task_id = p
+            .get("source_task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| resolve_task_id(&p));
+        let body = json!({
+            "prompt": prompt,
+            "scenario_type": scenario_type,
+            "source_task_id": source_task_id,
+            "created_by": resolve_actor(&p),
+            "create_tasks": p.get("create_tasks").and_then(|v| v.as_bool()).unwrap_or(true)
+        });
+        let base = company_api_base();
+        let url = format!("{base}/api/company/companies/{company_id}/scenarios/run");
+        let rb = apply_company_bearer(self.client.post(&url).json(&body));
+        match rb.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = match response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES).await
+                {
+                    Ok(text) => text,
+                    Err(e) => return ToolOutput::error(format!("company_scenario_run: {e}")),
+                };
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "company_scenario_run failed HTTP {}: {}",
+                        status.as_u16(),
+                        text
+                    ));
+                }
+                let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+                    json!({
+                        "raw": text
+                    })
+                });
+                ToolOutput::success("company_scenario_run completed").with_metadata(json!({
+                    "schema": "company_os.tool_call.company_scenario_run.v1",
+                    "tool_name": TOOL_SCENARIO_RUN,
+                    "route": "schema_tool_call",
+                    "policy_reputation_gate": {
+                        "effect": "database_mutation",
+                        "writes": ["company_scenario_runs", "company_scenario_reports", "tasks", "governance_events"],
+                        "human_approval": "delegated_to_company_os_policy_and_tool_registry",
+                        "reputation": "evaluated by ToolRegistry / task llm-context when available"
+                    },
+                    "request": body,
+                    "body": payload
+                }))
+            }
+            Err(e) => ToolOutput::error(format!("company_scenario_run request failed: {e}")),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Tool for CompanyDynamicWorkflowRunTool {
     fn name(&self) -> &str {
@@ -4360,6 +4518,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanySnapshotSessionRunTool::new()));
         ins(Arc::new(CompanyWorkspaceSessionRunTool::new()));
         ins(Arc::new(CompanyDynamicWorkflowRunTool::new()));
+        ins(Arc::new(CompanyScenarioRunTool::new()));
         ins(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
         ins(Arc::new(CompanyListTasksTool::new()));
         ins(Arc::new(CompanyCreateTaskTool::new()));

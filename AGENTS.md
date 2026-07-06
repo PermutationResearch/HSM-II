@@ -80,6 +80,20 @@ HSM-II loads Agent Skills from `<HSMII_HOME>/skills` and `HSM_SKILL_EXTERNAL_DIR
 - For the mental model, read `skills/llm-tool-skill-reasoning/SKILL.md`.
 - Starting Company OS with `scripts/company-os-up.sh` prepends `./skills` to `HSM_SKILL_EXTERNAL_DIRS` when needed.
 
+## Memory And Heartbeat Skills
+
+This repo has a repo-local memory skill and loop skill so future agents can keep durable context and run story-based iteration without relying on temporary chat context.
+
+- Memory skill: `skills/para-memory-files/SKILL.md`
+  - Use for durable agent memory operations: saving facts, recalling past context, updating daily notes, maintaining PARA-style summaries, and preserving lessons that should survive session restarts.
+  - For repo-local memory work, interpret `$AGENT_HOME` as the repository root unless the user explicitly names a personal memory home.
+  - Do not confuse this file memory with Company OS runtime memory. Product/runtime memory still lives in the Company OS memory store, migrations, traces, and workspace surfaces.
+- Loop skill: `skills/codex-loop/SKILL.md`
+  - Use when the user asks to run Codex Loop, work through `codex-loop/prd.json`, process PRD stories, or run a heartbeat-like implementation loop.
+  - Sequential mode is the default. Parallel wave mode needs an explicit user request and a clean worktree.
+- Durable repo lessons that affect future coding agents belong in `tasks/lessons.md`, nearby `AGENTS.md`, or a focused skill update. Do not keep reusable lessons only in chat.
+- For every durable behavior change: capture the evidence, the changed prompt/skill/rule, and the verification command that supports it.
+
 ## Context Discipline And Red-Squigglies
 
 Do not stuff the whole company into context. Fetch the right slice on demand.

@@ -13,6 +13,7 @@ import {
 } from "react";
 import {
   Activity,
+  BarChart3,
   BookOpen,
   Bot,
   BrainCircuit,
@@ -22,6 +23,7 @@ import {
   ClipboardList,
   Command as CommandIcon,
   Cpu,
+  Database,
   Files,
   FolderKanban,
   GitBranch,
@@ -76,6 +78,8 @@ const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview: agents, tasks, spend" },
   { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
   { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Beads task ledger and robot triage" },
+  { href: "/workspace/scenarios", label: "Scenarios", icon: BarChart3, title: "Forecasts and decision rehearsal" },
+  { href: "/workspace/business-data", label: "Data", icon: Database, title: "Business entities, definitions, quality, and analytics" },
   { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
   { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
   { href: "/workspace/quality", label: "Results", icon: ClipboardCheck, title: "Quality, evidence, and promotion readiness" },
@@ -174,6 +178,8 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Mission Control", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
   if (pathname.startsWith("/workspace/beads")) return [root, { label: "Beads Viewer", href: null }];
+  if (pathname.startsWith("/workspace/scenarios")) return [root, { label: "Scenario Lab", href: null }];
+  if (pathname.startsWith("/workspace/business-data")) return [root, { label: "Business Data", href: null }];
   if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
   if (pathname.startsWith("/workspace/browser-lab")) return [root, { label: "Browser Agent Lab", href: null }];
   if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];

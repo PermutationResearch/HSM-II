@@ -1,0 +1,1473 @@
+//! Company Intelligence Data Layer v1.
+//!
+//! This is the canonical landing zone for business data that Company OS can
+//! reason over: connector sync receipts, normalized business entities,
+//! operator-owned definitions, quality checks, and analytics signals.
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::types::Json as SqlxJson;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::{bad_request, db_err, no_db, verify_company};
+
+const SOURCE_KINDS: &[&str] = &[
+    "crm",
+    "erp",
+    "finance",
+    "orders",
+    "inventory",
+    "support",
+    "warehouse",
+    "manual",
+];
+const SOURCE_STATUSES: &[&str] = &["configured", "healthy", "degraded", "paused", "error"];
+const SYNC_MODES: &[&str] = &[
+    "manual",
+    "scheduled",
+    "webhook",
+    "external_adapter",
+    "connector",
+];
+const SYNC_STATUSES: &[&str] = &["queued", "running", "succeeded", "partial", "failed"];
+const ENTITY_KINDS: &[&str] = &[
+    "customers",
+    "products",
+    "suppliers",
+    "orders",
+    "tickets",
+    "invoices",
+];
+const ANALYTICS_ENGINES: &[&str] = &["postgres", "duckdb", "clickhouse", "warehouse"];
+
+#[derive(Debug, Deserialize)]
+struct UpsertSourceBody {
+    source_kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    connector_id: Option<Uuid>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    sync_mode: Option<String>,
+    #[serde(default)]
+    config_summary: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SyncRunBody {
+    #[serde(default)]
+    source_id: Option<Uuid>,
+    #[serde(default)]
+    source_kind: Option<String>,
+    #[serde(default)]
+    source_name: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    entity_counts: Option<Value>,
+    #[serde(default)]
+    sample_payload: Option<Value>,
+    #[serde(default)]
+    records: Option<Value>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DefinitionBody {
+    term_key: String,
+    title: String,
+    definition: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    tags: Option<Value>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnalyticsStoreBody {
+    engine: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    connection_ref: Option<String>,
+    #[serde(default)]
+    config: Option<Value>,
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data",
+            get(get_business_data_summary),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/sources",
+            post(upsert_business_source),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/sync-runs",
+            post(record_sync_run),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/definitions",
+            post(upsert_business_definition),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/quality/run",
+            post(run_quality_checks),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/analytics/run",
+            post(run_analytics_signals),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/analytics-store",
+            post(upsert_analytics_store),
+        )
+        .route(
+            "/api/company/companies/:company_id/intelligence/business-data/entities/:entity_kind",
+            get(list_entities),
+        )
+}
+
+async fn get_business_data_summary(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    fetch_business_data_summary(pool, company_id)
+        .await
+        .map(Json)
+        .map_err(|e| db_err("business_data.summary", e))
+}
+
+async fn upsert_business_source(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<UpsertSourceBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let source_kind = normalize_allowed(&body.source_kind, SOURCE_KINDS, "source_kind")?;
+    let status = normalize_allowed_default(
+        body.status.as_deref(),
+        SOURCE_STATUSES,
+        "configured",
+        "status",
+    )?;
+    let sync_mode =
+        normalize_allowed_default(body.sync_mode.as_deref(), SYNC_MODES, "manual", "sync_mode")?;
+    let name = non_empty(body.name.as_deref()).unwrap_or_else(|| source_kind.to_string());
+    let source = upsert_source(
+        pool,
+        company_id,
+        body.connector_id,
+        &source_kind,
+        &name,
+        &status,
+        &sync_mode,
+        body.config_summary.unwrap_or_else(|| json!({})),
+    )
+    .await
+    .map_err(|e| db_err("business_data.upsert_source", e))?;
+    Ok(Json(json!({ "source": source })))
+}
+
+async fn record_sync_run(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<SyncRunBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    let source_kind = normalize_allowed_default(
+        body.source_kind.as_deref(),
+        SOURCE_KINDS,
+        "manual",
+        "source_kind",
+    )?;
+    let status =
+        normalize_allowed_default(body.status.as_deref(), SYNC_STATUSES, "succeeded", "status")?;
+    let actor = non_empty(body.actor.as_deref()).unwrap_or_else(|| "system".to_string());
+    let sample_payload = body.sample_payload.unwrap_or_else(|| json!({}));
+    let records = body.records.unwrap_or_else(|| json!({}));
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("business_data.record_sync.begin", e))?;
+    let source_id = match body.source_id {
+        Some(source_id) => Some(source_id),
+        None => {
+            let name =
+                non_empty(body.source_name.as_deref()).unwrap_or_else(|| source_kind.to_string());
+            Some(
+                upsert_source_tx(
+                    &mut tx,
+                    company_id,
+                    None,
+                    &source_kind,
+                    &name,
+                    if status == "failed" {
+                        "error"
+                    } else {
+                        "healthy"
+                    },
+                    "connector",
+                    json!({ "created_from": "sync_run" }),
+                )
+                .await?,
+            )
+        }
+    };
+
+    let ingested_counts = ingest_records(&mut tx, company_id, source_id, &records).await?;
+    let entity_counts = merge_counts(
+        body.entity_counts.unwrap_or_else(|| json!({})),
+        ingested_counts,
+    );
+    let sync_run = sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"
+        WITH inserted AS (
+            INSERT INTO company_data_sync_runs
+                (company_id, source_id, source_kind, status, entity_counts, sample_payload, actor, error, started_at, finished_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(), CASE WHEN $4 IN ('succeeded','partial','failed') THEN now() ELSE NULL END)
+            RETURNING *
+        )
+        SELECT to_jsonb(inserted) FROM inserted
+        "#,
+    )
+    .bind(company_id)
+    .bind(source_id)
+    .bind(&source_kind)
+    .bind(&status)
+    .bind(SqlxJson(entity_counts.clone()))
+    .bind(SqlxJson(sample_payload))
+    .bind(&actor)
+    .bind(non_empty(body.error.as_deref()))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("business_data.record_sync.insert", e))?
+    .0;
+
+    if let Some(source_id) = source_id {
+        sqlx::query(
+            r#"
+            UPDATE company_business_sources
+            SET status = CASE WHEN $3 = 'failed' THEN 'error' ELSE status END,
+                last_sync_at = now(),
+                updated_at = now()
+            WHERE company_id = $1 AND id = $2
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(&status)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("business_data.record_sync.source_touch", e))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| db_err("business_data.record_sync.commit", e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "sync_run": sync_run, "ingested_counts": entity_counts })),
+    ))
+}
+
+async fn upsert_business_definition(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<DefinitionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let term_key = slug_key(&body.term_key);
+    if term_key.is_empty() {
+        return Err(bad_request("term_key is required"));
+    }
+    let title = required_trimmed(&body.title, "title")?;
+    let definition_text = required_trimmed(&body.definition, "definition")?;
+    let status = normalize_allowed_default(
+        body.status.as_deref(),
+        &["draft", "active", "needs_review", "archived"],
+        "active",
+        "status",
+    )?;
+    let source = non_empty(body.source.as_deref()).unwrap_or_else(|| "operator".to_string());
+    let definition = sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"
+        WITH upserted AS (
+            INSERT INTO company_business_definitions
+                (company_id, term_key, title, definition, owner, source, tags, status)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+            ON CONFLICT (company_id, term_key) DO UPDATE SET
+                title = EXCLUDED.title,
+                definition = EXCLUDED.definition,
+                owner = EXCLUDED.owner,
+                source = EXCLUDED.source,
+                tags = EXCLUDED.tags,
+                status = EXCLUDED.status,
+                updated_at = now()
+            RETURNING *
+        )
+        SELECT to_jsonb(upserted) FROM upserted
+        "#,
+    )
+    .bind(company_id)
+    .bind(term_key)
+    .bind(title)
+    .bind(definition_text)
+    .bind(non_empty(body.owner.as_deref()))
+    .bind(source)
+    .bind(SqlxJson(body.tags.unwrap_or_else(|| json!([]))))
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| db_err("business_data.definition", e))?
+    .0;
+    Ok(Json(json!({ "definition": definition })))
+}
+
+async fn run_quality_checks(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let metrics = load_quality_metrics(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.quality.metrics", e))?;
+    let checks = vec![
+        quality_check(
+            "customers",
+            "customer_email_coverage",
+            "Customer records have usable email coverage",
+            if metrics.customers == 0
+                || metrics.customers_missing_email * 100 <= metrics.customers * 15
+            {
+                "pass"
+            } else {
+                "warn"
+            },
+            "medium",
+            json!({
+                "total": metrics.customers,
+                "missing_email": metrics.customers_missing_email,
+                "why_it_matters": "CRM-backed outreach, support matching, and revenue analysis depend on clean customer identity."
+            }),
+        ),
+        quality_check(
+            "products",
+            "inventory_integrity",
+            "Product inventory is non-negative and present",
+            if metrics.products == 0 || metrics.products_inventory_missing_or_negative == 0 {
+                "pass"
+            } else {
+                "fail"
+            },
+            "high",
+            json!({
+                "total": metrics.products,
+                "missing_or_negative_inventory": metrics.products_inventory_missing_or_negative,
+                "why_it_matters": "Forecasts and fulfillment recommendations need a trustworthy inventory baseline."
+            }),
+        ),
+        quality_check(
+            "tickets",
+            "open_high_priority_support_load",
+            "High-priority support load stays visible",
+            if metrics.open_high_priority_tickets > 10 {
+                "warn"
+            } else {
+                "pass"
+            },
+            "medium",
+            json!({
+                "open_high_priority_tickets": metrics.open_high_priority_tickets,
+                "why_it_matters": "Support spikes should become tasks, approvals, or escalation scenarios."
+            }),
+        ),
+        quality_check(
+            "invoices",
+            "unpaid_invoice_visibility",
+            "Unpaid invoices are visible to finance workflows",
+            if metrics.unpaid_invoices > 25 {
+                "warn"
+            } else {
+                "pass"
+            },
+            "medium",
+            json!({
+                "unpaid_invoices": metrics.unpaid_invoices,
+                "why_it_matters": "Finance scenarios need receivables exposed as canonical company data."
+            }),
+        ),
+    ];
+
+    for check in &checks {
+        upsert_quality_check(pool, company_id, check)
+            .await
+            .map_err(|e| db_err("business_data.quality.upsert", e))?;
+    }
+    let summary = fetch_business_data_summary(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.quality.summary", e))?;
+    Ok(Json(json!({ "checks": checks, "summary": summary })))
+}
+
+async fn run_analytics_signals(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let metrics = load_quality_metrics(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.analytics.metrics", e))?;
+    let order_revenue = load_order_revenue(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.analytics.revenue", e))?;
+    let signals = vec![
+        analytics_signal(
+            "forecast",
+            "orders",
+            "next_30d_revenue",
+            order_revenue * 1.08,
+            0.66,
+            json!({
+                "method": "baseline_growth_from_canonical_orders",
+                "current_order_revenue": order_revenue,
+                "assumption": "8% growth placeholder until a warehouse/forecast model is configured",
+                "requires_live_data": metrics.orders > 0
+            }),
+        ),
+        analytics_signal(
+            "anomaly",
+            "tickets",
+            "high_priority_support_load",
+            metrics.open_high_priority_tickets as f64,
+            if metrics.open_high_priority_tickets > 0 {
+                0.72
+            } else {
+                0.5
+            },
+            json!({
+                "method": "threshold_over_canonical_support_tickets",
+                "open_high_priority_tickets": metrics.open_high_priority_tickets,
+                "threshold": 10
+            }),
+        ),
+        analytics_signal(
+            "optimization",
+            "products",
+            "inventory_attention_candidates",
+            metrics.products_inventory_missing_or_negative as f64,
+            0.7,
+            json!({
+                "method": "inventory_integrity_scan",
+                "candidate_count": metrics.products_inventory_missing_or_negative,
+                "recommendation": "Create replenishment or data-cleanup beads for products with missing or negative stock."
+            }),
+        ),
+    ];
+    for signal in &signals {
+        insert_analytics_signal(pool, company_id, signal)
+            .await
+            .map_err(|e| db_err("business_data.analytics.insert", e))?;
+    }
+    let summary = fetch_business_data_summary(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.analytics.summary", e))?;
+    Ok(Json(json!({ "signals": signals, "summary": summary })))
+}
+
+async fn upsert_analytics_store(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<AnalyticsStoreBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let engine = normalize_allowed(&body.engine, ANALYTICS_ENGINES, "engine")?;
+    let status = normalize_allowed_default(
+        body.status.as_deref(),
+        &["planned", "configured", "healthy", "degraded", "disabled"],
+        if engine == "postgres" {
+            "healthy"
+        } else {
+            "planned"
+        },
+        "status",
+    )?;
+    let store = sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"
+        WITH upserted AS (
+            INSERT INTO company_analytics_store_configs
+                (company_id, engine, status, connection_ref, config)
+            VALUES ($1,$2,$3,$4,$5)
+            ON CONFLICT (company_id, engine) DO UPDATE SET
+                status = EXCLUDED.status,
+                connection_ref = EXCLUDED.connection_ref,
+                config = EXCLUDED.config,
+                updated_at = now()
+            RETURNING *
+        )
+        SELECT to_jsonb(upserted) FROM upserted
+        "#,
+    )
+    .bind(company_id)
+    .bind(engine)
+    .bind(status)
+    .bind(non_empty(body.connection_ref.as_deref()))
+    .bind(SqlxJson(body.config.unwrap_or_else(|| json!({}))))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| db_err("business_data.analytics_store", e))?
+    .0;
+    Ok(Json(json!({ "analytics_store": store })))
+}
+
+async fn list_entities(
+    State(st): State<ConsoleState>,
+    Path((company_id, entity_kind)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let entity_kind = normalize_allowed(&entity_kind, ENTITY_KINDS, "entity_kind")?;
+    let sql = match entity_kind.as_str() {
+        "customers" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "products" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, sku, name, category, status, unit_price, inventory_on_hand, updated_at FROM company_products WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "suppliers" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, status, risk_score, updated_at FROM company_suppliers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "orders" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_orders WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "tickets" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, subject, status, priority, sentiment, updated_at FROM company_tickets WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        "invoices" => "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, customer_external_id, status, total_amount, currency, updated_at FROM company_invoices WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x",
+        _ => unreachable!(),
+    };
+    let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(sql)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| db_err("business_data.entities", e))?
+        .0;
+    Ok(Json(json!({ "entity_kind": entity_kind, "rows": rows })))
+}
+
+pub async fn scenario_data_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let counts = load_entity_counts_tx(tx, company_id).await?;
+    let latest_sync = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, source_kind, status, entity_counts, finished_at, created_at
+            FROM company_data_sync_runs
+            WHERE company_id = $1
+            ORDER BY created_at DESC
+            LIMIT 5
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let quality = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT entity_kind, check_key, title, severity, status, result, last_run_at
+            FROM company_data_quality_checks
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 8
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let analytics = query_json_tx(
+        tx,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT signal_kind, entity_kind, metric_key, value, confidence, payload, created_at
+            FROM company_analytics_signals
+            WHERE company_id = $1
+            ORDER BY created_at DESC
+            LIMIT 8
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    Ok(json!({
+        "kind": "canonical_business_data_summary",
+        "source": "company_intelligence_data_layer",
+        "entities": counts,
+        "latest_sync_runs": latest_sync,
+        "quality_checks": quality,
+        "analytics_signals": analytics
+    }))
+}
+
+async fn fetch_business_data_summary(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let counts = load_entity_counts_pool(pool, company_id).await?;
+    let sources = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, source_kind, name, status, sync_mode, last_sync_at, config_summary, updated_at
+            FROM company_business_sources
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let sync_runs = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, source_id, source_kind, status, entity_counts, actor, error, started_at, finished_at, created_at
+            FROM company_data_sync_runs
+            WHERE company_id = $1
+            ORDER BY created_at DESC
+            LIMIT 25
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let definitions = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, term_key, title, definition, owner, source, tags, status, updated_at
+            FROM company_business_definitions
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let quality_checks = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, entity_kind, check_key, title, severity, status, result, last_run_at, updated_at
+            FROM company_data_quality_checks
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let analytics_stores = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, engine, status, connection_ref, config, updated_at
+            FROM company_analytics_store_configs
+            WHERE company_id = $1
+            ORDER BY updated_at DESC
+            LIMIT 12
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    let analytics_signals = query_json_pool(
+        pool,
+        r#"
+        SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.created_at DESC), '[]'::jsonb)
+        FROM (
+            SELECT id, signal_kind, entity_kind, metric_key, value, confidence, payload, created_at
+            FROM company_analytics_signals
+            WHERE company_id = $1
+            ORDER BY created_at DESC
+            LIMIT 50
+        ) x
+        "#,
+        company_id,
+    )
+    .await?;
+    Ok(json!({
+        "status": "ready",
+        "scope": "company_intelligence_data_layer_v1",
+        "sync_surfaces": ["crm", "erp", "finance", "orders", "inventory", "support"],
+        "canonical_entities": counts,
+        "sources": sources,
+        "sync_runs": sync_runs,
+        "definitions": definitions,
+        "quality_checks": quality_checks,
+        "analytics_store": {
+            "operational_store": "postgres",
+            "configured_lanes": analytics_stores,
+            "recommended_lanes": [
+                {
+                    "engine": "duckdb",
+                    "use": "local analytical marts, scenario notebooks, reproducible eval snapshots"
+                },
+                {
+                    "engine": "clickhouse",
+                    "use": "high-volume events, product telemetry, support/order time-series"
+                }
+            ]
+        },
+        "analytics_signals": analytics_signals
+    }))
+}
+
+async fn upsert_source(
+    pool: &PgPool,
+    company_id: Uuid,
+    connector_id: Option<Uuid>,
+    source_kind: &str,
+    name: &str,
+    status: &str,
+    sync_mode: &str,
+    config_summary: Value,
+) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"
+        WITH upserted AS (
+            INSERT INTO company_business_sources
+                (company_id, connector_id, source_kind, name, status, sync_mode, config_summary)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (company_id, source_kind, name) DO UPDATE SET
+                connector_id = COALESCE(EXCLUDED.connector_id, company_business_sources.connector_id),
+                status = EXCLUDED.status,
+                sync_mode = EXCLUDED.sync_mode,
+                config_summary = EXCLUDED.config_summary,
+                updated_at = now()
+            RETURNING *
+        )
+        SELECT to_jsonb(upserted) FROM upserted
+        "#,
+    )
+    .bind(company_id)
+    .bind(connector_id)
+    .bind(source_kind)
+    .bind(name)
+    .bind(status)
+    .bind(sync_mode)
+    .bind(SqlxJson(config_summary))
+    .fetch_one(pool)
+    .await
+    .map(|v| v.0)
+}
+
+async fn upsert_source_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    connector_id: Option<Uuid>,
+    source_kind: &str,
+    name: &str,
+    status: &str,
+    sync_mode: &str,
+    config_summary: Value,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        INSERT INTO company_business_sources
+            (company_id, connector_id, source_kind, name, status, sync_mode, config_summary)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (company_id, source_kind, name) DO UPDATE SET
+            connector_id = COALESCE(EXCLUDED.connector_id, company_business_sources.connector_id),
+            status = EXCLUDED.status,
+            sync_mode = EXCLUDED.sync_mode,
+            config_summary = EXCLUDED.config_summary,
+            updated_at = now()
+        RETURNING id
+        "#,
+    )
+    .bind(company_id)
+    .bind(connector_id)
+    .bind(source_kind)
+    .bind(name)
+    .bind(status)
+    .bind(sync_mode)
+    .bind(SqlxJson(config_summary))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| db_err("business_data.upsert_source_tx", e))
+}
+
+async fn ingest_records(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: &Value,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let mut counts = serde_json::Map::new();
+    counts.insert(
+        "customers".to_string(),
+        json!(
+            ingest_customers(tx, company_id, source_id, array_field(records, "customers")).await?
+        ),
+    );
+    counts.insert(
+        "products".to_string(),
+        json!(ingest_products(tx, company_id, source_id, array_field(records, "products")).await?),
+    );
+    counts.insert(
+        "suppliers".to_string(),
+        json!(
+            ingest_suppliers(tx, company_id, source_id, array_field(records, "suppliers")).await?
+        ),
+    );
+    counts.insert(
+        "orders".to_string(),
+        json!(ingest_orders(tx, company_id, source_id, array_field(records, "orders")).await?),
+    );
+    counts.insert(
+        "tickets".to_string(),
+        json!(ingest_tickets(tx, company_id, source_id, array_field(records, "tickets")).await?),
+    );
+    counts.insert(
+        "invoices".to_string(),
+        json!(ingest_invoices(tx, company_id, source_id, array_field(records, "invoices")).await?),
+    );
+    Ok(Value::Object(counts))
+}
+
+async fn ingest_customers(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let name = text_field(record, &["name", "customer_name", "company"])
+            .unwrap_or_else(|| "Unknown customer".to_string());
+        let external_id = text_field(record, &["external_id", "id", "customer_id"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_customers
+                (company_id, source_id, external_id, name, email, segment, status, lifetime_value, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                name = EXCLUDED.name,
+                email = EXCLUDED.email,
+                segment = EXCLUDED.segment,
+                status = EXCLUDED.status,
+                lifetime_value = EXCLUDED.lifetime_value,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(name)
+        .bind(text_field(record, &["email", "customer_email"]))
+        .bind(text_field(record, &["segment", "tier"]))
+        .bind(text_field(record, &["status", "state"]))
+        .bind(number_field(record, &["lifetime_value", "ltv", "revenue"]))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_customers", e))?;
+    }
+    Ok(records.len())
+}
+
+async fn ingest_products(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let name = text_field(record, &["name", "product_name", "title"])
+            .unwrap_or_else(|| "Unknown product".to_string());
+        let external_id = text_field(record, &["external_id", "id", "product_id", "sku"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_products
+                (company_id, source_id, external_id, sku, name, category, status, unit_price, inventory_on_hand, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                sku = EXCLUDED.sku,
+                name = EXCLUDED.name,
+                category = EXCLUDED.category,
+                status = EXCLUDED.status,
+                unit_price = EXCLUDED.unit_price,
+                inventory_on_hand = EXCLUDED.inventory_on_hand,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(text_field(record, &["sku", "external_id", "id"]))
+        .bind(name)
+        .bind(text_field(record, &["category", "collection"]))
+        .bind(text_field(record, &["status", "state"]))
+        .bind(number_field(record, &["unit_price", "price"]))
+        .bind(number_field(record, &["inventory_on_hand", "inventory", "stock", "quantity"]))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_products", e))?;
+    }
+    Ok(records.len())
+}
+
+async fn ingest_suppliers(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let name = text_field(record, &["name", "supplier_name", "vendor"])
+            .unwrap_or_else(|| "Unknown supplier".to_string());
+        let external_id = text_field(record, &["external_id", "id", "supplier_id", "vendor_id"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_suppliers
+                (company_id, source_id, external_id, name, status, risk_score, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                name = EXCLUDED.name,
+                status = EXCLUDED.status,
+                risk_score = EXCLUDED.risk_score,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(name)
+        .bind(text_field(record, &["status", "state"]))
+        .bind(number_field(record, &["risk_score", "risk"]))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_suppliers", e))?;
+    }
+    Ok(records.len())
+}
+
+async fn ingest_orders(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let external_id = text_field(record, &["external_id", "id", "order_id"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_orders
+                (company_id, source_id, external_id, customer_external_id, status, total_amount, currency, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                customer_external_id = EXCLUDED.customer_external_id,
+                status = EXCLUDED.status,
+                total_amount = EXCLUDED.total_amount,
+                currency = EXCLUDED.currency,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(text_field(record, &["customer_external_id", "customer_id"]))
+        .bind(text_field(record, &["status", "state"]))
+        .bind(number_field(record, &["total_amount", "total", "amount", "revenue"]))
+        .bind(text_field(record, &["currency"]).unwrap_or_else(|| "USD".to_string()))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_orders", e))?;
+    }
+    Ok(records.len())
+}
+
+async fn ingest_tickets(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let subject = text_field(record, &["subject", "title", "summary"])
+            .unwrap_or_else(|| "Untitled ticket".to_string());
+        let external_id = text_field(record, &["external_id", "id", "ticket_id"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_tickets
+                (company_id, source_id, external_id, customer_external_id, subject, status, priority, sentiment, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                customer_external_id = EXCLUDED.customer_external_id,
+                subject = EXCLUDED.subject,
+                status = EXCLUDED.status,
+                priority = EXCLUDED.priority,
+                sentiment = EXCLUDED.sentiment,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(text_field(record, &["customer_external_id", "customer_id"]))
+        .bind(subject)
+        .bind(text_field(record, &["status", "state"]))
+        .bind(text_field(record, &["priority", "severity"]))
+        .bind(text_field(record, &["sentiment", "tone"]))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_tickets", e))?;
+    }
+    Ok(records.len())
+}
+
+async fn ingest_invoices(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    records: Vec<Value>,
+) -> Result<usize, (StatusCode, Json<Value>)> {
+    for record in &records {
+        let external_id = text_field(record, &["external_id", "id", "invoice_id"]);
+        sqlx::query(
+            r#"
+            INSERT INTO company_invoices
+                (company_id, source_id, external_id, customer_external_id, status, total_amount, currency, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+                customer_external_id = EXCLUDED.customer_external_id,
+                status = EXCLUDED.status,
+                total_amount = EXCLUDED.total_amount,
+                currency = EXCLUDED.currency,
+                raw = EXCLUDED.raw,
+                last_seen_at = now(),
+                updated_at = now()
+            "#,
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .bind(text_field(record, &["customer_external_id", "customer_id"]))
+        .bind(text_field(record, &["status", "state"]))
+        .bind(number_field(record, &["total_amount", "total", "amount"]))
+        .bind(text_field(record, &["currency"]).unwrap_or_else(|| "USD".to_string()))
+        .bind(SqlxJson(record.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.ingest_invoices", e))?;
+    }
+    Ok(records.len())
+}
+
+#[derive(Debug)]
+struct QualityMetrics {
+    customers: i64,
+    customers_missing_email: i64,
+    products: i64,
+    products_inventory_missing_or_negative: i64,
+    orders: i64,
+    open_high_priority_tickets: i64,
+    unpaid_invoices: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct QualityCheck {
+    entity_kind: &'static str,
+    check_key: &'static str,
+    title: &'static str,
+    status: &'static str,
+    severity: &'static str,
+    result: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct AnalyticsSignal {
+    signal_kind: &'static str,
+    entity_kind: &'static str,
+    metric_key: &'static str,
+    value: f64,
+    confidence: f64,
+    payload: Value,
+}
+
+fn quality_check(
+    entity_kind: &'static str,
+    check_key: &'static str,
+    title: &'static str,
+    status: &'static str,
+    severity: &'static str,
+    result: Value,
+) -> QualityCheck {
+    QualityCheck {
+        entity_kind,
+        check_key,
+        title,
+        status,
+        severity,
+        result,
+    }
+}
+
+fn analytics_signal(
+    signal_kind: &'static str,
+    entity_kind: &'static str,
+    metric_key: &'static str,
+    value: f64,
+    confidence: f64,
+    payload: Value,
+) -> AnalyticsSignal {
+    AnalyticsSignal {
+        signal_kind,
+        entity_kind,
+        metric_key,
+        value,
+        confidence,
+        payload,
+    }
+}
+
+async fn load_quality_metrics(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<QualityMetrics, sqlx::Error> {
+    let (
+        customers,
+        customers_missing_email,
+        products,
+        products_inventory_missing_or_negative,
+        orders,
+        open_high_priority_tickets,
+        unpaid_invoices,
+    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
+        r#"
+        SELECT
+            (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1 AND (email IS NULL OR trim(email) = '')),
+            (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1 AND (inventory_on_hand IS NULL OR inventory_on_hand < 0)),
+            (SELECT COUNT(*)::bigint FROM company_orders WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_tickets WHERE company_id = $1 AND lower(COALESCE(status, 'open')) NOT IN ('closed','resolved','done') AND lower(COALESCE(priority, '')) IN ('high','urgent','critical')),
+            (SELECT COUNT(*)::bigint FROM company_invoices WHERE company_id = $1 AND lower(COALESCE(status, 'unpaid')) IN ('unpaid','overdue','past_due'))
+        "#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(QualityMetrics {
+        customers,
+        customers_missing_email,
+        products,
+        products_inventory_missing_or_negative,
+        orders,
+        open_high_priority_tickets,
+        unpaid_invoices,
+    })
+}
+
+async fn load_order_revenue(pool: &PgPool, company_id: Uuid) -> Result<f64, sqlx::Error> {
+    sqlx::query_scalar::<_, f64>(
+        r#"
+        SELECT COALESCE(SUM(total_amount), 0)::double precision
+        FROM company_orders
+        WHERE company_id = $1
+          AND lower(COALESCE(status, 'completed')) NOT IN ('cancelled','refunded','void')
+        "#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+}
+
+async fn upsert_quality_check(
+    pool: &PgPool,
+    company_id: Uuid,
+    check: &QualityCheck,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        INSERT INTO company_data_quality_checks
+            (company_id, entity_kind, check_key, title, severity, status, result, last_run_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+        ON CONFLICT (company_id, entity_kind, check_key) DO UPDATE SET
+            title = EXCLUDED.title,
+            severity = EXCLUDED.severity,
+            status = EXCLUDED.status,
+            result = EXCLUDED.result,
+            last_run_at = now(),
+            updated_at = now()
+        "#,
+    )
+    .bind(company_id)
+    .bind(check.entity_kind)
+    .bind(check.check_key)
+    .bind(check.title)
+    .bind(check.severity)
+    .bind(check.status)
+    .bind(SqlxJson(check.result.clone()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn insert_analytics_signal(
+    pool: &PgPool,
+    company_id: Uuid,
+    signal: &AnalyticsSignal,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        INSERT INTO company_analytics_signals
+            (company_id, signal_kind, entity_kind, metric_key, value, confidence, window_start, window_end, payload)
+        VALUES ($1,$2,$3,$4,$5,$6,now() - interval '30 days', now(), $7)
+        "#,
+    )
+    .bind(company_id)
+    .bind(signal.signal_kind)
+    .bind(signal.entity_kind)
+    .bind(signal.metric_key)
+    .bind(signal.value)
+    .bind(signal.confidence)
+    .bind(SqlxJson(signal.payload.clone()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn load_entity_counts_pool(pool: &PgPool, company_id: Uuid) -> Result<Value, sqlx::Error> {
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
+        r#"
+        SELECT
+            (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_suppliers WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_orders WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_tickets WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_invoices WHERE company_id = $1)
+        "#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(entity_counts_json(counts))
+}
+
+async fn load_entity_counts_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
+        r#"
+        SELECT
+            (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_suppliers WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_orders WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_tickets WHERE company_id = $1),
+            (SELECT COUNT(*)::bigint FROM company_invoices WHERE company_id = $1)
+        "#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(entity_counts_json(counts))
+}
+
+fn entity_counts_json(
+    (customers, products, suppliers, orders, tickets, invoices): (i64, i64, i64, i64, i64, i64),
+) -> Value {
+    json!({
+        "customers": customers,
+        "products": products,
+        "suppliers": suppliers,
+        "orders": orders,
+        "tickets": tickets,
+        "invoices": invoices
+    })
+}
+
+async fn query_json_pool(pool: &PgPool, sql: &str, company_id: Uuid) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar::<_, SqlxJson<Value>>(sql)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map(|v| v.0)
+}
+
+async fn query_json_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: &str,
+    company_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar::<_, SqlxJson<Value>>(sql)
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map(|v| v.0)
+}
+
+fn array_field(value: &Value, key: &str) -> Vec<Value> {
+    value
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|items| items.iter().take(1_000).cloned().collect())
+        .unwrap_or_default()
+}
+
+fn text_field(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|v| match v {
+            Value::String(s) => non_empty(Some(s)),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+}
+
+fn number_field(value: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|key| {
+        let v = value.get(*key)?;
+        if let Some(n) = v.as_f64() {
+            Some(n)
+        } else {
+            v.as_str()?.trim().parse::<f64>().ok()
+        }
+    })
+}
+
+fn non_empty(input: Option<&str>) -> Option<String> {
+    input
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn required_trimmed(input: &str, field: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        Err(bad_request(&format!("{field} is required")))
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn normalize_allowed(
+    input: &str,
+    allowed: &[&str],
+    field: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let normalized = input.trim().to_ascii_lowercase();
+    if allowed.iter().any(|v| *v == normalized) {
+        Ok(normalized)
+    } else {
+        Err(bad_request(&format!(
+            "{field} must be one of {}",
+            allowed.join(", ")
+        )))
+    }
+}
+
+fn normalize_allowed_default(
+    input: Option<&str>,
+    allowed: &[&str],
+    fallback: &str,
+    field: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    match non_empty(input) {
+        Some(value) => normalize_allowed(&value, allowed, field),
+        None => Ok(fallback.to_string()),
+    }
+}
+
+fn slug_key(input: &str) -> String {
+    input
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn merge_counts(existing: Value, ingested: Value) -> Value {
+    let mut out = existing.as_object().cloned().unwrap_or_default();
+    if let Some(map) = ingested.as_object() {
+        for (key, value) in map {
+            let base = out.get(key).and_then(Value::as_i64).unwrap_or(0);
+            let added = value.as_i64().unwrap_or(0);
+            out.insert(key.clone(), json!(base + added));
+        }
+    }
+    Value::Object(out)
+}

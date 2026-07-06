@@ -21,6 +21,8 @@ import {
   deriveToolExecutionPolicy,
   detectSkillDispatch,
   dispatchSkillToWorker,
+  executeScenarioCommand,
+  executeScenarioToolCall,
   executeTaskAction,
   AGENT_RUN_SUMMARY_MAX_CHARS,
   finalizeAgentRun,
@@ -28,6 +30,8 @@ import {
   operatorChatQuickToolPromptMode,
   operatorChatShouldRouteWorker,
   parseSentinelReputationCommand,
+  planScenarioToolCall,
+  parseScenarioCommand,
   parseTaskManagementAction,
   querySentinelReputation,
   parseOptimizeCommand,
@@ -325,6 +329,79 @@ export async function POST(req: NextRequest) {
         task_id: actionResult.taskId,
         data: actionResult.data,
       });
+    }
+
+    const scenarioToolCall = planScenarioToolCall(lastOperatorText);
+    if (scenarioToolCall) {
+      const policy = deriveToolExecutionPolicy(agentAdapterConfig);
+      const scenarioResult = await executeScenarioToolCall({
+        toolCall: scenarioToolCall,
+        companyId,
+        taskId,
+        persona,
+      });
+      return NextResponse.json(
+        {
+          ok: scenarioResult.ok,
+          outcome: scenarioResult.ok ? "final_answer" : "tool_error",
+          reply: scenarioResult.message,
+          at: new Date().toISOString(),
+          execution_mode: "server_tool",
+          tool_name: "company_scenario_run",
+          tool_call_route: scenarioToolCall.route,
+          tool_choice: scenarioToolCall.toolChoice,
+          tool_call_confidence: scenarioToolCall.confidence,
+          tool_schema: "company_os.tool.company_scenario_run.v1",
+          retrieved_tools: scenarioToolCall.retrievedTools,
+          tool_parameters: scenarioToolCall.parameters,
+          strict_tool_flow: strictFlow,
+          tool_execution_policy: policy,
+          reputation_gate: {
+            mode: "advisory",
+            query: `agent:${persona} tool:company_scenario_run company:${companyId}`,
+            low_reputation_action: "require_approval_or_sandbox_via_tool_registry",
+          },
+          tool_evidence: true,
+          execution_verified: scenarioResult.ok,
+          scenario_id: scenarioResult.scenarioId,
+          scenario_run_id: scenarioResult.runId,
+          scenario_report_id: scenarioResult.reportId,
+          task_id: scenarioResult.taskId,
+          proof: scenarioResult.data,
+        },
+        { status: scenarioResult.ok ? 200 : Math.max(400, scenarioResult.status) },
+      );
+    }
+
+    const scenarioCommand = parseScenarioCommand(lastOperatorText);
+    if (scenarioCommand) {
+      const scenarioResult = await executeScenarioCommand({
+        command: scenarioCommand,
+        companyId,
+        taskId,
+        persona,
+      });
+      return NextResponse.json(
+        {
+          ok: scenarioResult.ok,
+          outcome: scenarioResult.ok ? "final_answer" : "tool_error",
+          reply: scenarioResult.message,
+          at: new Date().toISOString(),
+          execution_mode: "server_tool",
+          tool_name: "company_scenario_run",
+          tool_call_route: "deterministic_command_lane",
+          tool_schema: "company_os.tool.company_scenario_run.v1",
+          tool_evidence: true,
+          execution_verified: scenarioResult.ok,
+          scenario_command: scenarioCommand.kind,
+          scenario_id: scenarioResult.scenarioId,
+          scenario_run_id: scenarioResult.runId,
+          scenario_report_id: scenarioResult.reportId,
+          task_id: scenarioResult.taskId,
+          proof: scenarioResult.data,
+        },
+        { status: scenarioResult.ok ? 200 : Math.max(400, scenarioResult.status) },
+      );
     }
 
     const optimize = parseOptimizeCommand(lastOperatorText);
