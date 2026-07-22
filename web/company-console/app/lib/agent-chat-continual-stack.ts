@@ -269,9 +269,14 @@ export async function runAxGateTurn(params: {
   }
 
   try {
+    const controlToken = process.env.HSM_EXECUTOR_CONTROL_TOKEN?.trim();
+    if (!controlToken) return null;
     const res = await fetch(`${harnessUrl.replace(/\/$/, "")}/run-ax`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${controlToken}`,
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(120_000),
     });

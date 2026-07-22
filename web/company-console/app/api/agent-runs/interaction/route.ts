@@ -92,15 +92,22 @@ export async function POST(req: NextRequest) {
       }
     } else if (kind === "elicitation") {
       // Proxy through executor elicitation endpoint used by claude-harness.
-      const executorBase = process.env.HSM_EXECUTOR_URL?.trim() || "http://127.0.0.1:4010";
-      const elicitationAction = action === "reject" ? "reject" : action === "respond" ? "respond" : "accept";
+      const executorBase = process.env.HSM_EXECUTOR_URL?.trim() || "http://127.0.0.1:3849";
+      const executorControlToken = process.env.HSM_EXECUTOR_CONTROL_TOKEN?.trim();
+      if (!executorControlToken) {
+        throw new Error("HSM_EXECUTOR_CONTROL_TOKEN not configured");
+      }
+      const elicitationAction = action === "reject" ? "decline" : "accept";
       const payload: Record<string, unknown> = { action: elicitationAction };
-      if (elicitationAction === "respond" || responseText.trim()) {
+      if (action === "respond" || responseText.trim()) {
         payload.content = { text: responseText.trim() };
       }
       await fetchExpectOk(`${executorBase.replace(/\/$/, "")}/elicit/respond/${encodeURIComponent(resumeToken)}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${executorControlToken}`,
+        },
         body: JSON.stringify(payload),
       }, "elicitation response");
     }

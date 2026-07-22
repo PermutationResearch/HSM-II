@@ -23,7 +23,7 @@ type AgentRun = {
   company_agent_id: string | null;
   external_run_id: string | null;
   external_system: string;
-  status: "running" | "success" | "error" | "cancelled";
+  status: "running" | "waiting" | "success" | "error" | "cancelled";
   started_at: string;
   finished_at: string | null;
   summary: string | null;
@@ -82,7 +82,11 @@ function executionModeLabel(run: AgentRun): string {
   const meta = run.meta && typeof run.meta === "object" ? (run.meta as Record<string, unknown>) : {};
   const status = typeof run.status === "string" ? run.status : undefined;
   const runStatus =
-    status === "success" || status === "error" || status === "cancelled" || status === "running"
+    status === "success" ||
+    status === "error" ||
+    status === "cancelled" ||
+    status === "running" ||
+    status === "waiting"
       ? status
       : undefined;
   return formatRunExecutionLabel(parseRunExecution(meta, runStatus));
@@ -144,6 +148,7 @@ function runTerminalOutcome(run: AgentRun): string {
   }
   if (run.status === "success") return "success";
   if (run.status === "running") return "pending";
+  if (run.status === "waiting") return "waiting for operator";
   return run.status;
 }
 
@@ -160,6 +165,7 @@ function nextOperatorDecision(run: AgentRun): string {
   const grade = contractField(meta, "artifact_grade");
   const gate = contractField(meta, "promotion_gate");
   if (run.status === "running") return "Wait for terminal outcome.";
+  if (run.status === "waiting") return "Waiting for operator input; review the blocked task and resume when ready.";
   if (run.status === "error" || run.status === "cancelled") return "Review failure and decide retry, block, or human escalation.";
   if (gate.promote_eligible === true) return "Review this trace for skill promotion.";
   if (grade.passed === true) return "Keep as successful evidence; repeat before promotion.";
@@ -695,7 +701,12 @@ export function AgentRunsPanel({
                       )}
                     </span>
                     <span>
-                      <Badge variant={statusVariant(run.status)} className="text-[9px]">
+                      <Badge
+                        variant={statusVariant(run.status)}
+                        className={`text-[9px] ${
+                          run.status === "waiting" ? "border-amber-500/50 text-amber-300" : ""
+                        }`}
+                      >
                         {run.status}
                       </Badge>
                     </span>

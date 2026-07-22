@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+
+function read(path) {
+  return readFileSync(resolve(root, path), "utf8");
+}
+
+// Canonical vocabulary: work = "task", evidence = "receipt", automation = "daemon".
+// These exact strings must never appear as user-facing navigation labels again.
+// (Prose and code identifiers are out of scope — this guards what users read to
+// orient themselves: nav labels, breadcrumbs, family tabs, and hub/directory links.)
+const BANNED_LABELS = {
+  work: ["Issues", "My work", "My Work", "Work packages", "Beads"],
+  evidence: ["Results", "Verified runs", "Verified Runs", "Evidence log"],
+  automation: ["Routines", "Workflows", "Flows", "Playbooks", "Automations", "Mission Control"],
+};
+
+function extractLabels(source) {
+  return [...source.matchAll(/label:\s*"([^"]+)"/g)].map((m) => m[1]);
+}
+
+const SHELL_PATH = "app/components/console/ConsoleAppShell.tsx";
+const LABEL_SOURCES = [SHELL_PATH, "app/components/workspace/WorkspaceHubLinks.tsx"];
+
+test("primary nav is exactly the four-step loop: Chat, Work, Proof, Operate", () => {
+  const shell = read(SHELL_PATH);
+  const primary = shell.slice(
+    shell.indexOf("const WORKSPACE_NAV_PRIMARY"),
+    shell.indexOf("const WORKSPACE_NAV_MORE"),
+  );
+  assert.deepEqual(
+    extractLabels(primary),
+    ["Chat", "Work", "Proof", "Operate"],
+    "primary nav must stay collapsed to the operating loop — new surfaces belong in WORKSPACE_SURFACE_DIRECTORY, not the primary nav",
+  );
+});
+
+test("banned vocabulary synonyms never reappear as user-facing labels", () => {
+  for (const path of LABEL_SOURCES) {
+    const labels = extractLabels(read(path));
+    for (const [canon, banned] of Object.entries(BANNED_LABELS)) {
+      for (const term of banned) {
+        assert.equal(
+          labels.includes(term),
+          false,
+          `${path} labels a surface "${term}" — use the canonical ${canon} vocabulary (task / receipt / daemon) instead`,
+        );
+      }
+    }
+  }
+});
+
+test("every de-listed surface stays reachable via the Operate directory or a family tab", () => {
+  const shell = read(SHELL_PATH);
+  const reachable = [
+    // Work family tabs
+    "/workspace/issues",
+    "/workspace/my-work",
+    "/workspace/approvals",
+    "/workspace/beads",
+    // Proof family tabs
+    "/workspace/quality",
+    "/workspace/runs",
+    "/workspace/trace",
+    // Operate directory spot checks (one per section)
+    "/workspace/dashboard",
+    "/workspace/daemons",
+    "/workspace/governance",
+    "/workspace/agents",
+    "/workspace/business-data",
+    "/workspace/settings",
+  ];
+  for (const href of reachable) {
+    assert.match(shell, new RegExp(href.replace(/\//g, "\\/")), `${href} lost its path back into the console`);
+  }
+  assert.match(shell, /WORKSPACE_SURFACE_DIRECTORY/, "surface directory must exist as the single source of truth");
+  const operate = read("app/workspace/operate/page.tsx");
+  assert.match(operate, /WORKSPACE_SURFACE_DIRECTORY/, "Operate hub must render the shared directory, not its own list");
+  assert.match(operate, /WorkspacePagePattern/, "Operate hub follows the shared page pattern");
+});

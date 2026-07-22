@@ -1,4 +1,6 @@
 import { VerifiedRunTimeline } from "@/app/components/console/VerifiedRunTimeline";
+import { RunBeadCorrelationCard } from "@/app/components/workspace/BeadCorrelationEvidence";
+import { RunRewindPointsCard } from "@/app/components/workspace/RunRewindPointsCard";
 
 export default async function WorkspaceVerifiedRunPage({ params }: { params: Promise<{ runId: string }> }) {
   const { runId } = await params;
@@ -12,6 +14,8 @@ export default async function WorkspaceVerifiedRunPage({ params }: { params: Pro
         </p>
       </div>
       <VerifiedRunTimeline runId={runId} />
+      <RunRewindPointsCard runId={runId} />
+      <RunBeadCorrelationCard runId={runId} />
     </div>
   );
 }

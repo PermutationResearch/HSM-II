@@ -83,11 +83,18 @@ export async function runOperatorAxGateTurn(params: {
   if (!base) {
     return { ran: false, reason: "HSM_CLAUDE_HARNESS_URL not set" };
   }
+  const controlToken = process.env.HSM_EXECUTOR_CONTROL_TOKEN?.trim();
+  if (!controlToken) {
+    return { ran: false, reason: "HSM_EXECUTOR_CONTROL_TOKEN not set" };
+  }
 
   const url = `${base}/run-ax`;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${controlToken}`,
+    },
     body: JSON.stringify({
       task_id: params.taskId,
       task: params.prompt.slice(0, 12_000),

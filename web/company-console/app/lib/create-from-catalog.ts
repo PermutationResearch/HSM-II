@@ -23,13 +23,14 @@ export type CreateFromCatalogParams = {
   selectCompany: (id: string) => Promise<void>;
   /** Legacy console: jump to Company → Team after Paperclip import */
   afterPaperclipTeamOpen?: () => void;
+  onBootstrapToken?: (secret: { principal: string; principalToken: string; companyId: string }) => void;
 };
 
 /**
  * Install / link a companies.sh catalog pack — shared by legacy `/` and `/workspace/marketplace`.
  */
 export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise<void> {
-  const { apiBase, postgresConfigured, item, setError, setPackImportOk, selectCompany, afterPaperclipTeamOpen } = p;
+  const { apiBase, postgresConfigured, item, setError, setPackImportOk, selectCompany, afterPaperclipTeamOpen, onBootstrapToken } = p;
 
   if (!postgresConfigured) {
     setError("Set HSM_COMPANY_OS_DATABASE_URL and restart hsm_console to add companies.");
@@ -229,10 +230,13 @@ export async function createFromCatalogItem(p: CreateFromCatalogParams): Promise
     });
     const j = (await r.json()) as {
       company?: { id: string; hsmii_home?: string | null };
+      bootstrap?: { governance?: { owner_principal?: string; principal_token?: string } };
       error?: string;
     };
     if (r.ok && j.company?.id) {
+      const governance = j.bootstrap?.governance;
       const cid = j.company.id;
+      if (governance?.principal_token) onBootstrapToken?.({ principal: governance.owner_principal ?? "owner", principalToken: governance.principal_token, companyId: cid });
       const home = (j.company.hsmii_home ?? "").trim();
       let paperclipImportOk = false;
       if (home) {

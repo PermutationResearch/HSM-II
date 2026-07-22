@@ -28,6 +28,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/app/compo
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { surfaceForToolEvent } from "@/app/lib/tool-surface-links";
 import { OPERATOR_ETHOS } from "@/app/lib/operator-ethos-copy";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import {
@@ -454,6 +455,7 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
     event.success === false || /error|fail|blocked|denied/i.test(event.message ?? "");
   const phase = formatRuntimeEventLabel(event).toUpperCase();
   const toolName = (event.tool_name ?? "").trim().toLowerCase();
+  const surfaceLink = surfaceForToolEvent(event.tool_name, event.message);
   const memoryCitations =
     toolName === "company_memory_search"
       ? parseMemorySearchCitations(event.message)
@@ -487,6 +489,14 @@ function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
           ) : (
             <span>{phase}</span>
           )}
+          {surfaceLink ? (
+            <Link
+              href={surfaceLink.href}
+              className="ml-2 font-sans text-[10.5px] text-[#79b8ff] underline-offset-2 hover:underline"
+            >
+              {surfaceLink.label} →
+            </Link>
+          ) : null}
         </p>
         {event.message ? (
           <ScrollablePreviewText
@@ -3192,6 +3202,7 @@ export function WorkspaceRightRail() {
             className={cn(
               "shrink-0 border font-mono text-[9px] uppercase",
               liveRun.status === "running" && "border-amber-500/50 text-amber-200",
+              liveRun.status === "waiting" && "border-sky-500/50 text-sky-200",
               liveRun.status === "success" && "border-emerald-500/40 text-emerald-200",
               liveRun.status === "error" && "border-red-500/40 text-red-200",
               liveRun.status === "cancelled" && "border-[#444444] text-[#999999]",

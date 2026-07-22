@@ -240,7 +240,7 @@ test("integrations.sh-style discovery is exposed as Company OS integration intel
   assert.match(tools, /CompanyIntegrationDiscoverTool/, "integration discovery must be exposed as a Rust tool");
   assert.match(tools, /\/api\/integrations-discovery/, "Rust tool must call the discovery route");
   assert.match(mod, /CompanyIntegrationDiscoverTool/, "integration discovery tool must be registered/exported");
-  assert.match(registry, /company_integration_discover/, "integration discovery tool must be policy-classified");
+  assert.match(mod, /company_integration_discover[\s\S]*network_request/, "integration discovery tool must be policy-classified");
 
   ["github", "slack", "notion", "stripe", "linear", "google_workspace", "openai", "openrouter", "firecrawl", "searxng", "baselayer"].forEach((provider) => {
     assert.match(lib, new RegExp(`key: "${provider}"`), `seed catalog missing ${provider}`);
@@ -576,8 +576,8 @@ test("workspace exposes Beads Viewer as the task ledger surface", () => {
   const page = read("web/company-console/app/workspace/beads/page.tsx");
   const route = read("web/company-console/app/api/beads-viewer/route.ts");
 
-  assert.match(shell, /\/workspace\/beads/, "workspace nav must expose Beads Viewer");
-  assert.match(shell, /Beads Viewer/, "workspace breadcrumbs must name Beads Viewer");
+  assert.match(shell, /\/workspace\/beads/, "workspace nav must expose the beads ledger surface");
+  assert.match(shell, /label: "Ledger"/, "workspace must name the beads surface as the Ledger view of Work");
   assert.match(page, /Beads Viewer/, "workspace page must render Beads Viewer");
   assert.match(page, /Live `br` ledger rows and `bv` robot triage/, "page must explain the canonical ledger feeds");
   assert.match(route, /br", \["ready", "--json"\]/, "route must read canonical br ready rows");
@@ -743,7 +743,7 @@ test("workspace files expose research-backed document provenance gates", () => {
   assert.match(workspaceFilesApi, /workspace\/file\/raw/);
   assert.match(workspaceFilesApi, /CONTENT_DISPOSITION/);
   assert.match(workspaceFilesApi, /MAX_RAW_BYTES/);
-  assert.match(primaryNav, /\/workspace\/files/);
+  assert.match(shell, /\/workspace\/files/, "files surface must stay reachable from the workspace shell directory");
   assert.match(files, /claim-to-source citation links/);
   assert.match(files, /field confidence and human verdict/);
   assert.match(files, /selective HITL/);
@@ -1086,4 +1086,41 @@ test("coding-agent primitives are exposed as Company OS tool contracts", () => {
   ].forEach((needle) => {
     assert.match(tools, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `tool contract missing ${needle}`);
   });
+});
+
+test("external research and OCR adapters are Company OS governed tools", () => {
+  const tools = read("src/tools/company_os_tools.rs");
+  const mod = read("src/tools/mod.rs");
+  const registry = read("src/tools/registry.rs");
+  const docs = read("docs/company-os/EXTERNAL_RESEARCH_AND_OCR_ADAPTERS.md");
+
+  [
+    "company_wideband_search",
+    "CompanyWidebandSearchTool",
+    "company_os.external_research.wideband.v1",
+    "HSM_WIDEBAND_BIN",
+    "wideband_mode",
+    "caller_must_sanitize_company_private_context",
+    "company_ocr_extract",
+    "CompanyOcrExtractTool",
+    "company_os.document_intelligence.franken_ocr.v1",
+    "HSM_FOCR_BIN",
+    "sandbox_preferred",
+    "allow_external_path",
+    "extract_figures requires output_path",
+  ].forEach((needle) => assert.match(tools, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `tool missing ${needle}`));
+
+  [
+    "CompanyWidebandSearchTool::new()",
+    "CompanyOcrExtractTool::new()",
+    "CompanyWidebandSearchTool",
+    "CompanyOcrExtractTool",
+  ].forEach((needle) => assert.match(mod, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `tool export/register missing ${needle}`));
+
+  assert.match(mod, /company_wideband_search[\s\S]*network_request/);
+  assert.match(mod, /company_ocr_extract[\s\S]*code_execution/);
+  assert.match(docs, /Wideband/);
+  assert.match(docs, /Franken OCR/);
+  assert.match(docs, /SearXNG/);
+  assert.match(docs, /focr pull/);
 });

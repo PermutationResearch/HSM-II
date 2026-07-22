@@ -41,6 +41,7 @@ import {
   isThinHarnessModel,
   UPSTREAM,
   upsertThreadSessionState,
+  workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 import {
   buildChatCompletionRequest,
@@ -58,6 +59,14 @@ import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-continual-stack"
 import { evaluateStrictActionPolicy, rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { asObject } from "@/app/lib/runtime-contract";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
+import {
+  companyOsServerFetch,
+  withCompanyOsPrincipal,
+} from "@/app/lib/company-os-server-auth";
+
+const fetch = companyOsServerFetch;
+const PRINCIPAL_COOKIE = "hsm_principal_token";
+const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
 /** Allow long worker turns (skill dispatch + execute-worker telemetry). */
 export const maxDuration = 360;
@@ -139,6 +148,14 @@ export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
     return unauthorizedResponse("json") as NextResponse;
   }
+  return withCompanyOsPrincipal(
+    req.cookies.get(PRINCIPAL_COOKIE)?.value,
+    () => handlePost(req),
+    req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+  );
+}
+
+async function handlePost(req: NextRequest) {
   if (strictSecurityEnabled()) {
     const rl = await rateLimitFromRequest(req, "agent-chat-reply");
     if (!rl.ok) {
@@ -288,7 +305,7 @@ export async function POST(req: NextRequest) {
       state: {
         mode: "skill",
         skill: detectedSkill,
-        loop_state: result.status === "running" ? "running" : "completed",
+        loop_state: workerLoopStateForStatus(result.status),
         compact_bytes: compact.bytes,
       },
     });
@@ -296,8 +313,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       outcome,
-      reply: result.finalized
-        ? `Completed \`${detectedSkill}\` in worker agent runtime.`
+      reply: result.status === "waiting"
+        ? `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
+        : result.finalized
+          ? `Completed \`${detectedSkill}\` in worker agent runtime.`
         : `Dispatched \`${detectedSkill}\` to worker runtime. This is a dispatch receipt; the stream or run timeline is the authoritative completion source.`,
       at: new Date().toISOString(),
       run_id: result.runId ?? undefined,
@@ -594,7 +613,7 @@ export async function POST(req: NextRequest) {
         runId: result.runId ?? undefined,
         state: {
           mode: "operator_chat_turn",
-          loop_state: result.status === "running" ? "running" : "completed",
+          loop_state: workerLoopStateForStatus(result.status),
           compact_bytes: compact.bytes,
         },
       });

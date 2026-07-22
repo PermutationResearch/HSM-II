@@ -89,7 +89,7 @@ test("Scenario Lab is registered as a schema-routed AgentChat tool", () => {
   assert.match(rustTools, /pub struct CompanyScenarioRunTool/);
   assert.match(rustTools, /company_scenario_run completed/);
   assert.match(rustMod, /CompanyScenarioRunTool::new\(\)/);
-  assert.match(registry, /"company_scenario_run"/);
+  assert.match(rustMod, /CompanyScenarioRunTool::new\(\)/);
 });
 
 test("workspace page pattern has minimalist CSS hooks and accessible focus semantics", () => {

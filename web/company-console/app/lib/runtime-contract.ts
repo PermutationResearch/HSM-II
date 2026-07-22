@@ -1,7 +1,7 @@
-export type RunStatus = "running" | "success" | "error" | "cancelled";
+export type RunStatus = "running" | "waiting" | "success" | "error" | "cancelled";
 
 /** Which engine executed the turn (orthogonal to lifecycle phase). */
-export type ExecutionBackend = "native" | "smol_code" | "ax" | "chat" | "unknown";
+export type ExecutionBackend = "native" | "rlm" | "smol_code" | "ax" | "chat" | "unknown";
 
 /** Lifecycle phase for agent-run execution telemetry. */
 export type ExecutionPhase = "pending" | "running" | "done";
@@ -174,6 +174,8 @@ export function parseExecutionMode(input: unknown): ExecutionMode {
 
 export function parseExecutionBackend(input: unknown): ExecutionBackend {
   const v = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if (v === "rlm" || v === "rlm_repl") return "rlm";
+  if (v === "native_hermes" || v === "hermes" || v === "thin_react") return "native";
   if (v === "native" || v === "smol_code" || v === "ax" || v === "chat") return v;
   return "unknown";
 }
@@ -194,14 +196,26 @@ export function backendPhaseFromMode(
     case "worker":
       return {
         backend: "native",
-        phase: runStatus === "success" || runStatus === "error" ? "done" : "running",
+        phase:
+          runStatus === "success" ||
+          runStatus === "error" ||
+          runStatus === "cancelled" ||
+          runStatus === "waiting"
+            ? "done"
+            : "running",
       };
     case "llm_simulated":
       return { backend: "chat", phase: "done" };
     case "smol_code":
       return {
         backend: "smol_code",
-        phase: runStatus === "success" || runStatus === "error" ? "done" : "running",
+        phase:
+          runStatus === "success" ||
+          runStatus === "error" ||
+          runStatus === "cancelled" ||
+          runStatus === "waiting"
+            ? "done"
+            : "running",
       };
     case "ax_gate":
       return { backend: "ax", phase: "done" };
@@ -214,6 +228,7 @@ export function wireExecutionMode(backend: ExecutionBackend, phase: ExecutionPha
   if (phase === "pending") return "pending";
   switch (backend) {
     case "native":
+    case "rlm":
       return "worker";
     case "smol_code":
       return "smol_code";
@@ -240,7 +255,13 @@ export function parseRunExecution(
   const m = meta ?? {};
   if (m.execution_backend != null || m.execution_phase != null) {
     const backend = parseExecutionBackend(m.execution_backend);
-    const phase = parseExecutionPhase(m.execution_phase);
+    const phase =
+      runStatus === "waiting" ||
+      runStatus === "success" ||
+      runStatus === "error" ||
+      runStatus === "cancelled"
+        ? "done"
+        : parseExecutionPhase(m.execution_phase);
     return runExecutionFromParts(backend, phase);
   }
   const mode = parseExecutionMode(m.execution_mode);
@@ -265,7 +286,15 @@ export function formatRunExecutionLabel(exec: RunExecution): string {
 
 export function parseRunStatus(input: unknown): RunStatus {
   const v = typeof input === "string" ? input : "";
-  if (v === "running" || v === "success" || v === "error" || v === "cancelled") return v;
+  if (
+    v === "running" ||
+    v === "waiting" ||
+    v === "success" ||
+    v === "error" ||
+    v === "cancelled"
+  ) {
+    return v;
+  }
   return "running";
 }
 
@@ -297,4 +326,3 @@ export function asObject(input: unknown): Record<string, unknown> | null {
 export function asArray(input: unknown): unknown[] {
   return Array.isArray(input) ? input : [];
 }
-

@@ -8,6 +8,7 @@ import {
   resolveAgentForPersona,
   UPSTREAM,
   upsertThreadSessionState,
+  workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 
 type Body = {
@@ -158,7 +159,7 @@ export async function POST(req: NextRequest) {
     state: {
       mode: "resume",
       resumed_from: runId,
-      loop_state: result.status === "running" ? "running" : "completed",
+      loop_state: workerLoopStateForStatus(result.status),
     },
   });
 

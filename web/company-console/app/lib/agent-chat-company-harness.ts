@@ -80,6 +80,10 @@ export async function runExtractedCompanyHarnessTurn(params: {
   if (!base) {
     return { ok: false, summary: "", toolEventCount: 0, highValueToolSeen: false, events: [], error: "HSM_CLAUDE_HARNESS_URL not set" };
   }
+  const controlToken = process.env.HSM_EXECUTOR_CONTROL_TOKEN?.trim();
+  if (!controlToken) {
+    return { ok: false, summary: "", toolEventCount: 0, highValueToolSeen: false, events: [], error: "HSM_EXECUTOR_CONTROL_TOKEN not set" };
+  }
 
   const events: HarnessCompletionEvent[] = [];
   let summary = "";
@@ -90,7 +94,11 @@ export async function runExtractedCompanyHarnessTurn(params: {
   try {
     const res = await fetch(`${base}/run`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Task-Id": params.taskId },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Task-Id": params.taskId,
+        Authorization: `Bearer ${controlToken}`,
+      },
       body: JSON.stringify({
         task_id: params.taskId,
         company_id: params.companyId,

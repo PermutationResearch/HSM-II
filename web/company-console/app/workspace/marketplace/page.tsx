@@ -14,6 +14,7 @@ export default function WorkspaceMarketplacePage() {
   const { apiBase, companyId, setCompanyId, companies, postgresConfigured, refreshWorkspace } = useWorkspace();
   const [coErr, setCoErr] = useState<string | null>(null);
   const [packOk, setPackOk] = useState<string | null>(null);
+  const [bootstrapSecret, setBootstrapSecret] = useState<{ principal: string; principalToken: string } | null>(null);
   const [importingHermes, setImportingHermes] = useState(false);
   const [skillsStore, setSkillsStore] = useState<Array<{
     slug: string;
@@ -62,6 +63,7 @@ export default function WorkspaceMarketplacePage() {
           setCompanyId(id);
           await refreshWorkspace();
         },
+        onBootstrapToken: setBootstrapSecret,
       });
     },
     [apiBase, postgresConfigured, refreshWorkspace, setCompanyId],
@@ -121,6 +123,7 @@ export default function WorkspaceMarketplacePage() {
 
   return (
     <div className="space-y-4">
+      {bootstrapSecret ? <div className="border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-100"><div className="font-semibold">Store this one-time owner token now</div><code className="mt-2 block select-all overflow-x-auto bg-black/30 p-2 font-mono text-xs">{bootstrapSecret.principalToken}</code><Button className="mt-2" variant="outline" onClick={async () => navigator.clipboard.writeText(bootstrapSecret.principalToken)}>Copy {bootstrapSecret.principal} token</Button></div> : null}
       <div>
         <p className="pc-page-eyebrow">Directory</p>
         <h1 className="pc-page-title">Marketplace</h1>

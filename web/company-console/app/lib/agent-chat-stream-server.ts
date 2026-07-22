@@ -27,6 +27,7 @@ import {
   formatNotebookSourcesPromptBlock,
   type NotebookSource,
 } from "@/app/lib/notebook-sources";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import {
   buildCompactedContextBundle,
   buildStrictToolFlowTrace,
@@ -68,6 +69,7 @@ import {
   type WorkerDispatchResult,
   UPSTREAM,
   upsertThreadSessionState,
+  workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import { resolveProfileDispatchFromRequest } from "@/app/lib/execution-profiles-server";
@@ -85,6 +87,7 @@ import {
   anthropicTextDelta,
   wrapSdkStreamEvent,
 } from "@/app/lib/claude-stream-shape";
+
 import {
   buildExecutionEvidenceReply,
   shouldExposeRuntimePayload,
@@ -138,6 +141,8 @@ import {
 } from "@/app/lib/agent-chat-temporal";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
+
+const fetch = companyOsServerFetch;
 
 export type AgentChatRequestBody = {
   taskId: string;
@@ -528,6 +533,73 @@ async function patchRunArtifactsMeta(
   }
 }
 
+const UUID_V4_OR_COMPAT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type AgentChatCoordinationResult = {
+  sent: boolean;
+  reason?: "not_verified_terminal" | "unresolved_company_scope" | "channel_refused" | "message_refused";
+};
+
+/**
+ * Emit a deliberately small durable handoff when AgentChat dispatch has real
+ * Company OS identity. Opaque harness session keys are never coerced into
+ * UUID scope fields: without actual company/task/run UUIDs, this is a safe
+ * no-op rather than a misleading cross-system coordination event.
+ *
+ * The channel body names only the outcome and points operators/agents back to
+ * the authoritative agent run and dialogue session. It does not duplicate the
+ * conversation transcript or tool payloads.
+ */
+export async function mirrorVerifiedAgentChatRunToCoordination(params: {
+  companyId: string;
+  taskId: string;
+  runId: string | null;
+  skillSlug: string;
+  status: "running" | "waiting" | "success" | "error";
+  finalized: boolean;
+  executionVerified: boolean;
+}): Promise<AgentChatCoordinationResult> {
+  const { companyId, taskId, runId, skillSlug, status, finalized, executionVerified } = params;
+  if (!finalized || !executionVerified) return { sent: false, reason: "not_verified_terminal" };
+  if (!UUID_V4_OR_COMPAT_RE.test(companyId) || !UUID_V4_OR_COMPAT_RE.test(taskId) || !runId || !UUID_V4_OR_COMPAT_RE.test(runId)) {
+    return { sent: false, reason: "unresolved_company_scope" };
+  }
+  try {
+    const channelResponse = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-channels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "named", name: "agent-chat" }),
+    });
+    if (!channelResponse.ok) return { sent: false, reason: "channel_refused" };
+    const channelPayload = await channelResponse.json().catch(() => ({})) as { channel?: { id?: unknown } };
+    const channelId = typeof channelPayload.channel?.id === "string" ? channelPayload.channel.id : null;
+    if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId)) return { sent: false, reason: "channel_refused" };
+
+    const message = [
+      `AgentChat worker handoff for ${skillSlug}.`,
+      `status=${status}; finalized=${finalized}; execution_verified=${executionVerified}.`,
+      `Authoritative detail remains in agent run ${runId} and its linked dialogue session.`,
+    ].join(" ");
+    const messageResponse = await fetch(
+      `${UPSTREAM}/api/company/companies/${companyId}/agent-channels/${channelId}/messages`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          idempotency_key: `agent-chat-worker-handoff:${runId}`,
+          body: message,
+          attachment_refs: [],
+          scope: { task_id: taskId, run_id: runId },
+        }),
+      },
+    );
+    return messageResponse.ok ? { sent: true } : { sent: false, reason: "message_refused" };
+  } catch (error) {
+    logBestEffortFailure("durable AgentChat coordination mirror", error);
+    return { sent: false, reason: "message_refused" };
+  }
+}
+
 function maybeExecutionReply(params: {
   executionIntent: boolean;
   codingIntent: boolean;
@@ -589,6 +661,9 @@ function fallbackWorkerReply(result: Extract<WorkerDispatchResult, { ok: true }>
     return "Execution started. I’ll return a grounded answer once tool results are available.";
   }
   if (summary) return summary;
+  if (result.status === "waiting") {
+    return "Execution is waiting for operator input. Review the run handoff, then resume when ready.";
+  }
   if (!result.finalized || result.status === "running") {
     return "Running now. I will report back with tool-backed results as soon as execution completes.";
   }
@@ -1218,16 +1293,23 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       state: {
         mode: "skill",
         skill: detectedSkill,
-        loop_state: result.status === "running" ? "running" : "completed",
+        loop_state: workerLoopStateForStatus(result.status),
         compact_bytes: compact.bytes,
       },
     });
     const finalizedSummary =
       typeof result.summary === "string" && result.summary.trim().length > 0 ? result.summary.trim() : "";
-    const skillReply = result.finalized
-      ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
+    const skillReply = result.status === "waiting"
+      ? finalizedSummary || `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
+      : result.finalized
+        ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
       : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`;
-    if (result.finalized && result.executionMode === "worker" && result.executionVerified !== true) {
+    if (
+      result.finalized &&
+      result.status !== "waiting" &&
+      result.executionMode === "worker" &&
+      result.executionVerified !== true
+    ) {
       await write({
         type: "error",
         message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
@@ -1239,6 +1321,24 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       });
       return;
     }
+    const coordination = await mirrorVerifiedAgentChatRunToCoordination({
+      companyId,
+      taskId,
+      runId: result.runId,
+      skillSlug: detectedSkill,
+      status: result.status,
+      finalized: result.finalized,
+      executionVerified: result.executionVerified,
+    });
+    await write({
+      type: "phase",
+      phase: "durable_coordination_projection",
+      sent: coordination.sent,
+      reason: coordination.reason,
+      // This marker confirms a coordination projection only; authority stays
+      // with the agent run, task ledger, and dialogue store.
+      authority: "agent_run_task_dialogue",
+    });
       await write({
         type: "done",
         ok: true,
@@ -1253,7 +1353,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       execution_verified: result.executionVerified,
       finalized: result.finalized,
     });
-    if (result.finalized) {
+    if (result.finalized && result.status !== "waiting") {
       await write({
         type: "final_answer",
         payload: {
@@ -1661,7 +1761,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         runId: result.runId ?? undefined,
         state: {
           mode: "operator_chat_turn",
-          loop_state: result.status === "running" ? "running" : "completed",
+          loop_state: workerLoopStateForStatus(result.status),
           compact_bytes: compact.bytes,
         },
       });
@@ -1675,7 +1775,12 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         lastOperatorText,
         executionReply ?? fallbackWorkerReply(result),
       );
-      if (result.finalized && result.executionMode === "worker" && result.executionVerified !== true) {
+      if (
+        result.finalized &&
+        result.status !== "waiting" &&
+        result.executionMode === "worker" &&
+        result.executionVerified !== true
+      ) {
         await write({
           type: "error",
           message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
@@ -1687,6 +1792,22 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         });
         return;
       }
+      const coordination = await mirrorVerifiedAgentChatRunToCoordination({
+        companyId,
+        taskId,
+        runId: result.runId,
+        skillSlug: "worker-agent-loop",
+        status: result.status,
+        finalized: result.finalized,
+        executionVerified: result.executionVerified,
+      });
+      await write({
+        type: "phase",
+        phase: "durable_coordination_projection",
+        sent: coordination.sent,
+        reason: coordination.reason,
+        authority: "agent_run_task_dialogue",
+      });
       const stack = await finalizeAgentChatContinualStack({
         companyId,
         taskId,
@@ -1695,7 +1816,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         reply: finalReply,
         runId: result.runId ?? undefined,
         modelId: chatBackend?.model ?? process.env.HSM_AGENT_CHAT_MODEL ?? "unknown",
-        finalized: result.finalized,
+        finalized: result.finalized && result.status !== "waiting",
         toolCalls: result.workerEvidence ? 1 : 0,
       });
 	      if (stack.continualPath || stack.filOneKey || stack.axGate) {

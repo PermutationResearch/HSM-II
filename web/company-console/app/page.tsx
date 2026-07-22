@@ -189,6 +189,7 @@ type PolicyRule = {
   amount_max?: number | null;
   decision_mode: "auto" | "admin_required" | "blocked" | string;
 };
+type BootstrapSecret = { principal: string; principalToken: string; companyId: string; tokenId?: string; expiresAt?: string | null };
 
 export default function ConsolePage() {
   const api = useMemo(() => getConsoleApiBase(), []);
@@ -227,6 +228,7 @@ export default function ConsolePage() {
   const [deletingWorkspaceId, setDeletingWorkspaceId] = useState<string | null>(null);
   const [coNewSlug, setCoNewSlug] = useState("");
   const [coNewName, setCoNewName] = useState("");
+  const [bootstrapSecret, setBootstrapSecret] = useState<BootstrapSecret | null>(null);
   const [coNewTaskTitle, setCoNewTaskTitle] = useState("");
   const [coNewTaskSpec, setCoNewTaskSpec] = useState("");
   const [coNewTaskProjectId, setCoNewTaskProjectId] = useState("");
@@ -654,6 +656,7 @@ export default function ConsolePage() {
           setView("company");
           requestAnimationFrame(() => setCoWorkspaceTab("team"));
         },
+        onBootstrapToken: setBootstrapSecret,
       });
     },
     [api, coHealth?.postgres_configured, loadCompanyOs, setView, setCoWorkspaceTab]
@@ -998,6 +1001,21 @@ export default function ConsolePage() {
                 {coErr}
               </div>
             )}
+            {bootstrapSecret && (
+              <section className="mb-4 rounded border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-100" aria-labelledby="bootstrap-owner-token">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h2 id="bootstrap-owner-token" className="font-semibold">Store this one-time owner token now</h2>
+                    <p className="mt-1 text-xs text-amber-100/75">It is the initial credential for principal {bootstrapSecret.principal} and cannot be recovered from the database.</p>
+                    <code className="mt-3 block select-all overflow-x-auto rounded bg-black/30 p-2 font-mono text-xs">{bootstrapSecret.principalToken}</code>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" className="rounded border border-amber-300/40 px-3 py-1.5" onClick={async () => { await navigator.clipboard.writeText(bootstrapSecret.principalToken); }}>Copy token</button>
+                    <button type="button" className="rounded border border-amber-300/40 px-3 py-1.5" onClick={async () => { const response = await fetch("/api/governance-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ principalToken: bootstrapSecret.principalToken, companyId: bootstrapSecret.companyId }) }); if (!response.ok) { setCoErr("Could not activate the bootstrap principal session."); return; } setBootstrapSecret(null); }}>Use as principal session</button>
+                  </div>
+                </div>
+              </section>
+            )}
             {coPackImportOk && (
               <div className="mb-4 rounded border border-emerald-900/50 bg-emerald-950/25 px-3 py-2 text-sm text-emerald-100/95">
                 {coPackImportOk}
@@ -1241,6 +1259,9 @@ export default function ConsolePage() {
                       });
                       const j = await r.json();
                       if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                      const created = j as { company?: { id?: string }; bootstrap?: { governance?: { owner_principal?: string; principal_token?: string; token_id?: string; expires_at?: string | null } } };
+                      const governance = created.bootstrap?.governance;
+                      if (governance?.principal_token && created.company?.id) setBootstrapSecret({ principal: governance.owner_principal ?? "owner", principalToken: governance.principal_token, companyId: created.company.id, tokenId: governance.token_id, expiresAt: governance.expires_at });
                       setCoNewSlug("");
                       setCoNewName("");
                       await loadCompanyOs();
@@ -1371,6 +1392,9 @@ export default function ConsolePage() {
                           });
                           const j = await r.json();
                           if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+                          const created = j as { company?: { id?: string }; bootstrap?: { governance?: { owner_principal?: string; principal_token?: string; token_id?: string; expires_at?: string | null } } };
+                          const governance = created.bootstrap?.governance;
+                          if (governance?.principal_token && created.company?.id) setBootstrapSecret({ principal: governance.owner_principal ?? "owner", principalToken: governance.principal_token, companyId: created.company.id, tokenId: governance.token_id, expiresAt: governance.expires_at });
                           setCoNewSlug("");
                           setCoNewName("");
                           await loadCompanyOs();

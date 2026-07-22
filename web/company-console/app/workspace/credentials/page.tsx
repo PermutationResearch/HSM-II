@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/ta
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { CompanyCredentialsPanel } from "@/app/components/workspace/CompanyCredentialsPanel";
 import { CompanyConnectorIntegrationsPanel } from "@/app/components/workspace/CompanyConnectorIntegrationsPanel";
+import { CompanyIntegrationDiscoveryPanel } from "@/app/components/workspace/CompanyIntegrationDiscoveryPanel";
 import { PluginConnectorConfigPanel } from "@/app/components/workspace/PluginConnectorConfigPanel";
 import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 
@@ -39,6 +40,7 @@ export default function WorkspaceCredentialsPage() {
           <TabsList className="mb-4">
             <TabsTrigger value="secrets">API secrets</TabsTrigger>
             <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
+            <TabsTrigger value="discovery">Discovery</TabsTrigger>
             <TabsTrigger value="plugins">Plugin config</TabsTrigger>
           </TabsList>
         <TabsContent value="secrets">
@@ -50,6 +52,9 @@ export default function WorkspaceCredentialsPage() {
         </TabsContent>
         <TabsContent value="integrations">
           <CompanyConnectorIntegrationsPanel apiBase={apiBase} companyId={companyId} />
+        </TabsContent>
+        <TabsContent value="discovery">
+          <CompanyIntegrationDiscoveryPanel companyId={companyId} />
         </TabsContent>
         <TabsContent value="plugins">
           <PluginConnectorConfigPanel />

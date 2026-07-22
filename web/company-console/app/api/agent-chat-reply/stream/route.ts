@@ -14,6 +14,7 @@ import { asObject } from "@/app/lib/runtime-contract";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
+import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
@@ -22,6 +23,8 @@ export const maxDuration = 360;
 const MAX_NOTES = 500;
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_NOTE_TEXT_CHARS = 20_000;
+const PRINCIPAL_COOKIE = "hsm_principal_token";
+const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
 function requestBodyTooLarge(req: NextRequest): boolean {
   const raw = req.headers.get("content-length");
@@ -120,13 +123,18 @@ export async function POST(req: NextRequest) {
         task_id: body.taskId,
         persona: body.persona,
       });
-      await runAgentChatNdjsonStream(
-        {
-          ...body,
-          cookieHeader: req.headers.get("cookie"),
-          powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
-        },
-        writeLine,
+      await withCompanyOsPrincipal(
+        req.cookies.get(PRINCIPAL_COOKIE)?.value,
+        () =>
+          runAgentChatNdjsonStream(
+            {
+              ...body,
+              cookieHeader: req.headers.get("cookie"),
+              powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+            },
+            writeLine,
+          ),
+        req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
       );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

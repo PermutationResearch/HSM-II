@@ -1,12 +1,27 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 import { NextResponse } from "next/server";
 
+import { unauthorizedResponse, verifyOperatorToken } from "@/app/lib/auth";
+import {
+  beadsMutationReceipt,
+  failingGateNames,
+  forbiddenIdentityKey,
+  resolveBeadsPrincipal,
+  type PrincipalSessionRef,
+  type SessionValidation,
+} from "@/app/lib/beads-governance";
+import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { normalizeCompanyId } from "@/app/lib/proxy-safety";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const COMPANY_OS_UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 
 const COMMAND_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_BYTES = 768 * 1024;
@@ -90,6 +105,7 @@ type BeadsActionResult = JsonCommandResult & {
 };
 
 const BEAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_ACTION_BODY_BYTES = 32 * 1024;
 const UPSTREAM_BR_REFERENCE = {
   version: "0.2.16",
@@ -334,6 +350,11 @@ function actionId(payload: Record<string, unknown>, key = "id"): string | null {
   return value && BEAD_ID_RE.test(value) ? value : null;
 }
 
+function actionTaskId(payload: Record<string, unknown>): string | null {
+  const value = actionString(payload, "task_id", 36);
+  return value && UUID_RE.test(value) ? value : null;
+}
+
 function actionPriority(payload: Record<string, unknown>): string | null {
   const value = payload.priority;
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4) return String(value);
@@ -343,10 +364,14 @@ function actionPriority(payload: Record<string, unknown>): string | null {
   return null;
 }
 
-function buildBeadsAction(payload: Record<string, unknown>): { action: string; command: string; args: string[] } | { error: string } {
+function buildBeadsAction(
+  payload: Record<string, unknown>,
+  actor: string,
+): { action: string; command: string; args: string[] } | { error: string } {
   const action = actionString(payload, "action", 64);
   if (!action) return { error: "missing action" };
-  const actor = actionString(payload, "actor", 80) ?? "company-os";
+  // `actor` is the authenticated Company OS principal resolved by the POST
+  // handler. Payload-supplied identities are rejected before this point.
   const jsonActorArgs = ["--actor", actor, "--json"];
   const id = actionId(payload);
 
@@ -443,10 +468,142 @@ function buildBeadsAction(payload: Record<string, unknown>): { action: string; c
   }
 }
 
-function runBeadsAction(cwd: string, payload: Record<string, unknown>): BeadsActionResult | { error: string; httpStatus: number } {
-  const spec = buildBeadsAction(payload);
-  if ("error" in spec) return { error: spec.error, httpStatus: 400 };
+function runBeadsAction(
+  cwd: string,
+  spec: { action: string; command: string; args: string[] },
+): BeadsActionResult {
   return { ...parseJsonCommand(spec.command, spec.args, cwd), action: spec.action };
+}
+
+/** Validate the HttpOnly principal session against Company OS (fail closed). */
+async function validatePrincipalSession(session: PrincipalSessionRef): Promise<SessionValidation> {
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/work-packages/principal-session`;
+  const response = await withCompanyOsPrincipal(
+    session.token,
+    () => companyOsServerFetch(url, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(10_000) }),
+    session.companyId,
+  );
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status === 401 || response.status === 403 ? response.status : 502,
+      error: typeof body.error === "string" ? body.error : "principal session rejected",
+    };
+  }
+  const upstreamCompanyId = normalizeCompanyId(typeof body.company_id === "string" ? body.company_id : null);
+  if (upstreamCompanyId !== session.companyId || typeof body.principal !== "string") {
+    return { ok: false, status: 502, error: "Company OS returned an invalid principal-session binding" };
+  }
+  return { ok: true, principal: body.principal };
+}
+
+/**
+ * Persist the mutation receipt in the Company OS governance ledger before the
+ * `br` mutation runs. Fail closed: if the receipt cannot be written, the
+ * mutation is refused.
+ */
+async function persistMutationReceipt(
+  session: { token: string; companyId: string },
+  receipt: ReturnType<typeof beadsMutationReceipt>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/governance/events`;
+  try {
+    const response = await withCompanyOsPrincipal(
+      session.token,
+      () =>
+        companyOsServerFetch(url, {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(receipt),
+          signal: AbortSignal.timeout(10_000),
+        }),
+      session.companyId,
+    );
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        ok: false,
+        error: typeof body.error === "string" ? body.error : `governance receipt rejected (${response.status})`,
+      };
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function prepareOutbox(
+  session: { token: string; companyId: string },
+  action: "claim" | "close",
+  beadId: string,
+  taskId: string,
+  idempotencyKey: string,
+  runId?: string,
+): Promise<{ ok: true; operationId: string } | { ok: false; error: string }> {
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/prepare`;
+  try {
+    const response = await withCompanyOsPrincipal(session.token, () => companyOsServerFetch(url, {
+      method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bead_id: beadId, task_id: taskId, run_id: runId, operation: action, idempotency_key: idempotencyKey }), signal: AbortSignal.timeout(10_000),
+    }), session.companyId);
+    const body = (await response.json().catch(() => ({}))) as { operation?: { id?: unknown }; error?: unknown };
+    const operationId = typeof body.operation?.id === "string" ? body.operation.id : "";
+    return response.ok && UUID_RE.test(operationId) ? { ok: true, operationId } : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+async function beginOutbox(
+  companyId: string,
+  operationId: string,
+  executionKey: string,
+): Promise<{ ok: true; created: boolean; attemptId: string; operationStatus: string } | { ok: false; error: string }> {
+  const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
+  if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/beads/outbox/${encodeURIComponent(operationId)}/begin`;
+  try {
+    const response = await companyOsServerFetch(url, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "content-type": "application/json", "x-hsm-beads-outbox-executor": token },
+      body: JSON.stringify({ execution_key: executionKey, executor_identity: "company-console-beads", executor_version: "v1" }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await response.json().catch(() => ({}))) as { created?: unknown; operation_status?: unknown; attempt?: { id?: unknown }; error?: unknown };
+    const attemptId = typeof body.attempt?.id === "string" ? body.attempt.id : "";
+    const operationStatus = typeof body.operation_status === "string" ? body.operation_status : "";
+    return response.ok && UUID_RE.test(attemptId)
+      ? { ok: true, created: body.created === true, attemptId, operationStatus }
+      : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+type OutboxObservation = {
+  classification: "applied" | "ambiguous" | "command_failed" | "gate_failed";
+  external_status: "in_progress" | "closed" | "unknown";
+  exit_code: number | null;
+  result_digest: string;
+  gate_evidence_digest?: string;
+};
+
+async function observeOutbox(companyId: string, operationId: string, observation: OutboxObservation): Promise<{ ok: true } | { ok: false; error: string }> {
+  const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
+  if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
+  const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/beads/outbox/${encodeURIComponent(operationId)}/observe`;
+  try {
+    const response = await companyOsServerFetch(url, {
+      method: "POST", cache: "no-store",
+      headers: { "content-type": "application/json", "x-hsm-beads-outbox-executor": token },
+      body: JSON.stringify(observation), signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await response.json().catch(() => ({}))) as { error?: unknown };
+    return response.ok ? { ok: true } : { ok: false, error: typeof body.error === "string" ? body.error : `HTTP ${response.status}` };
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+function evidenceDigest(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function commandSpecsForMode(mode: string, format: string): CommandSpec[] {
@@ -1559,6 +1716,10 @@ async function queryReputation(candidate: BeadCandidate): Promise<ReputationSnap
 
 /** POST /api/beads-viewer - allowlisted local br mutations for Workspace Beads. */
 export async function POST(request: Request) {
+  // Beads mutations are governed: operator gate, then principal session,
+  // then a fail-closed governance receipt — only then does `br` run.
+  if (!verifyOperatorToken(request)) return unauthorizedResponse("json");
+
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > MAX_ACTION_BODY_BYTES) {
     return NextResponse.json({ error: "request body too large" }, { status: 413, headers: { "Cache-Control": "no-store" } });
@@ -1578,14 +1739,149 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = runBeadsAction(repoRootFromCwd(), payload);
-  if ("httpStatus" in result) {
-    return NextResponse.json({ error: result.error }, { status: result.httpStatus, headers: { "Cache-Control": "no-store" } });
+  const forgedKey = forbiddenIdentityKey(payload);
+  if (forgedKey) {
+    return NextResponse.json(
+      { error: `"${forgedKey}" cannot be supplied: the acting identity is derived from the authenticated principal session` },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const resolved = await resolveBeadsPrincipal(request.headers.get("cookie"), validatePrincipalSession);
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const spec = buildBeadsAction(payload, resolved.principal);
+  if ("error" in spec) {
+    return NextResponse.json({ error: spec.error }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+
+  // Evaluate close gates before execution, but defer the refusal until after
+  // the outbox attempt exists so gate failures are durable and queryable.
+  let closeGate: { failed: boolean; message: string; failing: string[]; digest: string } | null = null;
+  if (spec.action === "close") {
+    const beadId = actionId(payload)!;
+    const gates = parseJsonCommand("br", ["gate", "list", beadId, "--robot"], repoRootFromCwd());
+    const digest = evidenceDigest({ ok: gates.ok, status: gates.status ?? null, data: gates.data ?? null });
+    if (!gates.ok) {
+      closeGate = { failed: true, message: "close refused: gate ledger unreadable", failing: [], digest };
+    } else {
+      const failing = failingGateNames((gates.data as { results?: unknown } | undefined)?.results);
+      closeGate = {
+        failed: failing.length > 0,
+        message: failing.length > 0 ? `close blocked by failing gates: ${failing.join(", ")}` : "gates passed",
+        failing,
+        digest,
+      };
+    }
+  }
+
+  const receipt = beadsMutationReceipt(resolved.principal, spec.action, spec.command, spec.args, actionId(payload));
+  const persisted = await persistMutationReceipt(resolved, receipt);
+  if (!persisted.ok) {
+    return NextResponse.json(
+      { error: `mutation refused: governance receipt could not be written (${persisted.error})` },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const outboxAction = spec.action === "claim" || spec.action === "close" ? spec.action : null;
+  let outboxOperationId: string | null = null;
+  let outboxExecutionKey: string | null = null;
+  if (outboxAction) {
+    const taskId = actionTaskId(payload);
+    const beadId = actionId(payload);
+    const idempotencyKey = actionString(payload, "idempotency_key", 256);
+    const runId = actionString(payload, "run_id", 64);
+    if (!taskId || !beadId || !idempotencyKey || (outboxAction === "close" && (!runId || !UUID_RE.test(runId)))) {
+      return NextResponse.json(
+        { error: "claim/close requires valid task_id and idempotency_key; close also requires its successful correlated run_id" },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const prepared = await prepareOutbox(resolved, outboxAction, beadId, taskId, idempotencyKey, runId || undefined);
+    if (!prepared.ok) {
+      return NextResponse.json(
+        { error: `mutation refused: Beads outbox preparation failed (${prepared.error})` },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    outboxOperationId = prepared.operationId;
+    outboxExecutionKey = evidenceDigest({ idempotency_key: idempotencyKey, operation_id: prepared.operationId });
+  }
+
+  if (outboxOperationId && outboxExecutionKey) {
+    const begun = await beginOutbox(resolved.companyId, outboxOperationId, outboxExecutionKey);
+    if (!begun.ok) {
+      return NextResponse.json(
+        { error: `Beads execution could not begin (${begun.error})`, operation_id: outboxOperationId },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (!begun.created && begun.operationStatus === "applied") {
+      return NextResponse.json(
+        {
+          schema: "company_os.beads_viewer.action.v2",
+          generated_at: new Date().toISOString(),
+          principal: resolved.principal,
+          receipt: { recorded: true, action: receipt.action, subject_id: receipt.subject_id },
+          outbox: { operation_id: outboxOperationId, attempt_id: begun.attemptId, idempotent_replay: true },
+          result: { ok: true, idempotent_replay: true },
+        },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (!begun.created) {
+      return NextResponse.json(
+        { error: `Beads execution is already ${begun.operationStatus || "started"}; reconcile the durable attempt before any retry`, operation_id: outboxOperationId, attempt_id: begun.attemptId },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
+
+  if (outboxOperationId && closeGate?.failed) {
+    const observed = await observeOutbox(resolved.companyId, outboxOperationId, {
+      classification: "gate_failed",
+      external_status: "unknown",
+      exit_code: null,
+      result_digest: evidenceDigest({ kind: "gate_failure", failing: closeGate.failing }),
+      gate_evidence_digest: closeGate.digest,
+    });
+    return NextResponse.json(
+      {
+        error: observed.ok ? closeGate.message : `${closeGate.message}; outbox settlement failed (${observed.error})`,
+        failing_gates: closeGate.failing,
+        operation_id: outboxOperationId,
+      },
+      { status: observed.ok ? 409 : 502, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const result = runBeadsAction(repoRootFromCwd(), spec);
+  if (outboxOperationId) {
+    const classification = result.ok ? "applied" : result.status == null ? "ambiguous" : "command_failed";
+    const observed = await observeOutbox(resolved.companyId, outboxOperationId, {
+      classification,
+      external_status: result.ok ? (outboxAction === "claim" ? "in_progress" : "closed") : "unknown",
+      exit_code: result.status ?? null,
+      result_digest: evidenceDigest({ ok: result.ok, status: result.status ?? null, error_present: Boolean(result.error) }),
+      ...(outboxAction === "close" && closeGate ? { gate_evidence_digest: closeGate.digest } : {}),
+    });
+    if (!observed.ok) {
+      return NextResponse.json(
+        { error: `Beads command outcome requires reconciliation (${observed.error})`, operation_id: outboxOperationId, result },
+        { status: 502, headers: { "Cache-Control": "no-store" } },
+      );
+    }
   }
   return NextResponse.json(
     {
-      schema: "company_os.beads_viewer.action.v1",
+      schema: "company_os.beads_viewer.action.v2",
       generated_at: new Date().toISOString(),
+      principal: resolved.principal,
+      receipt: { recorded: true, action: receipt.action, subject_id: receipt.subject_id },
+      outbox: outboxOperationId ? { operation_id: outboxOperationId } : null,
       result,
     },
     { status: result.ok ? 200 : 502, headers: { "Cache-Control": "no-store" } },

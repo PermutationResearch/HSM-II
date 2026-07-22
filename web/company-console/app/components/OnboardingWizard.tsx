@@ -107,6 +107,7 @@ export function OnboardingWizard(props: Props) {
   } = props;
   const [contracts, setContracts] = useState<PackContract[]>([]);
   const [selectedPack, setSelectedPack] = useState("");
+  const [bootstrapToken, setBootstrapToken] = useState<{ principal: string; principal_token: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -185,6 +186,13 @@ export function OnboardingWizard(props: Props) {
       {obApplyMsg && (
         <div className="mb-4 rounded border border-emerald-900/50 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">
           {obApplyMsg}
+        </div>
+      )}
+      {bootstrapToken && (
+        <div className="mb-4 rounded border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-100">
+          <div className="font-semibold">Store this one-time owner token now</div>
+          <code className="mt-2 block select-all overflow-x-auto rounded bg-black/30 p-2 font-mono text-xs">{bootstrapToken.principal_token}</code>
+          <button type="button" className="mt-2 rounded border border-amber-300/40 px-3 py-1" onClick={async () => { await navigator.clipboard.writeText(bootstrapToken.principal_token); }}>Copy {bootstrapToken.principal} token</button>
         </div>
       )}
       <ActionBar>
@@ -411,6 +419,8 @@ export function OnboardingWizard(props: Props) {
                 const j = await r.json();
                 if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
                 const cid = (j as { company_id?: string }).company_id;
+                const governance = (j as { bootstrap?: { governance?: { owner_principal?: string; principal_token?: string } } }).bootstrap?.governance;
+                if (governance?.principal_token) setBootstrapToken({ principal: governance.owner_principal ?? "owner", principal_token: governance.principal_token });
                 setObApplyMsg(`Applied onboarding draft${cid ? ` · company_id ${cid}` : ""}.`);
                 if (cid) await onApplySuccess(cid);
               } catch (e) {
@@ -438,4 +448,3 @@ export function OnboardingWizard(props: Props) {
     </>
   );
 }
-

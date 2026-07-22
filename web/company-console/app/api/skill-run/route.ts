@@ -17,6 +17,7 @@ import {
   resolveAgentForPersona,
   resolveSkillSlugHint,
   upsertThreadSessionState,
+  workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 
 interface Body {
@@ -125,7 +126,7 @@ export async function POST(req: NextRequest) {
     state: {
       mode: "skill_run_api",
       skill: skillSlug,
-      loop_state: result.status === "running" ? "running" : "completed",
+      loop_state: workerLoopStateForStatus(result.status),
       compact_bytes: compact.bytes,
     },
   });
@@ -140,8 +141,10 @@ export async function POST(req: NextRequest) {
     execution_verified: result.executionVerified,
     summary: result.summary,
     finalized: result.finalized,
-    message: result.finalized
-      ? `Worker run finalized (${result.status}, mode=${result.executionMode}).`
+    message: result.status === "waiting"
+      ? "Worker run is waiting for operator input."
+      : result.finalized
+        ? `Worker run finalized (${result.status}, mode=${result.executionMode}).`
       : "Worker run dispatched; still running.",
   });
 }

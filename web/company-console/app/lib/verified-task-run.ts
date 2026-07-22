@@ -201,6 +201,7 @@ function statusFromRun(run: AgentRunRecord, meta: Record<string, unknown>): Veri
   if (loop === "paused_auth" || loop === "waiting_elicitation") return "blocked";
   if (run.status === "success") return "succeeded";
   if (run.status === "error" || run.status === "cancelled") return "failed";
+  if (run.status === "waiting") return "blocked";
   if (run.status === "running") return "running";
   return "queued";
 }

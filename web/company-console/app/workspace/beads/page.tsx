@@ -34,6 +34,7 @@ import {
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton } from "@/app/components/ui/skeleton";
+import { BeadCorrelationPanel } from "@/app/components/workspace/BeadCorrelationEvidence";
 import { BeadsFlowGraph } from "@/app/components/workspace/BeadsFlowGraph";
 import { cn } from "@/app/lib/utils";
 
@@ -1410,6 +1411,8 @@ function BeadsActionPanel({
           </pre>
         </div>
       ) : null}
+
+      {selectedId ? <BeadCorrelationPanel beadId={selectedId} /> : null}
     </section>
   );
 }

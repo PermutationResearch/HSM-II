@@ -6,6 +6,7 @@ import {
   type IntegrationDiscoveryRequest,
   type IntegrationSurfaceKind,
 } from "@/app/lib/integration-discovery";
+import { declaredBodyTooLarge, readBoundedUtf8Body } from "@/app/lib/integration-import";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,13 +28,20 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const raw = await req.text();
-  if (raw.length > MAX_REQUEST_BYTES) {
+  if (declaredBodyTooLarge(req.headers, MAX_REQUEST_BYTES)) {
     return NextResponse.json(
       { error: `request body exceeds maximum size (${MAX_REQUEST_BYTES} bytes)` },
       { status: 413 },
     );
   }
+  const boundedBody = await readBoundedUtf8Body(req.body, MAX_REQUEST_BYTES);
+  if (!boundedBody.ok) {
+    return NextResponse.json(
+      { error: `request body exceeds maximum size (${MAX_REQUEST_BYTES} bytes)` },
+      { status: 413 },
+    );
+  }
+  const raw = boundedBody.text;
   let parsed: unknown = {};
   if (raw.trim()) {
     try {

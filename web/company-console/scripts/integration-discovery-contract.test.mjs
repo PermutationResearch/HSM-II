@@ -48,10 +48,60 @@ test("integrations.sh-style discovery is exposed as a Company OS contract", () =
     assert.match(`${lib}\n${doc}`, new RegExp(needle), `missing Company OS integration field ${needle}`);
   });
 
+  [
+    "What To Copy From integrations.sh",
+    "Company OS Coding Contract",
+    "source facts",
+    "normalizer / resolver",
+    "typed Company OS document",
+    "API envelope",
+    "Workspace UI",
+    "AgentChat tool",
+    "proof receipt",
+    "contract test",
+    "Definition of done",
+  ].forEach((needle) => {
+    assert.match(doc, new RegExp(needle), `missing integrations.sh clarity contract term ${needle}`);
+  });
+
   assert.match(tools, /TOOL_INTEGRATION_DISCOVER/, "Rust tool constant missing");
   assert.match(tools, /CompanyIntegrationDiscoverTool/, "Rust tool struct missing");
   assert.match(tools, /\/api\/integrations-discovery/, "Rust tool must call the integration discovery route");
   assert.match(tools, /company_integration_discover/, "Rust tool name missing");
   assert.match(mod, /CompanyIntegrationDiscoverTool/, "main tool module must export/register integration discovery");
-  assert.match(registry, /company_integration_discover/, "ToolRegistry must classify integration discovery");
+  assert.match(mod, /company_integration_discover[\s\S]*network_request/, "ToolRegistry must classify integration discovery through canonical annotations");
+});
+
+test("integration import (executor lane) and the Workspace UI caller are wired", () => {
+  const importLib = read("web/company-console/app/lib/integration-import.ts");
+  const importRoute = read("web/company-console/app/api/integrations-discovery/import/route.ts");
+  const beadsCli = read("web/company-console/app/lib/beads-cli.ts");
+  const panel = read("web/company-console/app/components/workspace/CompanyIntegrationDiscoveryPanel.tsx");
+  const credentialsPage = read("web/company-console/app/workspace/credentials/page.tsx");
+  const tools = read("src/tools/company_os_tools.rs");
+  const mod = read("src/tools/mod.rs");
+  const registry = read("src/tools/registry.rs");
+
+  assert.match(importLib, /hsm\.company_os\.integration_import\.v1/, "import lib must emit the import schema");
+  assert.match(importLib, /needs_credentials/, "connector draft must be secret-free needs_credentials");
+  assert.match(importLib, /buildHealthCheckBeadArgs/, "import lib must build the br create argv");
+  assert.match(importRoute, /reviewed=true is required/, "import route must gate on reviewed=true");
+  assert.match(importRoute, /secrets are not accepted/, "import route must reject secret-bearing fields");
+  assert.match(importRoute, /connector-accounts/, "import route must target the connector-accounts API");
+  assert.match(importRoute, /companyOsServerFetch/, "connector writes must carry server-only Company OS authentication");
+  assert.match(importRoute, /withCompanyOsPrincipal/, "connector writes must inherit the validated principal session");
+  assert.match(importRoute, /result\.ok\s*\?\s*200\s*:\s*502/, "failed imports must not report HTTP 200");
+  assert.match(beadsCli, /runBrJson/, "shared br CLI runner missing");
+
+  assert.match(panel, /\/api\/integrations-discovery/, "workspace panel must call the discovery route");
+  assert.match(panel, /\/api\/integrations-discovery\/import/, "workspace panel must call the import route");
+  assert.match(panel, /aria-live/, "workspace panel must announce async results");
+  assert.match(credentialsPage, /CompanyIntegrationDiscoveryPanel/, "Connectors page must mount the discovery panel");
+
+  assert.match(tools, /company_integration_import/, "Rust import tool name missing");
+  assert.match(tools, /company_beads_insight/, "Rust beads insight tool name missing");
+  assert.match(mod, /CompanyIntegrationImportTool/, "main tool module must register integration import");
+  assert.match(mod, /CompanyBeadsInsightTool/, "main tool module must register beads insight");
+  assert.match(registry, /company_integration_import/, "ToolRegistry must classify integration import as mutating");
+  assert.match(registry, /company_beads_insight/, "ToolRegistry must classify beads insight as read-only");
 });

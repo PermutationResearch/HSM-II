@@ -1,10 +1,17 @@
 import type { NextRequest } from "next/server";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
+import {
+  buildScopedUpstreamUrl,
+  sanitizeProxyRequestHeaders,
+  sanitizeProxyResponseHeaders,
+} from "@/app/lib/proxy-safety";
+import { declaredBodyTooLarge, readBoundedBody } from "@/app/lib/integration-import";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const UPSTREAM = (process.env.HSM_AGENT_URL ?? process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
+const MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024;
 
 const HOP_BY_HOP = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -12,20 +19,31 @@ const HOP_BY_HOP = new Set([
 ]);
 
 async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Response> {
-  const sub = pathSegments.length ? pathSegments.join("/") : "";
-  const dest = `${UPSTREAM}/api/paperclip/${sub}${req.nextUrl.search}`;
+  let dest: string;
+  try {
+    dest = buildScopedUpstreamUrl(UPSTREAM, "/api/paperclip", pathSegments, req.nextUrl.search);
+  } catch {
+    return Response.json({ error: "invalid Paperclip proxy path" }, { status: 400 });
+  }
   const headers = new Headers();
   req.headers.forEach((value, key) => {
     const k = key.toLowerCase();
     if (!HOP_BY_HOP.has(k) && k !== "host") headers.set(key, value);
   });
-  const init: RequestInit = { method: req.method, headers, redirect: "manual" };
+  const safeHeaders = sanitizeProxyRequestHeaders(headers);
+  const init: RequestInit = { method: req.method, headers: safeHeaders, redirect: "manual" };
   if (req.method !== "GET" && req.method !== "HEAD") {
-    init.body = await req.arrayBuffer();
+    if (declaredBodyTooLarge(req.headers, MAX_PROXY_BODY_BYTES)) {
+      return Response.json({ error: "request body too large" }, { status: 413 });
+    }
+    const body = await readBoundedBody(req.body, MAX_PROXY_BODY_BYTES);
+    if (!body.ok) {
+      return Response.json({ error: "request body too large" }, { status: 413 });
+    }
+    init.body = body.bytes;
   }
   const res = await fetch(dest, init);
-  const out = new Headers(res.headers);
-  out.delete("transfer-encoding");
+  const out = sanitizeProxyResponseHeaders(res.headers);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });
 }
 

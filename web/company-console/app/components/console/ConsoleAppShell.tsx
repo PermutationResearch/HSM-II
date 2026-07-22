@@ -12,39 +12,20 @@ import {
   type SetStateAction,
 } from "react";
 import {
-  Activity,
-  BarChart3,
-  BookOpen,
-  Bot,
-  BrainCircuit,
   ClipboardCheck,
   ChevronDown,
-  CircleDollarSign,
-  ClipboardList,
   Command as CommandIcon,
-  Cpu,
-  Database,
-  Files,
   FolderKanban,
   GitBranch,
-  LayoutDashboard,
-  Layers,
-  Mic,
-  Network,
+  MessagesSquare,
   Settings,
   Sparkles,
-  Star,
   TrendingUp,
   Camera,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
   PanelRightClose,
-  PlugZap,
-  Rocket,
-  ShieldCheck,
-  Store,
-  Users,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -69,54 +50,101 @@ import { ExecutionProfileControl } from "@/app/components/console/ExecutionProfi
 import { PowerModeBanner, PowerModeControl } from "@/app/components/console/PowerModeControl";
 import { usePowerMode } from "@/app/context/PowerModeContext";
 import { POWER_MODE_NAV } from "@/app/lib/power-mode";
+import { workspaceNavActive } from "@/app/lib/workspace-nav";
 
 type NavItem = { href: string; label: string; icon: LucideIcon; title: string };
 
 /** Short primary list — everyday surfaces only (Apple-style shallow nav). */
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
-  { href: "/workspace/start", label: "Start", icon: Rocket, title: "First-run setup and proof demo" },
-  { href: "/workspace/dashboard", label: "Dashboard", icon: LayoutDashboard, title: "Overview: agents, tasks, spend" },
-  { href: "/workspace/issues", label: "Tasks", icon: FolderKanban, title: "All work — create, track, filter" },
-  { href: "/workspace/beads", label: "Beads", icon: GitBranch, title: "Beads task ledger and robot triage" },
-  { href: "/workspace/scenarios", label: "Scenarios", icon: BarChart3, title: "Forecasts and decision rehearsal" },
-  { href: "/workspace/business-data", label: "Data", icon: Database, title: "Business entities, definitions, quality, and analytics" },
-  { href: "/workspace/approvals", label: "Inbox", icon: ShieldCheck, title: "Decisions waiting on you" },
-  { href: "/workspace/agents", label: "Agents", icon: Bot, title: "Team roster, skills, workspace files" },
-  { href: "/workspace/quality", label: "Results", icon: ClipboardCheck, title: "Quality, evidence, and promotion readiness" },
-  { href: "/workspace/files", label: "Files", icon: Files, title: "Workspace files and document evidence" },
-  { href: "/workspace/hire", label: "Hire", icon: Users, title: "Build your AI team — $5/agent" },
-  { href: "/workspace/models", label: "Models", icon: BrainCircuit, title: "Provider keys and connection tests" },
-  { href: "/workspace/costs", label: "Costs", icon: CircleDollarSign, title: "Cost by agent and task" },
+  { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
+  { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
+  { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
+  { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
 ];
 
 /** Everything else — progressive disclosure so the rail stays calm. */
-const WORKSPACE_NAV_MORE: NavItem[] = [
-  { href: "/workspace/my-work", label: "My work", icon: ClipboardList, title: "Tasks assigned to you" },
-  { href: "/workspace/search", label: "Search", icon: CommandIcon, title: "Company-wide search" },
-  { href: "/workspace/voice", label: "Voice", icon: Mic, title: "Reviewed dictation to verified task evidence" },
-  { href: "/workspace/review", label: "Review", icon: ClipboardCheck, title: "Diff review and worktree recovery" },
-  { href: "/workspace/runs", label: "Verified runs", icon: Activity, title: "Evidence-backed task run envelopes" },
-  { href: "/workspace/browser-lab", label: "Browser Lab", icon: Cpu, title: "Browser-local agent workspace, checkpoints, and receipts" },
-  { href: "/workspace/pixels", label: "Agent Pixels", icon: Camera, title: "Pixel operations map for agents, tasks, proof, and approvals" },
-  { href: "/workspace/routines", label: "Routines", icon: GitBranch, title: "Routine runs, env, and coalescing" },
-  { href: "/workspace/squads", label: "Squads", icon: Users, title: "Stable agent-team routing" },
-  { href: "/workspace/permissions", label: "Grants", icon: ShieldCheck, title: "Protected assignment permissions" },
-  { href: "/workspace/sync", label: "Sync", icon: TrendingUp, title: "Import, export, and local-cloud activation" },
-  { href: "/workspace/notifications", label: "Notify", icon: Zap, title: "Slack and Discord notifications" },
-  { href: "/workspace/trace", label: "Trust trail", icon: Activity, title: "Evidence, verification, and run history" },
-  { href: "/workspace/dead-star", label: "Dead Star", icon: Star, title: "Preserved contributors and royalty ledger" },
-  { href: "/workspace/automations", label: "Automations", icon: Zap, title: "One-click agent tasks — reports, triage, quality scans" },
-  { href: "/workspace/mission-control", label: "Guardrails", icon: CommandIcon, title: "When agents run — limits and concurrency" },
-  { href: "/workspace/workflows", label: "Flows", icon: GitBranch, title: "Multi-step pipelines" },
-  { href: "/workspace/council", label: "Council", icon: Users, title: "Multi-agent decisions" },
-  { href: "/workspace/playbooks", label: "Playbooks", icon: BookOpen, title: "SOPs and procedures" },
-  { href: "/workspace/marketplace", label: "Skills", icon: Store, title: "Install company packs and skills" },
-  { href: "/workspace/credentials", label: "Connectors", icon: PlugZap, title: "API keys and integrations" },
-  { href: "/workspace/intelligence", label: "Activity", icon: BrainCircuit, title: "Goals and workflow feed" },
-  { href: "/workspace/graph", label: "Map", icon: Network, title: "How knowledge connects" },
-  { href: "/workspace/runtime", label: "System health", icon: Cpu, title: "Local services and detected tools" },
-  { href: "/workspace/architecture", label: "Lab system", icon: Layers, title: "Advanced architecture and configuration" },
-  { href: "/workspace/settings", label: "Settings", icon: Settings, title: "Console preferences" },
+const WORKSPACE_NAV_MORE: NavItem[] = [];
+
+/**
+ * Every workspace surface, grouped by job. This is the single source of truth
+ * for the Operate hub — surfaces live here as sections, not nav destinations.
+ * Vocabulary contract: work = "task", evidence = "receipt", automation = "daemon".
+ */
+export type SurfaceDirectoryEntry = { href: string; label: string; title: string };
+export type SurfaceDirectorySection = { heading: string; blurb: string; entries: SurfaceDirectoryEntry[] };
+
+export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
+  {
+    heading: "Work views",
+    blurb: "Lenses over the same task ledger.",
+    entries: [
+      { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
+      { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
+      { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
+      { href: "/workspace/search", label: "Search", title: "Company-wide search" },
+      { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
+    ],
+  },
+  {
+    heading: "Automation",
+    blurb: "Daemons do narrow, repeatable company work with receipts.",
+    entries: [
+      { href: "/workspace/daemons", label: "Daemons", title: "Versioned DAEMON.md automation packages" },
+      { href: "/workspace/workflows", label: "Daemon flows", title: "Multi-step compiled pipelines" },
+      { href: "/workspace/routines", label: "Daemon runs", title: "Runs, env, and coalescing" },
+      { href: "/workspace/automations", label: "One-click tasks", title: "Reports, triage, quality scans" },
+      { href: "/workspace/mission-control", label: "Guardrails", title: "When daemons run — limits and concurrency" },
+      { href: "/workspace/playbooks", label: "SOPs", title: "Author procedures and implement them as tasks" },
+      { href: "/workspace/context-canvas", label: "Context canvas", title: "Branch from documents, receipts, and tasks" },
+    ],
+  },
+  {
+    heading: "Access & governance",
+    blurb: "Who may act, with what authority, on whose behalf.",
+    entries: [
+      { href: "/workspace/governance", label: "Governance", title: "Principal authentication, scoped delegation, enforcement policy" },
+      { href: "/workspace/permissions", label: "Grants", title: "Protected assignment permissions" },
+      { href: "/workspace/credentials", label: "Connectors", title: "API keys and integrations" },
+      { href: "/workspace/models", label: "Models", title: "Provider keys and connection tests" },
+    ],
+  },
+  {
+    heading: "Team",
+    blurb: "The agents doing the work.",
+    entries: [
+      { href: "/workspace/agents", label: "Agents", title: "Team roster, skills, workspace files" },
+      { href: "/workspace/hire", label: "Hire", title: "Build your AI team" },
+      { href: "/workspace/squads", label: "Squads", title: "Stable agent-team routing" },
+      { href: "/workspace/council", label: "Council", title: "Multi-agent decisions" },
+      { href: "/workspace/marketplace", label: "Skills", title: "Install company packs and skills" },
+    ],
+  },
+  {
+    heading: "Data & memory",
+    blurb: "What the company knows.",
+    entries: [
+      { href: "/workspace/business-data", label: "Business Data", title: "Business entities, definitions, quality, and analytics" },
+      { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
+      { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
+      { href: "/workspace/intelligence", label: "Activity", title: "Goals and workflow feed" },
+      { href: "/workspace/dialogue", label: "Dialogue branches", title: "Session reasoning branches, rewind, and fork with receipts" },
+    ],
+  },
+  {
+    heading: "Spend & system",
+    blurb: "Cost, health, and advanced configuration.",
+    entries: [
+      { href: "/workspace/costs", label: "Spend", title: "Cost by agent and task" },
+      { href: "/workspace/runtime", label: "System health", title: "Local services and detected tools" },
+      { href: "/workspace/notifications", label: "Notify", title: "Slack and Discord notifications" },
+      { href: "/workspace/pixels", label: "Agent Pixels", title: "Pixel operations map for agents and tasks" },
+      { href: "/workspace/browser-lab", label: "Browser agent", title: "Browser-local agent workspace, checkpoints, and receipts" },
+      { href: "/workspace/dead-star", label: "Dead Star", title: "Preserved contributors and royalty ledger" },
+      { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
+      { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
+    ],
+  },
 ];
 
 const POWER_NAV_ICONS: Record<string, LucideIcon> = {
@@ -127,12 +155,59 @@ const POWER_NAV_ICONS: Record<string, LucideIcon> = {
   "/workspace/settings": Settings,
 };
 
-function workspaceNavActive(pathname: string | null, href: string): boolean {
-  if (!pathname) return false;
-  if (pathname === href) return true;
-  if (href === "/workspace/dashboard") return false;
-  if (href === "/workspace/agents" && /^\/workspace\/agents(\/|$)/i.test(pathname)) return true;
-  return pathname.startsWith(href + "/");
+/** Sibling views of one primary destination, shown as a tab strip under the header. */
+type FamilyTab = { href: string; label: string };
+const WORK_FAMILY_TABS: FamilyTab[] = [
+  { href: "/workspace/issues", label: "All tasks" },
+  { href: "/workspace/my-work", label: "Your tasks" },
+  { href: "/workspace/approvals", label: "Approvals" },
+  { href: "/workspace/beads", label: "Ledger" },
+];
+const PROOF_FAMILY_TABS: FamilyTab[] = [
+  { href: "/workspace/quality", label: "Quality" },
+  { href: "/workspace/runs", label: "Run receipts" },
+  { href: "/workspace/trace", label: "Trust trail" },
+];
+
+function familyTabsForPath(pathname: string | null): { name: string; tabs: FamilyTab[] } | null {
+  if (!pathname) return null;
+  if (WORK_FAMILY_TABS.some((t) => pathname === t.href || pathname.startsWith(t.href + "/"))) {
+    return { name: "Work", tabs: WORK_FAMILY_TABS };
+  }
+  if (PROOF_FAMILY_TABS.some((t) => pathname === t.href || pathname.startsWith(t.href + "/"))) {
+    return { name: "Proof", tabs: PROOF_FAMILY_TABS };
+  }
+  return null;
+}
+
+function FamilyTabStrip({ pathname }: { pathname: string | null }) {
+  const family = familyTabsForPath(pathname);
+  if (!family) return null;
+  return (
+    <nav
+      aria-label={`${family.name} views`}
+      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-3 py-1.5 sm:px-4"
+    >
+      {family.tabs.map((tab) => {
+        const active = pathname === tab.href || (pathname ?? "").startsWith(tab.href + "/");
+        return (
+          <Link
+            key={tab.href}
+            href={tab.href}
+            aria-current={active ? "page" : undefined}
+            className={cn(
+              "whitespace-nowrap rounded-full px-3 py-1 font-sans text-[12.5px] transition-colors duration-[130ms]",
+              active
+                ? "bg-[color:var(--apple-fill-primary)] font-medium text-[color:var(--apple-label)]"
+                : "text-[color:var(--apple-secondary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]",
+            )}
+          >
+            {tab.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
 }
 
 type Crumb = { label: string; href: string | null };
@@ -175,38 +250,40 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   }
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
   if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
-  if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Mission Control", href: null }];
-  if (pathname.startsWith("/workspace/issues")) return [root, { label: "Issues", href: null }];
-  if (pathname.startsWith("/workspace/beads")) return [root, { label: "Beads Viewer", href: null }];
+  if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Guardrails", href: null }];
+  if (pathname.startsWith("/workspace/operate")) return [root, { label: "Operate", href: null }];
+  if (pathname.startsWith("/workspace/issues")) return [root, { label: "Work", href: null }];
+  if (pathname.startsWith("/workspace/beads")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Ledger", href: null }];
   if (pathname.startsWith("/workspace/scenarios")) return [root, { label: "Scenario Lab", href: null }];
   if (pathname.startsWith("/workspace/business-data")) return [root, { label: "Business Data", href: null }];
-  if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Workflows", href: null }];
+  if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Daemon flows", href: null }];
   if (pathname.startsWith("/workspace/browser-lab")) return [root, { label: "Browser Agent Lab", href: null }];
   if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];
   if (pathname.startsWith("/workspace/squads")) return [root, { label: "Squads", href: null }];
-  if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Approvals", href: null }];
-  if (pathname.startsWith("/workspace/quality")) return [root, { label: "Results", href: null }];
+  if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Approvals", href: null }];
+  if (pathname.startsWith("/workspace/quality")) return [root, { label: "Proof", href: null }];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
   if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Lab System", href: null }];
   if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
   if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
-  if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "Playbooks", href: null }];
-  if (pathname.startsWith("/workspace/my-work")) return [root, { label: "My Work", href: null }];
+  if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "SOPs", href: null }];
+  if (pathname.startsWith("/workspace/my-work")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
   if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];
-  if (pathname.startsWith("/workspace/runs")) return [root, { label: "Verified Runs", href: null }];
-  if (pathname.startsWith("/workspace/routines")) return [root, { label: "Routines", href: null }];
+  if (pathname.startsWith("/workspace/runs")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipts", href: null }];
+  if (pathname.startsWith("/workspace/routines")) return [root, { label: "Daemon runs", href: null }];
   if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
+  if (pathname.startsWith("/workspace/governance")) return [root, { label: "Governance", href: null }];
   if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
   if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
-  if (pathname.startsWith("/workspace/automations")) return [root, { label: "Automations", href: null }];
+  if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
-  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Trust Trail", href: null }];
+  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trust trail", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
 }
@@ -470,6 +547,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
+            {WORKSPACE_NAV_MORE.length > 0 || hydratedPowerNav.length > 0 ? (
             <details
               className="mt-0.5 rounded-xl overflow-hidden"
               onToggle={(e) => setMoreNavOpen((e.target as HTMLDetailsElement).open)}
@@ -543,6 +621,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 ) : null}
               </div>
             </details>
+            ) : null}
             <div className="mt-1 border-t border-[color:var(--apple-sidebar-border)] pt-2">
               <WorkspaceProjectsNav />
             </div>
@@ -593,54 +672,25 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <PanelLeftOpen className="size-4" strokeWidth={1.5} aria-hidden />
             <span className="sr-only">Expand workspace navigation</span>
           </Button>
-          <Link
-            href="/workspace/dashboard"
-            title="Dashboard"
-            className="mt-3 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <LayoutDashboard className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Dashboard</span>
-          </Link>
-          <Link
-            href="/workspace/issues"
-            title="Tasks"
-            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <FolderKanban className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Tasks</span>
-          </Link>
-          <Link
-            href="/workspace/approvals"
-            title="Approvals"
-            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <ShieldCheck className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Approvals</span>
-          </Link>
-          <Link
-            href="/workspace/agents"
-            title="Agents"
-            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <Bot className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Agents</span>
-          </Link>
-          <Link
-            href="/workspace/quality"
-            title="Results"
-            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <ClipboardCheck className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Results</span>
-          </Link>
-          <Link
-            href="/workspace/costs"
-            title="Spend"
-            className="mt-1 flex size-9 items-center justify-center rounded-xl text-[color:var(--apple-tertiary-label)] outline-none hover:bg-[color:var(--apple-fill-primary)] hover:text-[color:var(--apple-label)] focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]"
-          >
-            <CircleDollarSign className="size-5 shrink-0" strokeWidth={1.5} aria-hidden />
-            <span className="sr-only">Spend</span>
-          </Link>
+          {WORKSPACE_NAV_PRIMARY.map(({ href, label, icon: Icon, title }, i) => {
+            const active = workspaceNavActive(pathname, href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                title={title}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  i === 0 ? "mt-3" : "mt-1",
+                  "nd-ws-nav-link flex size-9 items-center justify-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 transition-colors duration-[130ms]",
+                  active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
+                )}
+              >
+                <Icon className={cn("size-5 shrink-0", active ? "opacity-100" : "opacity-60")} strokeWidth={1.5} aria-hidden />
+                <span className="sr-only">{label}</span>
+              </Link>
+            );
+          })}
         </aside>
       )}
 
@@ -751,6 +801,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </>
           ) : null}
         </header>
+
+        <FamilyTabStrip pathname={pathname} />
 
         <PowerModeBanner />
 

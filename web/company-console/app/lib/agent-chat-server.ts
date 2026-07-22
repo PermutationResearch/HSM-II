@@ -50,9 +50,16 @@ import {
   runOperatorAxGateTurn,
 } from "@/app/lib/agent-chat-ax-gate";
 import { resolveAgentChatBackendFromEnv } from "@/app/lib/agent-chat-provider.mjs";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import { buildIntelContextPrefix } from "@/app/lib/hsm-intel-context";
 import { openCodeEscalationEnabled, tryOpenCodeEscalation } from "@/app/lib/opencode-escalation";
-export { classifyAgentChatOutcome, type AgentChatOutcome } from "@/app/lib/agent-chat-outcome";
+export {
+  classifyAgentChatOutcome,
+  workerLoopStateForStatus,
+  type AgentChatOutcome,
+} from "@/app/lib/agent-chat-outcome";
+
+const fetch = companyOsServerFetch;
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 export const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
@@ -1977,7 +1984,7 @@ export type WorkerDispatchResult =
   | {
       ok: true;
       runId: string | null;
-      status: "running" | "success" | "error";
+      status: "running" | "waiting" | "success" | "error";
       executionMode: ExecutionMode;
       workerEvidence: boolean;
       executionVerified: boolean;
@@ -2600,19 +2607,6 @@ function detectWorkerExecutionFailureReason(summary: string): string | null {
   return null;
 }
 
-async function patchTaskRunTelemetryError(taskId: string, summary: string): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/run-telemetry`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      run_status: "error",
-      tool_calls: 0,
-      log_append: `[worker gate] ${summary}\n`,
-      clear_log: false,
-    }),
-  }).catch((error) => logBestEffortFailure("worker task telemetry error patch", error));
-}
-
 /** Planning/analysis cues that reasoning models leak before the real answer. */
 const REASONING_PREAMBLE_CUES = [
   "we need to",
@@ -3133,6 +3127,7 @@ export async function dispatchSkillToWorker(params: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: "error",
+          expected_status: "running",
           summary: "Canonical harness finished without tool evidence.",
           finished_at: true,
           meta: {
@@ -3293,12 +3288,12 @@ export async function dispatchSkillToWorker(params: {
       const summary =
         `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; ` +
         "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
-      await patchTaskRunTelemetryError(activeTaskId, summary);
       await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: "error",
+          expected_status: "running",
           summary,
           finished_at: true,
           meta: {
@@ -3393,6 +3388,28 @@ export async function dispatchSkillToWorker(params: {
       await patchRunMetaExecutionMode(companyId, runId, runJson.run?.meta, "worker", false);
     }
 
+    if (taskRunStatus === "waiting") {
+      const logTail =
+        typeof task?.run?.log_tail === "string" && task.run.log_tail.trim() ? task.run.log_tail : "";
+      latestSummary = pickWorkerFinalizeSummary({
+        runSummaryInitial: runSummary,
+        storedSummary: (runJson.run?.summary ?? "").trim(),
+        logTail,
+        taskRunStatus,
+        taskToolCalls,
+      });
+      return {
+        ok: true,
+        runId,
+        status: "waiting",
+        executionMode: sawWorkerEvidence ? "worker" : latestMode,
+        workerEvidence: sawWorkerEvidence,
+        executionVerified: false,
+        summary: latestSummary,
+        finalized: true,
+      };
+    }
+
     if (taskRunStatus === "success" || taskRunStatus === "error") {
       // Terminal transition often lands on the same poll as the first snapshot with tool_counts /
       // log_tail populated — re-fetch once before rejecting so we do not 409 a run that did tools.
@@ -3435,12 +3452,12 @@ export async function dispatchSkillToWorker(params: {
       }
       if (requireWorkerEvidence && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
         const summary = "Worker run finished without tool evidence; refusing optimistic completion.";
-        await patchTaskRunTelemetryError(activeTaskId, summary);
         await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             status: "error",
+            expected_status: "running",
             summary,
             finished_at: true,
             meta: {
@@ -3480,12 +3497,12 @@ export async function dispatchSkillToWorker(params: {
           : !sawWorkerEvidence
             ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
             : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
-        await patchTaskRunTelemetryError(activeTaskId, summary);
         await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             status: "error",
+            expected_status: "running",
             summary,
             finished_at: true,
             meta: {
@@ -3519,6 +3536,7 @@ export async function dispatchSkillToWorker(params: {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               status: "error",
+              expected_status: "running",
               summary,
               finished_at: true,
               meta: {
@@ -3622,6 +3640,7 @@ ${oc.summary}`;
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         status: "error",
+        expected_status: "running",
         summary,
         finished_at: true,
         meta: {

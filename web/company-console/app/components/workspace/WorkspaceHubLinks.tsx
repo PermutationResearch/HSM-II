@@ -16,9 +16,9 @@ const GROUPS: HubGroup[] = [
     blurb: "Triage tasks and human gates",
     links: [
       { href: "/workspace/dashboard", label: "Dashboard", hint: "Company overview, counts, and shortcuts into queues" },
-      { href: "/workspace/issues", label: "Issues", hint: "All tasks — filter by state, owner, or priority" },
+      { href: "/workspace/issues", label: "All tasks", hint: "Every task — filter by state, owner, or priority" },
       { href: "/workspace/approvals", label: "Approvals", hint: "Items waiting on policy or human decision" },
-      { href: "/workspace/my-work", label: "My work", hint: "Tasks relevant to you" },
+      { href: "/workspace/my-work", label: "Your tasks", hint: "Tasks relevant to you" },
     ],
   },
   {
@@ -27,8 +27,9 @@ const GROUPS: HubGroup[] = [
     blurb: "Agents, SOPs, and packs",
     links: [
       { href: "/workspace/agents", label: "Agents", hint: "Roster agents, workspace files, memory, skills" },
+      { href: "/workspace/coordination", label: "Coordination", hint: "Durable agent channels, delivery, and acknowledgements" },
       { href: "/workspace/credentials", label: "Connectors", hint: "Company API keys, connectors, and MCP-ready service auth" },
-      { href: "/workspace/playbooks", label: "Playbooks", hint: "Author SOPs and implement as tasks" },
+      { href: "/workspace/playbooks", label: "SOPs", hint: "Author procedures and implement as tasks" },
       { href: "/workspace/marketplace", label: "Marketplace", hint: "Add or install company packs from catalog" },
     ],
   },
