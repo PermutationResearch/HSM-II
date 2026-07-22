@@ -65,7 +65,9 @@ impl PersistenceAdapter for FakePersistence {
         let key = (intent.scope.authority_id.clone(), intent.effect_id.clone());
         match effects.get(&key) {
             Some(StoredEffect::Complete(receipt))
-                if receipt.input_digest == intent.input_digest =>
+                if receipt.scope == intent.scope
+                    && receipt.action == intent.action
+                    && receipt.input_digest == intent.input_digest =>
             {
                 Ok(EffectClaim::Replay {
                     receipt: receipt.clone(),
@@ -74,7 +76,11 @@ impl PersistenceAdapter for FakePersistence {
             Some(StoredEffect::Complete(_)) => Ok(EffectClaim::ReconciliationRequired {
                 reason: "effect id was completed with different input".into(),
             }),
-            Some(StoredEffect::InFlight(lease)) if lease.input_digest == intent.input_digest => {
+            Some(StoredEffect::InFlight(lease))
+                if lease.scope == intent.scope
+                    && lease.action == intent.action
+                    && lease.input_digest == intent.input_digest =>
+            {
                 Ok(EffectClaim::ReconciliationRequired {
                     reason: "matching effect may already be in flight".into(),
                 })

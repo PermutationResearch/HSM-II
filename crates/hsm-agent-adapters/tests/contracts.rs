@@ -121,6 +121,27 @@ async fn persistence_fails_closed_for_in_flight_or_conflicting_effects() {
         persistence.claim(intent("sha256:b")).await,
         Ok(EffectClaim::ReconciliationRequired { .. })
     ));
+    let mut different_action = intent("sha256:a");
+    different_action.action = "delete_file".into();
+    assert!(matches!(
+        persistence.claim(different_action).await,
+        Ok(EffectClaim::ReconciliationRequired { .. })
+    ));
+}
+
+#[tokio::test]
+async fn persistence_isolates_effect_identity_by_authority() {
+    let persistence = FakePersistence::default();
+    assert!(matches!(
+        persistence.claim(intent("sha256:a")).await,
+        Ok(EffectClaim::Execute { .. })
+    ));
+    let mut foreign = intent("sha256:a");
+    foreign.scope.authority_id = "authority-b".into();
+    assert!(matches!(
+        persistence.claim(foreign).await,
+        Ok(EffectClaim::Execute { .. })
+    ));
 }
 
 #[tokio::test]
@@ -235,6 +256,42 @@ async fn mismatched_evidence_is_rejected_before_execution() {
         })
         .await
         .expect_err("mismatched digest must fail");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+    assert_eq!(execution.call_count(), 0);
+}
+
+#[tokio::test]
+async fn mismatched_authority_is_rejected_before_execution() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let execution = FakeExecution::default();
+    let receipt = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: "sha256:a".into(),
+        })
+        .await
+        .expect("allow receipt");
+    let mut foreign_scope = scope();
+    foreign_scope.authority_id = "authority-b".into();
+    let error = execution
+        .execute(ExecutionRequest {
+            scope: foreign_scope.clone(),
+            action: "write_file".into(),
+            input_digest: "sha256:a".into(),
+            input: serde_json::json!({}),
+            lease: hsm_agent_adapters::EffectLease {
+                scope: foreign_scope,
+                effect_id: "effect-a".into(),
+                action: "write_file".into(),
+                input_digest: "sha256:a".into(),
+                generation: 1,
+            },
+            governance: receipt,
+        })
+        .await
+        .expect_err("cross-authority receipt must fail");
     assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
     assert_eq!(execution.call_count(), 0);
 }
