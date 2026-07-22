@@ -22,7 +22,7 @@ pub use super::dynamic_workflow::{
     dynamic_workflow_pattern, dynamic_workflow_plan_inner, dynamic_workflow_steps,
     DynamicWorkflowPlanRequest,
 };
-pub use super::http_worker::{execute_worker_inner, ExecuteTaskWorkerBody};
+pub use super::http_worker::ExecuteTaskWorkerBody;
 pub use super::snapshot_service::{
     snapshot_create_inner, snapshot_get_inner, snapshot_hash, snapshot_list_inner,
     snapshot_replay_inner, CreateSnapshotBody, ListSnapshotsQuery,
@@ -80,6 +80,21 @@ impl From<(StatusCode, Json<Value>)> for NativeApiError {
 }
 
 // ── NIF alias: run_skill/2 ───────────────────────────────────────────────────
+
+/// Native-surface execute-worker entrypoint shared by Rust SDK and future NIF callers.
+pub async fn execute_worker_inner(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    super::http_worker::execute_worker_inner_for_surface(
+        st,
+        task_id,
+        body,
+        hsm_agent_runtime::RuntimeSurface::NativeWorker,
+    )
+    .await
+}
 
 /// Dispatch an execute-worker run (async background execution, immediate ack JSON).
 ///

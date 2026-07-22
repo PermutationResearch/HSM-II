@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::console::ConsoleState;
+use hsm_agent_runtime::RuntimeSurface;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::future::Future;
@@ -1766,6 +1767,15 @@ pub async fn execute_worker_inner(
     task_id: Uuid,
     body: ExecuteTaskWorkerBody,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    execute_worker_inner_for_surface(st, task_id, body, RuntimeSurface::Console).await
+}
+
+pub(crate) async fn execute_worker_inner_for_surface(
+    st: &ConsoleState,
+    task_id: Uuid,
+    body: ExecuteTaskWorkerBody,
+    runtime_surface: RuntimeSurface,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -2567,20 +2577,21 @@ pub async fn execute_worker_inner(
                             .map(|p| p.to_string_lossy().to_string()),
                     };
                     let worker_timeout_secs = operator_worker_timeout_secs();
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(worker_timeout_secs),
-                        with_company_tool_scope(
+                    match super::native_runtime_adapter::run_native_hermes_turn(
+                        agent,
+                        super::native_runtime_adapter::NativeRuntimeTurnContext::new(
+                            runtime_surface,
+                            &native_session_id_bg,
+                            dispatch_identity.correlation_key(),
                             task_company_id.to_string(),
                             task_id.to_string(),
-                            crate::runtime_control::with_completion_task_key(
-                                dispatch_identity.correlation_key(),
-                                agent.handle_message(msg),
-                            ),
+                            std::time::Duration::from_secs(worker_timeout_secs),
                         ),
+                        msg,
                     )
                     .await
                     {
-                        Ok(Ok(reply)) => {
+                        Ok(reply) => {
                             let mut log = if ralph_max > 0 {
                                 format!(
                                     "[ralph {}/{}] worker reply: {}\n",
@@ -2612,7 +2623,15 @@ pub async fn execute_worker_inner(
                             }
                             (status, 0i32, log, Some(reply))
                         }
-                        Ok(Err(e)) => {
+                        Err(super::native_runtime_adapter::NativeRuntimeTurnError::TimedOut(_)) => {
+                            (
+                                "error".to_string(),
+                                0i32,
+                                format!("worker timed out after {worker_timeout_secs}s\n"),
+                                None,
+                            )
+                        }
+                        Err(e) => {
                             tracing::error!(
                                 target: "hsm_worker_receipts",
                                 error = %e,
@@ -2627,12 +2646,6 @@ pub async fn execute_worker_inner(
                                 None,
                             )
                         }
-                        Err(_) => (
-                            "error".to_string(),
-                            0i32,
-                            format!("worker timed out after {worker_timeout_secs}s\n"),
-                            None,
-                        ),
                     }
                 }
                 Err(e) => {

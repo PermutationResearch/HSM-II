@@ -88,6 +88,7 @@ pub mod model_gateway;
 pub mod model_governance;
 pub mod models_api;
 pub mod native_api;
+mod native_runtime_adapter;
 pub mod onboarding_contracts;
 mod openapi_connector;
 mod paperclip_import;
