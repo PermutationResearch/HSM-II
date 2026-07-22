@@ -6,7 +6,8 @@
   "included_count": 487,
   "excluded_count": 324,
   "unaccounted_count": 0,
-  "digest": "bb603520243e2883ad39f7dc79a3ae2d51a8da5083647c8e6de16fb273cc40d4",
+  "digest_scope": "included_paths_and_groups",
+  "digest": "ef66bf4fcd04885e36ccbe7360f1b148d3672d0d798be6875c90460dcb2a1821",
   "counts": {
     "company_console": 85,
     "generated_history_and_run_artifacts": 291,

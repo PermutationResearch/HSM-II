@@ -132,7 +132,11 @@ const included = entries.filter((entry) => entry.disposition === "include");
 const excluded = entries.filter((entry) => entry.disposition === "exclude");
 const unaccounted = entries.filter((entry) => entry.disposition === "unaccounted");
 const digest = createHash("sha256")
-  .update(entries.map((entry) => `${entry.path}\t${entry.group}\n`).join(""))
+  // Freeze the release set, not volatile excluded artifacts such as Beads gate
+  // history. Exclusions must still match a named rule and any unaccounted path
+  // fails below, but recording verification evidence must not invalidate the
+  // baseline it just verified.
+  .update(included.map((entry) => `${entry.path}\t${entry.group}\n`).join(""))
   .digest("hex");
 
 const report = {
@@ -155,11 +159,16 @@ const report = {
 
 if (manifestPath) {
   const mismatches = [];
-  for (const key of ["schema", "base_commit", "branch", "entry_count", "included_count", "excluded_count", "unaccounted_count", "digest"]) {
+  for (const key of ["schema", "base_commit", "branch", "included_count", "unaccounted_count", "digest"]) {
     if (expected[key] !== report[key]) mismatches.push(`${key}: expected ${expected[key]} got ${report[key]}`);
   }
-  if (JSON.stringify(expected.counts) !== JSON.stringify(report.counts)) {
-    mismatches.push("group counts differ");
+  const includedGroups = rules
+    .filter((rule) => rule.disposition === "include")
+    .map((rule) => rule.group);
+  for (const group of includedGroups) {
+    if (expected.counts?.[group] !== report.counts?.[group]) {
+      mismatches.push(`${group} count: expected ${expected.counts?.[group]} got ${report.counts?.[group]}`);
+    }
   }
   report.matches_manifest = mismatches.length === 0;
   report.mismatches = mismatches;
