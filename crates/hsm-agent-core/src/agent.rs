@@ -166,6 +166,12 @@ impl TurnCancellation {
     }
 }
 
+impl Default for TurnCancellation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Executes one turn against a model provider.
 ///
 /// This is the seam between the embeddable lifecycle and everything Company

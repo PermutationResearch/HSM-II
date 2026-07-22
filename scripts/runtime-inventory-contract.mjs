@@ -57,14 +57,20 @@ if (metadataResult.status !== 0) {
 
 let rustBins = [];
 let corePackage = null;
+let adaptersPackage = null;
 if (metadataResult.status === 0) {
   const metadata = JSON.parse(metadataResult.stdout);
   const rootPackage = metadata.packages.find((entry) => entry.name === "hyper-stigmergy");
   corePackage = metadata.packages.find((entry) => entry.name === "hsm-agent-core");
+  adaptersPackage = metadata.packages.find((entry) => entry.name === "hsm-agent-adapters");
   rustBins = (rootPackage?.targets ?? [])
     .filter((target) => target.kind.includes("bin"))
     .map((target) => target.src_path.split("/").at(-1))
     .sort();
+}
+
+if (!adaptersPackage) {
+  failures.push("hsm-agent-adapters package is missing from Cargo metadata");
 }
 
 const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
@@ -160,6 +166,62 @@ if (!existsSync(join(root, "crates/hsm-agent-core/README.md"))) {
   failures.push("hsm-agent-core README is missing");
 }
 
+const expectedAdapterCrates = [
+  "hsm-agent-context",
+  "hsm-agent-core",
+  "hsm-agent-tools",
+  "hsm-agent-transport",
+];
+const adapterCrateDependencies = (adaptersPackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null && dependency.path)
+  .map((dependency) => dependency.name)
+  .sort();
+if (JSON.stringify(adapterCrateDependencies) !== JSON.stringify(expectedAdapterCrates)) {
+  failures.push(
+    `hsm-agent-adapters internal dependencies changed: expected ${expectedAdapterCrates.join(", ")}; got ${adapterCrateDependencies.join(", ")}`,
+  );
+}
+
+const forbiddenAdapterSource = [
+  /\bsqlx::/,
+  /\breqwest::/,
+  /\baxum::/,
+  /\bcrate::company_os\b/,
+  /\bhyper_stigmergy::/,
+  /\bToolRegistry\b/,
+  /\b(?:Ollama|OpenRouter|Anthropic|Bedrock)(?:Client|Config|Provider|Transport)\b/,
+  /\b(?:Postgres|PgPool|CredentialStore|CompanyId)\b/,
+];
+const adapterSourceRoot = join(root, "crates/hsm-agent-adapters/src");
+const adapterSourceFiles = existsSync(adapterSourceRoot) ? rustFiles(adapterSourceRoot) : [];
+for (const file of adapterSourceFiles) {
+  const source = readFileSync(file, "utf8");
+  const match = forbiddenAdapterSource.find((pattern) => pattern.test(source));
+  if (match) {
+    failures.push(`hsm-agent-adapters source coupling ${match} in ${relative(root, file)}`);
+  }
+}
+const requiredAdapterTraits = [
+  "ExecutionAdapter",
+  "GovernanceAdapter",
+  "MemoryAdapter",
+  "PersistenceAdapter",
+];
+const adapterPublicTraits = adapterSourceFiles
+  .flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    return [...source.matchAll(/\bpub\s+trait\s+([A-Za-z0-9_]+)/g)].map((match) => match[1]);
+  })
+  .sort();
+for (const traitName of requiredAdapterTraits) {
+  if (!adapterPublicTraits.includes(traitName)) {
+    failures.push(`hsm-agent-adapters is missing ${traitName}`);
+  }
+}
+if (!existsSync(join(root, "crates/hsm-agent-adapters/README.md"))) {
+  failures.push("hsm-agent-adapters README is missing");
+}
+
 const report = {
   schema: inventory.schema,
   inventory_rows: inventoryRows,
@@ -167,6 +229,8 @@ const report = {
   rust_binaries: rustBins.length,
   core_direct_dependencies: coreDependencies,
   core_public_types: corePublicTypes,
+  adapter_internal_dependencies: adapterCrateDependencies,
+  adapter_public_traits: adapterPublicTraits,
   failures,
   passed: failures.length === 0,
 };

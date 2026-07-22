@@ -16,6 +16,9 @@
       {"id":"claude-harness","path":"services/claude-harness/src/runner.ts","decision":"adapter","owner":"external-workers","migration":"Claude/Ax process adapter; governed mode stays default."},
       {"id":"executor-code-mode","path":"services/executor/src/code-mode-sessions.ts","decision":"adapter","owner":"hsm-executor","migration":"Sandboxed code-mode host behind the canonical execution API."}
     ],
+    "adapter_contracts": [
+      {"id":"runtime-adapter-facade","path":"crates/hsm-agent-adapters/src/lib.rs","decision":"canonical","owner":"hsm-agent-adapters","migration":"Reuse the provider, tool, context, and turn seams; own only product-neutral memory, persistence, governance, and governed-execution ports with fail-closed evidence contracts."}
+    ],
     "provider_paths": [
       {"id":"provider-neutral-transport","path":"crates/hsm-agent-transport/src/executor.rs","decision":"canonical","owner":"hsm-agent-transport","migration":"Provider-neutral TurnExecutor and retry boundary."},
       {"id":"company-transport-adapter","path":"src/company_os/agent_transport_adapter.rs","decision":"adapter","owner":"company-os-core","migration":"Bind transport to tenant policy, journal, recovery, and receipts."},

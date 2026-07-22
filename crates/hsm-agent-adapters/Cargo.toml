@@ -1,0 +1,22 @@
+[package]
+name = "hsm-agent-adapters"
+version = "0.1.0"
+edition = "2021"
+description = "Company-agnostic adapter contracts around hsm-agent-core; concrete Company OS, provider, store, governance, and executor implementations live above this crate."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = "0.1"
+hsm-agent-context = { path = "../hsm-agent-context" }
+hsm-agent-core = { path = "../hsm-agent-core" }
+hsm-agent-tools = { path = "../hsm-agent-tools" }
+hsm-agent-transport = { path = "../hsm-agent-transport" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+
+[dev-dependencies]
+tokio = { version = "1.36", features = ["macros", "rt"] }

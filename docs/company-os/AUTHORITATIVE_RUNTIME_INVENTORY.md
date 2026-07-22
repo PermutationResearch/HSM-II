@@ -14,11 +14,11 @@ The machine contract is `node scripts/runtime-inventory-contract.mjs`.
 Adding a Rust binary or an inventory row with no owner, decision, migration
 plan, or real path fails that contract.
 
-The inventory covers eleven agent loops, eight provider paths, six tool
-dispatch paths, six context stores, five persistence families, eight non-Rust
-entrypoints, six compatibility shims, and all 44 Cargo-discovered Rust
-binaries. Research and compatibility paths remain real code, but they are not
-the supported Company OS execution path.
+The inventory covers eleven agent loops, one canonical adapter-contract facade,
+eight provider paths, six tool dispatch paths, six context stores, five
+persistence families, eight non-Rust entrypoints, six compatibility shims, and
+all 44 Cargo-discovered Rust binaries. Research and compatibility paths remain
+real code, but they are not the supported Company OS execution path.
 
 ## Dependency Contract
 
@@ -31,6 +31,11 @@ flowchart TD
   Company --> Tools["hsm-agent-tools"]
   Company --> Context["hsm-agent-context"]
   Company --> Executor["hsm-executor"]
+  Company --> Adapters["hsm-agent-adapters"]
+  Adapters --> Transport
+  Adapters --> Tools
+  Adapters --> Context
+  Adapters --> Kernel
   Transport --> Kernel["hsm-agent-core"]
   Tools --> Kernel
   Context --> Kernel
@@ -48,6 +53,13 @@ Cargo metadata and forbidden source couplings.
 The two Company OS boxes are target ownership boundaries, not claims that the
 root crate is already split. Gate 5 chooses the shared execution API; Gate 6
 extracts these product layers without moving product concerns into the kernel.
+
+`hsm-agent-adapters` is a composition-facing contract facade, not another
+runtime loop. It re-exports the canonical provider, tool, context, and turn
+traits and owns only the missing product-neutral memory, durable-effect,
+governance, and governed-execution ports. Concrete Company OS, Postgres, HTTP,
+provider, registry, and sandbox types remain above it. The detailed contract
+and test matrix is in `STRICT_RUNTIME_ADAPTERS.md`.
 
 ## Supported Product Path
 
