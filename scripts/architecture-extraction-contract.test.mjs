@@ -60,13 +60,26 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
 
   const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
   const catalogNames = new Set(catalog.binaries.map((entry) => entry.file));
-  const bins = readdirSync(join(repoRoot, "src/bin")).filter((name) => name.endsWith(".rs"));
+  const bins = [
+    ...readdirSync(join(repoRoot, "src/bin")).filter((name) => name.endsWith(".rs")),
+    "main.rs",
+  ];
 
   assert.equal(catalog.binaries.length, bins.length);
   for (const bin of bins) {
     assert.equal(catalogNames.has(bin), true, `${bin} missing from binary consolidation catalog`);
   }
-  assert.equal(catalog.target_count, 8);
+  assert.equal(catalog.binary_count, bins.length);
+  assert.equal(catalog.target_count, 9);
   assert.ok(catalog.binaries.some((entry) => entry.target === "canonical"));
   assert.ok(catalog.binaries.some((entry) => entry.target === "consolidate"));
+  for (const entry of catalog.binaries) {
+    assert.ok(catalog.targets.includes(entry.target), `${entry.file} has unknown target`);
+    assert.ok(
+      ["canonical", "adapter", "migration-only", "research", "retire"].includes(
+        catalog.decision_map[entry.target],
+      ),
+      `${entry.file} target has no runtime decision mapping`,
+    );
+  }
 });

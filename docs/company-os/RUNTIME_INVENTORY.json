@@ -1,0 +1,71 @@
+{
+  "schema": "hsm.runtime_inventory.v1",
+  "bead": "hsm-th1.2",
+  "decisions": ["canonical", "adapter", "migration-only", "research", "retire"],
+  "inventories": {
+    "agent_loops": [
+      {"id":"kernel-driver","path":"crates/hsm-agent-core/src/agent.rs","decision":"canonical","owner":"hsm-agent-core","migration":"Exclusive lifecycle, Turn, typed-event, cancellation, and executor-contract owner."},
+      {"id":"company-agent-runtime","path":"src/company_os/agent_runtime.rs","decision":"adapter","owner":"company-os-core","migration":"Bind Company OS scope, journal, governance, and receipts above hsm-agent-core."},
+      {"id":"company-coding-worker","path":"src/company_os/coding_worker_runtime.rs","decision":"adapter","owner":"company-os-api","migration":"Converge worker execution on the Gate 4/5 runtime adapter."},
+      {"id":"company-rlm-repl","path":"src/company_os/rlm_repl.rs","decision":"migration-only","owner":"company-os-api","migration":"Preserve governed execution evidence while migrating callers to one runtime API."},
+      {"id":"personal-enhanced-agent","path":"src/personal/enhanced_agent.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Move live consumers behind the Company OS adapter, then retire the loop in Gate 7."},
+      {"id":"coder-assistant-loop","path":"src/coder_assistant/agent_loop.rs","decision":"retire","owner":"legacy-runtime","migration":"Retain only until tool/session callers use the governed runtime."},
+      {"id":"autocontext-loop","path":"src/autocontext/agent_loop.rs","decision":"research","owner":"hsm-eval","migration":"Keep as an eval/research loop; never advertise as the product runtime."},
+      {"id":"console-agent-chat","path":"web/company-console/app/lib/agent-chat-server.ts","decision":"migration-only","owner":"company-console","migration":"Keep product orchestration, but remove direct provider/loop ownership after Gate 5."},
+      {"id":"agent-chat-harness","path":"services/agent-chat-harness/src/runner.ts","decision":"adapter","owner":"external-workers","migration":"NDJSON external-worker adapter to the canonical runtime contract."},
+      {"id":"claude-harness","path":"services/claude-harness/src/runner.ts","decision":"adapter","owner":"external-workers","migration":"Claude/Ax process adapter; governed mode stays default."},
+      {"id":"executor-code-mode","path":"services/executor/src/code-mode-sessions.ts","decision":"adapter","owner":"hsm-executor","migration":"Sandboxed code-mode host behind the canonical execution API."}
+    ],
+    "provider_paths": [
+      {"id":"provider-neutral-transport","path":"crates/hsm-agent-transport/src/executor.rs","decision":"canonical","owner":"hsm-agent-transport","migration":"Provider-neutral TurnExecutor and retry boundary."},
+      {"id":"company-transport-adapter","path":"src/company_os/agent_transport_adapter.rs","decision":"adapter","owner":"company-os-core","migration":"Bind transport to tenant policy, journal, recovery, and receipts."},
+      {"id":"company-model-gateway","path":"src/company_os/model_gateway.rs","decision":"adapter","owner":"company-os-core","migration":"Canonical Company OS credential/quota gateway above transport."},
+      {"id":"provider-recovery","path":"src/company_os/provider_recovery.rs","decision":"adapter","owner":"company-os-core","migration":"Keep exact recovery authoritative; credentialed Bedrock promotion remains separately gated."},
+      {"id":"root-llm-client","path":"src/llm/client.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Move product callers to hsm-agent-transport plus Company OS gateway."},
+      {"id":"root-ollama-client","path":"src/ollama_client.rs","decision":"retire","owner":"legacy-runtime","migration":"Retain for research callers until their adapters are explicit."},
+      {"id":"console-provider-client","path":"web/company-console/app/lib/agent-chat-provider.mjs","decision":"migration-only","owner":"company-console","migration":"Remove direct provider calls after Console uses the single runtime API."},
+      {"id":"worker-provider-selection","path":"src/company_os/rlm_repl.rs","decision":"migration-only","owner":"company-os-api","migration":"Fold OpenRouter/Ollama selection into the canonical transport adapter."}
+    ],
+    "tool_dispatch_paths": [
+      {"id":"tool-contracts","path":"crates/hsm-agent-tools/src/lib.rs","decision":"canonical","owner":"hsm-agent-tools","migration":"Provider/product-free tool schemas and registry facade."},
+      {"id":"company-tool-registry","path":"src/tools/registry.rs","decision":"adapter","owner":"company-os-core","migration":"Canonical governed product dispatch with policy, sandbox, reputation, and receipts."},
+      {"id":"tool-facade-adapter","path":"src/tools/agent_tools_facade.rs","decision":"adapter","owner":"company-os-core","migration":"Bridge extracted schemas to the governed registry without bypassing it."},
+      {"id":"executor-mcp","path":"services/executor/src/mcp-server.ts","decision":"adapter","owner":"hsm-executor","migration":"Host-only execution adapter; no independent product authority."},
+      {"id":"company-os-mcp","path":"services/company-os-mcp-server/src/mcp-server.ts","decision":"adapter","owner":"company-os-api","migration":"Approval-aware external MCP adapter to Company OS APIs."},
+      {"id":"console-skill-route","path":"web/company-console/app/api/skill-run/route.ts","decision":"migration-only","owner":"company-console","migration":"Route through the canonical runtime/tool API in Gate 5."}
+    ],
+    "context_stores": [
+      {"id":"kernel-context","path":"crates/hsm-agent-context/src/manager.rs","decision":"canonical","owner":"hsm-agent-context","migration":"Budgeting, truncation, and admitted compaction without product state."},
+      {"id":"company-context-policy","path":"src/company_os/context_policy.rs","decision":"adapter","owner":"company-os-core","migration":"Tenant/run policy and admission above the kernel context manager."},
+      {"id":"company-context-repo","path":"src/company_os/context_repo.rs","decision":"adapter","owner":"company-os-core","migration":"Postgres-backed product context records."},
+      {"id":"context-manifest","path":"src/context_manifest.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Retain compatibility until all callers use admitted context contracts."},
+      {"id":"personal-prompt-assembly","path":"src/personal/prompt_assembly.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Extract reusable prompt inputs; retire loop-specific assembly."},
+      {"id":"console-stream-context","path":"web/company-console/app/lib/agent-chat-stream-context.ts","decision":"migration-only","owner":"company-console","migration":"Limit to product projection after runtime context ownership moves server-side."}
+    ],
+    "persistence_stores": [
+      {"id":"company-postgres","path":"src/company_os","decision":"canonical","owner":"company-os-core","migration":"Operational task/run/memory/governance/evidence ledger."},
+      {"id":"local-sqlite","path":"src/persistence/mod.rs","decision":"adapter","owner":"local-runtime","migration":"Keep local-only; do not present as Company OS authority."},
+      {"id":"legacy-mysql-roodb","path":"src/database.rs","decision":"retire","owner":"legacy-runtime","migration":"Replace remaining callers or require explicit legacy-roodb before Gate 7."},
+      {"id":"bincode-snapshots","path":"src/embedded_graph_store.rs","decision":"adapter","owner":"local-runtime","migration":"Keep as local checkpoint format, not an operational ledger."},
+      {"id":"ladybug-native","path":"src/persistence/ladybug_native.rs","decision":"research","owner":"research-runtime","migration":"Remain optional and non-default behind lbug."}
+    ],
+    "non_rust_entrypoints": [
+      {"id":"company-console","path":"web/company-console/package.json","decision":"canonical","owner":"company-console","migration":"Operator product; call Company OS and the single runtime API."},
+      {"id":"agent-chat-harness-service","path":"services/agent-chat-harness/package.json","decision":"adapter","owner":"external-workers","migration":"External NDJSON worker adapter."},
+      {"id":"claude-harness-service","path":"services/claude-harness/package.json","decision":"adapter","owner":"external-workers","migration":"External Claude/Ax adapter."},
+      {"id":"executor-service","path":"services/executor/package.json","decision":"adapter","owner":"hsm-executor","migration":"Governed sandbox execution service."},
+      {"id":"company-os-mcp-service","path":"services/company-os-mcp-server/package.json","decision":"adapter","owner":"company-os-api","migration":"External MCP adapter."},
+      {"id":"python-meta-harness","path":"scripts/meta-harness/meta_harness.py","decision":"research","owner":"hsm-eval","migration":"Eval-only producer; promotion remains explicit."},
+      {"id":"native-nif","path":"native/company_os_native/src/lib.rs","decision":"adapter","owner":"company-os-api","migration":"Native language adapter above Company OS contracts."},
+      {"id":"research-crate","path":"research/hsm-research/src/lib.rs","decision":"research","owner":"hsm-eval","migration":"Own research modules as root compatibility is reduced."}
+    ],
+    "compatibility_shims": [
+      {"id":"root-agent-core","path":"src/agent_core/mod.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Move callers to hsm-agent-core and delete the root duplicate in Gate 7."},
+      {"id":"pi-ai","path":"src/pi_ai_compat/mod.rs","decision":"migration-only","owner":"legacy-runtime","migration":"Isolate JS-style compatibility from the canonical provider transport."},
+      {"id":"ouroboros","path":"src/ouroboros_compat/mod.rs","decision":"retire","owner":"legacy-runtime","migration":"Remove after policy callers migrate."},
+      {"id":"dialogue-migration","path":"src/company_os/dialogue_migration.rs","decision":"migration-only","owner":"company-os-core","migration":"Delete after canonical dialogue store cutover evidence."},
+      {"id":"rlm-tools-bridge","path":"src/company_os/rlm_tools_bridge.rs","decision":"migration-only","owner":"company-os-api","migration":"Fold into strict tool/execution adapters."},
+      {"id":"console-smol-code","path":"web/company-console/app/lib/agent-chat-smol-code.ts","decision":"retire","owner":"company-console","migration":"Telemetry compatibility only; remove after old-run support window."}
+    ]
+  }
+}
