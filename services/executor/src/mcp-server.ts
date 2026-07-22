@@ -12,41 +12,32 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import {
+  formatExecutorToolResult,
+  parseExecutorHttpResponse,
+  type ExecutorToolResultPayload,
+} from './mcp-response.js';
 
 const EXECUTOR_URL = (process.env['HSM_EXECUTOR_URL'] ?? 'http://127.0.0.1:3849').replace(
   /\/$/,
   '',
 );
-
-async function responseJsonLimited(res: Response, maxBytes = 1_048_576): Promise<unknown> {
-  if (!res.body) return {};
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let bytes = 0;
-  while (bytes < maxBytes) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const take = value.subarray(0, Math.max(0, maxBytes - bytes));
-    bytes += take.byteLength;
-    text += decoder.decode(take, { stream: bytes < maxBytes });
-    if (take.byteLength < value.byteLength) {
-      await reader.cancel().catch(() => {});
-      return { status: 'error', error: `executor response exceeds ${maxBytes} bytes` };
-    }
-  }
-  text += decoder.decode();
-  return text.trim() ? JSON.parse(text) : {};
-}
+const EXECUTOR_CONTROL_TOKEN = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim() ?? '';
 
 async function callExecutor(path: string, body: unknown): Promise<unknown> {
+  if (!EXECUTOR_CONTROL_TOKEN) {
+    throw new Error('HSM_EXECUTOR_CONTROL_TOKEN is not configured');
+  }
   const res = await fetch(`${EXECUTOR_URL}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${EXECUTOR_CONTROL_TOKEN}`,
+    },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000), // 2 min max per tool call
   });
-  return responseJsonLimited(res);
+  return parseExecutorHttpResponse(res);
 }
 
 const server = new McpServer({
@@ -80,30 +71,12 @@ On error returns:   { status: "error", error }`,
     timeout: z.number().optional().describe('Timeout in milliseconds (default 30000)'),
   },
   async ({ code, cwd, timeout }) => {
-    const result = await callExecutor('/execute', { code, cwd, timeout }) as {
-      status: string;
-      output?: string;
-      error?: string;
-      executionId: string;
-      interaction?: unknown;
-    };
-
-    let text: string;
-    if (result.status === 'success') {
-      text = result.output ?? '(no output)';
-    } else if (result.status === 'waiting_for_interaction') {
-      text = JSON.stringify({
-        status: 'waiting_for_interaction',
-        executionId: result.executionId,
-        interaction: result.interaction,
-      });
-    } else {
-      text = `Error: ${result.error ?? 'unknown'}`;
-    }
+    const result = await callExecutor('/execute', { code, cwd, timeout }) as ExecutorToolResultPayload;
+    const formatted = formatExecutorToolResult(result);
 
     return {
-      content: [{ type: 'text' as const, text }],
-      isError: result.status === 'error',
+      content: [{ type: 'text' as const, text: formatted.text }],
+      isError: formatted.isError,
     };
   },
 );
@@ -130,16 +103,12 @@ waiting_for_interaction result.`,
       executionId,
       action,
       content: content ? JSON.parse(content) : undefined,
-    }) as { status: string; output?: string; error?: string };
-
-    const text =
-      result.status === 'success'
-        ? (result.output ?? '(no output)')
-        : `Error: ${result.error ?? 'unknown'}`;
+    }) as ExecutorToolResultPayload;
+    const formatted = formatExecutorToolResult(result);
 
     return {
-      content: [{ type: 'text' as const, text }],
-      isError: result.status === 'error',
+      content: [{ type: 'text' as const, text: formatted.text }],
+      isError: formatted.isError,
     };
   },
 );

@@ -5,6 +5,7 @@
  * Does **not** spawn Claude Code; streams whatever the Console emits (worker + OpenRouter/Ollama).
  * See `docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`.
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type {
@@ -35,6 +36,94 @@ const MAX_RAW_LINES = Math.max(
   100,
   Number.parseInt(process.env['HSM_AGENT_CHAT_HARNESS_MAX_RAW_LINES'] ?? '3000', 10) || 3000,
 );
+
+// Company OS Rust API base (durable dialogue store lives here, not on the Next
+// console). Matches agent-chat-server.ts UPSTREAM default.
+const COMPANY_OS_BASE = (
+  process.env['HSM_CONSOLE_URL'] ?? 'http://127.0.0.1:3847'
+).replace(/\/+$/, '');
+
+const DIALOGUE_INGEST_ENABLED = process.env['HSM_AGENT_CHAT_DIALOGUE_INGEST'] !== '0';
+
+const DIALOGUE_INGEST_TIMEOUT_MS = Math.min(
+  Math.max(Number.parseInt(process.env['HSM_AGENT_CHAT_DIALOGUE_INGEST_TIMEOUT_MS'] ?? '5000', 10) || 5000, 500),
+  30_000,
+);
+
+/**
+ * Stable per-turn id: identical retries of the same operator turn dedupe in the
+ * durable store, distinct turns differ. Content-hashed so it survives harness
+ * restarts (no in-memory counter).
+ */
+export function dialogueTurnId(runId: string, operatorText: string, threadLen: number): string {
+  return createHash('sha256')
+    .update(`${runId} ${operatorText} ${threadLen}`)
+    .digest('hex')
+    .slice(0, 40);
+}
+
+export type DialogueIngestRequest = { url: string; body: Record<string, unknown> };
+
+/**
+ * Pure builder for the dialogue-ingest call, or null when the turn must be
+ * skipped (disabled, fetch-error turn, no operator text, no company). Kept
+ * side-effect-free so it is unit-testable without fetch/fs.
+ */
+export function buildDialogueIngestRequest(
+  record: AgentChatSessionRecord,
+  operatorText: string,
+  companyOsBase = COMPANY_OS_BASE,
+  enabled = DIALOGUE_INGEST_ENABLED,
+): DialogueIngestRequest | null {
+  if (!enabled || record.fetch_error || !operatorText.trim() || !record.company_id) {
+    return null;
+  }
+  return {
+    url:
+      `${companyOsBase}/api/company/companies/${encodeURIComponent(record.company_id)}` +
+      `/dialogue/sessions/${encodeURIComponent(record.run_id)}/ingest`,
+    body: {
+      turn_id: dialogueTurnId(record.run_id, operatorText, record.raw_lines.length),
+      title: `AgentChat: ${record.persona}`,
+      provider: 'agent_chat',
+      operator_text: operatorText,
+      assistant_text: record.summary?.last_text ?? '',
+      actor: 'agent_chat',
+    },
+  };
+}
+
+/**
+ * Best-effort mirror of a completed AgentChat turn into the company's durable
+ * dialogue store, making the session first-class branchable via the Task 9
+ * thread/rewind/fork APIs. NEVER throws and never alters the returned record.
+ */
+async function ingestDialogueTurn(
+  record: AgentChatSessionRecord,
+  operatorText: string,
+): Promise<void> {
+  const request = buildDialogueIngestRequest(record, operatorText);
+  if (!request) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DIALOGUE_INGEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(request.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request.body),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      // Governance-enforcing companies (401/403) or transient errors are fine
+      // to skip — the chat turn already succeeded and persisted.
+      console.warn(`[agent-chat-harness] dialogue ingest skipped: HTTP ${res.status}`);
+    }
+  } catch (e) {
+    console.warn(`[agent-chat-harness] dialogue ingest unavailable: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function sanitizeRunKey(runId: string): string {
   return runId
@@ -336,6 +425,10 @@ export async function streamAgentChatRun(
 
   await mkdir(SESSION_DIR, { recursive: true });
   await writeFile(sessionPath(req.run_id), JSON.stringify(record, null, 2), 'utf8');
+
+  // Mirror the turn into the durable dialogue store after the stream and the
+  // authoritative session file — best-effort, never affects the return value.
+  await ingestDialogueTurn(record, req.message ?? '');
 
   return record;
 }

@@ -9,6 +9,11 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import type { ToolSource, ToolDescriptor } from './types.js';
+import {
+  EXECUTION_SCOPED_SOURCE_NAMES,
+  executionSourceRegistry,
+  type PublicToolSource,
+} from './source-registry.js';
 
 const SOURCES_PATH = join(homedir(), '.hsm', 'executor-sources.json');
 
@@ -63,8 +68,8 @@ function getDefaultSources(): ToolSource[] {
  * For MCP sources this inspects the server; for REST/OpenAPI sources it
  * parses the spec.  Falls back gracefully if a source is unreachable.
  */
-export async function listAllTools(): Promise<ToolDescriptor[]> {
-  const sources = await loadSources();
+export async function listAllTools(executionId?: string): Promise<ToolDescriptor[]> {
+  const sources = executionSourceRegistry.list(executionId, await loadSources());
   const descriptors: ToolDescriptor[] = [];
 
   for (const source of sources) {
@@ -159,9 +164,9 @@ async function fetchMcpTools(source: ToolSource): Promise<ToolDescriptor[]> {
 /**
  * Search available tools by keyword (name or description).
  */
-export async function searchTools(query: string): Promise<ToolDescriptor[]> {
+export async function searchTools(query: string, executionId?: string): Promise<ToolDescriptor[]> {
   const q = query.toLowerCase();
-  const all = await listAllTools();
+  const all = await listAllTools(executionId);
   return all.filter(
     (t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
   );
@@ -170,25 +175,67 @@ export async function searchTools(query: string): Promise<ToolDescriptor[]> {
 /**
  * Get full descriptor for a single named tool.
  */
-export async function describeTool(name: string): Promise<ToolDescriptor | undefined> {
-  const all = await listAllTools();
-  return all.find((t) => t.name === name);
+export async function describeTool(
+  name: string,
+  executionId?: string,
+): Promise<ToolDescriptor | undefined> {
+  const all = await listAllTools(executionId);
+  return selectToolDescriptor(
+    all,
+    name,
+    executionId ? EXECUTION_SCOPED_SOURCE_NAMES : new Set<string>(),
+  );
+}
+
+export function selectToolDescriptor(
+  descriptors: ToolDescriptor[],
+  toolName: string,
+  preferredSources: ReadonlySet<string>,
+): ToolDescriptor | undefined {
+  const matches = descriptors.filter((descriptor) => descriptor.name === toolName);
+  const preferred = matches.filter((descriptor) => preferredSources.has(descriptor.source));
+  const candidates = preferred.length > 0 ? preferred : matches;
+  if (candidates.length > 1) {
+    throw new Error(`ambiguous tool identity: ${toolName}`);
+  }
+  return candidates[0];
 }
 
 /**
  * Call a tool by name with parameters.
  * Routes to the appropriate source based on the tool registry.
  */
-export async function callTool(toolName: string, params: unknown): Promise<unknown> {
-  const all = await listAllTools();
-  const descriptor = all.find((t) => t.name === toolName);
+export async function callTool(
+  executionId: string,
+  toolName: string,
+  params: unknown,
+  recordSource: (source: string) => void = () => {},
+): Promise<unknown> {
+  const all = await listAllTools(executionId);
+  const descriptor = selectToolDescriptor(all, toolName, EXECUTION_SCOPED_SOURCE_NAMES);
   if (!descriptor) throw new Error(`Tool not found: ${toolName}`);
 
-  const sources = await loadSources();
-  const source = sources.find((s) => s.name === descriptor.source);
+  const source = executionSourceRegistry.resolve(
+    executionId,
+    await loadSources(),
+    descriptor.source,
+  );
   if (!source) throw new Error(`Source not found: ${descriptor.source}`);
 
+  recordSource(source.name);
   return callToolOnSource(source, toolName, params);
+}
+
+export function registerExecutionSource(executionId: string, source: ToolSource): void {
+  executionSourceRegistry.register(executionId, source);
+}
+
+export function removeExecutionSources(executionId: string): void {
+  executionSourceRegistry.remove(executionId);
+}
+
+export async function listPublicSources(executionId?: string): Promise<PublicToolSource[]> {
+  return executionSourceRegistry.listPublic(executionId, await loadSources());
 }
 
 async function callToolOnSource(

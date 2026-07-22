@@ -2,7 +2,10 @@
 
 Dedicated stdio MCP server for the Company OS HTTP API.
 
-It exposes Company OS tasks, memory, tool catalog workflows, run events, and approval/HITL endpoints as MCP tools. Mutating or approval-sensitive tools require `confirm=true` by default.
+It exposes Company OS tasks, memory, tool catalog workflows, run events,
+approval/HITL endpoints, and the Gestion Velora customer-intake/email handoff as
+MCP tools. Mutating or approval-sensitive tools require `confirm=true` by
+default.
 
 ## Run
 
@@ -33,6 +36,26 @@ The server does not invent a new approval ledger. It wraps existing Company OS e
 - `company_os_hitl_preferences`
 
 In strict mode, mutating tools return an `approval_required` error unless the caller passes `confirm=true` after explicit operator approval.
+
+## Voice Commander / Gestion Velora handoff
+
+The phone-call bridge uses the existing Company OS customer and task ledger:
+
+1. `company_os_upsert_customer` creates or updates a customer/prospect by a
+   stable `external_ref`.
+2. `company_os_create_customer_request` forces `source=phone` and uses
+   `source_ref` to make retries idempotent.
+3. `company_os_promote_customer_request_to_task` promotes that request into the
+   canonical Company OS task and flat Bead routing contract.
+4. `company_os_ingest_email_operator_item` places an approved call summary in
+   the email queue as `pending_draft`.
+5. `company_os_propose_email_reply` adds a suggested reply; Company OS leaves it
+   `pending_approval` for a separate human verifier and does not send it.
+
+All five tools require confirmation in strict mode. Their schemas accept
+approved summaries, structured metadata, and evidence references. They do not
+accept raw transcript or recording parameters, and nested transcript, audio,
+credential, and secret fields are rejected before an HTTP request is made.
 
 ## Tool Catalog Flow
 

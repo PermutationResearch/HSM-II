@@ -1,0 +1,269 @@
+// Code-mode session registry (bead hsm-nanocodex-governed-code-mode-b5l,
+// transport-bridge arc).
+//
+// Owns one sandboxed `CodeModeHost` per session and exposes it over plain
+// request/response HTTP, so the Rust `CodeModeDriver` can drive a real
+// governed cell without this service needing a WebSocket stack and without
+// Rust ever spawning `node` itself (adoption plan §2 forbids a raw-node host
+// outside the executor sandbox).
+//
+// Protocol mapping — the wire format is unchanged NDJSON, one line per call:
+//   create()      -> spawn a host under the sandbox hardening lane
+//   send(line)    -> write one protocol line to the host's stdin
+//   next()        -> the next protocol line from the host, or null at EOF
+//   terminate()   -> SIGKILL the host and drop the session
+//
+// `next()` resolves as soon as a line is available; the HTTP layer applies its
+// own wait budget so a quiet cell returns `pending` instead of holding the
+// socket open indefinitely.
+
+import { randomUUID } from 'node:crypto';
+
+import { CodeModeHost } from './code-mode-host.js';
+import {
+  abortExecutionBoundary,
+  beginExecutionBoundary,
+  finishExecutionBoundary,
+  type ActiveExecutionBoundary,
+} from './execution-boundary.js';
+import { ExecutionEvidenceStore } from './execution-evidence.js';
+import { validateSandboxUserCode } from './sandbox.js';
+
+/** Idle sessions are reaped so a crashed driver cannot leak host processes. */
+const SESSION_IDLE_MS = 10 * 60 * 1000;
+
+interface Session {
+  id: string;
+  host: CodeModeHost;
+  workspaceRoot: string;
+  lastUsed: number;
+  execution?: {
+    boundary: ActiveExecutionBoundary;
+    cellId: number;
+    pendingTools: Map<number, string>;
+  };
+}
+
+export interface CreatedCodeModeSession {
+  sessionId: string;
+  sandbox: CodeModeHost['sandboxAttestation'];
+  evidenceBoundary: 'per_cell';
+}
+
+export interface FinishedCodeModeEvidence {
+  executionId: string;
+  status: 'finished';
+  toolResultCount: number;
+}
+
+export class CodeModeSessionError extends Error {}
+
+export class CodeModeSessionRegistry {
+  private readonly sessions = new Map<string, Session>();
+
+  constructor(private readonly evidence = new ExecutionEvidenceStore()) {}
+
+  /** Spawns a sandboxed host and returns its session id. */
+  create(workspaceRoot: string): CreatedCodeModeSession {
+    const id = randomUUID();
+    const host = new CodeModeHost({ workspaceRoot });
+    this.sessions.set(id, { id, host, workspaceRoot, lastUsed: Date.now() });
+    return {
+      sessionId: id,
+      sandbox: host.sandboxAttestation,
+      evidenceBoundary: 'per_cell',
+    };
+  }
+
+  /** Writes one protocol line to the session's host. */
+  send(id: string, message: unknown): void {
+    const session = this.require(id);
+    const frame = message as { type?: unknown; cell_id?: unknown; source?: unknown };
+    if (frame.type === 'execute') {
+      if (session.execution) {
+        throw new CodeModeSessionError('a code-mode cell is already active');
+      }
+      if (!Number.isSafeInteger(frame.cell_id) || Number(frame.cell_id) < 1) {
+        throw new CodeModeSessionError('invalid code-mode cell id');
+      }
+      if (typeof frame.source !== 'string') {
+        throw new CodeModeSessionError('code-mode execute source is required');
+      }
+      try {
+        validateSandboxUserCode(frame.source, `code-mode-${frame.cell_id}.js`);
+      } catch {
+        throw new CodeModeSessionError(
+          'sandbox policy rejected code; use injected tools for external effects',
+        );
+      }
+      const executionId = `code-mode:${id}:${frame.cell_id}`;
+      const boundary = beginExecutionBoundary(executionId, this.evidence);
+      session.execution = {
+        boundary,
+        cellId: Number(frame.cell_id),
+        pendingTools: new Map(),
+      };
+      try {
+        session.host.sendLine(message);
+      } catch (error) {
+        abortExecutionBoundary(boundary, this.evidence);
+        session.execution = undefined;
+        throw error;
+      }
+      return;
+    }
+    if (frame.type !== 'tool_result' || !session.execution) {
+      throw new CodeModeSessionError(
+        'code-mode sessions accept only execute or active-cell tool_result frames',
+      );
+    }
+    const result = message as {
+      cell_id?: unknown;
+      id?: unknown;
+      success?: unknown;
+    };
+    if (
+      result.cell_id !== session.execution.cellId ||
+      !Number.isSafeInteger(result.id) ||
+      typeof result.success !== 'boolean'
+    ) {
+      throw new CodeModeSessionError('invalid active-cell tool_result frame');
+    }
+    const callId = Number(result.id);
+    const tool = session.execution.pendingTools.get(callId);
+    if (!tool) {
+      throw new CodeModeSessionError('unknown active-cell tool_result id');
+    }
+    this.evidence.finishToolCall(
+      session.execution.boundary.executionId,
+      session.execution.boundary.token,
+      tool,
+      'rust_governed_registry',
+      result.success,
+    );
+    session.execution.pendingTools.delete(callId);
+    session.host.sendLine(message);
+  }
+
+  /**
+   * Waits up to `waitMs` for the host's next protocol line.
+   *
+   * Returns `{ line }` with the decoded JSON, `{ eof: true }` when the host
+   * stream ended, or `{ pending: true }` when the budget elapsed with the cell
+   * still quiet — the caller polls again. A protocol error (8 MiB cap, host
+   * death) rejects, and the session is dropped so a poisoned host is never
+   * reused.
+   */
+  async next(
+    id: string,
+    waitMs: number,
+  ): Promise<{
+    line?: unknown;
+    eof?: boolean;
+    pending?: boolean;
+    evidence?: FinishedCodeModeEvidence;
+  }> {
+    const session = this.require(id);
+    let timer: NodeJS.Timeout | undefined;
+    const pending = new Promise<'pending'>((resolve) => {
+      timer = setTimeout(() => resolve('pending'), waitMs);
+    });
+    try {
+      const outcome = await Promise.race([session.host.nextLine(), pending]);
+      if (outcome === 'pending') return { pending: true };
+      if (outcome === null) return { eof: true };
+      const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
+        type?: unknown;
+        id?: unknown;
+        name?: unknown;
+      };
+      if (line.type === 'tool_call') {
+        if (
+          !session.execution ||
+          !Number.isSafeInteger(line.id) ||
+          typeof line.name !== 'string' ||
+          session.execution.pendingTools.has(Number(line.id))
+        ) {
+          throw new CodeModeSessionError('invalid code-mode tool_call frame');
+        }
+        this.evidence.beginToolCall(
+          session.execution.boundary.executionId,
+          session.execution.boundary.token,
+          line.name,
+        );
+        session.execution.pendingTools.set(Number(line.id), line.name);
+      }
+      if ((line.type === 'done' || line.type === 'error') && session.execution) {
+        const boundary = session.execution.boundary;
+        const evidence = finishExecutionBoundary(boundary, this.evidence);
+        session.execution = undefined;
+        return {
+          line,
+          evidence: {
+            executionId: boundary.executionId,
+            status: 'finished',
+            toolResultCount: evidence.toolResults.length,
+          },
+        };
+      }
+      return { line };
+    } catch (error) {
+      this.abortSession(id);
+      throw new CodeModeSessionError(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+      session.lastUsed = Date.now();
+    }
+  }
+
+  /** Kills the host and forgets the session. Idempotent. */
+  terminate(id: string): boolean {
+    const session = this.sessions.get(id);
+    if (!session) return false;
+    if (session.execution) {
+      abortExecutionBoundary(session.execution.boundary, this.evidence);
+      session.execution = undefined;
+    }
+    session.host.terminate();
+    this.sessions.delete(id);
+    return true;
+  }
+
+  /** Reaps sessions idle past the budget; returns how many were killed. */
+  sweepIdle(now = Date.now()): number {
+    let reaped = 0;
+    for (const [id, session] of this.sessions) {
+      if (now - session.lastUsed > SESSION_IDLE_MS) {
+        this.abortSession(id);
+        reaped += 1;
+      }
+    }
+    return reaped;
+  }
+
+  size(): number {
+    return this.sessions.size;
+  }
+
+  private require(id: string): Session {
+    const session = this.sessions.get(id);
+    if (!session) throw new CodeModeSessionError(`unknown code-mode session: ${id}`);
+    session.lastUsed = Date.now();
+    return session;
+  }
+
+  private abortSession(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    if (session.execution) {
+      abortExecutionBoundary(session.execution.boundary, this.evidence);
+      session.execution = undefined;
+    }
+    session.host.terminate();
+    this.sessions.delete(id);
+  }
+}
+
+export const codeModeSessions = new CodeModeSessionRegistry();

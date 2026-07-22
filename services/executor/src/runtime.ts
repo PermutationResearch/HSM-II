@@ -9,6 +9,7 @@
 export interface ToolsConfig {
   executorBaseUrl: string;
   executionId: string;
+  evidenceToken: string;
 }
 
 export interface SearchResult {
@@ -88,7 +89,8 @@ async function apiFetch(url: string, init?: RequestInit): Promise<unknown> {
 }
 
 export function createTools(config: ToolsConfig) {
-  const { executorBaseUrl: base, executionId } = config;
+  const { executorBaseUrl: base, executionId, evidenceToken } = config;
+  const terminateExecution = process.exit.bind(process);
 
   return {
     /**
@@ -97,7 +99,7 @@ export function createTools(config: ToolsConfig) {
      */
     search: async (query: string): Promise<SearchResult[]> => {
       return apiFetch(
-        `${base}/tools/search?q=${encodeURIComponent(query)}&executionId=${executionId}`,
+        `${base}/tools/search?q=${encodeURIComponent(query)}&executionId=${executionId}&evidenceToken=${encodeURIComponent(evidenceToken)}`,
       ) as Promise<SearchResult[]>;
     },
 
@@ -107,7 +109,7 @@ export function createTools(config: ToolsConfig) {
        */
       tool: async (name: string): Promise<ToolDescriptor> => {
         return apiFetch(
-          `${base}/tools/describe/${encodeURIComponent(name)}?executionId=${executionId}`,
+          `${base}/tools/describe/${encodeURIComponent(name)}?executionId=${executionId}&evidenceToken=${encodeURIComponent(evidenceToken)}`,
         ) as Promise<ToolDescriptor>;
       },
     },
@@ -119,8 +121,19 @@ export function createTools(config: ToolsConfig) {
       return apiFetch(`${base}/tools/call`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tool: toolName, params, executionId }),
+        body: JSON.stringify({ tool: toolName, params, executionId, evidenceToken }),
       });
+    },
+
+    /** Record the final operator-facing summary and stop this execution. */
+    done: async (summary: string): Promise<never> => {
+      await apiFetch(`${base}/tools/done`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ executionId, evidenceToken, summary }),
+      });
+      terminateExecution(0);
+      throw new Error('executor termination returned unexpectedly');
     },
 
     executor: {
@@ -129,7 +142,7 @@ export function createTools(config: ToolsConfig) {
          * List all configured API sources (MCP / OpenAPI / GraphQL / REST).
          */
         list: async (): Promise<SourceInfo[]> => {
-          return apiFetch(`${base}/sources?executionId=${executionId}`) as Promise<SourceInfo[]>;
+          return apiFetch(`${base}/sources?executionId=${executionId}&evidenceToken=${encodeURIComponent(evidenceToken)}`) as Promise<SourceInfo[]>;
         },
       },
     },
@@ -147,7 +160,7 @@ export function createTools(config: ToolsConfig) {
       const res = await apiFetch(`${base}/elicit/check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ executionId, ...opts }),
+        body: JSON.stringify({ executionId, evidenceToken, ...opts }),
       }) as { status: 'answered'; response: ElicitResult } | { status: 'needs_response' };
 
       if (res.status === 'answered') {

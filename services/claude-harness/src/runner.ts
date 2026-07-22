@@ -10,6 +10,7 @@
  * as high-value alongside bash/read/… (see `HIGH_VALUE_WORKER_TOOLS` in agent-chat-server.ts).
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as readline from 'node:readline';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -41,11 +42,17 @@ const EXECUTOR_TSX_BIN = resolve(
   '../../executor/node_modules/.bin/tsx',
 );
 
+const EXECUTOR_MODE_ALLOWED_TOOLS = new Set(['execute', 'resume']);
+
 /**
  * Write a temporary MCP config file so claude can discover the executor tools.
  * Returns the temp file path (caller must delete it after the run).
  */
-async function writeMcpConfig(executorUrl: string, taskId: string): Promise<string> {
+async function writeMcpConfig(executorUrl: string, _taskId: string): Promise<string> {
+  const controlToken = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim();
+  if (!controlToken) {
+    throw new Error('HSM_EXECUTOR_CONTROL_TOKEN is required for executor MCP mode');
+  }
   const config = {
     mcpServers: {
       executor: {
@@ -53,12 +60,13 @@ async function writeMcpConfig(executorUrl: string, taskId: string): Promise<stri
         args: [EXECUTOR_MCP_SCRIPT],
         env: {
           HSM_EXECUTOR_URL: executorUrl,
+          HSM_EXECUTOR_CONTROL_TOKEN: controlToken,
         },
       },
     },
   };
-  const path = join(tmpdir(), `hsm-mcp-${taskId}.json`);
-  await writeFile(path, JSON.stringify(config), 'utf8');
+  const path = join(tmpdir(), `hsm-mcp-${randomUUID()}.json`);
+  await writeFile(path, JSON.stringify(config), { encoding: 'utf8', mode: 0o600 });
   return path;
 }
 
@@ -312,6 +320,75 @@ function translateLine(
 }
 
 /**
+ * Claude Code's built-in file-mutation tools. On the governed lane these must
+ * NOT edit workspace files directly: a builtin `Edit`/`Write` writes bytes into
+ * the cwd without ever crossing the Company OS governance boundary (the io9
+ * hashline edit path reached via the executor `execute` tool), so it bypasses
+ * leases, collision-safety, and receipts (bead
+ * hsm-claude-harness-govern-builtin-edits-tfn).
+ */
+const BUILTIN_FILE_MUTATION_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
+/**
+ * Whether builtin file-mutation tools are allowed for the claude driver.
+ *
+ * Fail-closed by default: the claude CLI driver disallows builtin edits so
+ * governed edits are forced through the executor tool. `HSM_HARNESS_ALLOW_BUILTIN_EDITS=1`
+ * is the explicit opt-out for legacy/ungoverned use, mirroring the executor
+ * sandbox's `HSM_EXECUTOR_UNSANDBOXED` opt-out.
+ */
+export function builtinEditsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env['HSM_HARNESS_ALLOW_BUILTIN_EDITS'] === '1';
+}
+
+/**
+ * Resolves the tool-related CLI args (`--allowedTools` / `--disallowedTools`)
+ * for a run. Pure and exported so the governance policy is unit-testable
+ * without spawning claude.
+ *
+ * In executor mode the allow-list is already restricted to `execute`/`resume`,
+ * so builtin edits cannot appear. In native mode `allowed_tools` may be empty,
+ * which claude treats as "all tools allowed" — INCLUDING builtin Edit/Write.
+ * That is the escape hatch this closes: unless explicitly opted out, the
+ * builtins are (a) stripped from any explicit allow-list and (b) passed via
+ * `--disallowedTools`, so they are refused even when the allow-list is empty.
+ */
+export function resolveToolArgs(
+  req: RunRequest,
+  mcpConfigPath: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const args: string[] = [];
+  const governEdits = !builtinEditsAllowed(env);
+
+  if (mcpConfigPath) {
+    args.push('--mcp-config', mcpConfigPath);
+    const requestedTools = req.allowed_tools?.length
+      ? req.allowed_tools
+      : [...EXECUTOR_MODE_ALLOWED_TOOLS];
+    const toolList = requestedTools.filter((tool) => EXECUTOR_MODE_ALLOWED_TOOLS.has(tool));
+    if (toolList.length === 0) {
+      throw new Error('executor MCP mode requires execute or resume; ambient Claude tools are disabled');
+    }
+    args.push('--allowedTools', toolList.join(','));
+  } else if (req.allowed_tools && req.allowed_tools.length > 0) {
+    const allowed = governEdits
+      ? req.allowed_tools.filter((tool) => !BUILTIN_FILE_MUTATION_TOOLS.includes(tool))
+      : req.allowed_tools;
+    if (allowed.length > 0) {
+      args.push('--allowedTools', allowed.join(','));
+    }
+  }
+
+  // Even when the allow-list is empty (native "all tools" mode), an explicit
+  // disallow keeps builtin edits from mutating the workspace off-ledger.
+  if (governEdits) {
+    args.push('--disallowedTools', BUILTIN_FILE_MUTATION_TOOLS.join(','));
+  }
+  return args;
+}
+
+/**
  * Build the claude CLI args array from a RunRequest.
  * mcpConfigPath is optional — supplied when executor mode is active.
  */
@@ -328,22 +405,23 @@ function buildArgs(req: RunRequest, mcpConfigPath?: string): string[] {
     args.push('--max-turns', String(req.max_turns));
   }
 
-  if (mcpConfigPath) {
-    // Executor mode: inject the MCP config so claude discovers execute/resume
-    args.push('--mcp-config', mcpConfigPath);
-
-    // Only allow the executor tools plus safe built-ins.
-    // If the caller already restricted tools, respect that; otherwise use the
-    // executor default set.
-    const toolList = req.allowed_tools?.length
-      ? req.allowed_tools
-      : ['execute', 'resume', 'Read', 'Bash', 'WebFetch'];
-    args.push('--allowedTools', toolList.join(','));
-  } else if (req.allowed_tools && req.allowed_tools.length > 0) {
-    args.push('--allowedTools', req.allowed_tools.join(','));
-  }
-
+  args.push(...resolveToolArgs(req, mcpConfigPath));
   return args;
+}
+
+function buildClaudeCliEnv(req: RunRequest): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...(req.env ?? {}),
+    ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
+    ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  };
+  delete env['HSM_EXECUTOR_CONTROL_TOKEN'];
+  delete env['HSM_EXECUTOR_SOURCE_ADMIN_TOKEN'];
+  delete env['HSM_COMPANY_API_BEARER_TOKEN'];
+  delete env['HSM_COMPANY_API_TOKEN'];
+  return env;
 }
 
 function resolveClaudeCommand(): { cmd: string; argsPrefix: string[] } {
@@ -430,19 +508,13 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
     mcpConfigPath = await writeMcpConfig(executorUrl, req.task_id);
   }
 
+  try {
   const args = buildArgs(req, mcpConfigPath);
   const claudeExec = resolveClaudeCommand();
   const spawnArgs = [...claudeExec.argsPrefix, ...args];
   const cwd = req.cwd ?? process.cwd();
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...(req.env ?? {}),
-    ...(req.resume_token ? { HSM_RESUME_TOKEN: req.resume_token } : {}),
-    ...(req.checkpoint_ref ? { HSM_CHECKPOINT_REF: req.checkpoint_ref } : {}),
-    // Ensure claude doesn't prompt for auth interactively
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-  };
+  const env = buildClaudeCliEnv(req);
 
   const child = spawn(claudeExec.cmd, spawnArgs, {
     cwd,
@@ -608,7 +680,6 @@ export async function* runTask(req: RunRequest): AsyncGenerator<CompletionEvent>
   });
 
   // Drain the queue, yielding events as they arrive.
-  try {
     while (true) {
       while (eventQueue.length > 0) {
         yield eventQueue.shift()!;

@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { CodeModeSessionRegistry } from './code-mode-sessions.js';
+import { ExecutionEvidenceStore } from './execution-evidence.js';
+import { routeRequiresExecutorControl } from './executor-control.js';
+
+function workspace(): string {
+  return mkdtempSync(join(tmpdir(), 'code-mode-session-'));
+}
+
+function create(registry: CodeModeSessionRegistry, root: string): string {
+  const created = registry.create(root);
+  assert.deepEqual(created.sandbox, {
+    mechanism: 'seatbelt',
+    profile: 'code-mode',
+    enforced: true,
+  });
+  assert.equal(created.evidenceBoundary, 'per_cell');
+  return created.sessionId;
+}
+
+interface Frame {
+  type: string;
+  [key: string]: unknown;
+}
+
+/** Polls `next` past `pending` results until a real frame or EOF arrives. */
+async function frame(
+  registry: CodeModeSessionRegistry,
+  id: string,
+): Promise<Frame | 'eof'> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const outcome = await registry.next(id, 500);
+    if (outcome.eof) return 'eof';
+    if (outcome.line) return outcome.line as Frame;
+  }
+  throw new Error('no frame within the poll budget');
+}
+
+async function completed(
+  registry: CodeModeSessionRegistry,
+  id: string,
+): Promise<Awaited<ReturnType<CodeModeSessionRegistry['next']>>> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const outcome = await registry.next(id, 500);
+    if (outcome.pending) continue;
+    return outcome;
+  }
+  throw new Error('no completion within the poll budget');
+}
+
+test('a session drives a real cell to completion over the registry', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const registry = new CodeModeSessionRegistry(evidence);
+  const id = create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'text("from the sandbox");',
+      tools: [],
+      stored: {},
+    });
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), true);
+    const outcome = await completed(registry, id);
+    assert.equal((outcome.line as Frame).type, 'done');
+    assert.deepEqual((outcome.line as Frame).content, [
+      { type: 'input_text', text: 'from the sandbox' },
+    ]);
+    assert.deepEqual(outcome.evidence, {
+      executionId: `code-mode:${id}:1`,
+      status: 'finished',
+      toolResultCount: 0,
+    });
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
+  } finally {
+    registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('execute source is validated before a cell evidence scope or host write', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const registry = new CodeModeSessionRegistry(evidence);
+  const id = create(registry, root);
+  try {
+    assert.throws(
+      () => registry.send(id, {
+        type: 'execute',
+        cell_id: 1,
+        source: 'await fetch("https://example.com");',
+        tools: [],
+        stored: {},
+      }),
+      /sandbox policy rejected code/,
+    );
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
+
+    // A rejected source must not poison or occupy the session.
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'text("validated");',
+      tools: [],
+      stored: {},
+    });
+    const outcome = await completed(registry, id);
+    assert.equal((outcome.line as Frame).type, 'done');
+  } finally {
+    registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the former arguments[10] require escape has no module or network authority', async () => {
+  const root = workspace();
+  const registry = new CodeModeSessionRegistry();
+  const id = create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: `const r = arguments[10];
+               const recovered = text.constructor("return globalThis.process")();
+               text(typeof recovered);
+               const net = r("node:net"); text(net);`,
+      tools: [],
+      stored: {},
+    });
+    const outcome = await completed(registry, id);
+    assert.equal((outcome.line as Frame).type, 'error');
+    assert.deepEqual((outcome.line as Frame).content, [
+      { type: 'input_text', text: 'undefined' },
+    ]);
+    assert.match(String((outcome.line as Frame).message), /r is not a function/);
+  } finally {
+    registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('termination aborts an active evidence boundary and stray frames fail closed', () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const registry = new CodeModeSessionRegistry(evidence);
+  const id = create(registry, root);
+  try {
+    assert.throws(
+      () => registry.send(id, { type: 'tool_result', cell_id: 1, id: 1 }),
+      /active-cell tool_result/,
+    );
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'await tools.read({path: "f"});',
+      tools: [],
+      stored: {},
+    });
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), true);
+    assert.equal(registry.terminate(id), true);
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a nested tool call round-trips through send/next', async () => {
+  const root = workspace();
+  const registry = new CodeModeSessionRegistry();
+  const id = create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'const r = await tools.read({path: "f"}); text(r.bytes);',
+      tools: [],
+      stored: {},
+    });
+    const call = (await frame(registry, id)) as Frame;
+    assert.equal(call.type, 'tool_call');
+    assert.equal(call.name, 'read');
+    // This is the step the Rust driver performs: policy-gate, dispatch, answer.
+    registry.send(id, {
+      type: 'tool_result',
+      cell_id: 1,
+      id: call.id,
+      value: { bytes: 7 },
+      success: true,
+    });
+    const done = (await frame(registry, id)) as Frame;
+    assert.equal(done.type, 'done');
+    assert.deepEqual(done.content, [{ type: 'input_text', text: '7' }]);
+  } finally {
+    registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a quiet cell reports pending rather than holding the caller', async () => {
+  const root = workspace();
+  const registry = new CodeModeSessionRegistry();
+  const id = create(registry, root);
+  try {
+    const started = Date.now();
+    const outcome = await registry.next(id, 200);
+    assert.equal(outcome.pending, true);
+    assert.ok(Date.now() - started < 5000, 'pending must return promptly');
+  } finally {
+    registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('terminate is idempotent and unknown sessions are rejected', async () => {
+  const root = workspace();
+  const registry = new CodeModeSessionRegistry();
+  const id = create(registry, root);
+  try {
+    assert.equal(registry.size(), 1);
+    assert.equal(registry.terminate(id), true);
+    assert.equal(registry.terminate(id), false, 'terminate must be idempotent');
+    assert.equal(registry.size(), 0);
+    assert.throws(() => registry.send(id, { type: 'execute' }), /unknown code-mode session/);
+    await assert.rejects(() => registry.next(id, 100), /unknown code-mode session/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('idle sessions are reaped so hosts cannot leak', async () => {
+  const root = workspace();
+  const registry = new CodeModeSessionRegistry();
+  create(registry, root);
+  try {
+    assert.equal(registry.sweepIdle(Date.now()), 0, 'a fresh session survives');
+    // Far past the idle budget.
+    assert.equal(registry.sweepIdle(Date.now() + 60 * 60 * 1000), 1);
+    assert.equal(registry.size(), 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('code-mode session routes are control-authorized on every verb', () => {
+  for (const [method, url] of [
+    ['POST', '/code-mode/session'],
+    ['POST', '/code-mode/session/abc/send'],
+    ['GET', '/code-mode/session/abc/next?wait_ms=500'],
+    ['DELETE', '/code-mode/session/abc'],
+  ] as const) {
+    assert.equal(
+      routeRequiresExecutorControl(method, url),
+      true,
+      `${method} ${url} must require executor control`,
+    );
+  }
+  // Unrelated routes keep their existing gating.
+  assert.equal(routeRequiresExecutorControl('GET', '/health'), false);
+});

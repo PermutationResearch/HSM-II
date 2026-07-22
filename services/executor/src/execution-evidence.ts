@@ -1,0 +1,167 @@
+import { randomUUID } from 'node:crypto';
+
+export interface ToolResultRecord {
+  tool: string;
+  source: string;
+  success: boolean;
+}
+
+export interface TerminalRecord {
+  summary: string;
+}
+
+export interface ExecutionEvidence {
+  toolResults: ToolResultRecord[];
+  terminal?: TerminalRecord;
+}
+
+export interface ExecutionEvidenceScope {
+  token: string;
+}
+
+interface ActiveExecutionEvidence extends ExecutionEvidence {
+  token: string;
+  pendingToolCalls: number;
+  onTerminal: (() => void) | null;
+}
+
+interface ExecutionEvidenceLimits {
+  maxToolResults?: number;
+  maxSummaryChars?: number;
+}
+
+const DEFAULT_MAX_TOOL_RESULTS = 128;
+const DEFAULT_MAX_SUMMARY_CHARS = 12_000;
+
+export class ExecutionEvidenceStore {
+  private readonly active = new Map<string, ActiveExecutionEvidence>();
+  private readonly maxToolResults: number;
+  private readonly maxSummaryChars: number;
+
+  constructor(limits: ExecutionEvidenceLimits = {}) {
+    this.maxToolResults = limits.maxToolResults ?? DEFAULT_MAX_TOOL_RESULTS;
+    this.maxSummaryChars = limits.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS;
+  }
+
+  begin(
+    executionId: string,
+    onTerminal: (() => void) | null = () => {},
+  ): ExecutionEvidenceScope {
+    if (this.active.has(executionId)) {
+      throw new Error(`execution evidence already active: ${executionId}`);
+    }
+    const token = randomUUID();
+    this.active.set(executionId, {
+      token,
+      toolResults: [],
+      pendingToolCalls: 0,
+      onTerminal,
+    });
+    return { token };
+  }
+
+  beginToolCall(executionId: string, token: string, tool: string): void {
+    const evidence = this.requireScope(executionId, token);
+    if (!tool.trim() || Array.from(tool).length > 256) {
+      throw new Error(`execution evidence invalid tool name: ${executionId}`);
+    }
+    if (evidence.terminal) {
+      throw new Error(`execution evidence already terminal: ${executionId}`);
+    }
+    if (evidence.toolResults.length + evidence.pendingToolCalls >= this.maxToolResults) {
+      throw new Error(`execution evidence tool result limit reached: ${executionId}`);
+    }
+    evidence.pendingToolCalls += 1;
+  }
+
+  finishToolCall(
+    executionId: string,
+    token: string,
+    tool: string,
+    source: string,
+    success: boolean,
+  ): void {
+    const evidence = this.requireScope(executionId, token);
+    if (evidence.pendingToolCalls <= 0) {
+      throw new Error(`execution evidence has no tool call in flight: ${executionId}`);
+    }
+    if (!source.trim() || Array.from(source).length > 256) {
+      throw new Error(`execution evidence invalid source name: ${executionId}`);
+    }
+    evidence.pendingToolCalls -= 1;
+    evidence.toolResults.push({ tool, source, success });
+  }
+
+  recordToolResult(
+    executionId: string,
+    token: string,
+    tool: string,
+    source: string,
+    success: boolean,
+  ): void {
+    this.beginToolCall(executionId, token, tool);
+    this.finishToolCall(executionId, token, tool, source, success);
+  }
+
+  recordTerminal(executionId: string, token: string, summary: string): void {
+    const evidence = this.requireScope(executionId, token);
+    if (evidence.terminal) {
+      throw new Error(`execution evidence already terminal: ${executionId}`);
+    }
+    if (evidence.pendingToolCalls > 0) {
+      throw new Error(`execution evidence tool call still in flight: ${executionId}`);
+    }
+    if (!evidence.onTerminal) {
+      throw new Error(`execution evidence host termination is unsupported: ${executionId}`);
+    }
+    const normalizedSummary = summary.trim();
+    if (!normalizedSummary) {
+      throw new Error(`execution evidence terminal summary is empty: ${executionId}`);
+    }
+    if (Array.from(normalizedSummary).length > this.maxSummaryChars) {
+      throw new Error(`execution evidence terminal summary exceeds limit: ${executionId}`);
+    }
+    evidence.terminal = {
+      summary: normalizedSummary,
+    };
+    try {
+      evidence.onTerminal();
+    } catch (error) {
+      delete evidence.terminal;
+      throw error;
+    }
+  }
+
+  finish(executionId: string, token: string): ExecutionEvidence {
+    const evidence = this.requireScope(executionId, token);
+    if (evidence.pendingToolCalls > 0) {
+      throw new Error(`execution evidence tool call still in flight: ${executionId}`);
+    }
+    this.active.delete(executionId);
+    return {
+      toolResults: evidence.toolResults.map((result) => ({ ...result })),
+      ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
+    };
+  }
+
+  abort(executionId: string, token: string): void {
+    this.requireScope(executionId, token);
+    this.active.delete(executionId);
+  }
+
+  authorize(executionId: string, token: string): void {
+    this.requireScope(executionId, token);
+  }
+
+  isActive(executionId: string): boolean {
+    return this.active.has(executionId);
+  }
+
+  private requireScope(executionId: string, token: string): ActiveExecutionEvidence {
+    const evidence = this.active.get(executionId);
+    if (!evidence || evidence.token !== token) {
+      throw new Error(`invalid execution evidence scope: ${executionId}`);
+    }
+    return evidence;
+  }
+}

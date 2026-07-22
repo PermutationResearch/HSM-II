@@ -1,0 +1,166 @@
+// Sandboxed code-mode host (bead hsm-nanocodex-governed-code-mode-b5l,
+// executor host arc). Spawns `code-mode-runtime.mjs` under the executor's
+// hardening lane and exposes the NDJSON wire protocol the Rust
+// `CodeModeDriver` speaks (execute/tool_result in, tool_call/notify/yielded/
+// done/error out, 8 MiB line cap).
+//
+// Hardening: same lane as `runSubprocess` (Node `--permission --no-addons`,
+// fs-read scoped only to the runtime file, with a mandatory zero-network
+// kernel layer) with ONE deliberate,
+// necessary difference: `--disallow-code-generation-from-strings` is OMITTED,
+// because evaluating model-authored cell source via `new AsyncFunction(...)`
+// IS the code-mode feature. In exchange the host gains a guarantee upstream's
+// raw-node host never had: under `--permission` it has NO network access and
+// NO child-process spawn at all — nested tool effects only ever travel over
+// stdio to the governed driver.
+//
+// Packaging note: the runtime ships as an .mjs asset next to this module; the
+// tsc dist build must copy it (tests run from src via tsx, where it resolves
+// directly).
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import {
+  resolveKernelSandbox,
+  type KernelSandboxDecision,
+} from './kernel-sandbox.js';
+
+/** Protocol line-content cap, matching the Rust core's MAX_PROTOCOL_LINE_BYTES. */
+export const MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024;
+
+export interface CodeModeHostOptions {
+  nodeBin?: string;
+  workspaceRoot: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}
+
+export class CodeModeHostError extends Error {}
+
+/** One spawned, sandboxed code-mode host child. */
+export class CodeModeHost {
+  private readonly child: ChildProcess;
+  readonly sandboxAttestation: KernelSandboxDecision['attestation'];
+  private buffer: Buffer = Buffer.alloc(0);
+  private readonly pendingLines: Buffer[] = [];
+  private readonly waiters: Array<{
+    resolve: (line: Buffer | null) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  private failure: Error | null = null;
+  private ended = false;
+
+  constructor(options: CodeModeHostOptions) {
+    const nodeBin = options.nodeBin ?? process.execPath;
+    const runtimeFile = realpathSync(
+      fileURLToPath(new URL('./code-mode-runtime.mjs', import.meta.url)),
+    );
+    const workspaceRoot = realpathSync(options.workspaceRoot);
+    const workerArgs = [
+      '--permission',
+      '--no-addons',
+      // NOTE: no --disallow-code-generation-from-strings — see module header.
+      `--allow-fs-read=${runtimeFile}`,
+      runtimeFile,
+    ];
+    // Code mode executes model-authored JavaScript, so its kernel boundary is
+    // mandatory even while the older /execute lane remains promotion-gated.
+    // In particular, the general development opt-out must never weaken this
+    // path: an unsupported platform fails session creation closed.
+    const decision = resolveKernelSandbox({
+      nodeBin,
+      workerArgs,
+      workspaceRoot,
+      entryFile: runtimeFile,
+      profile: 'code-mode',
+      platform: options.platform,
+      unsandboxedOptOut: false,
+    });
+    const command = decision.command;
+    const args = decision.args;
+    this.sandboxAttestation = decision.attestation;
+    this.child = spawn(command, args, {
+      cwd: workspaceRoot,
+      env: options.env ?? { PATH: process.env.PATH ?? '' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
+    // Always drain stderr. Model console output is intentionally not part of
+    // the protocol, and an unread pipe would let a noisy cell deadlock itself.
+    this.child.stderr?.on('data', () => {});
+    this.child.on('error', (error) => this.fail(new CodeModeHostError(`host spawn failed: ${error.message}`)));
+    this.child.on('close', () => this.onClose());
+  }
+
+  /** Sends one protocol message as an NDJSON line. */
+  sendLine(message: unknown): void {
+    if (this.failure) throw this.failure;
+    const encoded = `${JSON.stringify(message)}\n`;
+    this.child.stdin?.write(encoded);
+  }
+
+  /**
+   * Receives the next protocol line's content (newline stripped), or null at
+   * end of stream. Rejects when a line exceeds the 8 MiB cap; the host is
+   * killed, matching the Rust decoder's sticky poison.
+   */
+  nextLine(): Promise<Buffer | null> {
+    if (this.pendingLines.length > 0) {
+      return Promise.resolve(this.pendingLines.shift() ?? null);
+    }
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.ended) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+    });
+  }
+
+  /** Hard-terminates the host (SIGKILL), the transport `terminate` mapping. */
+  terminate(): void {
+    this.child.kill('SIGKILL');
+  }
+
+  private onData(chunk: Buffer): void {
+    if (this.failure) return;
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    for (;;) {
+      const newline = this.buffer.indexOf(0x0a);
+      if (newline < 0) {
+        if (this.buffer.length >= MAX_PROTOCOL_LINE_BYTES) {
+          this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
+          this.terminate();
+        }
+        return;
+      }
+      if (newline >= MAX_PROTOCOL_LINE_BYTES) {
+        this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
+        this.terminate();
+        return;
+      }
+      const line = this.buffer.subarray(0, newline);
+      this.buffer = this.buffer.subarray(newline + 1);
+      const waiter = this.waiters.shift();
+      if (waiter) waiter.resolve(Buffer.from(line));
+      else this.pendingLines.push(Buffer.from(line));
+    }
+  }
+
+  private onClose(): void {
+    this.ended = true;
+    // Leftover bytes without a newline mirror the Rust decoder's
+    // ended-mid-line failure; a clean end resolves null (EOF).
+    if (!this.failure && this.buffer.length > 0) {
+      this.fail(new CodeModeHostError('code-mode host ended mid-line'));
+      return;
+    }
+    for (const waiter of this.waiters.splice(0)) waiter.resolve(null);
+  }
+
+  private fail(error: Error): void {
+    if (this.failure) return;
+    this.failure = error;
+    for (const waiter of this.waiters.splice(0)) waiter.reject(error);
+  }
+}

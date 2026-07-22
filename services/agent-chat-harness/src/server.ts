@@ -4,6 +4,7 @@
  * **`DELETE /sessions/:id`**, **`POST /sessions/:id/replay`**, **`GET /health`**.
  */
 import * as http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { deleteSession, getSessionHistory, listSessions, parseNdjsonLines, streamAgentChatRun } from './runner.js';
 import type { AgentChatRunRequest } from './types.js';
 
@@ -17,6 +18,15 @@ const MAX_REQUEST_BODY_BYTES = Math.max(
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
+}
+
+function controlAuthorized(authorization: string | undefined): boolean {
+  const expected = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim();
+  if (!expected || !authorization?.startsWith('Bearer ')) return false;
+  const supplied = authorization.slice('Bearer '.length);
+  const expectedBytes = Buffer.from(expected);
+  const suppliedBytes = Buffer.from(supplied);
+  return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
 }
 
 async function readBody(req: http.IncomingMessage): Promise<string> {
@@ -169,6 +179,11 @@ export function startServer(): http.Server {
     const method = req.method ?? 'GET';
 
     try {
+      if (url !== '/health' && !controlAuthorized(req.headers.authorization)) {
+        json(res, 401, { error: 'harness control unauthorized' });
+        return;
+      }
+
       if (method === 'POST' && url === '/run') {
         await handleRun(req, res);
 

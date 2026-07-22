@@ -138,6 +138,190 @@ test("confirmed task decision posts actor, reason, and idempotency key", async (
   });
 });
 
+test("phone and CRM mutations all require explicit confirmation in strict mode", () => {
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl }),
+  );
+
+  const calls = [
+    () => tools.company_os_upsert_customer({ external_ref: "vc:caller:1", name: "Marie" }),
+    () =>
+      tools.company_os_create_customer_request({
+        source_ref: "call-1",
+        title: "Kitchen leak",
+        evidence_refs: ["call-1#00:01:22-00:01:31"],
+      }),
+    () => tools.company_os_promote_customer_request_to_task({ request_id: "request-1" }),
+    () =>
+      tools.company_os_ingest_email_operator_item({
+        mailbox: "operations@example.test",
+        from_address: "marie@example.test",
+        subject: "Call follow-up",
+        call_summary: "Marie reported a kitchen leak.",
+      }),
+    () => tools.company_os_propose_email_reply({ item_id: "item-1", suggested_reply: "We received your request." }),
+  ];
+
+  for (const call of calls) assert.throws(call, ApprovalRequiredError);
+  assert.equal(requests.length, 0);
+});
+
+test("confirmed customer upsert uses the canonical customer route and Voice Commander metadata", async () => {
+  const { fetchImpl, requests } = mockFetch({ customer: { id: "customer-1" } });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl }),
+  );
+
+  await tools.company_os_upsert_customer({
+    external_ref: "voicecommander:caller:+15145550100",
+    name: "Marie Tremblay",
+    email: "marie@example.test",
+    phone_e164: "+15145550100",
+    status: "prospect",
+    properties: { preferred_language: "fr-CA" },
+    confirm: true,
+  });
+
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/customers");
+  assert.deepEqual(requests[0].body, {
+    external_ref: "voicecommander:caller:+15145550100",
+    name: "Marie Tremblay",
+    email: "marie@example.test",
+    status: "prospect",
+    properties: {
+      preferred_language: "fr-CA",
+      phone_e164: "+15145550100",
+      source_system: "voicecommander",
+    },
+  });
+});
+
+test("phone customer request forces source=phone, preserves source_ref and evidence, and rejects raw transcripts", async () => {
+  const { fetchImpl, requests } = mockFetch({ customer_request: { id: "request-1" } }, 201);
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      actor: "gestion-velora-phone-agent",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_create_customer_request({
+    customer_id: "11111111-1111-4111-8111-111111111111",
+    source_ref: "call-123",
+    title: "Water leaking beneath kitchen sink",
+    summary: "Verified caller report: water is leaking beneath the kitchen sink.",
+    request_type: "support",
+    priority: 80,
+    evidence_refs: ["call-123#00:01:22-00:01:31"],
+    intake_meta: { intent: "maintenance.leak", consent: { recording: true } },
+    confirm: true,
+  });
+
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/customer-requests");
+  assert.deepEqual(requests[0].body, {
+    customer_id: "11111111-1111-4111-8111-111111111111",
+    source: "phone",
+    source_ref: "call-123",
+    title: "Water leaking beneath kitchen sink",
+    body: "Verified caller report: water is leaking beneath the kitchen sink.",
+    request_type: "support",
+    priority: 80,
+    evidence: ["call-123#00:01:22-00:01:31"],
+    intake_meta: {
+      intent: "maintenance.leak",
+      consent: { recording: true },
+      source_system: "voicecommander",
+      transport: "phone",
+    },
+    created_by: "gestion-velora-phone-agent",
+  });
+
+  assert.throws(
+    () =>
+      tools.company_os_create_customer_request({
+        source_ref: "call-unsafe",
+        title: "Unsafe handoff",
+        evidence_refs: ["call-unsafe#00:00:01-00:00:02"],
+        intake_meta: { raw_transcript: "private complete transcript" },
+        confirm: true,
+      }),
+    /reject.*raw transcripts|prohibited phone-call data/i,
+  );
+  assert.equal(requests.length, 1);
+});
+
+test("customer request promotion uses the canonical idempotent task and flat Bead route", async () => {
+  const { fetchImpl, requests } = mockFetch({ task_id: "task-1", already_linked: false }, 201);
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", actor: "ops", fetchImpl }),
+  );
+
+  await tools.company_os_promote_customer_request_to_task({
+    request_id: "22222222-2222-4222-8222-222222222222",
+    owner_persona: "maintenance_dispatcher",
+    priority: 80,
+    confirm: true,
+  });
+
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/customer-requests/22222222-2222-4222-8222-222222222222/promote-task",
+  );
+  assert.deepEqual(requests[0].body, {
+    owner_persona: "maintenance_dispatcher",
+    priority: 80,
+    created_by: "ops",
+  });
+});
+
+test("phone follow-up is ingested as a draft and proposed reply remains pending human approval", async () => {
+  const { fetchImpl, requests } = mockFetch({ item: { id: "item-1", status: "pending_approval" } }, 201);
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl }),
+  );
+
+  await tools.company_os_ingest_email_operator_item({
+    mailbox: "operations@velora.example",
+    from_address: "marie@example.test",
+    subject: "Follow-up to call call-123",
+    call_summary: "Verified summary: kitchen-sink leak; callback requested.",
+    message_id: "call-123",
+    metadata: { evidence_refs: ["call-123#00:01:22-00:01:31"] },
+    confirm: true,
+  });
+  await tools.company_os_propose_email_reply({
+    item_id: "33333333-3333-4333-8333-333333333333",
+    suggested_reply: "Bonjour Marie, nous avons bien reçu votre demande.",
+    confirm: true,
+  });
+
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/email/operator-queue");
+  assert.deepEqual(requests[0].body, {
+    mailbox: "operations@velora.example",
+    from_address: "marie@example.test",
+    subject: "Follow-up to call call-123",
+    body_text: "Verified summary: kitchen-sink leak; callback requested.",
+    message_id: "call-123",
+    metadata: {
+      evidence_refs: ["call-123#00:01:22-00:01:31"],
+      source: "phone",
+      source_system: "voicecommander",
+    },
+  });
+  assert.equal(
+    requests[1].url,
+    "http://company.test/api/company/email/operator-queue/33333333-3333-4333-8333-333333333333/propose-reply",
+  );
+  assert.deepEqual(requests[1].body, {
+    suggested_reply: "Bonjour Marie, nous avons bien reçu votre demande.",
+    agent_name: "voicecommander",
+  });
+  assert.equal(requests.every((request) => !request.url.includes("/decision")), true);
+});
+
 test("tool catalog call preserves discover-describe flow and dry-run defaults", async () => {
   const { fetchImpl, requests } = mockFetch({ execution: { status: "success" } }, 201);
   const client = new CompanyOsMcpClient({

@@ -13,14 +13,28 @@
  *   GET  /sources                       List configured sources
  *   POST /sources                       Add / update a source
  *   GET  /health                        Health check
+ *   POST   /code-mode/session           Spawn a sandboxed code-mode host
+ *   POST   /code-mode/session/:id/send  Write one NDJSON protocol line
+ *   GET    /code-mode/session/:id/next  Read the next protocol line (long-poll)
+ *   DELETE /code-mode/session/:id       Terminate the host
  */
 
 import * as http from 'node:http';
-import { closeSmolVmShellSession, executeCode, reapSmolVmShellSessions, runShellInSmolVm } from './sandbox.js';
+import { codeModeSessions } from './code-mode-sessions.js';
+import {
+  closeSmolVmShellSession,
+  executeCode,
+  reapSmolVmShellSessions,
+  runShellInSmolVm,
+  sandboxSupportsHostTermination,
+} from './sandbox.js';
 import {
   storePendingElicitation,
   storeElicitResponse,
+  prepareElicitResume,
+  clearElicitationState,
   checkElicitResponse,
+  isElicitAction,
   listPendingElicitations,
   sweepExpired,
 } from './elicitation.js';
@@ -30,7 +44,28 @@ import {
   searchTools,
   describeTool,
   callTool,
+  listPublicSources,
+  registerExecutionSource,
+  removeExecutionSources,
 } from './sources.js';
+import {
+  EXECUTION_SCOPED_SOURCE_NAMES,
+  executionSourceRegistry,
+  executionSourceMutationAuthorized,
+} from './source-registry.js';
+import { ExecutionEvidenceStore } from './execution-evidence.js';
+import {
+  executorControlAuthorized,
+  routeRequiresExecutorControl,
+} from './executor-control.js';
+import { shouldRemoveExecutionSourcesAfterResult } from './execution-lifecycle.js';
+import {
+  recordTerminalEvidence,
+  recordToolCallWithEvidence,
+  runExecutionWithEvidence,
+  type TerminalEvidenceBody,
+  type ToolCallEvidenceBody,
+} from './execution-boundary.js';
 import type {
   ExecuteRequest,
   ResumeRequest,
@@ -52,6 +87,15 @@ const ELICITATION_CALLBACK = process.env['HSM_ELICITATION_CALLBACK_URL'] ?? '';
 
 // Pending executions waiting for re-run (executionId → saved request)
 const pendingReruns = new Map<string, ExecuteRequest & { code: string }>();
+const executionEvidence = new ExecutionEvidenceStore();
+
+function authorizeExecutionMetadata(parsed: URL): string | undefined {
+  const executionId = parsed.searchParams.get('executionId') ?? undefined;
+  if (!executionId) return undefined;
+  const evidenceToken = parsed.searchParams.get('evidenceToken') ?? '';
+  executionEvidence.authorize(executionId, evidenceToken);
+  return executionId;
+}
 
 async function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -105,7 +149,13 @@ async function handleExecute(
     return;
   }
 
-  const result = await executeCode(execReq, BASE_URL);
+  const result = await runExecutionWithEvidence(
+    execReq,
+    (scopedRequest, evidenceToken, terminalSignal) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal),
+    executionEvidence,
+    { terminalAbortSupported: sandboxSupportsHostTermination() },
+  );
 
   if (result.status === 'waiting_for_interaction' && result.interaction) {
     // Store for re-run
@@ -119,6 +169,8 @@ async function handleExecute(
       interaction: result.interaction,
       ts_ms: Date.now(),
     });
+  } else if (shouldRemoveExecutionSourcesAfterResult(result)) {
+    removeExecutionSources(result.executionId);
   }
 
   json(res, 200, result);
@@ -170,23 +222,47 @@ async function handleResume(
   }
 
   const { executionId, action, content } = resumeReq;
-
-  // Store the user's response so tools.elicit() returns it on re-run
-  const stored = storeElicitResponse(executionId, { action, content });
-  if (!stored) {
-    json(res, 404, { error: `No pending elicitation for ${executionId}` });
+  if (!isElicitAction(action)) {
+    json(res, 400, { error: 'Invalid elicitation action' });
     return;
   }
 
-  // Re-run the saved code
+  // Check the saved execution before mutating elicitation state.
   const savedReq = pendingReruns.get(executionId);
   if (!savedReq) {
     json(res, 404, { error: `No saved execution for ${executionId}` });
     return;
   }
+  // Accept either a direct resume response or one already proxied through
+  // /elicit/respond by the operator-facing Console/harness.
+  if (!prepareElicitResume(executionId, { action, content })) {
+    json(res, 404, { error: `No pending elicitation for ${executionId}` });
+    return;
+  }
   pendingReruns.delete(executionId);
 
-  const result = await executeCode(savedReq, BASE_URL);
+  const result = await runExecutionWithEvidence(
+    savedReq,
+    (scopedRequest, evidenceToken, terminalSignal) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal),
+    executionEvidence,
+    { terminalAbortSupported: sandboxSupportsHostTermination() },
+  );
+  if (result.status === 'waiting_for_interaction' && result.interaction) {
+    pendingReruns.set(result.executionId, savedReq);
+    storePendingElicitation(result.executionId, result.interaction);
+    await notifyElicitation({
+      event_type: 'elicitation_request',
+      executionId: result.executionId,
+      interaction: result.interaction,
+      ts_ms: Date.now(),
+    });
+  } else if (shouldRemoveExecutionSourcesAfterResult(result)) {
+    clearElicitationState(result.executionId);
+    removeExecutionSources(result.executionId);
+  } else {
+    clearElicitationState(result.executionId);
+  }
   json(res, 200, result);
 }
 
@@ -195,7 +271,8 @@ async function handleElicitCheck(
   res: http.ServerResponse,
 ): Promise<void> {
   const body = await readBody(req);
-  const payload = JSON.parse(body) as { executionId: string };
+  const payload = JSON.parse(body) as { executionId: string; evidenceToken: string };
+  executionEvidence.authorize(payload.executionId, payload.evidenceToken);
   const result = checkElicitResponse(payload.executionId);
   json(res, 200, result);
 }
@@ -207,8 +284,12 @@ async function handleElicitRespond(
 ): Promise<void> {
   const body = await readBody(req);
   const payload = JSON.parse(body) as { action: string; content?: unknown };
+  if (!isElicitAction(payload.action)) {
+    json(res, 400, { error: 'Invalid elicitation action' });
+    return;
+  }
   const stored = storeElicitResponse(executionId, {
-    action: payload.action as ResumeRequest['action'],
+    action: payload.action,
     content: payload.content,
   });
   if (!stored) {
@@ -220,19 +301,36 @@ async function handleElicitRespond(
 
 export function startServer(): http.Server {
   // Sweep expired elicitations every 5 minutes
-  setInterval(sweepExpired, 5 * 60 * 1000).unref();
+  setInterval(() => {
+    for (const executionId of sweepExpired()) {
+      pendingReruns.delete(executionId);
+      removeExecutionSources(executionId);
+    }
+  }, 5 * 60 * 1000).unref();
+  setInterval(() => executionSourceRegistry.sweepExpired(), 60_000).unref();
   // Reap expired SmolVM shell leases every 30 seconds.
   setInterval(() => {
     reapSmolVmShellSessions().catch((err) => {
       console.error('[executor] smolvm shell lease reap failed:', err);
     });
   }, 30_000).unref();
+  // Reap idle code-mode sessions so a crashed driver cannot leak host
+  // processes holding a sandboxed workspace open.
+  setInterval(() => codeModeSessions.sweepIdle(), 60_000).unref();
 
   const server = http.createServer(async (req, res) => {
     const url = req.url ?? '/';
     const method = req.method ?? 'GET';
 
     try {
+      if (
+        routeRequiresExecutorControl(method, url) &&
+        !executorControlAuthorized(req.headers.authorization)
+      ) {
+        json(res, 401, { error: 'executor control unauthorized' });
+        return;
+      }
+
       // POST /execute
       if (method === 'POST' && url === '/execute') {
         await handleExecute(req, res);
@@ -258,23 +356,93 @@ export function startServer(): http.Server {
       } else if (method === 'GET' && url === '/elicit/pending') {
         json(res, 200, listPendingElicitations());
 
+      // ---- Governed code-mode sessions (bead b5l transport bridge) --------
+      // The Rust CodeModeDriver drives a sandboxed host through these; the
+      // wire format is the unchanged NDJSON protocol, one line per call.
+
+      // POST /code-mode/session  { workspaceRoot } -> { sessionId }
+      } else if (method === 'POST' && url === '/code-mode/session') {
+        const body = JSON.parse(await readBody(req)) as { workspaceRoot?: string };
+        if (!body.workspaceRoot) {
+          json(res, 400, { error: 'workspaceRoot is required' });
+          return;
+        }
+        try {
+          json(res, 200, codeModeSessions.create(body.workspaceRoot));
+        } catch (error) {
+          json(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+
+      // POST /code-mode/session/:id/send   { ...protocol message }
+      } else if (method === 'POST' && url.startsWith('/code-mode/session/') && url.endsWith('/send')) {
+        const id = decodeURIComponent(
+          url.slice('/code-mode/session/'.length, -'/send'.length),
+        );
+        const message = JSON.parse(await readBody(req)) as unknown;
+        try {
+          codeModeSessions.send(id, message);
+          json(res, 200, { ok: true });
+        } catch (error) {
+          json(res, 404, { error: error instanceof Error ? error.message : String(error) });
+        }
+
+      // GET /code-mode/session/:id/next?wait_ms=  -> {line}|{eof}|{pending}
+      } else if (method === 'GET' && url.startsWith('/code-mode/session/') && url.includes('/next')) {
+        const parsed = new URL(url, `http://${HOST}`);
+        const id = decodeURIComponent(
+          parsed.pathname.slice('/code-mode/session/'.length, -'/next'.length),
+        );
+        const waitMs = Math.min(
+          Math.max(Number(parsed.searchParams.get('wait_ms') ?? 5000) || 5000, 100),
+          30_000,
+        );
+        try {
+          json(res, 200, await codeModeSessions.next(id, waitMs));
+        } catch (error) {
+          // A protocol failure already dropped the session; report it so the
+          // driver fails the cell closed rather than hanging.
+          json(res, 409, { error: error instanceof Error ? error.message : String(error) });
+        }
+
+      // DELETE /code-mode/session/:id
+      } else if (method === 'DELETE' && url.startsWith('/code-mode/session/')) {
+        const id = decodeURIComponent(url.slice('/code-mode/session/'.length));
+        json(res, 200, { terminated: codeModeSessions.terminate(id) });
+
       // POST /tools/call
       } else if (method === 'POST' && url === '/tools/call') {
         const body = await readBody(req);
-        const { tool, params } = JSON.parse(body) as { tool: string; params: unknown };
-        const result = await callTool(tool, params);
+        const toolCall = JSON.parse(body) as ToolCallEvidenceBody;
+        const result = await recordToolCallWithEvidence(
+          toolCall,
+          (tool, params, recordSource) => {
+            executionSourceRegistry.touch(toolCall.executionId);
+            return callTool(toolCall.executionId, tool, params, recordSource);
+          },
+          executionEvidence,
+        );
         json(res, 200, result);
+
+      // POST /tools/done — structured terminal boundary for sandboxed code
+      } else if (method === 'POST' && url === '/tools/done') {
+        const body = await readBody(req);
+        const terminal = JSON.parse(body) as TerminalEvidenceBody;
+        json(res, 200, recordTerminalEvidence(terminal, executionEvidence));
 
       // GET /tools/search?q=...
       } else if (method === 'GET' && url.startsWith('/tools/search')) {
-        const q = new URL(url, `http://${HOST}`).searchParams.get('q') ?? '';
-        const tools = await searchTools(q);
+        const parsed = new URL(url, `http://${HOST}`);
+        const q = parsed.searchParams.get('q') ?? '';
+        const executionId = authorizeExecutionMetadata(parsed);
+        const tools = await searchTools(q, executionId);
         json(res, 200, tools);
 
       // GET /tools/describe/:name
       } else if (method === 'GET' && url.startsWith('/tools/describe/')) {
         const name = decodeURIComponent(url.slice('/tools/describe/'.length).split('?')[0]);
-        const descriptor = await describeTool(name);
+        const parsed = new URL(url, `http://${HOST}`);
+        const executionId = authorizeExecutionMetadata(parsed);
+        const descriptor = await describeTool(name, executionId);
         if (!descriptor) {
           json(res, 404, { error: `Tool not found: ${name}` });
         } else {
@@ -283,13 +451,53 @@ export function startServer(): http.Server {
 
       // GET /sources
       } else if (method === 'GET' && url.startsWith('/sources')) {
-        const sources = await loadSources();
+        const parsed = new URL(url, `http://${HOST}`);
+        const executionId = authorizeExecutionMetadata(parsed);
+        const sources = await listPublicSources(executionId);
         json(res, 200, sources);
+
+      // Execution-scoped sources never enter the global persisted registry.
+      } else if (method === 'POST' && url.startsWith('/executions/') && url.endsWith('/sources')) {
+        if (!executionSourceMutationAuthorized(req.headers.authorization)) {
+          json(res, 401, { error: 'execution source mutation unauthorized' });
+          return;
+        }
+        const encodedId = url.slice('/executions/'.length, -'/sources'.length);
+        const executionId = decodeURIComponent(encodedId.replace(/\/$/, ''));
+        if (executionEvidence.isActive(executionId)) {
+          json(res, 409, { error: 'execution source is active' });
+          return;
+        }
+        const source = JSON.parse(await readBody(req)) as ToolSource;
+        registerExecutionSource(executionId, source);
+        json(res, 200, { ok: true });
+
+      } else if (method === 'DELETE' && url.startsWith('/executions/') && url.endsWith('/sources')) {
+        if (!executionSourceMutationAuthorized(req.headers.authorization)) {
+          json(res, 401, { error: 'execution source mutation unauthorized' });
+          return;
+        }
+        const encodedId = url.slice('/executions/'.length, -'/sources'.length);
+        const executionId = decodeURIComponent(encodedId.replace(/\/$/, ''));
+        if (executionEvidence.isActive(executionId)) {
+          json(res, 409, { error: 'execution source is active' });
+          return;
+        }
+        removeExecutionSources(executionId);
+        json(res, 200, { ok: true });
 
       // POST /sources
       } else if (method === 'POST' && url === '/sources') {
+        if (!executionSourceMutationAuthorized(req.headers.authorization)) {
+          json(res, 401, { error: 'source mutation unauthorized' });
+          return;
+        }
         const body = await readBody(req);
         const source = JSON.parse(body) as ToolSource;
+        if (EXECUTION_SCOPED_SOURCE_NAMES.has(source.name)) {
+          json(res, 400, { error: 'source must be registered in an execution scope' });
+          return;
+        }
         const existing = await loadSources();
         const idx = existing.findIndex((s) => s.name === source.name);
         if (idx >= 0) {

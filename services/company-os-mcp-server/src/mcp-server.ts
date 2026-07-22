@@ -109,6 +109,99 @@ tool(
 );
 
 tool(
+  "company_os_upsert_customer",
+  "Create or idempotently update a Gestion Velora customer/prospect by external_ref from an approved Voice Commander call handoff. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    external_ref: z.string().min(1).max(240).describe("Stable CRM identity key; required for idempotent upsert."),
+    name: z.string().min(1).max(240),
+    email: z.string().email().max(320).optional(),
+    phone_e164: z.string().regex(/^\+[1-9]\d{6,14}$/).optional(),
+    organization: z.string().max(240).optional(),
+    segment: z.string().max(120).optional(),
+    status: z.enum(["active", "prospect", "churned", "archived"]).optional(),
+    properties: z.record(z.unknown()).optional().describe("Approved bounded CRM metadata only; raw transcripts, audio, and secrets are rejected."),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_upsert_customer({
+      ...input,
+      properties: (input.properties ?? {}) as JsonObject,
+    }),
+);
+
+tool(
+  "company_os_create_customer_request",
+  "Create or update an idempotent source=phone customer request from an approved call summary and evidence references. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    customer_id: z.string().uuid().optional(),
+    source_ref: z.string().min(1).max(240).describe("Stable Voice Commander call/handoff ID used for deduplication."),
+    title: z.string().min(1).max(500),
+    summary: z.string().max(8_000).optional().describe("Operator-approved summary only, not a raw transcript."),
+    request_type: z.enum(["bug", "feature", "feedback", "support", "sales", "risk", "other"]).optional(),
+    priority: z.number().int().min(0).max(100).optional(),
+    evidence_refs: z.array(z.string().min(1).max(500)).min(1).max(100),
+    intake_meta: z.record(z.unknown()).optional().describe("Approved bounded intake metadata only; raw transcripts, audio, and secrets are rejected."),
+    created_by: z.string().max(160).optional(),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_create_customer_request({
+      ...input,
+      intake_meta: (input.intake_meta ?? {}) as JsonObject,
+    }),
+);
+
+tool(
+  "company_os_promote_customer_request_to_task",
+  "Promote one customer request into the canonical Company OS task and flat Bead routing contract. Promotion is idempotent and requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    request_id: z.string().uuid(),
+    owner_persona: z.string().max(160).optional(),
+    priority: z.number().int().min(0).max(100).optional(),
+    created_by: z.string().max(160).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_promote_customer_request_to_task(input),
+);
+
+tool(
+  "company_os_ingest_email_operator_item",
+  "Place a verified phone-call summary into the Gestion Velora email operator queue as pending_draft. This never sends email and requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    mailbox: z.string().min(1).max(320),
+    from_address: z.string().email().max(320),
+    subject: z.string().min(1).max(500),
+    call_summary: z.string().min(1).max(8_000).describe("Operator-approved summary only, not a raw transcript."),
+    connector_key: z.string().max(160).optional(),
+    thread_id: z.string().max(500).optional(),
+    message_id: z.string().max(500).optional(),
+    metadata: z.record(z.unknown()).optional().describe("Approved bounded metadata only; raw transcripts, audio, and secrets are rejected."),
+    confirm,
+  },
+  (input) =>
+    tools.company_os_ingest_email_operator_item({
+      ...input,
+      metadata: (input.metadata ?? {}) as JsonObject,
+    }),
+);
+
+tool(
+  "company_os_propose_email_reply",
+  "Add a suggested follow-up reply to an email operator item. The item remains pending_approval and requires a separate human verifier before send. Requires confirm=true in strict approval mode.",
+  {
+    item_id: z.string().uuid(),
+    suggested_reply: z.string().min(1).max(20_000),
+    agent_name: z.string().max(160).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_propose_email_reply(input),
+);
+
+tool(
   "company_os_record_task_decision",
   "Record an operator policy decision for a task. Requires confirm=true in strict approval mode.",
   {

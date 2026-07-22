@@ -11,9 +11,21 @@ export interface ExecuteRequest {
   timeout?: number;
   /** Extra env vars injected into the subprocess. */
   env?: Record<string, string>;
+  /** Whether this caller has a durable owner capable of resuming elicitation. */
+  allowInteraction?: boolean;
 }
 
 export type ExecuteStatus = 'success' | 'error' | 'waiting_for_interaction';
+
+export interface ExecuteToolResult {
+  tool: string;
+  source: string;
+  success: boolean;
+}
+
+export interface ExecuteTerminal {
+  summary: string;
+}
 
 export interface ExecuteResult {
   status: ExecuteStatus;
@@ -25,6 +37,10 @@ export interface ExecuteResult {
   exitCode?: number;
   /** Populated when status === "waiting_for_interaction". */
   interaction?: ElicitationRequest;
+  /** Host-recorded tool outcomes for this execution only. */
+  toolResults?: ExecuteToolResult[];
+  /** Host-recorded terminal completion; never derived from stdout. */
+  terminal?: ExecuteTerminal;
 }
 
 // ─── Shell execution (SmolVM-backed) ─────────────────────────────────────────

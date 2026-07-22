@@ -203,6 +203,39 @@ function requireConfirmation(client: CompanyOsMcpClient, action: string, params:
   }
 }
 
+function assertPhoneHandoffMetadataSafe(value: JsonObject | undefined, field: string): void {
+  const visit = (candidate: JsonValue, path: string): void => {
+    if (Array.isArray(candidate)) {
+      candidate.forEach((item, index) => visit(item, `${path}[${index}]`));
+      return;
+    }
+    if (candidate === null || typeof candidate !== "object") return;
+    for (const [key, nested] of Object.entries(candidate)) {
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const prohibited =
+        normalized === "transcript" ||
+        normalized === "rawtranscript" ||
+        normalized === "fulltranscript" ||
+        (normalized === "recording" && typeof nested !== "boolean") ||
+        normalized === "recordingaudio" ||
+        normalized === "audio" ||
+        normalized === "audiobytes" ||
+        normalized.includes("password") ||
+        normalized.endsWith("secret") ||
+        normalized.endsWith("token") ||
+        normalized === "apikey";
+      if (prohibited) {
+        throw new Error(
+          `${field} contains prohibited phone-call data at ${path}.${key}. ` +
+            "Call handoff tools accept approved summaries and evidence references, never raw transcripts, recordings, credentials, or secrets.",
+        );
+      }
+      visit(nested, `${path}.${key}`);
+    }
+  };
+  if (value) visit(value, field);
+}
+
 export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
   return {
     company_os_health: () => client.get("/api/company/health"),
@@ -228,6 +261,130 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_list_task_events: (params: { task_id: string }) =>
       client.get(`/api/company/tasks/${encode(params.task_id)}/events`),
+
+    company_os_upsert_customer: (
+      params: WithConfirm &
+        WithCompany & {
+          external_ref: string;
+          name: string;
+          email?: string;
+          phone_e164?: string;
+          organization?: string;
+          segment?: string;
+          status?: "active" | "prospect" | "churned" | "archived";
+          properties?: JsonObject;
+        },
+    ) => {
+      requireConfirmation(client, "creating or updating a customer from a phone call", params);
+      assertPhoneHandoffMetadataSafe(params.properties, "properties");
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/customers`, {
+        external_ref: params.external_ref,
+        name: params.name,
+        email: params.email,
+        organization: params.organization,
+        segment: params.segment,
+        status: params.status ?? "active",
+        properties: {
+          ...(params.properties ?? {}),
+          ...(params.phone_e164 ? { phone_e164: params.phone_e164 } : {}),
+          source_system: "voicecommander",
+        },
+      });
+    },
+
+    company_os_create_customer_request: (
+      params: WithConfirm &
+        WithCompany & {
+          customer_id?: string;
+          source_ref: string;
+          title: string;
+          summary?: string;
+          request_type?: "bug" | "feature" | "feedback" | "support" | "sales" | "risk" | "other";
+          priority?: number;
+          evidence_refs: string[];
+          intake_meta?: JsonObject;
+          created_by?: string;
+        },
+    ) => {
+      requireConfirmation(client, "creating a phone-sourced customer request", params);
+      assertPhoneHandoffMetadataSafe(params.intake_meta, "intake_meta");
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/customer-requests`, {
+        customer_id: params.customer_id,
+        source: "phone",
+        source_ref: params.source_ref,
+        title: params.title,
+        body: params.summary,
+        request_type: params.request_type ?? "other",
+        priority: params.priority ?? 0,
+        evidence: params.evidence_refs,
+        intake_meta: {
+          ...(params.intake_meta ?? {}),
+          source_system: "voicecommander",
+          transport: "phone",
+        },
+        created_by: params.created_by?.trim() || client.actor,
+      });
+    },
+
+    company_os_promote_customer_request_to_task: (
+      params: WithConfirm &
+        WithCompany & { request_id: string; owner_persona?: string; priority?: number; created_by?: string },
+    ) => {
+      requireConfirmation(client, "promoting a phone customer request into the canonical task and Bead ledger", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/customer-requests/${encode(params.request_id)}/promote-task`,
+        {
+          owner_persona: params.owner_persona,
+          priority: params.priority,
+          created_by: params.created_by?.trim() || client.actor,
+        },
+      );
+    },
+
+    company_os_ingest_email_operator_item: (
+      params: WithConfirm &
+        WithCompany & {
+          mailbox: string;
+          from_address: string;
+          subject: string;
+          call_summary: string;
+          connector_key?: string;
+          thread_id?: string;
+          message_id?: string;
+          metadata?: JsonObject;
+        },
+    ) => {
+      requireConfirmation(client, "adding a phone follow-up to the email operator queue", params);
+      assertPhoneHandoffMetadataSafe(params.metadata, "metadata");
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/email/operator-queue`, {
+        mailbox: params.mailbox,
+        from_address: params.from_address,
+        subject: params.subject,
+        body_text: params.call_summary,
+        connector_key: params.connector_key,
+        thread_id: params.thread_id,
+        message_id: params.message_id,
+        metadata: {
+          ...(params.metadata ?? {}),
+          source: "phone",
+          source_system: "voicecommander",
+        },
+      });
+    },
+
+    company_os_propose_email_reply: (
+      params: WithConfirm & { item_id: string; suggested_reply: string; agent_name?: string },
+    ) => {
+      requireConfirmation(client, "proposing a phone follow-up email for human approval", params);
+      return client.post(`/api/company/email/operator-queue/${encode(params.item_id)}/propose-reply`, {
+        suggested_reply: params.suggested_reply,
+        agent_name: params.agent_name?.trim() || "voicecommander",
+      });
+    },
 
     company_os_record_task_decision: (
       params: WithConfirm & {

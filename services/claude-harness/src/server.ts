@@ -1,4 +1,5 @@
 import * as http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import {
   clearPendingInteraction,
   getPendingInteractions,
@@ -34,6 +35,15 @@ function writeNdjson(
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
+}
+
+function controlAuthorized(authorization: string | undefined): boolean {
+  const expected = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim();
+  if (!expected || !authorization?.startsWith('Bearer ')) return false;
+  const supplied = authorization.slice('Bearer '.length);
+  const expectedBytes = Buffer.from(expected);
+  const suppliedBytes = Buffer.from(supplied);
+  return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
 }
 
 async function readBody(req: http.IncomingMessage): Promise<string> {
@@ -146,12 +156,20 @@ async function handleElicitRespond(
   }
 
   const body = await readBody(req);
+  const controlToken = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim();
+  if (!controlToken) {
+    json(res, 503, { error: 'HSM_EXECUTOR_CONTROL_TOKEN not configured' });
+    return;
+  }
   try {
     const upstream = await fetch(
       `${executorUrl.replace(/\/$/, '')}/elicit/respond/${encodeURIComponent(executionId)}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${controlToken}`,
+        },
         body,
         signal: AbortSignal.timeout(10_000),
       },
@@ -196,12 +214,20 @@ async function handleResumeInteraction(
     json(res, 503, { error: 'HSM_EXECUTOR_URL not configured' });
     return;
   }
+  const controlToken = process.env['HSM_EXECUTOR_CONTROL_TOKEN']?.trim();
+  if (!controlToken) {
+    json(res, 503, { error: 'HSM_EXECUTOR_CONTROL_TOKEN not configured' });
+    return;
+  }
   try {
     const upstream = await fetch(
       `${executorUrl.replace(/\/$/, '')}/elicit/respond/${encodeURIComponent(resumeToken)}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${controlToken}`,
+        },
         body: JSON.stringify(parsed.interaction_response ?? {}),
         signal: AbortSignal.timeout(10_000),
       },
@@ -222,6 +248,11 @@ export function startServer(): http.Server {
     const method = req.method ?? 'GET';
 
     try {
+      if (url !== '/health' && !controlAuthorized(req.headers.authorization)) {
+        json(res, 401, { error: 'harness control unauthorized' });
+        return;
+      }
+
       if (method === 'POST' && url === '/run') {
         await handleRun(req, res);
 
