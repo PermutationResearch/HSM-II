@@ -1,0 +1,15 @@
+[package]
+name = "hsm-hashline"
+version = "0.1.0"
+edition = "2021"
+description = "Collision-safe hashline editing protocol core (bead hsm-io9): versioned snapshots, adaptive line anchors, fail-closed edit application. Pure library — no I/O, no Postgres; governed workspace integration binds it to real leases."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "1.0"

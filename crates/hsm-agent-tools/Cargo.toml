@@ -1,0 +1,20 @@
+[package]
+name = "hsm-agent-tools"
+version = "0.1.0"
+edition = "2021"
+description = "Typed tool trait + heterogeneous registry for the embeddable agent stack (nanocodex adoption Phase 4). The #[tool] macro derives JSON Schema from async fn signatures; the registry validates names at build time. Facade over the monolith registry lives in the monolith."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = "0.1"
+hsm-agent-tools-macros = { path = "../hsm-agent-tools-macros" }
+schemars = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+thiserror = "1.0"
+
+[dev-dependencies]
+tokio = { version = "1.36", features = ["macros", "rt"] }

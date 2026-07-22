@@ -29,3 +29,5 @@ pub use hsm_core::{
     TaskState,
 };
 pub use tasks::*;
+
+pub mod worker_events;

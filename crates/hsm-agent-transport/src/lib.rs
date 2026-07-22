@@ -1,0 +1,47 @@
+//! # hsm-agent-transport
+//!
+//! Composable Tower transport for [`hsm_agent_core`] turn execution — the
+//! adoption plan's Phase 2.
+//!
+//! The stack, outermost first:
+//!
+//! ```text
+//! ProviderTurnExecutor            (implements hsm_agent_core::TurnExecutor;
+//!    │                             owns history + idempotency keys)
+//!    ▼
+//! tower::retry::Retry<ProviderRetryPolicy, S>
+//!    │                            (backoff + capability-gated retry)
+//!    ▼
+//! S: Service<ProviderAttempt>     (base provider adapter: HTTP client in the
+//!                                  monolith, fakes in tests)
+//! ```
+//!
+//! The load-bearing difference from upstream nanocodex: retries are bound to
+//! the Company OS provider-recovery contract. A failure whose outcome is
+//! [`BoundaryOutcome::Ambiguous`] — the request may have crossed the provider
+//! boundary — is retried only by a transport attesting
+//! [`RecoveryCapability::IdempotencyAndRetrieval`], reusing the exact
+//! idempotency key. A [`RecoveryCapability::ReconcileOnly`] transport fails
+//! closed with the typed `AgentError::ReconciliationRequired` instead of
+//! risking a duplicate side effect. Upstream retries such failures blindly,
+//! which is safe only because upstream replay has no external side effects.
+//!
+//! This crate has no Postgres, no tenancy, and no provider SDK; the base
+//! service supplies provider specifics, and the tool-cycle journal binding
+//! lands with the monolith adapter.
+
+pub mod attempt;
+pub mod executor;
+pub mod retry;
+
+/// Re-exported so base-service implementors compile against the exact tower
+/// version this crate's `Retry` stack uses; the monolith pins tower 0.4 for
+/// its HTTP middleware, and implementing `Service` from the wrong major
+/// version fails with a confusing trait-mismatch error.
+pub use tower;
+
+pub use attempt::{
+    BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, TransportError,
+};
+pub use executor::ProviderTurnExecutor;
+pub use retry::{ProviderRetryPolicy, RecoveryCapability};

@@ -1,0 +1,113 @@
+//! Behavioral tests: #[tool] expansion (schema derivation, decode, execute,
+//! error paths) and registry build-time validation.
+
+use hsm_agent_tools::{tool, Tool, ToolContext, ToolInput, Tools, ToolsBuildError};
+use serde_json::json;
+
+#[tool(description = "Adds two integers.")]
+async fn add(a: i64, b: i64) -> Result<i64, String> {
+    Ok(a + b)
+}
+
+#[tool(description = "Greets someone.", name = "greeter")]
+async fn greet(name: String, excited: Option<bool>) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("name must not be empty".to_owned());
+    }
+    Ok(if excited.unwrap_or(false) {
+        format!("Hello, {name}!")
+    } else {
+        format!("Hello, {name}.")
+    })
+}
+
+fn context<'a>() -> ToolContext<'a> {
+    ToolContext {
+        session_id: "s",
+        call_id: "c",
+    }
+}
+
+#[tokio::test]
+async fn macro_derives_schema_from_fn_signature() {
+    let definition = add.definition();
+    assert_eq!(definition.name, "add");
+    assert_eq!(definition.description, "Adds two integers.");
+    let schema = &definition.parameters;
+    assert_eq!(schema["properties"]["a"]["type"], "integer");
+    assert_eq!(schema["properties"]["b"]["type"], "integer");
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert_eq!(required, vec!["a", "b"]);
+    // deny_unknown_fields surfaces as additionalProperties: false.
+    assert_eq!(schema["additionalProperties"], false);
+    // Output schema derived from the Result Ok type.
+    assert!(definition.output_schema.is_some());
+}
+
+#[tokio::test]
+async fn optional_args_are_not_required_and_name_override_works() {
+    let definition = greet.definition();
+    assert_eq!(definition.name, "greeter");
+    let required: Vec<&str> = definition.parameters["required"]
+        .as_array()
+        .map(|values| values.iter().filter_map(|value| value.as_str()).collect())
+        .unwrap_or_default();
+    assert!(required.contains(&"name"));
+    assert!(!required.contains(&"excited"));
+}
+
+#[tokio::test]
+async fn execute_decodes_awaits_and_serializes() {
+    let input = ToolInput::function(&json!({"a": 20, "b": 22})).unwrap();
+    let execution = add.execute(input, context()).await;
+    assert!(execution.success);
+    assert_eq!(execution.output, "42");
+}
+
+#[tokio::test]
+async fn unknown_fields_and_bad_types_are_decode_errors_not_panics() {
+    for bad in [json!({"a": 1, "b": 2, "c": 3}), json!({"a": "one", "b": 2})] {
+        let input = ToolInput::function(&bad).unwrap();
+        let execution = add.execute(input, context()).await;
+        assert!(!execution.success, "accepted: {bad}");
+        assert!(execution.output.contains("invalid tool arguments"));
+    }
+}
+
+#[tokio::test]
+async fn handler_errors_become_failed_executions() {
+    let input = ToolInput::function(&json!({"name": ""})).unwrap();
+    let execution = greet.execute(input, context()).await;
+    assert!(!execution.success);
+    assert_eq!(execution.output, "name must not be empty");
+}
+
+#[tokio::test]
+async fn freeform_input_to_a_function_tool_fails_closed() {
+    let execution = add
+        .execute(ToolInput::Freeform("2+2".to_owned()), context())
+        .await;
+    assert!(!execution.success);
+}
+
+#[test]
+fn registry_validates_names_at_build_time() {
+    let tools = Tools::builder()
+        .without_defaults()
+        .tool(add)
+        .tool(greet)
+        .build()
+        .unwrap();
+    assert_eq!(tools.len(), 2);
+    assert!(tools.get("add").is_some());
+    assert!(tools.get("greeter").is_some());
+    assert!(tools.get("greet").is_none());
+
+    let duplicate = Tools::builder().tool(add).tool(add).build();
+    assert!(matches!(duplicate, Err(ToolsBuildError::DuplicateName(name)) if &*name == "add"));
+}

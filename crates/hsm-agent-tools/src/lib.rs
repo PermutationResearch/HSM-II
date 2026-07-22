@@ -1,0 +1,297 @@
+//! # hsm-agent-tools
+//!
+//! Typed tool trait and heterogeneous registry — nanocodex adoption Phase 4.
+//!
+//! ## Provenance (Apache-2.0 §4)
+//!
+//! Derived from nanocodex `crates/nanocodex-tools/src/runtime.rs` (the
+//! `Tool`/`ToolInput`/`ToolExecution`/`Tools` subset), pinned at commit
+//! `81386c9885c96c91fba235d634e391b198e660f1`
+//! (<https://github.com/gakonst/nanocodex>, `MIT OR Apache-2.0`,
+//! Copyright (c) 2026 Nanocodex Contributors). Vendored reference source
+//! lives at `third_party/nanocodex/`; see its `PROVENANCE.md`.
+//!
+//! **Modifications from upstream:**
+//! - `ToolExecution` is text + success only; upstream's image outputs,
+//!   code-mode values, and process traces arrive with the phases that emit
+//!   them (5/6), not speculatively.
+//! - `ToolContext` carries session/call ids only — no Responses history.
+//! - No built-in web-search/image-generation tools ship in this crate;
+//!   `ToolsBuilder::without_defaults()` is kept for API parity and becomes
+//!   meaningful when built-ins land.
+//! - `Tool::name` returns `&str` (not `&'static str`) so the monolith can
+//!   wrap its existing registry tools, whose names are not static.
+//!
+//! Ported unchanged: the trait shape, `ToolInput::decode_json` over raw
+//! JSON, and `ToolsBuildError`'s name-validation rules (empty, duplicate,
+//! definition mismatch — all fail at build time, not call time).
+//!
+//! This crate is a FACADE TARGET, not a rewrite: the monolith's 8,110-LOC
+//! registry keeps its behaviour and capability checks; the adapter that
+//! wraps it lives in `src/tools/agent_tools_facade.rs`.
+
+use std::{collections::HashSet, sync::Arc};
+
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::value::RawValue;
+use serde_json::Value;
+
+/// Re-exported so `#[tool]` output resolves through this crate.
+pub use hsm_agent_tools_macros::tool;
+
+/// Governed code-mode protocol core (nanocodex adoption Phase 5). Sans-I/O:
+/// framing, wire types, pragma/wait parsing, cell session state machine, and
+/// the nested-call authorization seam. The sandboxed host lands separately.
+pub mod code_mode;
+
+/// Deferred-tool discovery with BM25 `tool_search` (nanocodex adoption
+/// Phase 6). Sans-transport: catalog, activation-on-search, and a
+/// dependency-free Okapi BM25. MCP transports land separately.
+pub mod tool_search;
+
+#[doc(hidden)]
+pub mod __private {
+    pub use async_trait::async_trait;
+    pub use schemars;
+    pub use serde;
+
+    /// JSON Schema for `T` as a plain value.
+    pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
+        let schema = schemars::gen::SchemaGenerator::default().into_root_schema_for::<T>();
+        serde_json::to_value(schema).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+/// Model-visible tool definition: name, description, parameter schema.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments object.
+    pub parameters: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+}
+
+impl ToolDefinition {
+    #[must_use]
+    pub fn function(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        parameters: Value,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            parameters,
+            output_schema: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_output_schema(mut self, schema: Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+}
+
+/// Canonical input presented to a tool call.
+pub enum ToolInput {
+    /// Raw JSON function arguments, decoded lazily.
+    Function(Box<RawValue>),
+    /// Freeform text input.
+    Freeform(String),
+}
+
+impl ToolInput {
+    /// Builds function input from a JSON value (convenience for callers).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value cannot be re-encoded.
+    pub fn function(value: &Value) -> Result<Self, serde_json::Error> {
+        Ok(Self::Function(RawValue::from_string(value.to_string())?))
+    }
+
+    /// Borrows raw JSON function arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for freeform input.
+    pub fn function_json(&self) -> Result<&RawValue, ToolInputError> {
+        match self {
+            Self::Function(input) => Ok(input),
+            Self::Freeform(_) => Err(ToolInputError::ExpectedFunction),
+        }
+    }
+
+    /// Decodes JSON function arguments into a caller-selected type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for freeform input or invalid JSON arguments.
+    pub fn decode_json<T: DeserializeOwned>(&self) -> Result<T, ToolInputError> {
+        serde_json::from_str(self.function_json()?.get()).map_err(ToolInputError::Decode)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ToolInputError {
+    #[error("tool expected JSON function arguments, got freeform input")]
+    ExpectedFunction,
+    #[error("invalid tool arguments")]
+    Decode(#[source] serde_json::Error),
+}
+
+/// Per-call execution context.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolContext<'a> {
+    pub session_id: &'a str,
+    pub call_id: &'a str,
+}
+
+/// Result of one tool call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolExecution {
+    pub output: String,
+    pub success: bool,
+}
+
+impl ToolExecution {
+    #[must_use]
+    pub fn text(output: impl Into<String>) -> Self {
+        Self {
+            output: output.into(),
+            success: true,
+        }
+    }
+
+    #[must_use]
+    pub fn error(error: impl Into<String>) -> Self {
+        Self {
+            output: error.into(),
+            success: false,
+        }
+    }
+
+    #[must_use]
+    pub fn json(output: &impl Serialize) -> Self {
+        match serde_json::to_string(output) {
+            Ok(output) => Self::text(output),
+            Err(error) => Self::error(format!("failed to encode tool result: {error}")),
+        }
+    }
+}
+
+/// A model-visible tool in the heterogeneous registry.
+#[async_trait::async_trait]
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+    fn definition(&self) -> ToolDefinition;
+    async fn execute(&self, input: ToolInput, context: ToolContext<'_>) -> ToolExecution;
+}
+
+/// Validated, immutable tool set.
+pub struct Tools {
+    registered: Vec<Arc<dyn Tool>>,
+}
+
+impl Tools {
+    #[must_use]
+    pub fn builder() -> ToolsBuilder {
+        ToolsBuilder::default()
+    }
+
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.registered.iter().find(|tool| tool.name() == name)
+    }
+
+    #[must_use]
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.registered
+            .iter()
+            .map(|tool| tool.definition())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.registered.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.registered.is_empty()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ToolsBuildError {
+    #[error("tool name must not be empty")]
+    EmptyName,
+    #[error("tool name `{0}` is registered more than once")]
+    DuplicateName(Box<str>),
+    #[error("registered tool name `{registered}` does not match definition name `{definition}`")]
+    DefinitionName {
+        registered: Box<str>,
+        definition: Box<str>,
+    },
+}
+
+/// Builder validating the tool set before anything becomes callable.
+#[derive(Default)]
+pub struct ToolsBuilder {
+    registered: Vec<Arc<dyn Tool>>,
+}
+
+impl ToolsBuilder {
+    /// Starts from an empty built-in set. No built-ins ship in this crate
+    /// yet; kept for API parity with upstream and forward compatibility —
+    /// callers written against it stay correct when built-ins land.
+    #[must_use]
+    pub fn without_defaults(self) -> Self {
+        self
+    }
+
+    #[must_use]
+    pub fn tool<T: Tool + 'static>(mut self, tool: T) -> Self {
+        self.registered.push(Arc::new(tool));
+        self
+    }
+
+    #[must_use]
+    pub fn tool_arc(mut self, tool: Arc<dyn Tool>) -> Self {
+        self.registered.push(tool);
+        self
+    }
+
+    /// Validates names and definitions, failing closed on any mismatch.
+    ///
+    /// # Errors
+    ///
+    /// Empty names, duplicate names, and definition/name mismatches are
+    /// build-time errors — a misconfigured registry never becomes callable.
+    pub fn build(self) -> Result<Tools, ToolsBuildError> {
+        let mut seen: HashSet<String> = HashSet::new();
+        for tool in &self.registered {
+            let name = tool.name().to_owned();
+            if name.is_empty() {
+                return Err(ToolsBuildError::EmptyName);
+            }
+            let definition = tool.definition();
+            if definition.name != name {
+                return Err(ToolsBuildError::DefinitionName {
+                    registered: name.into_boxed_str(),
+                    definition: definition.name.into_boxed_str(),
+                });
+            }
+            if !seen.insert(name.clone()) {
+                return Err(ToolsBuildError::DuplicateName(name.into_boxed_str()));
+            }
+        }
+        Ok(Tools {
+            registered: self.registered,
+        })
+    }
+}

@@ -1,0 +1,63 @@
+Hyper-Stigmergic Morphogenesis II / Company OS
+Copyright (c) 2026 Arnaud Bellemare
+
+================================================================================
+Third-party software
+================================================================================
+
+This product includes software developed by the Nanocodex Contributors.
+
+  nanocodex
+  Copyright (c) 2026 Nanocodex Contributors
+  https://github.com/gakonst/nanocodex
+  Licensed under MIT OR Apache-2.0
+
+An unmodified copy of nanocodex, pinned at commit
+81386c9885c96c91fba235d634e391b198e660f1, is vendored under
+third_party/nanocodex/ together with both upstream license texts
+(LICENSE-APACHE and LICENSE-MIT).
+
+Portions of Company OS are derived from nanocodex. Upstream is dual-licensed;
+we comply with the stricter Apache-2.0 terms, which also satisfy MIT. Per
+Apache-2.0 section 4, every first-party file containing derived code carries a
+provenance header identifying the upstream source path, the pinned commit, and
+the modifications made. See third_party/nanocodex/PROVENANCE.md for the full
+licensing rationale and the drift-check procedure.
+
+Files derived from nanocodex:
+
+  src/tools/web_run.rs
+      derived from crates/nanocodex-tools/src/web_search/
+  crates/hsm-agent-core/src/events.rs
+      derived from crates/nanocodex-core/src/events.rs
+  crates/hsm-agent-core/src/agent.rs
+      derived from crates/nanocodex/src/agent.rs
+  crates/hsm-agent-transport/src/attempt.rs
+      derived from crates/nanocodex-service/src/attempt.rs and service_error.rs
+  crates/hsm-agent-transport/src/retry.rs
+      derived from crates/nanocodex-service/src/middleware/retry.rs
+  crates/hsm-agent-transport/src/executor.rs
+      derived from crates/nanocodex/src/agent.rs and
+      crates/nanocodex-service/src/service.rs
+  crates/hsm-agent-context/src/estimate.rs
+      derived from crates/nanocodex/src/model/compaction.rs
+  crates/hsm-agent-tools-macros/src/lib.rs
+      derived from crates/nanocodex-macros/src/lib.rs
+  crates/hsm-agent-tools/src/lib.rs
+      derived from crates/nanocodex-tools/src/runtime.rs
+  crates/hsm-agent-context/src/manager.rs
+      derived from crates/nanocodex/src/model/context_manager.rs and
+      crates/nanocodex/src/model/compaction.rs
+  crates/hsm-agent-tools/src/code_mode.rs
+      derived from crates/nanocodex-tools/src/code_mode/protocol.rs,
+      the wire/pragma/cell subset of crates/nanocodex-tools/src/code_mode/mod.rs,
+      and the output token-budget truncation from
+      crates/nanocodex-tools/src/code_mode/output.rs
+  crates/hsm-agent-tools/src/tool_search.rs
+      derived from crates/nanocodex-mcp/src/catalog.rs and the tool_search
+      subset of crates/nanocodex-mcp/src/lib.rs
+  src/company_os/code_mode_driver.rs
+      observe/yield/wait/terminate semantics derived from
+      crates/nanocodex-tools/src/code_mode/mod.rs
+  services/executor/src/code-mode-runtime.mjs
+      derived from crates/nanocodex-tools/src/code_mode/runtime.js

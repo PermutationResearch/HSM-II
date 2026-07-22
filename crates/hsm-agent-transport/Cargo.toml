@@ -1,0 +1,21 @@
+[package]
+name = "hsm-agent-transport"
+version = "0.1.0"
+edition = "2021"
+description = "Composable Tower transport for hsm-agent-core turn execution: capability-gated retry bound to the provider-recovery contract. No Postgres, no provider SDK."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+hsm-agent-core = { path = "../hsm-agent-core" }
+hsm-agent-context = { path = "../hsm-agent-context" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.36", features = ["sync", "rt", "time", "macros"] }
+tower = { version = "0.5", features = ["retry", "util"] }
+
+[dev-dependencies]
+tokio = { version = "1.36", features = ["full", "test-util"] }

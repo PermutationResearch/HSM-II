@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
+pub mod dialogue_event;
+
 // ── Agent Identity ──────────────────────────────────────────────────────
 
 /// Unique agent identifier. u64 for simplicity and performance.

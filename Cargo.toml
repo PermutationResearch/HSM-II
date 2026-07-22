@@ -9,11 +9,21 @@ default-run = "hyper-stigmergy"
 members = [
     ".",
     "external_integrations/hermes/hermes-bridge",
+    "crates/hsm-agent-context",
+    "crates/hsm-agent-core",
+    "crates/hsm-agent-tools",
+    "crates/hsm-agent-tools-macros",
+    "crates/hsm-agent-transport",
     "crates/hsm-api-contract",
     "crates/hsm-core",
+    "crates/hsm-hashline",
     "native/company_os_native",
     "research/hsm-research",
 ]
+# Vendored upstream reference source (see third_party/nanocodex/PROVENANCE.md).
+# Excluded so it is never built, linted, or tested as Company OS code — it exists
+# to be read and diffed against, not compiled.
+exclude = ["third_party"]
 resolver = "2"
 
 [dependencies]
@@ -22,7 +32,15 @@ hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
 # of truth shared between handlers and all internal callers (hsm_daemon, etc.).
 hsm-api-contract = { path = "crates/hsm-api-contract" }
+# Embeddable agent lifecycle + capability-gated provider transport (nanocodex
+# adoption Phases 1-2); the monolith supplies the base HTTP service and the
+# dispatch-intent journal binding in company_os::agent_transport_adapter.
+hsm-agent-context = { path = "crates/hsm-agent-context" }
+hsm-agent-core = { path = "crates/hsm-agent-core" }
+hsm-agent-tools = { path = "crates/hsm-agent-tools" }
+hsm-agent-transport = { path = "crates/hsm-agent-transport" }
 hsm-core = { path = "crates/hsm-core" }
+hsm-hashline = { path = "crates/hsm-hashline" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }
@@ -73,6 +91,7 @@ rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rus
 
 # Utilities
 anyhow = "1.0"
+libc = "0.2"
 dotenvy = "0.15"
 async-trait = "0.1"
 uuid = { version = "1.6", features = ["v4", "serde"] }
@@ -120,6 +139,7 @@ walkdir = "2"
 glob = "0.3"
 num_cpus = "1.16"
 base64 = "0.21"
+ed25519-dalek = "2.2"
 aes-gcm = "0.10"
 mailparse = "0.16"
 imap = "3.0.0-alpha.15"
