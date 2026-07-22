@@ -5,10 +5,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 use crate::llm::client::{LlmClient, LlmRequest, Message};
+use hsm_agent_core::{
+    AgentError, AgentEvent, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
+};
+use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 
 use super::execution_log;
 use super::{post_task_run_telemetry, PostRunTelemetryBody};
@@ -397,6 +403,158 @@ async fn rlm_terminal_replay_matches_tx(
     Ok(receipts == 1)
 }
 
+struct RlmTurnExecutor {
+    client: LlmClient,
+    pool: PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: String,
+    execution_id: String,
+    workspace_root: Option<String>,
+    max_steps: usize,
+    outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
+    completed_tool_calls: Arc<AtomicI32>,
+    external_effect_in_flight: Arc<AtomicBool>,
+}
+
+impl TurnExecutor for RlmTurnExecutor {
+    async fn execute(
+        &mut self,
+        prompt: Prompt,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        let outcome = execute_rlm_step_loop(
+            &self.client,
+            &self.pool,
+            self.task_id,
+            self.company_id,
+            self.run_id,
+            self.dispatch_generation,
+            &self.actor,
+            &prompt.instruction,
+            self.workspace_root.as_deref(),
+            self.max_steps,
+            &self.execution_id,
+            events,
+            cancellation,
+            Arc::clone(&self.completed_tool_calls),
+            Arc::clone(&self.external_effect_in_flight),
+        )
+        .await;
+        let final_message = outcome
+            .agent_reply
+            .clone()
+            .unwrap_or_else(|| "RLM REPL returned no final reply.".to_string());
+        let runtime_result = if outcome.run_status == "success" {
+            events
+                .emit(
+                    AgentEventKind::AssistantMessage,
+                    json!({ "content": final_message, "backend": "rlm_repl" }),
+                )
+                .map_err(|error| AgentError::Turn(error.to_string()))?;
+            Ok(final_message)
+        } else {
+            Err(AgentError::Turn(final_message))
+        };
+        *self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+        runtime_result
+    }
+}
+
+fn rlm_runtime_failure_outcome(
+    error: impl std::fmt::Display,
+    completed_tool_calls: i32,
+    external_effect_in_flight: bool,
+) -> RlmWorkerRun {
+    let (log_append, agent_reply) = if external_effect_in_flight {
+        (
+            format!("rlm_repl: canonical runtime cancelled with executor effect requiring reconciliation: {error}\n"),
+            "RLM REPL stopped while an executor request was in flight; reconcile its durable step receipt before retrying."
+                .to_string(),
+        )
+    } else {
+        (
+            format!("rlm_repl: canonical runtime failed: {error}\n"),
+            format!("RLM REPL runtime failed: {error}"),
+        )
+    };
+    RlmWorkerRun {
+        run_status: "error".to_string(),
+        tool_calls: completed_tool_calls,
+        log_append,
+        agent_reply: Some(agent_reply),
+    }
+}
+
+async fn run_rlm_runtime_with_cancel<E, O, C>(
+    executor: E,
+    session_id: String,
+    prompt: &str,
+    outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
+    completed_tool_calls: Arc<AtomicI32>,
+    external_effect_in_flight: Arc<AtomicBool>,
+    observe: O,
+    cancel: C,
+) -> RlmWorkerRun
+where
+    E: TurnExecutor,
+    O: FnMut(&AgentEvent) -> anyhow::Result<()>,
+    C: std::future::Future<Output = ()>,
+{
+    let terminal = match RuntimeSession::new(RuntimeSurface::ExternalWorker, session_id, executor) {
+        Ok(mut runtime) => runtime
+            .run_turn_with_cancel(prompt, observe, cancel)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    let recorded = outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    match (terminal, recorded) {
+        (Ok(RuntimeTerminal::Completed(result)), Some(outcome))
+            if outcome.run_status == "success"
+                && outcome.agent_reply.as_deref() == Some(result.final_message.as_str()) =>
+        {
+            outcome
+        }
+        (Ok(RuntimeTerminal::Failed(_)), Some(outcome)) if outcome.run_status != "success" => {
+            outcome
+        }
+        (Ok(RuntimeTerminal::Failed(error)), None) => rlm_runtime_failure_outcome(
+            error,
+            completed_tool_calls.load(Ordering::SeqCst),
+            external_effect_in_flight.load(Ordering::SeqCst),
+        ),
+        (Ok(RuntimeTerminal::Completed(_)), recorded) => rlm_runtime_failure_outcome(
+            format!(
+                "completed without an agreeing RLM outcome: recorded={}",
+                recorded.is_some()
+            ),
+            completed_tool_calls.load(Ordering::SeqCst),
+            external_effect_in_flight.load(Ordering::SeqCst),
+        ),
+        (Ok(RuntimeTerminal::Failed(error)), Some(_)) => rlm_runtime_failure_outcome(
+            format!("failure disagreed with a successful RLM outcome: {error}"),
+            completed_tool_calls.load(Ordering::SeqCst),
+            external_effect_in_flight.load(Ordering::SeqCst),
+        ),
+        (Err(error), _) => rlm_runtime_failure_outcome(
+            error,
+            completed_tool_calls.load(Ordering::SeqCst),
+            external_effect_in_flight.load(Ordering::SeqCst),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_execute_worker_rlm(
     _st: &ConsoleState,
     pool: &PgPool,
@@ -513,6 +671,68 @@ pub async fn run_execute_worker_rlm(
         };
     }
 
+    let outcome = Arc::new(Mutex::new(None));
+    let completed_tool_calls = Arc::new(AtomicI32::new(0));
+    let external_effect_in_flight = Arc::new(AtomicBool::new(false));
+    let executor = RlmTurnExecutor {
+        client,
+        pool: pool.clone(),
+        task_id,
+        company_id,
+        run_id,
+        dispatch_generation,
+        actor: actor.to_string(),
+        execution_id: execution_id.clone(),
+        workspace_root,
+        max_steps,
+        outcome: Arc::clone(&outcome),
+        completed_tool_calls: Arc::clone(&completed_tool_calls),
+        external_effect_in_flight: Arc::clone(&external_effect_in_flight),
+    };
+    let session_id = format!("rlm-repl:{run_id}:{dispatch_generation}");
+    let outcome = run_rlm_runtime_with_cancel(
+        executor,
+        session_id,
+        prompt_for_actor,
+        outcome,
+        completed_tool_calls,
+        external_effect_in_flight,
+        |_| Ok(()),
+        std::future::pending(),
+    )
+    .await;
+
+    if should_cleanup_execution_source(&outcome.run_status) {
+        if let Err(error) = unregister_company_os_executor_source(&execution_id).await {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                execution_id,
+                error = %error,
+                "RLM execution-scoped source cleanup failed; TTL cleanup remains active"
+            );
+        }
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_rlm_step_loop(
+    client: &LlmClient,
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    prompt_for_actor: &str,
+    workspace_root: Option<&str>,
+    max_steps: usize,
+    execution_id: &str,
+    events: &EventSink,
+    cancellation: TurnCancellation,
+    completed_tool_calls: Arc<AtomicI32>,
+    external_effect_in_flight: Arc<AtomicBool>,
+) -> RlmWorkerRun {
     let system = rlm_actor_system_prompt();
     let mut transcript = String::new();
     let mut tool_calls: i32 = 0;
@@ -539,9 +759,26 @@ pub async fn run_execute_worker_rlm(
             )
         };
 
-        let llm_out = match complete_worker_turn(&client, system, &user_prompt).await {
+        let model = resolve_worker_llm_model(client.default_model());
+        if let Err(error) = events.emit(
+            AgentEventKind::ModelCallStarted,
+            json!({ "backend": "rlm_repl", "step": step, "model": model }),
+        ) {
+            log_append.push_str(&format!("rlm_runtime_event_failed: {error}\n"));
+            break;
+        }
+        let llm_out = match complete_worker_turn(client, system, &user_prompt).await {
             Ok(t) => t,
             Err(e) => {
+                drop(events.emit(
+                    AgentEventKind::ModelCallFailed,
+                    json!({
+                        "backend": "rlm_repl",
+                        "step": step,
+                        "model": model,
+                        "error": e.to_string(),
+                    }),
+                ));
                 tracing::error!(
                     target: "hsm_worker_receipts",
                     step,
@@ -553,6 +790,13 @@ pub async fn run_execute_worker_rlm(
                 break;
             }
         };
+        if let Err(error) = events.emit(
+            AgentEventKind::ModelCallCompleted,
+            json!({ "backend": "rlm_repl", "step": step, "model": model }),
+        ) {
+            log_append.push_str(&format!("rlm_runtime_event_failed: {error}\n"));
+            break;
+        }
 
         let Some(code) = extract_typescript_block(&llm_out) else {
             log_append.push_str(&format!(
@@ -578,11 +822,22 @@ pub async fn run_execute_worker_rlm(
             break;
         }
 
-        match run_executor_snippet(&code, &execution_id, workspace_root.as_deref()).await {
+        if cancellation.is_cancelled() {
+            return rlm_runtime_failure_outcome(
+                AgentError::Cancelled,
+                completed_tool_calls.load(Ordering::SeqCst),
+                false,
+            );
+        }
+        external_effect_in_flight.store(true, Ordering::SeqCst);
+        let executor_result = run_executor_snippet(&code, execution_id, workspace_root).await;
+        external_effect_in_flight.store(false, Ordering::SeqCst);
+        match executor_result {
             Ok(exec) => {
                 let (observed_successes, observed_failures) = structured_tool_result_counts(&exec);
                 let step_tool_calls = observed_successes.saturating_add(observed_failures);
                 tool_calls += step_tool_calls;
+                completed_tool_calls.fetch_add(step_tool_calls, Ordering::SeqCst);
                 successful_tool_results += observed_successes;
                 let step_payload =
                     rlm_step_receipt_payload(step, &exec, run_id, dispatch_generation);
@@ -604,6 +859,15 @@ pub async fn run_execute_worker_rlm(
                 {
                     final_reply = Some(
                         "RLM REPL stopped because a required execution receipt could not be persisted."
+                            .to_string(),
+                    );
+                    break;
+                }
+                if let Err(error) = emit_rlm_step_tool_events(step, &exec, events) {
+                    run_status = "error".to_string();
+                    log_append.push_str(&format!("rlm_runtime_event_failed: {error}\n"));
+                    final_reply = Some(
+                        "RLM REPL stopped because canonical tool evidence could not be emitted."
                             .to_string(),
                     );
                     break;
@@ -693,16 +957,6 @@ pub async fn run_execute_worker_rlm(
         log_append.push_str("rlm_structured_terminal_missing\n");
     }
 
-    if should_cleanup_execution_source(&run_status) {
-        if let Err(error) = unregister_company_os_executor_source(&execution_id).await {
-            tracing::warn!(
-                target: "hsm_worker_receipts",
-                execution_id,
-                error = %error,
-                "RLM execution-scoped source cleanup failed; TTL cleanup remains active"
-            );
-        }
-    }
     RlmWorkerRun {
         run_status,
         tool_calls,
@@ -863,6 +1117,42 @@ struct ExecutorToolResult {
 #[derive(Debug, Deserialize)]
 struct ExecutorTerminal {
     summary: String,
+}
+
+fn emit_rlm_step_tool_events(
+    step: usize,
+    result: &ExecutorRunResult,
+    events: &EventSink,
+) -> Result<(), AgentError> {
+    for (index, record) in result.tool_results.iter().enumerate() {
+        let call_id = format!("rlm-step-{step}-tool-{index}");
+        events
+            .emit(
+                AgentEventKind::ToolCall,
+                json!({
+                    "call_id": call_id,
+                    "tool_name": record.tool,
+                    "source": record.source,
+                    "step": step,
+                    "arguments_available": false,
+                }),
+            )
+            .map_err(|error| AgentError::Turn(error.to_string()))?;
+        events
+            .emit(
+                AgentEventKind::ToolResult,
+                json!({
+                    "call_id": call_id,
+                    "tool_name": record.tool,
+                    "source": record.source,
+                    "step": step,
+                    "status": if record.success { "ok" } else { "error" },
+                    "output_available": false,
+                }),
+            )
+            .map_err(|error| AgentError::Turn(error.to_string()))?;
+    }
+    Ok(())
 }
 
 fn rlm_step_receipt_payload(
@@ -1183,7 +1473,7 @@ pub async fn finalize_rlm_worker_run(
 mod answer_extraction_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     fn structured_executor_result(
         status: &str,
@@ -1201,6 +1491,229 @@ mod answer_extraction_tests {
                 summary: summary.to_string(),
             }),
         }
+    }
+
+    struct RecordedRlmExecutor {
+        recorded: Arc<Mutex<Option<RlmWorkerRun>>>,
+        outcome: Option<RlmWorkerRun>,
+        terminal: Result<String, String>,
+    }
+
+    impl TurnExecutor for RecordedRlmExecutor {
+        async fn execute(
+            &mut self,
+            _prompt: Prompt,
+            events: &EventSink,
+            _cancellation: TurnCancellation,
+        ) -> Result<String, AgentError> {
+            let outcome = self.outcome.take().expect("one scripted RLM turn");
+            if let Ok(message) = &self.terminal {
+                events
+                    .emit(
+                        AgentEventKind::AssistantMessage,
+                        json!({ "content": message, "backend": "rlm_repl" }),
+                    )
+                    .expect("emit scripted RLM message");
+            }
+            *self.recorded.lock().expect("record scripted RLM outcome") = Some(outcome);
+            self.terminal
+                .clone()
+                .map_err(|error| AgentError::Turn(error.to_string()))
+        }
+    }
+
+    struct BlockingRlmExecutor {
+        external_effect_in_flight: Arc<AtomicBool>,
+    }
+
+    impl TurnExecutor for BlockingRlmExecutor {
+        async fn execute(
+            &mut self,
+            _prompt: Prompt,
+            _events: &EventSink,
+            _cancellation: TurnCancellation,
+        ) -> Result<String, AgentError> {
+            self.external_effect_in_flight.store(true, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn rlm_runtime_success_has_exact_tool_pair_message_and_one_terminal() {
+        let result = structured_executor_result(
+            "success",
+            None,
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            Some("verified"),
+        );
+        let (sink, mut stream) = EventSink::channel("rlm-step-events".to_string());
+        emit_rlm_step_tool_events(3, &result, &sink).expect("emit exact tool events");
+        let call = stream.recv().await.expect("tool call");
+        let tool_result = stream.recv().await.expect("tool result");
+        assert_eq!(call.kind, AgentEventKind::ToolCall);
+        assert_eq!(tool_result.kind, AgentEventKind::ToolResult);
+        let call_payload: Value = call.decode_payload().expect("decode tool call");
+        let result_payload: Value = tool_result.decode_payload().expect("decode tool result");
+        assert_eq!(call_payload["call_id"], "rlm-step-3-tool-0");
+        assert_eq!(result_payload["call_id"], call_payload["call_id"]);
+        assert_eq!(result_payload["status"], "ok");
+        assert_eq!(result_payload["output_available"], false);
+
+        let recorded = Arc::new(Mutex::new(None));
+        let kinds = Arc::new(Mutex::new(Vec::new()));
+        let kinds_for_observer = Arc::clone(&kinds);
+        let outcome = run_rlm_runtime_with_cancel(
+            RecordedRlmExecutor {
+                recorded: Arc::clone(&recorded),
+                outcome: Some(RlmWorkerRun {
+                    run_status: "success".to_string(),
+                    tool_calls: 1,
+                    log_append: "verified".to_string(),
+                    agent_reply: Some("verified".to_string()),
+                }),
+                terminal: Ok("verified".to_string()),
+            },
+            "rlm-success".to_string(),
+            "prompt",
+            recorded,
+            Arc::new(AtomicI32::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            move |event| {
+                kinds_for_observer
+                    .lock()
+                    .expect("record runtime kind")
+                    .push(event.kind);
+                Ok(())
+            },
+            std::future::pending(),
+        )
+        .await;
+        assert_eq!(outcome.run_status, "success");
+        let kinds = kinds.lock().expect("load runtime kinds");
+        assert_eq!(
+            kinds.as_slice(),
+            [
+                AgentEventKind::RunStarted,
+                AgentEventKind::AssistantMessage,
+                AgentEventKind::RunCompleted,
+            ]
+        );
+        assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn rlm_waiting_and_explicit_failure_are_runtime_failures() {
+        for (status, reply) in [
+            ("waiting", "operator input required"),
+            ("error", "executor failed"),
+        ] {
+            let recorded = Arc::new(Mutex::new(None));
+            let kinds = Arc::new(Mutex::new(Vec::new()));
+            let kinds_for_observer = Arc::clone(&kinds);
+            let outcome = run_rlm_runtime_with_cancel(
+                RecordedRlmExecutor {
+                    recorded: Arc::clone(&recorded),
+                    outcome: Some(RlmWorkerRun {
+                        run_status: status.to_string(),
+                        tool_calls: 1,
+                        log_append: status.to_string(),
+                        agent_reply: Some(reply.to_string()),
+                    }),
+                    terminal: Err(reply.to_string()),
+                },
+                format!("rlm-{status}"),
+                "prompt",
+                recorded,
+                Arc::new(AtomicI32::new(1)),
+                Arc::new(AtomicBool::new(false)),
+                move |event| {
+                    kinds_for_observer
+                        .lock()
+                        .expect("record runtime kind")
+                        .push(event.kind);
+                    Ok(())
+                },
+                std::future::pending(),
+            )
+            .await;
+            assert_eq!(outcome.run_status, status);
+            let kinds = kinds.lock().expect("load runtime kinds");
+            assert_eq!(kinds.last(), Some(&AgentEventKind::RunFailed));
+            assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
+            assert!(!kinds.contains(&AgentEventKind::RunCompleted));
+        }
+    }
+
+    #[tokio::test]
+    async fn rlm_runtime_rejects_aggregate_terminal_disagreement() {
+        let recorded = Arc::new(Mutex::new(None));
+        let outcome = run_rlm_runtime_with_cancel(
+            RecordedRlmExecutor {
+                recorded: Arc::clone(&recorded),
+                outcome: Some(RlmWorkerRun {
+                    run_status: "success".to_string(),
+                    tool_calls: 1,
+                    log_append: "legacy aggregate claimed success".to_string(),
+                    agent_reply: Some("legacy success".to_string()),
+                }),
+                terminal: Err("kernel-observed failure".to_string()),
+            },
+            "rlm-disagreement".to_string(),
+            "prompt",
+            recorded,
+            Arc::new(AtomicI32::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            |_| Ok(()),
+            std::future::pending(),
+        )
+        .await;
+        assert_eq!(outcome.run_status, "error");
+        assert_eq!(outcome.tool_calls, 1);
+        assert!(outcome.log_append.contains("disagreed"));
+    }
+
+    #[tokio::test]
+    async fn rlm_runtime_cancellation_preserves_count_and_requires_reconciliation() {
+        let recorded = Arc::new(Mutex::new(None));
+        let completed = Arc::new(AtomicI32::new(2));
+        let in_flight = Arc::new(AtomicBool::new(false));
+        let in_flight_for_cancel = Arc::clone(&in_flight);
+        let kinds = Arc::new(Mutex::new(Vec::new()));
+        let kinds_for_observer = Arc::clone(&kinds);
+        let cancel = async move {
+            while !in_flight_for_cancel.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        };
+        let outcome = run_rlm_runtime_with_cancel(
+            BlockingRlmExecutor {
+                external_effect_in_flight: Arc::clone(&in_flight),
+            },
+            "rlm-cancel".to_string(),
+            "prompt",
+            recorded,
+            completed,
+            in_flight,
+            move |event| {
+                kinds_for_observer
+                    .lock()
+                    .expect("record runtime kind")
+                    .push(event.kind);
+                Ok(())
+            },
+            cancel,
+        )
+        .await;
+        assert_eq!(outcome.run_status, "error");
+        assert_eq!(outcome.tool_calls, 2);
+        assert!(outcome.log_append.contains("requiring reconciliation"));
+        let kinds = kinds.lock().expect("load runtime kinds");
+        assert_eq!(kinds.last(), Some(&AgentEventKind::RunFailed));
+        assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
     }
 
     #[test]
