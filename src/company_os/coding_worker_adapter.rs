@@ -294,6 +294,8 @@ pub enum AdapterError {
     Bounds { what: &'static str, limit: u64 },
     /// The run authority refused a tool invocation.
     Authority(AuthorityError),
+    /// A later frame reused a tool-call id with different request content.
+    ConflictingToolCallId { tool_call_id: String },
 }
 
 impl std::fmt::Display for AdapterError {
@@ -304,6 +306,10 @@ impl std::fmt::Display for AdapterError {
                 write!(f, "worker stream exceeded {what} bound of {limit}")
             }
             Self::Authority(error) => write!(f, "{error}"),
+            Self::ConflictingToolCallId { tool_call_id } => write!(
+                f,
+                "worker reused tool-call id {tool_call_id:?} with conflicting request content"
+            ),
         }
     }
 }
@@ -338,7 +344,7 @@ pub struct AdapterSession<R: ToolReentry> {
     bounds: StreamBounds,
     /// Emitted tool-result frames keyed by `tool_call_id`, so a reconnect
     /// replay returns the persisted frame verbatim without re-executing.
-    results: HashMap<String, SequencedFrame>,
+    results: HashMap<String, CachedToolResult>,
     /// Next inbound sequence we have not yet counted toward bounds; mirrors the
     /// validator's notion of "new" so retransmits are not double-counted.
     expected_new: u64,
@@ -346,6 +352,12 @@ pub struct AdapterSession<R: ToolReentry> {
     bytes_seen: u64,
     /// Independent sequence space for adapter-authored outbound frames.
     outbound_sequence: u64,
+}
+
+struct CachedToolResult {
+    tool_name: String,
+    arguments: serde_json::Value,
+    frame: SequencedFrame,
 }
 
 impl<R: ToolReentry> AdapterSession<R> {
@@ -383,6 +395,9 @@ impl<R: ToolReentry> AdapterSession<R> {
         frame: SequencedFrame,
     ) -> Result<Vec<SequencedFrame>, AdapterError> {
         let is_new = frame.sequence == self.expected_new;
+        if let WorkerFrame::Hello { protocol_major, .. } = &frame.frame {
+            StreamValidator::negotiate(*protocol_major).map_err(AdapterError::Stream)?;
+        }
 
         // Ordering / identity / gap / duplicate / terminal enforcement. An exact
         // retransmit of an already-accepted frame is idempotent here.
@@ -417,7 +432,12 @@ impl<R: ToolReentry> AdapterSession<R> {
                 // Reconnect idempotency: a replayed request returns the exact
                 // outbound frame already produced, with no second execution.
                 if let Some(cached) = self.results.get(tool_call_id) {
-                    return Ok(vec![cached.clone()]);
+                    if cached.tool_name != *tool_name || cached.arguments != *arguments {
+                        return Err(AdapterError::ConflictingToolCallId {
+                            tool_call_id: tool_call_id.clone(),
+                        });
+                    }
+                    return Ok(vec![cached.frame.clone()]);
                 }
                 self.authority
                     .authorize_tool(tool_name, now_epoch_ms)
@@ -436,7 +456,14 @@ impl<R: ToolReentry> AdapterSession<R> {
                     status: outcome.status,
                     output: outcome.output,
                 });
-                self.results.insert(tool_call_id.clone(), result.clone());
+                self.results.insert(
+                    tool_call_id.clone(),
+                    CachedToolResult {
+                        tool_name: tool_name.clone(),
+                        arguments: arguments.clone(),
+                        frame: result.clone(),
+                    },
+                );
                 Ok(vec![result])
             }
             _ => Ok(Vec::new()),
@@ -464,6 +491,15 @@ impl<R: ToolReentry> AdapterSession<R> {
     #[must_use]
     pub fn authority(&self) -> &RunAuthority {
         &self.authority
+    }
+
+    /// Returns whether `frame` is the next previously unseen inbound frame.
+    /// Callers may sample this before [`Self::ingest`] and project progress
+    /// only after ingestion succeeds, avoiding duplicate runtime events for
+    /// exact reconnect retransmits.
+    #[must_use]
+    pub fn is_next_new_frame(&self, frame: &SequencedFrame) -> bool {
+        frame.sequence == self.expected_new
     }
 
     fn emit(&mut self, frame: WorkerFrame) -> SequencedFrame {
@@ -748,6 +784,65 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(session.executed_tool_calls(), 1);
         assert_eq!(first, replay);
+    }
+
+    #[tokio::test]
+    async fn a_new_frame_cannot_reuse_a_tool_call_id_for_different_content() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut session = AdapterSession::new(
+            authority(0, 10_000),
+            CountingReentry {
+                calls: calls.clone(),
+            },
+            StreamBounds::default(),
+        );
+        session
+            .ingest(1, seq(0, WorkerFrame::RunStart {}))
+            .await
+            .unwrap();
+        session
+            .ingest(1, tool_request(1, "call-a", "edit"))
+            .await
+            .unwrap();
+
+        let error = session
+            .ingest(1, tool_request(2, "call-a", "read"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AdapterError::ConflictingToolCallId { ref tool_call_id }
+                if tool_call_id == "call-a"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn hello_rejects_an_incompatible_protocol_major() {
+        let mut session = AdapterSession::new(
+            authority(0, 10_000),
+            CountingReentry {
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+            StreamBounds::default(),
+        );
+        let error = session
+            .ingest(
+                1,
+                seq(
+                    0,
+                    WorkerFrame::Hello {
+                        protocol_major: 99,
+                        capabilities: Vec::new(),
+                    },
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AdapterError::Stream(StreamError::ProtocolMajorMismatch { offered: 99 })
+        ));
     }
 
     #[tokio::test]
