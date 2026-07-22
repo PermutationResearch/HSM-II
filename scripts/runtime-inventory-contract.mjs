@@ -58,19 +58,30 @@ if (metadataResult.status !== 0) {
 let rustBins = [];
 let corePackage = null;
 let adaptersPackage = null;
+let cliPackage = null;
 if (metadataResult.status === 0) {
   const metadata = JSON.parse(metadataResult.stdout);
   const rootPackage = metadata.packages.find((entry) => entry.name === "hyper-stigmergy");
   corePackage = metadata.packages.find((entry) => entry.name === "hsm-agent-core");
   adaptersPackage = metadata.packages.find((entry) => entry.name === "hsm-agent-adapters");
-  rustBins = (rootPackage?.targets ?? [])
+  cliPackage = metadata.packages.find((entry) => entry.name === "hsm-agent-cli");
+  rustBins = metadata.packages
+    .flatMap((entry) => entry.targets)
     .filter((target) => target.kind.includes("bin"))
     .map((target) => target.src_path.split("/").at(-1))
     .sort();
 }
 
+const duplicateRustBins = rustBins.filter((file, index) => rustBins[index - 1] === file);
+if (duplicateRustBins.length) {
+  failures.push(`Cargo binary source basenames collide: ${duplicateRustBins.join(", ")}`);
+}
+
 if (!adaptersPackage) {
   failures.push("hsm-agent-adapters package is missing from Cargo metadata");
+}
+if (!cliPackage) {
+  failures.push("hsm-agent-cli package is missing from Cargo metadata");
 }
 
 const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
@@ -239,6 +250,33 @@ if (!existsSync(join(root, "crates/hsm-agent-adapters/README.md"))) {
   failures.push("hsm-agent-adapters README is missing");
 }
 
+const expectedCliWorkspaceDependencies = ["hsm-agent-core", "hsm-agent-transport"];
+const cliWorkspaceDependencies = (cliPackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null && dependency.path)
+  .map((dependency) => dependency.name)
+  .sort();
+if (JSON.stringify(cliWorkspaceDependencies) !== JSON.stringify(expectedCliWorkspaceDependencies)) {
+  failures.push(
+    `hsm-agent-cli workspace dependencies changed: expected ${expectedCliWorkspaceDependencies.join(", ")}; got ${cliWorkspaceDependencies.join(", ")}`,
+  );
+}
+const forbiddenCliSource = [
+  /\bsqlx::/,
+  /\bcrate::company_os\b/,
+  /\bhyper_stigmergy::/,
+  /\bToolRegistry\b/,
+  /\b(?:Postgres|PgPool|CredentialStore|CompanyId)\b/,
+];
+const cliSourceRoot = join(root, "crates/hsm-agent-cli/src");
+const cliSourceFiles = existsSync(cliSourceRoot) ? rustFiles(cliSourceRoot) : [];
+for (const file of cliSourceFiles) {
+  const source = readFileSync(file, "utf8");
+  const match = forbiddenCliSource.find((pattern) => pattern.test(source));
+  if (match) {
+    failures.push(`hsm-agent-cli source coupling ${match} in ${relative(root, file)}`);
+  }
+}
+
 const report = {
   schema: inventory.schema,
   inventory_rows: inventoryRows,
@@ -249,6 +287,7 @@ const report = {
   adapter_direct_dependencies: adapterDependencies,
   adapter_internal_dependencies: adapterCrateDependencies,
   adapter_public_traits: adapterPublicTraits,
+  cli_workspace_dependencies: cliWorkspaceDependencies,
   failures,
   passed: failures.length === 0,
 };

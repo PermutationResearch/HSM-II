@@ -1,0 +1,26 @@
+[package]
+name = "hsm-agent-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Thin headless streaming-JSON CLI adapter over hsm-agent-core"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "hsm_agent"
+path = "src/bin/hsm_agent.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+hsm-agent-core = { path = "../hsm-agent-core" }
+hsm-agent-transport = { path = "../hsm-agent-transport" }
+reqwest = { version = "0.12", features = ["json"] }
+serde_json = "1.0"
+tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+axum = { version = "0.7", features = ["json"] }
+tokio = { version = "1.36", features = ["macros", "net", "process", "rt-multi-thread"] }

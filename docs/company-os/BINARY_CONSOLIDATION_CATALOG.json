@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 44,
+  "binary_count": 45,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -45,6 +45,7 @@
     { "file": "hsm_eval.rs", "target": "eval", "notes": "Canonical eval runner." },
     { "file": "hsm_gepa.rs", "target": "research", "notes": "GEPA research/eval runner; RooDB dependency removal needed for A7." },
     { "file": "hsm_golden.rs", "target": "eval", "notes": "Feature-gated golden eval; keep under eval family." },
+    { "file": "hsm_agent.rs", "target": "api", "notes": "Headless streaming-JSON adapter over the canonical hsm-agent-core runtime; keep as the CLI/API interoperability surface." },
     { "file": "hsm_hil_eval.rs", "target": "eval", "notes": "HIL eval runner." },
     { "file": "hsm_inbox_draft.rs", "target": "ops", "notes": "Inbox drafting utility; consolidate under ops CLI." },
     { "file": "hsm_longmemeval.rs", "target": "eval", "notes": "LongMemEval runner." },

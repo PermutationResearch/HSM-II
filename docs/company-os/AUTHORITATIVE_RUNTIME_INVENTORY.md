@@ -14,11 +14,12 @@ The machine contract is `node scripts/runtime-inventory-contract.mjs`.
 Adding a Rust binary or an inventory row with no owner, decision, migration
 plan, or real path fails that contract.
 
-The inventory covers eleven agent loops, one canonical adapter-contract facade,
-eight provider paths, six tool dispatch paths, six context stores, five
-persistence families, eight non-Rust entrypoints, six compatibility shims, and
-all 44 Cargo-discovered Rust binaries. Research and compatibility paths remain
-real code, but they are not the supported Company OS execution path.
+The inventory covers twelve lifecycle/entrypoint rows, one canonical
+adapter-contract facade, nine provider paths, six tool dispatch paths, six
+context stores, five persistence families, eight non-Rust entrypoints, six
+compatibility shims, and all 45 Cargo-discovered Rust binaries. Research and
+compatibility paths remain real code, but they are not the supported Company OS
+execution path.
 
 ## Dependency Contract
 
@@ -26,6 +27,8 @@ real code, but they are not the supported Company OS execution path.
 flowchart TD
   Console["company-console"] --> API["company-os-api target"]
   CLI["CLI, eval, native, external workers"] --> API
+  Headless["hsm-agent-cli (local/CI adapter)"] --> Transport
+  Headless --> Kernel
   API --> Company["company-os-core target"]
   Company --> Transport["hsm-agent-transport"]
   Company --> Tools["hsm-agent-tools"]
@@ -60,6 +63,12 @@ traits and owns only the missing product-neutral memory, durable-effect,
 governance, and governed-execution ports. Concrete Company OS, Postgres, HTTP,
 provider, registry, and sandbox types remain above it. The detailed contract
 and test matrix is in `STRICT_RUNTIME_ADAPTERS.md`.
+
+`hsm-agent-cli` is a focused local/CI package, not a product-state authority.
+It depends only on the canonical core and transport workspace crates and keeps
+its OpenAI-compatible HTTP mapping outside the kernel. The inventory contract
+forbids it from importing the root monolith, Company OS, stores, or concrete
+tool registries.
 
 ## Supported Product Path
 

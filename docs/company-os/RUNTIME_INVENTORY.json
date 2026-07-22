@@ -5,6 +5,7 @@
   "inventories": {
     "agent_loops": [
       {"id":"kernel-driver","path":"crates/hsm-agent-core/src/agent.rs","decision":"canonical","owner":"hsm-agent-core","migration":"Exclusive lifecycle, Turn, typed-event, cancellation, and executor-contract owner."},
+      {"id":"headless-streaming-cli","path":"crates/hsm-agent-cli/src/bin/hsm_agent.rs","decision":"adapter","owner":"hsm-agent-cli","migration":"Thin non-interactive NDJSON adapter over the canonical kernel and transport; no independent lifecycle authority."},
       {"id":"company-agent-runtime","path":"src/company_os/agent_runtime.rs","decision":"adapter","owner":"company-os-core","migration":"Bind Company OS scope, journal, governance, and receipts above hsm-agent-core."},
       {"id":"company-coding-worker","path":"src/company_os/coding_worker_runtime.rs","decision":"adapter","owner":"company-os-api","migration":"Converge worker execution on the Gate 4/5 runtime adapter."},
       {"id":"company-rlm-repl","path":"src/company_os/rlm_repl.rs","decision":"migration-only","owner":"company-os-api","migration":"Preserve governed execution evidence while migrating callers to one runtime API."},
@@ -21,6 +22,7 @@
     ],
     "provider_paths": [
       {"id":"provider-neutral-transport","path":"crates/hsm-agent-transport/src/executor.rs","decision":"canonical","owner":"hsm-agent-transport","migration":"Provider-neutral TurnExecutor and retry boundary."},
+      {"id":"headless-openai-adapter","path":"crates/hsm-agent-cli/src/lib.rs","decision":"adapter","owner":"hsm-agent-cli","migration":"Single-attempt local/CI provider adapter below the canonical transport retry/recovery policy; Gate 4 may share its HTTP mapping with the Company adapter without moving it into the kernel."},
       {"id":"company-transport-adapter","path":"src/company_os/agent_transport_adapter.rs","decision":"adapter","owner":"company-os-core","migration":"Bind transport to tenant policy, journal, recovery, and receipts."},
       {"id":"company-model-gateway","path":"src/company_os/model_gateway.rs","decision":"adapter","owner":"company-os-core","migration":"Canonical Company OS credential/quota gateway above transport."},
       {"id":"provider-recovery","path":"src/company_os/provider_recovery.rs","decision":"adapter","owner":"company-os-core","migration":"Keep exact recovery authoritative; credentialed Bedrock promotion remains separately gated."},

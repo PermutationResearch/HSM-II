@@ -62,6 +62,9 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
   const catalogNames = new Set(catalog.binaries.map((entry) => entry.file));
   const bins = [
     ...readdirSync(join(repoRoot, "src/bin")).filter((name) => name.endsWith(".rs")),
+    ...readdirSync(join(repoRoot, "crates/hsm-agent-cli/src/bin")).filter((name) =>
+      name.endsWith(".rs"),
+    ),
     "main.rs",
   ];
 
