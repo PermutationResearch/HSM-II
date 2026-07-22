@@ -519,6 +519,7 @@ impl Default for RetryConfig {
 }
 
 /// Production LLM client with failover and retry
+#[derive(Clone)]
 pub struct LlmClient {
     http: Client,
     /// Long-timeout client for streaming bodies (whole response can exceed default `http` timeout).
@@ -528,9 +529,9 @@ pub struct LlmClient {
     default_model: String,
     metrics: Arc<LlmMetrics>,
     /// Consecutive full-chain failures; opens breaker when ≥ threshold.
-    breaker_failures: AtomicU32,
+    breaker_failures: Arc<AtomicU32>,
     /// Unix millis until which `chat` returns early (bounded degradation).
-    breaker_open_until_ms: AtomicU64,
+    breaker_open_until_ms: Arc<AtomicU64>,
 }
 
 /// Metrics for observability
@@ -591,6 +592,28 @@ pub struct MetricsSnapshot {
 }
 
 impl LlmClient {
+    #[cfg(test)]
+    pub(crate) fn openai_compatible_for_test(base_url: String) -> Self {
+        Self {
+            http: Client::new(),
+            http_stream: Client::new(),
+            providers: vec![ProviderSlot {
+                label: "test",
+                transport: LlmProvider::OpenAi,
+                api_key: "test-key".to_string(),
+                base_url,
+            }],
+            retry_config: RetryConfig {
+                max_retries: 0,
+                ..RetryConfig::default()
+            },
+            default_model: "test-model".to_string(),
+            metrics: Arc::new(LlmMetrics::default()),
+            breaker_failures: Arc::new(AtomicU32::new(0)),
+            breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
     fn infer_context_window(model: &str) -> &'static str {
         let m = model.to_ascii_lowercase();
         if m.contains("gemini-2.5") || m.contains("gemini-1.5") {
@@ -645,8 +668,8 @@ impl LlmClient {
             default_model: std::env::var("DEFAULT_LLM_MODEL")
                 .unwrap_or_else(|_| crate::ollama_client::resolve_model_from_env("gpt-4o-mini")),
             metrics: Arc::new(LlmMetrics::default()),
-            breaker_failures: AtomicU32::new(0),
-            breaker_open_until_ms: AtomicU64::new(0),
+            breaker_failures: Arc::new(AtomicU32::new(0)),
+            breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -1648,8 +1671,8 @@ mod tests {
             retry_config: RetryConfig::default(),
             default_model: "test".to_string(),
             metrics: Arc::new(LlmMetrics::default()),
-            breaker_failures: AtomicU32::new(0),
-            breaker_open_until_ms: AtomicU64::new(0),
+            breaker_failures: Arc::new(AtomicU32::new(0)),
+            breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -1681,6 +1704,19 @@ mod tests {
         let (fails, open_until) = client.breaker_state();
         assert_eq!(fails, 3);
         assert_eq!(open_until, 12345);
+    }
+
+    #[test]
+    fn clones_share_metrics_and_circuit_breaker_state() {
+        let client = test_client();
+        let runtime_client = client.clone();
+
+        client.breaker_failures.store(3, Ordering::SeqCst);
+        client.breaker_open_until_ms.store(12345, Ordering::SeqCst);
+        client.metrics.requests_total.store(7, Ordering::SeqCst);
+
+        assert_eq!(runtime_client.breaker_state(), (3, 12345));
+        assert_eq!(runtime_client.metrics().requests_total, 7);
     }
 
     #[test]

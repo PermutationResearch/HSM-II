@@ -10,6 +10,7 @@ use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
 
+use hsm_agent_runtime::RuntimeSurface;
 use hyper_stigmergy::eval::{
     append_runs_index, compare, default_runs_index, eval_tasks_for_suite, filter_tasks,
     init_eval_env, parse_weighted_suites, sync_index_line_to_sqlite, write_jsonl, write_manifest,
@@ -353,7 +354,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
     let mut baseline_by_name: BTreeMap<String, RunnerMetrics> = BTreeMap::new();
     for ws in &suites {
         println!("  baseline | {} | {} tasks", ws.name, ws.tasks.len());
-        let mut br = BaselineRunner::new(LlmClient::new()?);
+        let mut br = BaselineRunner::with_surface(LlmClient::new()?, RuntimeSurface::MetaHarness);
         let b = br.run(&ws.tasks).await;
         baseline_by_name.insert(ws.name.clone(), b);
     }
@@ -431,7 +432,11 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
 
             for ws in &suites {
                 let baseline = baseline_by_name.get(&ws.name).expect("baseline for suite");
-                let mut runner = HsmRunner::with_config(LlmClient::new()?, cfg.clone());
+                let mut runner = HsmRunner::with_config_for_surface(
+                    LlmClient::new()?,
+                    cfg.clone(),
+                    RuntimeSurface::MetaHarness,
+                );
                 if cli.trace {
                     runner.set_collect_traces(true);
                 }

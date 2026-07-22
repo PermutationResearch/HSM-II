@@ -90,6 +90,7 @@ pub mod metrics;
 pub mod proposer;
 pub mod run_store;
 pub mod runner;
+mod runtime_adapter;
 pub mod suites;
 pub mod tasks;
 pub mod trace;

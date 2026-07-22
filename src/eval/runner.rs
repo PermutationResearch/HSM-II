@@ -6,10 +6,12 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
+use hsm_agent_runtime::RuntimeSurface;
 use serde::{Deserialize, Serialize};
 
 use super::judges;
 use super::metrics::{score_keywords, turn_rubric_composite, RunnerMetrics, TurnMetrics};
+use super::runtime_adapter::EvalRuntime;
 use super::tasks::{EvalTask, Turn};
 use super::trace::{BeliefRankEntry, HsmTurnTrace, RankedContextResult};
 use crate::embedding_index::InMemoryEmbeddingIndex;
@@ -148,15 +150,21 @@ async fn finalize_turn_metrics(
 /// Cross-session turns get NO context from prior sessions (simulating process restart).
 pub struct BaselineRunner {
     client: LlmClient,
+    runtime: EvalRuntime,
     system_prompt: String,
     model: String,
 }
 
 impl BaselineRunner {
     pub fn new(client: LlmClient) -> Self {
+        Self::with_surface(client, RuntimeSurface::Eval)
+    }
+
+    pub fn with_surface(client: LlmClient, surface: RuntimeSurface) -> Self {
         let model = super::eval_llm_model_from_env();
         // /no_think disables qwen3's internal chain-of-thought to save tokens and time
         Self {
+            runtime: EvalRuntime::new(client.clone(), surface, "baseline-eval"),
             client,
             system_prompt: BASELINE_EVAL_SYSTEM.to_string(),
             model,
@@ -181,11 +189,15 @@ impl BaselineRunner {
                 harness.turn_begin(&task.id, turn_idx);
 
                 // Get history for THIS session only (baseline has no cross-session memory)
-                let history = session_history.entry(turn.session).or_default();
-
                 // Build messages: system + session history + current turn
                 let mut messages = vec![Message::system(&self.system_prompt)];
-                messages.extend(history.iter().cloned());
+                messages.extend(
+                    session_history
+                        .get(&turn.session)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
                 messages.push(Message::user(&turn.user));
 
                 // Make LLM call
@@ -194,6 +206,7 @@ impl BaselineRunner {
                 let latency_ms = turn_start.elapsed().as_millis() as u64;
                 harness.turn_end(&task.id, turn_idx, turn_start, error.as_deref());
 
+                let history = session_history.entry(turn.session).or_default();
                 history.push(Message::user(&turn.user));
                 let tm = finalize_turn_metrics(
                     &self.client,
@@ -220,7 +233,7 @@ impl BaselineRunner {
         metrics
     }
 
-    async fn call_llm(&self, messages: &[Message]) -> (String, usize, usize, Option<String>) {
+    async fn call_llm(&mut self, messages: &[Message]) -> (String, usize, usize, Option<String>) {
         let request = LlmRequest {
             model: self.model.clone(),
             messages: messages.to_vec(),
@@ -229,15 +242,13 @@ impl BaselineRunner {
             ..LlmRequest::default()
         };
 
-        match self.client.chat(request).await {
-            Ok(resp) => (
-                resp.content,
-                resp.usage.prompt_tokens,
-                resp.usage.completion_tokens,
-                None,
-            ),
-            Err(e) => (format!("[ERROR: {}]", e), 0, 0, Some(e.to_string())),
-        }
+        let call = self.runtime.call(request).await;
+        (
+            call.response,
+            call.prompt_tokens,
+            call.completion_tokens,
+            call.error,
+        )
     }
 }
 
@@ -260,6 +271,7 @@ impl HarnessPolicy for HsmRunnerConfig {
 /// and reputation-based skill selection to augment each LLM call.
 pub struct HsmRunner<P: HarnessPolicy = HsmRunnerConfig> {
     client: LlmClient,
+    runtime: EvalRuntime,
     system_prompt: String,
     model: String,
     /// Persistent belief store (survives across sessions)
@@ -597,6 +609,14 @@ impl HsmRunner<HsmRunnerConfig> {
     pub fn with_config(client: LlmClient, config: HsmRunnerConfig) -> Self {
         HsmRunner::with_policy(client, config)
     }
+
+    pub fn with_config_for_surface(
+        client: LlmClient,
+        config: HsmRunnerConfig,
+        surface: RuntimeSurface,
+    ) -> Self {
+        HsmRunner::with_policy_for_surface(client, config, surface)
+    }
 }
 
 impl<P: HarnessPolicy> HsmRunner<P> {
@@ -606,8 +626,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     }
 
     pub fn with_policy(client: LlmClient, policy: P) -> Self {
+        Self::with_policy_for_surface(client, policy, RuntimeSurface::Eval)
+    }
+
+    pub fn with_policy_for_surface(client: LlmClient, policy: P, surface: RuntimeSurface) -> Self {
         let model = super::eval_llm_model_from_env();
         Self {
+            runtime: EvalRuntime::new(client.clone(), surface, "hsm-eval"),
             client,
             model,
             system_prompt: format!(
@@ -1466,8 +1491,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 }
 
                 // Add within-session history
-                let history = session_history.entry(turn.session).or_default();
-                messages.extend(history.iter().cloned());
+                messages.extend(
+                    session_history
+                        .get(&turn.session)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
 
                 // Add current turn
                 messages.push(Message::user(&turn.user));
@@ -1523,6 +1553,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                     });
                 }
 
+                let history = session_history.entry(turn.session).or_default();
                 history.push(Message::user(&turn.user));
                 history.push(Message::assistant(tm.response.clone()));
                 metrics.turns.push(tm);
@@ -1927,7 +1958,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             .collect()
     }
 
-    async fn call_llm(&self, messages: &[Message]) -> (String, usize, usize, Option<String>) {
+    async fn call_llm(&mut self, messages: &[Message]) -> (String, usize, usize, Option<String>) {
         let request = LlmRequest {
             model: self.model.clone(),
             messages: messages.to_vec(),
@@ -1936,15 +1967,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             ..LlmRequest::default()
         };
 
-        match self.client.chat(request).await {
-            Ok(resp) => (
-                resp.content,
-                resp.usage.prompt_tokens,
-                resp.usage.completion_tokens,
-                None,
-            ),
-            Err(e) => (format!("[ERROR: {}]", e), 0, 0, Some(e.to_string())),
-        }
+        let call = self.runtime.call(request).await;
+        (
+            call.response,
+            call.prompt_tokens,
+            call.completion_tokens,
+            call.error,
+        )
     }
 }
 

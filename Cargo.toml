@@ -41,6 +41,7 @@ hsm-api-contract = { path = "crates/hsm-api-contract" }
 hsm-agent-adapters = { path = "crates/hsm-agent-adapters" }
 hsm-agent-context = { path = "crates/hsm-agent-context" }
 hsm-agent-core = { path = "crates/hsm-agent-core" }
+hsm-agent-runtime = { path = "crates/hsm-agent-runtime" }
 hsm-agent-tools = { path = "crates/hsm-agent-tools" }
 hsm-agent-transport = { path = "crates/hsm-agent-transport" }
 hsm-core = { path = "crates/hsm-core" }
