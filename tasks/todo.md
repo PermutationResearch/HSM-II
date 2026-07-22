@@ -4709,8 +4709,9 @@ PREFLIGHT: goal=complete `hsm-vcs-broker-process-bound-handoff-rgc` so same-UID 
 - Plan:
   - [x] Enumerate runtime entrypoints, loops, providers, tools, stores, shims, binaries, and all Console/eval/harness/external-worker consumers.
   - [x] Publish the canonical dependency diagram and duplicate-path ledger with owners and migration/isolation decisions.
-  - [ ] Add machine-enforced kernel dependency/inventory checks and run focused plus Beads verification.
+  - [x] Add machine-enforced kernel dependency/inventory checks and run focused plus Beads verification.
 - Progress: published `RUNTIME_INVENTORY.json` with 50 owned/classified rows across loops, providers, tools, context, persistence, non-Rust entrypoints, and shims; `AUTHORITATIVE_RUNTIME_INVENTORY.md` defines the dependency direction and duplicate-path ledger. Cargo metadata exposed six entrypoints missing from the old catalog; it now covers all 44 Rust binaries and maps every consolidation target to a canonical/adapter/migration-only/research/retire decision. `runtime-inventory-contract.mjs` currently passes and proves every row exists with an owner/migration decision, every Cargo binary is catalogued, and `hsm-agent-core` has only serde/serde_json/thiserror/Tokio direct dependencies with no concrete product/provider/tool source coupling. The architecture extraction suite passes 4/4, and CI runs the new contract.
+- Completion: committed as `3544ce2` on `codex/runtime-inventory-gate1`. Focused kernel tests passed 13/13 plus one doctest; inventory and architecture contracts passed; red-squigglies and diff checks passed; the graph is acyclic. Governed gates recorded pass for inventory coverage, kernel dependency boundary, focused verification, drift (`critical=0`, `warning=1`, `info=3`), claim integrity, and capacity. `br lint` remains exit 1 only for the same seven pre-existing issue-template warnings outside this bead. `hsm-th1.2` closed and unblocked the minimal-kernel gate.
 
 ## 2026-07-22 — Runtime Consolidation and Canonical-Path Cutover
 
