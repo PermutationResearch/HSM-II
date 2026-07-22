@@ -2137,7 +2137,37 @@ pub(crate) async fn execute_worker_inner_for_surface(
 
         if operator_planning_bg {
             let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
-            let reply = crate::worker_intent::operator_collaborative_planning_reply(&snapshot);
+            let local_reply =
+                crate::worker_intent::operator_collaborative_planning_reply(&snapshot);
+            let reply = match super::native_runtime_adapter::run_local_reply(
+                runtime_surface,
+                &native_session_id_bg,
+                &base_task,
+                local_reply,
+            )
+            .await
+            {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "planning runtime contract failed");
+                    if let Err(settlement_error) = settle_native_worker_run(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::error(
+                            &worker_backend_bg,
+                            Some("planning runtime contract failed"),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "planning runtime failure settlement failed");
+                    }
+                    return;
+                }
+            };
             if let Err(error) = settle_native_worker_run(
                 &pool_bg,
                 task_id,
@@ -2172,7 +2202,36 @@ pub(crate) async fn execute_worker_inner_for_surface(
         }
 
         if operator_meta_bg {
-            let reply = crate::worker_intent::operator_capability_reply();
+            let local_reply = crate::worker_intent::operator_capability_reply();
+            let reply = match super::native_runtime_adapter::run_local_reply(
+                runtime_surface,
+                &native_session_id_bg,
+                &base_task,
+                local_reply,
+            )
+            .await
+            {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tracing::error!(target: "hsm_worker_receipts", %error, %task_id, %run_id, "meta runtime contract failed");
+                    if let Err(settlement_error) = settle_native_worker_run(
+                        &pool_bg,
+                        task_id,
+                        task_company_id,
+                        dispatch_identity,
+                        &actor,
+                        NativeWorkerTerminal::error(
+                            &worker_backend_bg,
+                            Some("meta runtime contract failed"),
+                        ),
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "hsm_worker_receipts", %settlement_error, %task_id, %run_id, "meta runtime failure settlement failed");
+                    }
+                    return;
+                }
+            };
             if let Err(error) = settle_native_worker_run(
                 &pool_bg,
                 task_id,

@@ -44,6 +44,30 @@ struct NativeHermesTurnExecutor<H> {
     task_id: String,
 }
 
+struct LocalReplyExecutor {
+    reply: String,
+}
+
+impl TurnExecutor for LocalReplyExecutor {
+    async fn execute(
+        &mut self,
+        _prompt: Prompt,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        if cancellation.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        events
+            .emit(
+                AgentEventKind::AssistantMessage,
+                json!({ "content": self.reply }),
+            )
+            .map_err(|error| AgentError::Turn(error.to_string()))?;
+        Ok(self.reply.clone())
+    }
+}
+
 impl<H: NativeTurnHandler> TurnExecutor for NativeHermesTurnExecutor<H> {
     async fn execute(
         &mut self,
@@ -272,6 +296,22 @@ pub(crate) async fn run_native_hermes_turn(
     run_native_hermes_turn_with(agent, context, message, |_| Ok(())).await
 }
 
+pub(crate) async fn run_local_reply(
+    surface: RuntimeSurface,
+    session_id: &str,
+    prompt: &str,
+    reply: String,
+) -> Result<String, NativeRuntimeTurnError> {
+    let executor = LocalReplyExecutor { reply };
+    let mut session = RuntimeSession::new(surface, session_id, executor)
+        .map_err(|error| NativeRuntimeTurnError::Runtime(error.to_string()))?;
+    match session.run_turn(prompt, |_| Ok(())).await {
+        Ok(RuntimeTerminal::Completed(result)) => Ok(result.final_message),
+        Ok(RuntimeTerminal::Failed(error)) => Err(NativeRuntimeTurnError::Turn(error.to_string())),
+        Err(error) => Err(NativeRuntimeTurnError::Runtime(error.to_string())),
+    }
+}
+
 async fn run_native_hermes_turn_with<H: NativeTurnHandler>(
     handler: H,
     context: NativeRuntimeTurnContext,
@@ -445,6 +485,33 @@ mod tests {
             [AgentEventKind::RunStarted, AgentEventKind::RunFailed]
         );
         assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn local_reply_uses_the_same_lifecycle_contract() {
+        let executor = LocalReplyExecutor {
+            reply: "local answer".into(),
+        };
+        let mut session =
+            RuntimeSession::new(RuntimeSurface::Console, "local-session", executor).unwrap();
+        let mut kinds = Vec::new();
+        let terminal = session
+            .run_turn("local question", |event| {
+                kinds.push(event.kind);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        assert!(matches!(terminal, RuntimeTerminal::Completed(_)));
+        assert_eq!(
+            kinds,
+            [
+                AgentEventKind::RunStarted,
+                AgentEventKind::AssistantMessage,
+                AgentEventKind::RunCompleted,
+            ]
+        );
     }
 
     #[test]
