@@ -1929,31 +1929,9 @@ int main(void) {
     }
 
     #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn fake_ndjson_worker_runs_through_handshake_identity_and_terminal_reconciliation() {
+    fn write_protocol_fixture_worker(workspace_root: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
-        const KEYS: &[&str] = &[
-            "HSM_CODING_WORKER_CMD",
-            "HSM_CODING_WORKER_EXEC_ALLOWLIST",
-            "HSM_CODING_WORKER_ARGS",
-            "HSM_CODING_WORKER_ENV",
-            "HSM_CODING_WORKER_TTL_MS",
-            "HSM_CODING_WORKER_VERSION",
-            "HSM_WORKER_KILL_GLOBAL",
-            "HSM_WORKER_KILL_COMPANIES",
-            "HSM_WORKER_KILL_ADAPTERS",
-            "HSM_WORKER_KILL_VERSIONS",
-            "HSM_WORKER_KILL_RUNS",
-            "EXPECTED_WORKSPACE",
-            "WORKER_FIXTURE_MODE",
-            "SENTINEL_API_TOKEN",
-        ];
-        let _restore = EnvRestore::capture(KEYS);
-
-        let workspace = tempfile::tempdir().expect("isolated fixture workspace");
-        let workspace_root = workspace.path().canonicalize().unwrap();
         let worker = workspace_root.join("fake-worker.sh");
         std::fs::write(
             &worker,
@@ -1987,6 +1965,15 @@ case "$WORKER_FIXTURE_MODE" in
   success_without_tool)
     printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":0,"frame":{"type":"terminal","outcome":"succeeded","detail":"unsupported success"}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
     ;;
+  success_read)
+    printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":0,"frame":{"type":"tool_request","tool_call_id":"fixture-read","tool_name":"read","arguments":{"path":"payload.txt"}}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
+    IFS= read -r tool_result
+    case "$tool_result" in
+      *'"type":"tool_result"'*'"tool_call_id":"fixture-read"'*'"status":"ok"'*) ;;
+      *) exit 74 ;;
+    esac
+    printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":1,"frame":{"type":"terminal","outcome":"succeeded","detail":"fixture success"}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
+    ;;
   *) exit 73 ;;
 esac
 "#,
@@ -1995,6 +1982,34 @@ esac
         let mut permissions = std::fs::metadata(&worker).unwrap().permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(&worker, permissions).unwrap();
+        worker
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn fake_ndjson_worker_runs_through_handshake_identity_and_terminal_reconciliation() {
+        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        const KEYS: &[&str] = &[
+            "HSM_CODING_WORKER_CMD",
+            "HSM_CODING_WORKER_EXEC_ALLOWLIST",
+            "HSM_CODING_WORKER_ARGS",
+            "HSM_CODING_WORKER_ENV",
+            "HSM_CODING_WORKER_TTL_MS",
+            "HSM_CODING_WORKER_VERSION",
+            "HSM_WORKER_KILL_GLOBAL",
+            "HSM_WORKER_KILL_COMPANIES",
+            "HSM_WORKER_KILL_ADAPTERS",
+            "HSM_WORKER_KILL_VERSIONS",
+            "HSM_WORKER_KILL_RUNS",
+            "EXPECTED_WORKSPACE",
+            "WORKER_FIXTURE_MODE",
+            "SENTINEL_API_TOKEN",
+        ];
+        let _restore = EnvRestore::capture(KEYS);
+
+        let workspace = tempfile::tempdir().expect("isolated fixture workspace");
+        let workspace_root = workspace.path().canonicalize().unwrap();
+        let worker = write_protocol_fixture_worker(&workspace_root);
 
         // macOS `/bin/sh` dispatches to a shell variant with another exec.
         // Configure the interpreter itself as the single allowlisted worker so
@@ -2090,6 +2105,137 @@ esac
                 result.log_append
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn full_process_governed_tool_success_matches_runtime_and_receipt(pool: PgPool) {
+        let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        const KEYS: &[&str] = &[
+            "HSM_CODING_WORKER_CMD",
+            "HSM_CODING_WORKER_EXEC_ALLOWLIST",
+            "HSM_CODING_WORKER_ARGS",
+            "HSM_CODING_WORKER_ENV",
+            "HSM_CODING_WORKER_TTL_MS",
+            "HSM_CODING_WORKER_VERSION",
+            "HSM_WORKER_KILL_GLOBAL",
+            "HSM_WORKER_KILL_COMPANIES",
+            "HSM_WORKER_KILL_ADAPTERS",
+            "HSM_WORKER_KILL_VERSIONS",
+            "HSM_WORKER_KILL_RUNS",
+            "EXPECTED_WORKSPACE",
+            "WORKER_FIXTURE_MODE",
+            "SENTINEL_API_TOKEN",
+        ];
+        let _restore = EnvRestore::capture(KEYS);
+        let workspace = tempfile::tempdir().expect("successful fixture workspace");
+        let workspace_root = workspace.path().canonicalize().unwrap();
+        std::fs::write(
+            workspace_root.join("payload.txt"),
+            "governed read payload\n",
+        )
+        .unwrap();
+        let worker = write_protocol_fixture_worker(&workspace_root);
+        std::env::set_var("HSM_CODING_WORKER_CMD", "/bin/bash");
+        std::env::set_var("HSM_CODING_WORKER_EXEC_ALLOWLIST", "/bin/bash");
+        std::env::set_var("HSM_CODING_WORKER_ARGS", &worker);
+        std::env::set_var(
+            "HSM_CODING_WORKER_ENV",
+            "EXPECTED_WORKSPACE,WORKER_FIXTURE_MODE,SENTINEL_API_TOKEN",
+        );
+        std::env::set_var("HSM_CODING_WORKER_TTL_MS", "10000");
+        std::env::remove_var("HSM_CODING_WORKER_VERSION");
+        for key in &KEYS[6..11] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("EXPECTED_WORKSPACE", &workspace_root);
+        std::env::set_var("WORKER_FIXTURE_MODE", "success_read");
+        std::env::set_var("SENTINEL_API_TOKEN", "must-not-cross-worker-boundary");
+
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('coding-worker-runtime-success','Coding worker runtime success') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Coding worker success',1,'in_progress') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO agent_runs(
+                   id,company_id,task_id,external_system,status,meta,
+                   native_session_id,worker_lease_generation,
+                   worker_lease_expires_at,worker_lease_heartbeat_at
+               ) VALUES(
+                   $1,$2,$3,'hsm','running',jsonb_build_object('dispatch_generation',$4::text),
+                   'coding-worker-runtime-success',$4,NOW()+interval '5 minutes',NOW()
+               )"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(generation)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed_for_runtime = Arc::clone(&observed);
+        let outcome = run_execute_worker_coding_in_workspace_with_runtime(
+            &pool,
+            task_id,
+            company_id,
+            run_id,
+            generation,
+            "fixture-agent",
+            "read the governed fixture",
+            workspace_root.to_string_lossy().into_owned(),
+            WorkerLane::Lite,
+            move |event| {
+                observed_for_runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(event.kind);
+                Ok(())
+            },
+            std::future::pending(),
+        )
+        .await;
+
+        assert_eq!(outcome.run_status, "success", "{}", outcome.log_append);
+        assert_eq!(outcome.tool_calls, 1);
+        assert_eq!(outcome.agent_reply.as_deref(), Some("fixture success"));
+        assert_eq!(
+            *observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![
+                AgentEventKind::RunStarted,
+                AgentEventKind::ToolCall,
+                AgentEventKind::ToolResult,
+                AgentEventKind::AssistantMessage,
+                AgentEventKind::RunCompleted,
+            ]
+        );
+        let receipts: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload FROM task_events WHERE task_id=$1 AND event_type='coding_worker_tool' ORDER BY seq",
+        )
+        .bind(task_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["run_id"], run_id.to_string());
+        assert_eq!(receipts[0]["dispatch_generation"], generation.to_string());
+        assert_eq!(receipts[0]["tool_call_id"], "fixture-read");
+        assert_eq!(receipts[0]["tool"], "read");
+        assert_eq!(receipts[0]["status"], "ok");
     }
 
     #[cfg(unix)]
