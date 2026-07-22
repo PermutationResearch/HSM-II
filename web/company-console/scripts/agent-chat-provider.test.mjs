@@ -53,6 +53,30 @@ test("builds OpenAI-compatible request shape for sglang", () => {
   });
 });
 
+test("builds authenticated API-client shape for Company OS runtime", () => {
+  const backend = {
+    provider: "company_os",
+    label: "company_os_runtime",
+    model: "openai/gpt-4o-mini",
+    baseUrl: "http://127.0.0.1:3847/api/company/companies/company-1/runtime/v1",
+    apiKey: "company-os-runtime",
+  };
+  assert.equal(isOpenAiCompatibleBackend(backend), true);
+  const req = buildChatCompletionRequest({
+    backend,
+    messages: [{ role: "user", content: "hello" }],
+    maxTokens: 64,
+    temperature: 0.2,
+    stream: true,
+  });
+  assert.equal(
+    req.url,
+    "http://127.0.0.1:3847/api/company/companies/company-1/runtime/v1/chat/completions",
+  );
+  assert.equal(req.headers.Authorization, "Bearer company-os-runtime");
+  assert.equal(req.headers["HTTP-Referer"], undefined);
+});
+
 test("normalizes OpenAI-compatible base urls", () => {
   assert.equal(
     normalizeOpenAiCompatibleBaseUrl("http://127.0.0.1:30000/"),

@@ -13,6 +13,9 @@ import {
 } from "@/app/lib/agent-chat-provider.mjs";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+
+const fetch = companyOsServerFetch;
 
 async function readTextCapped(res: Response, maxChars = 8_000): Promise<string> {
   if (!res.body) return "";

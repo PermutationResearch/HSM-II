@@ -4,10 +4,11 @@
 //! `POST /v1/chat/completions` or `GET /v1/models` becomes a valid client of
 //! Company OS — without us having to write a new adapter per provider.
 //!
-//! Internally each request flows through `LlmClient`, which already routes to
-//! whichever provider chain `HSM_LLM_PROVIDER_ORDER` selects (OpenAI, Anthropic,
-//! Gemini, xAI, OpenRouter, Ollama). So this module is a *shape adapter*, not
-//! a provider implementation.
+//! Internally each request enters a surface-tagged `RuntimeSession`; its thin
+//! executor delegates the model call to `LlmClient`, which routes to whichever
+//! provider chain `HSM_LLM_PROVIDER_ORDER` selects (OpenAI, Anthropic, Gemini,
+//! xAI, OpenRouter, Ollama). This module owns wire-shape translation, not a
+//! parallel provider lifecycle.
 //!
 //! # Routes
 //!
@@ -24,6 +25,7 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -35,10 +37,14 @@ use axum::{
     Json, Router,
 };
 use futures_util::{Stream, StreamExt};
+use hsm_agent_core::{
+    AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
+};
+use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::llm::{LlmClient, LlmRequest, LlmStreamEvent, Message};
+use crate::llm::{LlmClient, LlmRequest, LlmResponse, LlmStreamEvent, Message, Usage};
 
 use super::ApiState;
 
@@ -214,6 +220,196 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[derive(Clone)]
+struct StreamCompletion {
+    model: String,
+    usage: Option<Usage>,
+}
+
+#[derive(Default)]
+struct RuntimeExchange {
+    response: Mutex<Option<LlmResponse>>,
+    stream_completion: Mutex<Option<StreamCompletion>>,
+}
+
+struct OpenAiRuntimeExecutor {
+    client: LlmClient,
+    request: Option<LlmRequest>,
+    exchange: Arc<RuntimeExchange>,
+}
+
+impl TurnExecutor for OpenAiRuntimeExecutor {
+    async fn execute(
+        &mut self,
+        prompt: Prompt,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        let request = self
+            .request
+            .take()
+            .ok_or_else(|| AgentError::Turn("runtime received no queued chat request".into()))?;
+        let last_user = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == "user")
+            .map(|message| message.content.as_str());
+        if last_user != Some(prompt.instruction.as_str()) {
+            return Err(AgentError::Turn(
+                "runtime prompt does not match the queued chat request".into(),
+            ));
+        }
+        let model = request.model.clone();
+        drop(events.emit(
+            AgentEventKind::ModelCallStarted,
+            json!({ "surface": "openai_v1", "model": model }),
+        ));
+        if request.stream {
+            self.execute_stream(request, events, cancellation).await
+        } else {
+            let response = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(AgentError::Cancelled),
+                response = self.client.chat(request) => response,
+            };
+            match response {
+                Ok(response) => {
+                    let content = response.content.clone();
+                    drop(events.emit(
+                        AgentEventKind::ModelCallCompleted,
+                        json!({
+                            "surface": "openai_v1",
+                            "model": response.model,
+                            "usage": response.usage,
+                        }),
+                    ));
+                    drop(events.emit(
+                        AgentEventKind::AssistantMessage,
+                        json!({ "content": content }),
+                    ));
+                    *self
+                        .exchange
+                        .response
+                        .lock()
+                        .map_err(|_| AgentError::Turn("runtime response lock poisoned".into()))? =
+                        Some(response);
+                    Ok(content)
+                }
+                Err(error) => {
+                    drop(events.emit(
+                        AgentEventKind::ModelCallFailed,
+                        json!({ "surface": "openai_v1", "model": model, "error": error.to_string() }),
+                    ));
+                    Err(AgentError::Turn(error.to_string()))
+                }
+            }
+        }
+    }
+}
+
+impl OpenAiRuntimeExecutor {
+    async fn execute_stream(
+        &self,
+        request: LlmRequest,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
+        let model = request.model.clone();
+        let mut upstream = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(AgentError::Cancelled),
+            stream = self.client.chat_stream(request) => stream,
+        }
+        .map_err(|error| AgentError::Turn(error.to_string()))?;
+        let mut content = String::new();
+        loop {
+            let item = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(AgentError::Cancelled),
+                item = upstream.next() => item,
+            };
+            let Some(item) = item else {
+                drop(events.emit(
+                    AgentEventKind::ModelCallFailed,
+                    json!({ "surface": "openai_v1", "model": model, "error": "stream ended without terminal" }),
+                ));
+                return Err(AgentError::Turn(
+                    "provider stream ended without terminal".into(),
+                ));
+            };
+            match item {
+                Ok(LlmStreamEvent::Delta { text }) => {
+                    content.push_str(&text);
+                    events
+                        .emit(AgentEventKind::AssistantDelta, json!({ "content": text }))
+                        .map_err(|error| AgentError::Turn(error.to_string()))?;
+                }
+                Ok(LlmStreamEvent::Thinking { text }) => {
+                    events
+                        .emit(
+                            AgentEventKind::ReasoningSummaryDelta,
+                            json!({ "content": text }),
+                        )
+                        .map_err(|error| AgentError::Turn(error.to_string()))?;
+                }
+                Ok(LlmStreamEvent::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments_fragment,
+                }) => {
+                    events
+                        .emit(
+                            AgentEventKind::ToolCall,
+                            json!({
+                                "index": index,
+                                "call_id": id,
+                                "tool_name": name,
+                                "arguments_fragment": arguments_fragment,
+                                "fragment": true,
+                            }),
+                        )
+                        .map_err(|error| AgentError::Turn(error.to_string()))?;
+                }
+                Ok(LlmStreamEvent::Done {
+                    model,
+                    usage,
+                    provider,
+                }) => {
+                    *self.exchange.stream_completion.lock().map_err(|_| {
+                        AgentError::Turn("runtime stream completion lock poisoned".into())
+                    })? = Some(StreamCompletion {
+                        model: model.clone(),
+                        usage: usage.clone(),
+                    });
+                    drop(events.emit(
+                        AgentEventKind::ModelCallCompleted,
+                        json!({
+                            "surface": "openai_v1",
+                            "model": model,
+                            "usage": usage,
+                            "provider": crate::llm::eval_cache_provider_label(&provider),
+                        }),
+                    ));
+                    drop(events.emit(
+                        AgentEventKind::AssistantMessage,
+                        json!({ "content": content }),
+                    ));
+                    return Ok(content);
+                }
+                Err(error) => {
+                    drop(events.emit(
+                        AgentEventKind::ModelCallFailed,
+                        json!({ "surface": "openai_v1", "model": model, "error": error.to_string() }),
+                    ));
+                    return Err(AgentError::Turn(error.to_string()));
+                }
+            }
+        }
+    }
+}
+
 // ── POST /v1/chat/completions ────────────────────────────────────────────────
 
 pub async fn chat_completions(
@@ -222,6 +418,13 @@ pub async fn chat_completions(
     Json(body): Json<OpenAiChatRequest>,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     check_auth(&headers)?;
+    chat_completions_authorized(body, RuntimeSurface::ProtocolAdapter).await
+}
+
+pub(crate) async fn chat_completions_authorized(
+    body: OpenAiChatRequest,
+    surface: RuntimeSurface,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     if body.messages.is_empty() {
         return Err(err_json(
             StatusCode::BAD_REQUEST,
@@ -260,23 +463,83 @@ pub async fn chat_completions(
         top_p: body.top_p.or(Some(0.9)),
         stream: body.stream,
     };
+    let prompt = req
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .map(|message| message.content.clone())
+        .filter(|message| !message.is_empty())
+        .ok_or_else(|| {
+            err_json(
+                StatusCode::BAD_REQUEST,
+                "messages must contain a non-empty user message",
+                "invalid_request_error",
+            )
+        })?;
+    let exchange = Arc::new(RuntimeExchange::default());
+    let executor = OpenAiRuntimeExecutor {
+        client,
+        request: Some(req),
+        exchange: Arc::clone(&exchange),
+    };
+    let session_id = format!("openai-v1:{}", new_completion_id());
+    let runtime = RuntimeSession::new(surface, session_id, executor).map_err(|error| {
+        err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &error.to_string(),
+            "runtime_error",
+        )
+    })?;
 
     if body.stream {
-        Ok(stream_response(client, req, model).await.into_response())
+        Ok(stream_response(runtime, prompt, model, exchange)
+            .await
+            .into_response())
     } else {
-        non_stream_response(client, req, model).await
+        non_stream_response(runtime, prompt, model, exchange).await
     }
 }
 
 async fn non_stream_response(
-    client: LlmClient,
-    req: LlmRequest,
+    mut runtime: RuntimeSession,
+    prompt: String,
     requested_model: String,
+    exchange: Arc<RuntimeExchange>,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
-    let resp = client
-        .chat(req)
+    let terminal = runtime
+        .run_turn(prompt, |_| Ok(()))
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, &e.to_string(), "upstream_error"))?;
+        .map_err(|error| err_json(StatusCode::BAD_GATEWAY, &error.to_string(), "runtime_error"))?;
+    let final_message = match terminal {
+        RuntimeTerminal::Completed(result) => result.final_message,
+        RuntimeTerminal::Failed(error) => {
+            return Err(err_json(
+                StatusCode::BAD_GATEWAY,
+                &error.to_string(),
+                "upstream_error",
+            ));
+        }
+    };
+    let resp = exchange
+        .response
+        .lock()
+        .map_err(|_| {
+            err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "runtime response lock poisoned",
+                "runtime_error",
+            )
+        })?
+        .take()
+        .filter(|response| response.content == final_message)
+        .ok_or_else(|| {
+            err_json(
+                StatusCode::BAD_GATEWAY,
+                "runtime terminal disagreed with provider response",
+                "runtime_error",
+            )
+        })?;
 
     let body = json!({
         "id": new_completion_id(),
@@ -312,121 +575,109 @@ async fn non_stream_response(
 type BoxedEventStream = Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>;
 
 async fn stream_response(
-    client: LlmClient,
-    req: LlmRequest,
+    mut runtime: RuntimeSession,
+    prompt: String,
     requested_model: String,
+    exchange: Arc<RuntimeExchange>,
 ) -> Sse<BoxedEventStream> {
     let completion_id = new_completion_id();
     let created = epoch_secs();
-    let model_for_stream = requested_model.clone();
-
-    // Make sure stream:true even if the caller didn't set it (LlmClient routes on this).
-    let mut req = req;
-    req.stream = true;
-
-    let upstream = match client.chat_stream(req).await {
-        Ok(s) => s,
-        Err(e) => {
-            // Emit a single error chunk in OpenAI's SSE error shape, then [DONE].
-            let err_chunk = serde_json::to_string(&json!({
-                "error": { "message": e.to_string(), "type": "upstream_error" }
-            }))
-            .unwrap_or_default();
-            let s: BoxedEventStream = Box::pin(futures_util::stream::iter(vec![
-                Ok::<_, Infallible>(Event::default().data(err_chunk)),
-                Ok(Event::default().data("[DONE]")),
-            ]));
-            return Sse::new(s).keep_alive(KeepAlive::default());
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let event_sender = sender.clone();
+        let observed = runtime
+            .run_turn(prompt, move |event| {
+                let payload: Value = event.decode_payload()?;
+                let emitted = match event.kind {
+                    AgentEventKind::AssistantDelta => Some(json!({
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": requested_model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "content": payload["content"] },
+                            "finish_reason": null,
+                        }],
+                    })),
+                    AgentEventKind::ToolCall => {
+                        let mut function = serde_json::Map::new();
+                        if !payload["tool_name"].is_null() {
+                            function.insert("name".into(), payload["tool_name"].clone());
+                        }
+                        function.insert("arguments".into(), payload["arguments_fragment"].clone());
+                        let mut tool_call = serde_json::Map::new();
+                        tool_call.insert("index".into(), payload["index"].clone());
+                        if !payload["call_id"].is_null() {
+                            tool_call.insert("id".into(), payload["call_id"].clone());
+                            tool_call.insert("type".into(), json!("function"));
+                        }
+                        tool_call.insert("function".into(), Value::Object(function));
+                        Some(json!({
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": requested_model,
+                            "choices": [{
+                                "index": 0,
+                                "delta": { "tool_calls": [Value::Object(tool_call)] },
+                                "finish_reason": null,
+                            }],
+                        }))
+                    }
+                    AgentEventKind::ModelCallCompleted => {
+                        let completion = exchange
+                            .stream_completion
+                            .lock()
+                            .map_err(|_| {
+                                anyhow::anyhow!("runtime stream completion lock poisoned")
+                            })?
+                            .clone();
+                        completion.map(|completion| {
+                            json!({
+                                "id": completion_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": completion.model,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {},
+                                    "finish_reason": "stop",
+                                }],
+                                "usage": completion.usage,
+                            })
+                        })
+                    }
+                    AgentEventKind::RunCompleted => Some(json!("[DONE]")),
+                    AgentEventKind::RunFailed => Some(json!({
+                        "error": { "message": payload["error"], "type": "upstream_error" }
+                    })),
+                    _ => None,
+                };
+                if let Some(value) = emitted {
+                    let data = if value == json!("[DONE]") {
+                        "[DONE]".to_string()
+                    } else {
+                        value.to_string()
+                    };
+                    drop(event_sender.send(Ok::<_, Infallible>(Event::default().data(data))));
+                }
+                Ok(())
+            })
+            .await;
+        if let Ok(RuntimeTerminal::Failed(_)) = observed {
+            drop(sender.send(Ok(Event::default().data("[DONE]"))));
+        } else if let Err(error) = observed {
+            let payload = json!({
+                "error": { "message": error.to_string(), "type": "runtime_error" }
+            });
+            drop(sender.send(Ok(Event::default().data(payload.to_string()))));
+            drop(sender.send(Ok(Event::default().data("[DONE]"))));
         }
-    };
-
-    // OpenAI chat.completion.chunk shape per delta. Closes with `data: [DONE]\n\n`.
-    let stream: BoxedEventStream = Box::pin(upstream.flat_map(move |item| {
-        let id = completion_id.clone();
-        let model = model_for_stream.clone();
-        let events: Vec<Result<Event, Infallible>> = match item {
-            Ok(LlmStreamEvent::Delta { text }) => {
-                let chunk = json!({
-                    "id": id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model,
-                    "choices": [{
-                        "index": 0,
-                        "delta": { "content": text },
-                        "finish_reason": null,
-                    }],
-                });
-                vec![Ok(Event::default().data(chunk.to_string()))]
-            }
-            Ok(LlmStreamEvent::Done {
-                model: m, usage, ..
-            }) => {
-                let final_chunk = json!({
-                    "id": id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": m,
-                    "choices": [{
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": "stop",
-                    }],
-                    "usage": usage,
-                });
-                vec![
-                    Ok(Event::default().data(final_chunk.to_string())),
-                    Ok(Event::default().data("[DONE]")),
-                ]
-            }
-            Ok(LlmStreamEvent::ToolCallDelta {
-                index,
-                id: call_id,
-                name,
-                arguments_fragment,
-            }) => {
-                // Relay in OpenAI tool_calls chunk shape; id/name appear only
-                // on the fragment that opens the call, matching upstream.
-                let mut function = serde_json::Map::new();
-                if let Some(name) = name {
-                    function.insert("name".into(), json!(name));
-                }
-                function.insert("arguments".into(), json!(arguments_fragment));
-                let mut tool_call = serde_json::Map::new();
-                tool_call.insert("index".into(), json!(index));
-                if let Some(call_id) = call_id {
-                    tool_call.insert("id".into(), json!(call_id));
-                    tool_call.insert("type".into(), json!("function"));
-                }
-                tool_call.insert("function".into(), Value::Object(function));
-                let chunk = json!({
-                    "id": id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model,
-                    "choices": [{
-                        "index": 0,
-                        "delta": { "tool_calls": [Value::Object(tool_call)] },
-                        "finish_reason": null,
-                    }],
-                });
-                vec![Ok(Event::default().data(chunk.to_string()))]
-            }
-            // The OpenAI-compat surface has no reasoning channel; thinking is
-            // deliberately not relayed as answer content.
-            Ok(LlmStreamEvent::Thinking { .. }) => Vec::new(),
-            Err(e) => {
-                let err_chunk = json!({
-                    "error": { "message": e.to_string(), "type": "upstream_error" }
-                });
-                vec![
-                    Ok(Event::default().data(err_chunk.to_string())),
-                    Ok(Event::default().data("[DONE]")),
-                ]
-            }
-        };
-        futures_util::stream::iter(events)
-    }));
+    });
+    let stream: BoxedEventStream = Box::pin(tokio_stream::wrappers::UnboundedReceiverStream::new(
+        receiver,
+    ));
 
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

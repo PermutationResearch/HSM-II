@@ -2,7 +2,8 @@
  * POST /api/agent-chat-reply
  *
  * Fetches the full agent context from the Company OS (briefing, VISION.md,
- * skills, teammates, memory) and calls OpenRouter with a rich system prompt.
+ * skills, teammates, memory) and calls the authenticated Company OS runtime
+ * endpoint with a rich system prompt.
  *
  * Detects `run [skill]`, `run skill`, etc., creates an agent-run, executes via LLM,
  * and returns run_id + skill for live status in the workspace rail.
@@ -35,6 +36,7 @@ import {
   parseTaskManagementAction,
   querySentinelReputation,
   parseOptimizeCommand,
+  readCompanyRuntimeChatBackend,
   readAgentChatBackend,
   resolveAgentForPersona,
   saveCompactionToMemory,
@@ -539,7 +541,7 @@ async function handlePost(req: NextRequest) {
   }
 
   if (!detectedSkill && companyId) {
-    const chatBackend = readAgentChatBackend();
+    const chatBackend = readCompanyRuntimeChatBackend(companyId);
     const { routeWorker, executionIntent, codingIntent, quickToolIntent, reason: workerRouteReason } =
       operatorChatShouldRouteWorker({
         lastOperatorText,
@@ -633,7 +635,7 @@ async function handlePost(req: NextRequest) {
     }
   }
 
-  const chatBackend = readAgentChatBackend();
+  const chatBackend = companyId ? readCompanyRuntimeChatBackend(companyId) : readAgentChatBackend();
   if (!chatBackend) {
     return NextResponse.json(
       {

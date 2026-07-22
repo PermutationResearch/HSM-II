@@ -82,7 +82,11 @@ export function resolveAgentChatBackendFromEnv(env = process.env) {
 }
 
 export function isOpenAiCompatibleBackend(backend) {
-  return backend?.provider === "openrouter" || backend?.provider === "sglang";
+  return (
+    backend?.provider === "openrouter" ||
+    backend?.provider === "sglang" ||
+    backend?.provider === "company_os"
+  );
 }
 
 export function chatCompletionsUrl(backend) {

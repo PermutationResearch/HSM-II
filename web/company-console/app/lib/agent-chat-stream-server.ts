@@ -10,11 +10,12 @@
  * Only genuine model stream events are sent as Claude SDK-compatible `{ type: "stream_event", event }`.
  *
  * **Primary execution path** for “do work in the repo / company” turns: **`execute-worker`** on
- * `hsm_console` (same multi-turn tool telemetry as Claude Code–style loops). **Fallback**: direct
- * OpenRouter/Ollama stream for genuinely conversational turns (no tools in-loop).
+ * `hsm_console` (same multi-turn tool telemetry as Claude Code–style loops). Conversational turns
+ * keep their prompt policy here but call the authenticated Company OS runtime endpoint; Next does
+ * not own provider credentials or a parallel model lifecycle.
  *
  * When dispatch still goes to the worker (skills / execution / no key), an optional **companion**
- * OpenRouter stream can run in parallel (serialized with runtime SSE) so the rail shows live
+ * runtime-backed companion stream can run in parallel (serialized with runtime SSE) so the rail shows live
  * `stream_event` text while tools run. Companion is OFF by default; set
  * `HSM_WORKER_COMPANION_STREAM=1` to enable. You can force-disable with
  * `HSM_DISABLE_WORKER_COMPANION_STREAM=1`.
@@ -59,6 +60,7 @@ import {
   parseSentinelReputationCommand,
   parseTaskManagementAction,
   querySentinelReputation,
+  readCompanyRuntimeChatBackend,
   readAgentChatBackend,
   readJsonCapped,
   readTextCapped,
@@ -1177,7 +1179,8 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     });
     const companionOptOut = process.env.HSM_DISABLE_WORKER_COMPANION_STREAM === "1";
     const workerCompanionEnabled = process.env.HSM_WORKER_COMPANION_STREAM === "1";
-    const companionBackend = companionOptOut || !workerCompanionEnabled ? null : readAgentChatBackend();
+    const companionBackend =
+      companionOptOut || !workerCompanionEnabled ? null : readCompanyRuntimeChatBackend(companyId);
     await write({
       type: "phase",
       phase: "skill_dispatch_runtime",
@@ -1510,7 +1513,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   }
 
   if (!detectedSkill && companyId) {
-    const chatBackend = readAgentChatBackend();
+    const chatBackend = readCompanyRuntimeChatBackend(companyId);
     let turnPlan = operatorChatTurnPlan({
       lastOperatorText,
       hasChatBackend: !!chatBackend,
@@ -1869,7 +1872,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     });
   }
 
-  const chatBackend = readAgentChatBackend();
+  const chatBackend = companyId ? readCompanyRuntimeChatBackend(companyId) : readAgentChatBackend();
   if (!chatBackend) {
     await write({
       type: "error",

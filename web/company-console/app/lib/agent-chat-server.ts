@@ -185,11 +185,26 @@ const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
 export type AgentChatBackend =
   | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string }
   | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string }
+  | { provider: "company_os"; label: "company_os_runtime"; model: string; baseUrl: string; apiKey: string }
   | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string };
 
 /** Resolve conversational backend for Next operator chat routes. */
 export function readAgentChatBackend(): AgentChatBackend | null {
   return resolveAgentChatBackendFromEnv(process.env) as AgentChatBackend | null;
+}
+
+/** Canonical Company Console model boundary: authenticated API client into Rust RuntimeSession. */
+export function readCompanyRuntimeChatBackend(companyId: string): AgentChatBackend {
+  const configured = resolveAgentChatBackendFromEnv(process.env) as AgentChatBackend | null;
+  const model = configured?.model ?? "openrouter/elephant-alpha";
+  return {
+    provider: "company_os",
+    label: "company_os_runtime",
+    model,
+    baseUrl: `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/runtime/v1`,
+    // companyOsServerFetch replaces this placeholder with the server-held Company OS bearer.
+    apiKey: "company-os-runtime",
+  };
 }
 
 export function looksLikeExecutionIntent(text: string): boolean {

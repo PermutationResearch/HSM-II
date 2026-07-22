@@ -230,6 +230,10 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/agent-chat",
             post(post_agent_chat),
         )
+        .route(
+            "/api/company/companies/:company_id/runtime/v1/chat/completions",
+            post(post_company_runtime_chat_completion),
+        )
         .layer(axum::middleware::from_fn(require_company_api_auth))
 }
 
@@ -2024,6 +2028,32 @@ async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
         "model_gateway": self::model_gateway::gateway_status_json(),
         "agent_runtime": agent_runtime::agent_runtime_status_json(),
     }))
+}
+
+async fn post_company_runtime_chat_completion(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<crate::api::openai_v1::OpenAiChatRequest>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1)")
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| db_err("runtime chat company lookup", error))?;
+    if !exists {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "company not found" })),
+        ));
+    }
+    crate::api::openai_v1::chat_completions_authorized(
+        body,
+        hsm_agent_runtime::RuntimeSurface::Console,
+    )
+    .await
 }
 
 async fn list_companies(

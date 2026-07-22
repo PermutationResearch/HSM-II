@@ -16,7 +16,7 @@
 
 mod appliance;
 mod llm_stream;
-mod openai_v1;
+pub(crate) mod openai_v1;
 
 use axum::{
     extract::{Path, State},
