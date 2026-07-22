@@ -2,6 +2,11 @@
 
 Source: `plans/UNIFIED-MASTER-REVIEW.md`, architecture items A2/A3/A5/A7/A8.
 
+Canonical consolidation program: [Runtime Consolidation and Canonical-Path
+Cutover](../plans/2026-07-22-runtime-consolidation-canonical-cutover.md), Beads
+epic `hsm-th1`. This ledger supplies the extraction inventory for Gates 1, 5,
+and 6; it must not evolve as a parallel architecture plan.
+
 ## Status
 
 | ID | Target | Current state | Next safe migration |

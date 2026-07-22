@@ -86,6 +86,7 @@ function bvStatus() {
   const version = run("bv", ["-version"]);
   const robotNext = run("bv", ["-robot-next", "-format", "json"]);
   const robotTriage = run("bv", ["-robot-triage", "-format", "json", "-robot-max-results", "5"]);
+  const robotPlan = run("bv", ["-robot-plan", "-format", "json"]);
   return {
     source: "beads_viewer",
     mode: "external_cli",
@@ -95,6 +96,8 @@ function bvStatus() {
     robot_next: parseJson(robotNext),
     robot_triage_available: robotTriage.ok,
     robot_triage: parseJson(robotTriage),
+    robot_plan_available: robotPlan.ok,
+    robot_plan: parseJson(robotPlan),
     unavailable_reason: robotNext.ok ? null : "bv is installed but cannot load this repo until .beads exists and has data.",
     compatibility_warning:
       !legacyBin.installed &&

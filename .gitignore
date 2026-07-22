@@ -198,6 +198,10 @@ web/**/.next/
 .playwright-mcp/
 # Cursor/IDE skill tree mirrors (canonical skills live under .claude/skills or ./skills)
 .agents/
+!.agents/
+.agents/*
+!.agents/daemons/
+!.agents/daemons/**
 # Local experiment / metrics trees
 /autocontext/
 /metrics/
@@ -218,5 +222,7 @@ docs/e2e-snapshots/
 # VitePress bundle for localhost marketing site (see docs-site npm run build:web)
 /web_interface/docs/
 
-# bv (beads viewer) local config and caches
-.bv/
+# bv (beads viewer) local config and caches — but the drift baseline is
+# committed evidence: updates to it are deliberate, reviewed actions.
+.bv/*
+!.bv/baseline.json

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -10,6 +11,7 @@ import {
   routeFlatBead,
 } from "../web/company-console/app/lib/persona-assistant-adaptation.mjs";
 import { collectPersonaSidecarDependencyStatus } from "./company-os-persona-sidecar-dependencies.mjs";
+import { collectCassMemoryPromotionEvidence } from "./company-os-cass-memory-promotion.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -83,6 +85,39 @@ async function readTaskLedgerJsonl() {
   }
 }
 
+// Best-effort export of beads_viewer graph + agent-brief artifacts into the
+// pack. bv writes files directly to the target paths; a missing bv binary or a
+// failed export is recorded as unavailable_reason instead of a claim.
+function exportBeadsViewerArtifacts(targetDir) {
+  const bvProbe = spawnSync("which", ["bv"], { cwd: root, encoding: "utf8" });
+  if (bvProbe.status !== 0) {
+    return { available: false, unavailable_reason: "bv executable not found on PATH.", artifacts: [] };
+  }
+  const graphPath = join(targetDir, "beads-graph.json");
+  const briefDir = join(targetDir, "agent-brief");
+  const runs = [
+    { key: "graph", args: ["-export-graph", graphPath, "-graph-format", "json"], path: graphPath },
+    { key: "agent_brief", args: ["-agent-brief", briefDir], path: briefDir },
+  ];
+  const artifacts = runs.map((entry) => {
+    const result = spawnSync("bv", entry.args, { cwd: root, encoding: "utf8", maxBuffer: 1024 * 1024 * 8 });
+    return {
+      key: entry.key,
+      command: `bv ${entry.args.join(" ")}`,
+      ok: result.status === 0,
+      path: result.status === 0 ? entry.path : null,
+      unavailable_reason: result.status === 0 ? null : (result.stderr || "bv export failed").trim().slice(0, 500),
+    };
+  });
+  return {
+    available: artifacts.every((artifact) => artifact.ok),
+    unavailable_reason: artifacts.every((artifact) => artifact.ok)
+      ? null
+      : "One or more bv exports failed; see per-artifact unavailable_reason.",
+    artifacts,
+  };
+}
+
 function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
   const reply = endpointReport?.reply ?? {};
   const stream = endpointReport?.stream ?? {};
@@ -148,10 +183,19 @@ function buildPersonaEvidencePack({ health, runtime, endpointReport }) {
     source: brReadyTasks.length > 0 ? "beads_rust.br_ready" : "local_endpoint_report",
     beadsViewerNext: bvDependency?.robot_next_available ? bvDependency.robot_next : null,
     beadsViewerTriage: bvDependency?.robot_triage_available ? bvDependency.robot_triage : null,
+    beadsViewerPlan: bvDependency?.robot_plan_available ? bvDependency.robot_plan : null,
   };
-  const memoryPromotionEvidence = buildMemoryPromotionEvidence(
-    endpointReport?.memory_promotion_candidate ?? endpointReport?.memoryPromotionCandidate ?? {},
-  );
+  const memoryPromotionCandidate =
+    endpointReport?.memory_promotion_candidate ?? endpointReport?.memoryPromotionCandidate ?? {};
+  const memoryPromotionEvidence = {
+    ...buildMemoryPromotionEvidence(memoryPromotionCandidate),
+    // Back the proposed-rule evidence with the real cass_memory_system (cm)
+    // command contract instead of leaving it as a synthetic candidate only.
+    cass_memory_contract: collectCassMemoryPromotionEvidence({
+      query: `Company OS persona memory promotion: ${taskEnvelope.intent ?? "agentchat"}`,
+      candidateRule: memoryPromotionCandidate.rule ?? memoryPromotionCandidate.summary ?? null,
+    }),
+  };
   const regionRunReport = buildRegionRunReport({
     parentRunId: runId,
     regionId: reply.region_id ?? stream.done_region_id ?? null,
@@ -226,6 +270,8 @@ async function main() {
   await writeFile(join(outDir, "sidecar_dependency_status.json"), `${JSON.stringify(pack.sidecar_dependency_status, null, 2)}\n`);
   await writeFile(join(outDir, "demo-task.ndjson"), endpointReport ? `${JSON.stringify(endpointReport)}\n` : "");
   await writeFile(join(outDir, "trace.jsonl"), "");
+  const beadsViewerExports = exportBeadsViewerArtifacts(outDir);
+  await writeFile(join(outDir, "beads-viewer-exports.json"), `${JSON.stringify(beadsViewerExports, null, 2)}\n`);
   const metrics = {
     schema: "company_os.persona_evidence_pack_metrics.v1",
     generated_at: pack.generated_at,

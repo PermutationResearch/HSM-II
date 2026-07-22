@@ -41,6 +41,23 @@ jobs:
       - name: Golden offline smoke
         run: bash scripts/smoke_e2e.sh
 
+  runtime-baseline:
+    # Structured-runtime promotion gate incumbent (bead
+    # hsm-tokio-runtime-baseline-harness-n6b). Runs the deterministic --fast
+    # baseline so a worker-dispatch correctness regression or new flakiness
+    # surfaces on every PR. Gates only on correctness/divergence: the binary
+    # exits non-zero when any scenario fails or verdicts diverge across
+    # repeats. Latency and memory are recorded evidence, never a pass
+    # threshold (wall-clock gates on shared runners are how flaky suites are
+    # born), so no p99/memory assertion runs here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tokio runtime baseline (fast, correctness + flakiness gate)
+        run: cargo run --bin runtime_baseline -- --fast
+
   smoke-provider-matrix:
     runs-on: ubuntu-latest
     strategy:

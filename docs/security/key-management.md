@@ -8,7 +8,7 @@ self-hosted with a KMS-sourced master key.
 
 | Asset | At rest | In flight | Master key source |
 |-------|---------|-----------|-------------------|
-| Per-company API credentials (OpenAI / Anthropic / etc.) | AES-256-GCM in `company_credentials.secret_value` | TLS (operator-provided) | `HSM_CREDENTIAL_MASTER_KEY` env or KMS adapter (below) |
+| Per-company API credentials (OpenAI / Anthropic / etc.) | Context-bound AES-256-GCM `enc:v2` envelopes | TLS (operator-provided) | `HSM_COMPANY_CREDENTIALS_KEY` |
 | LLM provider keys (server-wide) | env vars | provider TLS | shell env / orchestrator secret manager |
 | Postgres credentials | env (`HSM_COMPANY_OS_DATABASE_URL`) | TLS when `sslmode=require` | shell env / orchestrator |
 | JWT signing key (when company-os JWT enabled) | env (`JWT_SECRET`) | n/a | shell env / orchestrator |
@@ -20,25 +20,19 @@ self-hosted with a KMS-sourced master key.
 The per-company credential encryption key is the most sensitive value in the
 system: if it leaks, **every workspace's stored API key is recoverable**.
 
-### Acceptable sources (production)
+### Implemented source
 
-1. **AWS KMS** — Set `HSM_CREDENTIAL_MASTER_KEY_KMS_KEY_ID=arn:aws:kms:…` and
-   the Rust process pulls the data key per-process at startup. No master
-   material ever lives on disk. ✅ Recommended for production.
+Set `HSM_COMPANY_CREDENTIALS_KEY=base64:<32-byte-key>` and optionally
+`HSM_COMPANY_CREDENTIALS_KEY_ID=<stable-key-id>`. New writes carry the key ID
+and bind AES-GCM associated data to company ID, stable object identity, and
+field purpose. Old rotation keys can be supplied as
+`HSM_COMPANY_CREDENTIALS_KEY_<SANITIZED_OLD_KEY_ID>` while the authenticated
+rewrap operation migrates rows to the current key.
 
-2. **HashiCorp Vault** — Set `HSM_CREDENTIAL_MASTER_KEY_VAULT_PATH=secret/data/hsm/master`
-   plus `VAULT_ADDR` + `VAULT_TOKEN`. Same model as KMS. ✅ Acceptable.
-
-3. **Cloud-provider secret manager** (GCP Secret Manager, Azure Key Vault,
-   1Password Connect) — wire via the `HSM_CREDENTIAL_MASTER_KEY_*` env that
-   matches the provider. Same posture as KMS. ✅ Acceptable.
-
-### Acceptable sources (non-production)
-
-4. **Direct env var** — `HSM_CREDENTIAL_MASTER_KEY=<base64-32-bytes>`. Only
-   for local development and CI. ⚠️ Never use in production: a process listing
-   or `/proc/<pid>/environ` exposes the master key to any process running as
-   the same user.
+Production deployments should inject these environment values from their
+orchestrator's KMS/secret-manager integration. The application does not yet
+contain a native AWS KMS or Vault client; prior versions of this runbook
+described those adapters as if they were implemented.
 
 ### Not acceptable
 
@@ -72,12 +66,10 @@ system: if it leaks, **every workspace's stored API key is recoverable**.
 **Rotation steps (master key):**
 
 1. Generate a new key in KMS: `aws kms create-key --description "hsm-master-$(date +%Y%m)"`
-2. Deploy hsm_console with **both** the old and new key IDs set:
-   `HSM_CREDENTIAL_MASTER_KEY_KMS_KEY_ID_NEW=arn:…` and the old one as the
-   default — the application reads with old, writes with new
-3. Run the re-encrypt batch: `cargo run --bin hsm_credentials_rekey` (this
-   binary is pending — see follow-up below)
-4. Remove the old key ID from env; deploy
+2. Keep the old key available as `HSM_COMPANY_CREDENTIALS_KEY_<OLD_ID>`, then
+   deploy the new `HSM_COMPANY_CREDENTIALS_KEY` and `HSM_COMPANY_CREDENTIALS_KEY_ID`.
+3. Call the authenticated owner/admin `POST .../credentials/rewrap` endpoint.
+4. Verify the operation reports no failures, then remove the old-key env and deploy.
 5. Schedule the old KMS key for deletion (30-day waiting period)
 
 **Rotation steps (provider keys):**
@@ -115,8 +107,8 @@ investigation a Company OS operator can encounter.
 
 These are real and worth a maintainer's attention:
 
-1. **`hsm_credentials_rekey` binary doesn't exist yet.** Rotation of the master
-   key requires either downtime or a manual SQL re-encrypt. File a task.
+1. **No native KMS/Vault adapter exists yet.** Production key injection still
+   depends on the deployment orchestrator's secret integration.
 
 2. **No per-tenant data keys.** The same master key encrypts every workspace's
    secrets. Compromise of the master key compromises all tenants. HKDF-derived

@@ -47,6 +47,8 @@
 #                                   Provides execute(code)/resume(id) tools to the agent.
 #                                   Requires HSM_CLAUDE_HARNESS=1.
 #   HSM_EXECUTOR_PORT             — default 3849
+#   HSM_EXECUTOR_SOURCE_ADMIN_TOKEN — optional dedicated bearer for host-only source registration
+#   HSM_EXECUTOR_CONTROL_TOKEN      — optional dedicated bearer for executor lifecycle control
 #   HSM_AGENT_CHAT_HARNESS=1        — start extracted agent-chat harness (Console NDJSON proxy)
 #   HSM_AGENT_CHAT_HARNESS_PORT   — default 3850 (3850 avoids clash with executor on 3849)
 #   HSM_EXTRACTED_HARNESSES=1       — start claude-harness + agent-chat-harness (Ax /run-ax on 3848)
@@ -300,6 +302,55 @@ else
     unset _free_model
   fi
 fi
+
+ensure_executor_source_admin_token() {
+  if [[ "${HSM_EXECUTOR:-0}" != "1" ]]; then
+    return 0
+  fi
+  if [[ -n "${HSM_EXECUTOR_SOURCE_ADMIN_TOKEN:-}" ]]; then
+    return 0
+  fi
+  if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" == "1" ]]; then
+    echo "error: an existing hsm_console cannot receive an auto-generated executor source-admin bearer." >&2
+    echo "  Set HSM_EXECUTOR_SOURCE_ADMIN_TOKEN in both processes before enabling the RLM executor." >&2
+    return 1
+  fi
+  if command -v openssl &>/dev/null; then
+    export HSM_EXECUTOR_SOURCE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+  elif command -v python3 &>/dev/null; then
+    export HSM_EXECUTOR_SOURCE_ADMIN_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  else
+    echo "error: cannot generate HSM_EXECUTOR_SOURCE_ADMIN_TOKEN (openssl or python3 required)." >&2
+    return 1
+  fi
+}
+
+ensure_executor_source_admin_token
+
+ensure_executor_control_token() {
+  if [[ "${HSM_EXECUTOR:-0}" != "1" ]]; then
+    return 0
+  fi
+  if [[ -n "${HSM_EXECUTOR_CONTROL_TOKEN:-}" ]]; then
+    return 0
+  fi
+  if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" == "1" ]]; then
+    echo "error: an existing hsm_console cannot receive an auto-generated executor control bearer." >&2
+    echo "  Set HSM_EXECUTOR_CONTROL_TOKEN in the executor, Console, and harness before enabling the RLM executor." >&2
+    return 1
+  fi
+  if command -v openssl &>/dev/null; then
+    export HSM_EXECUTOR_CONTROL_TOKEN="$(openssl rand -hex 32)"
+  elif command -v python3 &>/dev/null; then
+    export HSM_EXECUTOR_CONTROL_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  else
+    echo "error: cannot generate HSM_EXECUTOR_CONTROL_TOKEN (openssl or python3 required)." >&2
+    return 1
+  fi
+}
+
+ensure_executor_control_token
+
 if [[ -z "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
   _claude_local="$ROOT/external/claude-code-from-npm/package/cli.js"
   if [[ -f "$_claude_local" ]]; then
@@ -890,6 +941,21 @@ if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
       echo "error: hsm_console did not respond at $HEALTH_URL (see logs above)." >&2
       exit 1
     fi
+  fi
+fi
+
+# Beads drift gate at boot: records a bv_drift gate result against the
+# committed .bv/baseline.json (scheduled invocation until a CI pipeline
+# exists). Non-fatal — a critical drift is recorded as a FAIL gate and
+# surfaced here, never blocks the stack. HSM_BEADS_DRIFT_GATE=0 disables.
+if [[ "${HSM_BEADS_DRIFT_GATE:-1}" != "0" ]] && command -v bv >/dev/null 2>&1 && [[ -f .bv/baseline.json ]]; then
+  if drift_out=$(node scripts/beads-verification-gates.mjs drift hsm-bv-drift-capacity-verification-9qx 2>/dev/null); then
+    echo "   • Beads drift:     OK vs committed baseline (gate recorded)"
+  else
+    case $? in
+      1) echo "   • Beads drift:     CRITICAL drift vs baseline — FAIL gate recorded: ${drift_out}" ;;
+      *) echo "   • Beads drift:     gate not recorded (bv/br unavailable or errored)" ;;
+    esac
   fi
 fi
 

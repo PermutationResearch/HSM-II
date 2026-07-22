@@ -1,0 +1,32 @@
+{
+  "schema": "hsm.runtime_worktree_baseline.v1",
+  "base_commit": "811ba7833067c16b8d2ebd68e29d7c1ca8271fdc",
+  "branch": "codex/runtime-baseline-gate0",
+  "entry_count": 811,
+  "included_count": 487,
+  "excluded_count": 324,
+  "unaccounted_count": 0,
+  "digest": "bb603520243e2883ad39f7dc79a3ae2d51a8da5083647c8e6de16fb273cc40d4",
+  "counts": {
+    "company_console": 85,
+    "generated_history_and_run_artifacts": 291,
+    "operator_local_configuration": 9,
+    "runtime_kernel": 125,
+    "runtime_operations_and_ledger": 22,
+    "runtime_rust_and_contracts": 212,
+    "runtime_services": 43,
+    "unrelated_product_and_external_corpora": 24
+  },
+  "commit_groups": [
+    "runtime_kernel",
+    "runtime_rust_and_contracts",
+    "runtime_services",
+    "company_console",
+    "runtime_operations_and_ledger"
+  ],
+  "explicit_exclusions": {
+    "generated_history_and_run_artifacts": "Generated Beads history, recursive run captures, rendered output, and the empty nested executor install lock are preserved locally but excluded from the release baseline.",
+    "operator_local_configuration": "Local agent, Codex, recursive-state, and editor configuration is preserved but not shipped.",
+    "unrelated_product_and_external_corpora": "THE WEBSITE, company workflow content, pitch material, and external corpora are unrelated user work and remain unstaged."
+  }
+}

@@ -134,6 +134,17 @@ The wake creates these receipts in `run_execution_events`:
 
 `noop` mode records the wake and returns without sending HTTP. `webhook` and
 `bridged` send a bounded request to the configured URL with redirects disabled.
+Invalid field types or enum values, HTTP methods, header names, header values,
+and non-string header maps are rejected before a run is created; the diagnostics
+endpoint reports the same config/request-shape errors.
+Run creation and `external_adapter_wake_created` commit in one transaction.
+Delivery metadata and each sent/failed receipt also commit together. Transport
+timeouts and response resets are recorded as `wake_delivery_state = "unknown"`
+without terminalizing the run, because the remote may have accepted the wake;
+a later runner callback atomically promotes that state to
+`confirmed_by_runner`. Idempotent replay is rejected while delivery proof is
+`pending` or `unknown`, and each idempotency key is bound to the original task,
+agent, configuration, and payload identity.
 
 ## Runner Relay API
 
@@ -157,6 +168,9 @@ Runner receipts:
 `claim` and `progress` keep the run in `running`. `complete` maps runner status
 to `success`, `cancelled`, or `error`, stamps `finished_at`, and records
 `execution_verified = true` only for successful completion.
+The run mutation and its runner receipt are one transaction and require the
+exact company-bound external run to still be `running`; terminal replay and
+late progress cannot rewrite a completed result.
 
 ## Bridged Recovery API
 

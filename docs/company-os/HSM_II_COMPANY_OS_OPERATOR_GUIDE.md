@@ -137,6 +137,27 @@ beginner path can stay focused on the proof task and the trust summary.
 curl -sfS http://127.0.0.1:3847/api/company/health
 ```
 
+### One-time legacy credential rewrap
+
+Deployments upgraded from plaintext connector or workspace credential rows
+must run the authenticated rewrap once after configuring a valid
+`HSM_COMPANY_CREDENTIALS_KEY` (a 32-byte key; see `.env.example`). Use an active
+owner/admin principal with the `company_os:connectors` scope:
+
+```bash
+curl -fsS -X POST \
+  -H "Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN" \
+  -H "x-hsm-principal-token: $HSM_PRINCIPAL_TOKEN" \
+  "http://127.0.0.1:3847/api/company/companies/$COMPANY_ID/credentials/rewrap"
+```
+
+The operation is repeatable, locks the affected rows, encrypts legacy
+`company_credentials`, connector auth state, and refresh tokens in one database
+transaction, and emits `credential_rewrap_completed`. It returns counts only;
+it never returns plaintext. A missing/invalid key, malformed row, or encryption
+failure rolls the whole operation back. Verify the receipt and rerun until all
+returned counts are zero before enabling credential-bearing integrations.
+
 Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **left running** by design — see launch doc for DB teardown.
 
 ---

@@ -232,7 +232,16 @@ async def stream_ax_harness_turn(
     lines: list[dict] = []
     t0 = time.monotonic()
     url = f"{HARNESS_BASE.rstrip('/')}/run-ax"
-    async with client.stream("POST", url, json=body, timeout=timeout_s) as resp:
+    control_token = os.environ.get("HSM_EXECUTOR_CONTROL_TOKEN", "").strip()
+    if not control_token:
+        raise RuntimeError("HSM_EXECUTOR_CONTROL_TOKEN is required for Ax harness execution")
+    async with client.stream(
+        "POST",
+        url,
+        json=body,
+        headers={"Authorization": f"Bearer {control_token}"},
+        timeout=timeout_s,
+    ) as resp:
         resp.raise_for_status()
         async for raw in resp.aiter_lines():
             raw = raw.strip()

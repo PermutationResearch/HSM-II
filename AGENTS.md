@@ -51,6 +51,8 @@ This root `AGENTS.md` is the canonical project instruction file for Codex, Claud
 - Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
 - Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
+- Beads drift gate (fails on critical drift vs the committed `.bv/baseline.json`; baseline updates are deliberate, reviewed actions via `bv -save-baseline`): `node scripts/beads-verification-gates.mjs drift <bead-id>`
+- Beads evidence gates (suite results, review verdicts, capacity projections, as-of claim-integrity — recorded as `br gate` results so closeability is a ledger query, not prose): `node scripts/beads-verification-gates.mjs record|capacity|claim-check …`. The governed Console close action refuses to close a bead whose latest gate verdict is failing (409) unless forced.
 
 Do not claim a command passed unless it was run in this session and its output supports that claim.
 
@@ -68,6 +70,12 @@ Do not claim a command passed unless it was run in this session and its output s
    - Read the relevant folder instructions from GitHub or a local clone, then adapt them to this codebase.
 
 Cursor loads the Hermes pointer from `.cursor/rules/hermes-skills.mdc`.
+
+3. **MengTo Skills - imported design/product skill pack**
+   - Imported repo-local skills are under `.agents/skills/mengto-*`.
+   - Source/provenance: `.agents/skills/_mengto/import-manifest.json`
+   - Upstream: `https://github.com/MengTo/Skills`
+   - Names are prefixed with `mengto-` to avoid collisions with existing local skills.
 
 ## On-Disk Skills And Tool Selection
 
@@ -197,6 +205,13 @@ brew install pkgconf zstd
 ## Execution Discipline
 
 Use these defaults for Company OS engineering work.
+
+### Runtime Consolidation Freeze
+
+- Canonical program: `docs/plans/2026-07-22-runtime-consolidation-canonical-cutover.md`; Beads epic `hsm-th1`.
+- Until foundation gate `hsm-th1.3` closes, any major new execution mode, provider protocol, language binding, alternate agent loop, protocol server, or structured-runtime promotion must have a `runtime-expansion` Bead that depends on `hsm-th1.3`.
+- Crash recovery, sandboxing, validation, security fixes, defect repairs, tests, observability, documentation, and consolidation are exempt and may continue.
+- Follow `br` dependency readiness and `bv` triage. Do not bypass the freeze through priority, chat instructions, or advisory Flywheel scoring.
 
 ### Preflight
 

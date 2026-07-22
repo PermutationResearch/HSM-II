@@ -1,0 +1,8 @@
+# Third-party notices
+
+## `@pierre/diffs` 1.2.12
+
+- Source: npm package `@pierre/diffs`
+- License: Apache-2.0
+- Used by: Company Console `/workspace/review` presentation-only local patch renderer
+- Scope: React diff rendering only. Company OS supplies bounded local patch text; the integration does not vendor DiffHub, invoke an upstream fetch proxy, make network requests, mutate files, approve work, or mint governance evidence.

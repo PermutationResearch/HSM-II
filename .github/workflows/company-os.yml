@@ -45,6 +45,8 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/company-console/package-lock.json
+      - name: Vendored upstream integrity
+        run: bash scripts/check-vendored-nanocodex.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
       - name: Truth manifest

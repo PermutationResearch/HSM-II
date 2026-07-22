@@ -39,6 +39,32 @@ For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`]
 
 ---
 
+## Validation claims: serializing expensive evals and reusing exact proof
+
+Company OS pack evaluation can be gated by the **validation broker**
+(`src/company_os/validation_broker.rs`) via
+`eval_harness::run_eval_with_claim(pool, company_id, pack_id, failure_class, &EvalClaimContext)`:
+
+- **Serialization** — concurrent equivalent evaluations coordinate on the
+  `(company_id, "eval:<pack_id>:<failure_class>")` key; exactly one claimant
+  runs, the rest observe `Busy`.
+- **Proof reuse** — a **passed** run publishes append-only proof carrying the
+  artifact identity `eval_result.json:sha256:<digest>`. A later request whose
+  canonical identity fingerprint matches **exactly** returns `Reused(proof)`
+  without re-running.
+- **Drift refusal** — the fingerprint covers Git head, workspace/dependency/
+  toolchain/policy fingerprints, feature flags, and environment. Any drift
+  (e.g. a new `git_head`) forces a fresh run; stale proof is never returned.
+- **Fail-closed** — failing or erroring evaluations release the claim without
+  publishing proof, so nothing can "reuse" a failure as evidence.
+
+Agents reach the same coordination through the governed HTTP surface
+(`POST /api/company/companies/{id}/validation/claims[…/heartbeat|complete|fail]`)
+or the `company_validation_*` tools; both paths enforce principal tokens and
+the `company_os:validation` delegation scope.
+
+---
+
 ## Where artifacts go
 
 Default layout uses a **`runs/`** directory at the repo root (override with `--out-dir` / `--artifacts` where supported).

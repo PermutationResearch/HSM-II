@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "created_at": "2026-07-16T13:47:26.438501-04:00",
+  "commit_sha": "811ba7833067c16b8d2ebd68e29d7c1ca8271fdc",
+  "commit_message": "feat: add Company OS scenario lab and data layer",
+  "branch": "main",
+  "description": "runtime program baseline 2026-07-16 (post dialogue dual-read, Task 15 fixtures, correlation + runtime-baseline cores)",
+  "stats": {
+    "node_count": 19,
+    "edge_count": 21,
+    "density": 0.06140350877192982,
+    "open_count": 15,
+    "closed_count": 4,
+    "blocked_count": 0,
+    "cycle_count": 0,
+    "actionable_count": 6
+  },
+  "top_metrics": {
+    "pagerank": [
+      {
+        "id": "hsm-runtime-foundation-validation-v99",
+        "value": 0.17077660372385065
+      },
+      {
+        "id": "hsm-durable-dialogue-storage-emn",
+        "value": 0.09590373570051068
+      },
+      {
+        "id": "hsm-native-vcs-git-jj-m0z",
+        "value": 0.08154713358146148
+      },
+      {
+        "id": "hsm-e3q",
+        "value": 0.0648899979203893
+      },
+      {
+        "id": "hsm-govern-beads-write-lane-nqo",
+        "value": 0.05592995144389934
+      },
+      {
+        "id": "hsm-typed-worker-external-lane-5dq",
+        "value": 0.051272316138869484
+      },
+      {
+        "id": "hsm-extension-trust-structured-runtime-m2k",
+        "value": 0.04950556686570385
+      },
+      {
+        "id": "hsm-agent-file-leases-vnz",
+        "value": 0.04755214211580146
+      },
+      {
+        "id": "hsm-agent-coordination-channel-hsn",
+        "value": 0.04755214211580146
+      },
+      {
+        "id": "hsm-bead-task-run-correlation-7mm",
+        "value": 0.04370553847906923
+      }
+    ],
+    "betweenness": [
+      {
+        "id": "hsm-typed-worker-external-lane-5dq",
+        "value": 11
+      },
+      {
+        "id": "hsm-extension-trust-structured-runtime-m2k",
+        "value": 9.333333333333334
+      },
+      {
+        "id": "hsm-agent-coordination-channel-hsn",
+        "value": 6.333333333333333
+      },
+      {
+        "id": "hsm-native-vcs-git-jj-m0z",
+        "value": 6
+      },
+      {
+        "id": "hsm-agent-file-leases-vnz",
+        "value": 2
+      },
+      {
+        "id": "hsm-durable-dialogue-storage-emn",
+        "value": 2
+      },
+      {
+        "id": "hsm-semantic-compaction-resume-qcu",
+        "value": 0.3333333333333333
+      }
+    ],
+    "critical_path": [
+      {
+        "id": "hsm-runtime-foundation-validation-v99",
+        "value": 6
+      },
+      {
+        "id": "hsm-e3q",
+        "value": 6
+      },
+      {
+        "id": "hsm-durable-dialogue-storage-emn",
+        "value": 5
+      },
+      {
+        "id": "hsm-native-vcs-git-jj-m0z",
+        "value": 5
+      },
+      {
+        "id": "hsm-bead-task-run-correlation-7mm",
+        "value": 5
+      },
+      {
+        "id": "hsm-agent-coordination-channel-hsn",
+        "value": 4
+      },
+      {
+        "id": "hsm-agent-file-leases-vnz",
+        "value": 4
+      },
+      {
+        "id": "hsm-typed-worker-external-lane-5dq",
+        "value": 3
+      },
+      {
+        "id": "hsm-govern-beads-write-lane-nqo",
+        "value": 2
+      },
+      {
+        "id": "hsm-extension-trust-structured-runtime-m2k",
+        "value": 2
+      }
+    ],
+    "hubs": [
+      {
+        "id": "hsm-typed-worker-external-lane-5dq",
+        "value": 0.6844421444315022
+      },
+      {
+        "id": "hsm-swarm-console-rollout-gng",
+        "value": 0.5140892131812573
+      },
+      {
+        "id": "hsm-agent-coordination-channel-hsn",
+        "value": 0.3413692265101614
+      },
+      {
+        "id": "hsm-native-vcs-git-jj-m0z",
+        "value": 0.25600236435498547
+      },
+      {
+        "id": "hsm-durable-dialogue-storage-emn",
+        "value": 0.21868247392359644
+      },
+      {
+        "id": "hsm-agent-file-leases-vnz",
+        "value": 0.11669478023081105
+      },
+      {
+        "id": "hsm-3c8",
+        "value": 0.105544111987857
+      },
+      {
+        "id": "hsm-extension-trust-structured-runtime-m2k",
+        "value": 0.08536686215598543
+      },
+      {
+        "id": "hsm-semantic-compaction-resume-qcu",
+        "value": 0.07289935245986669
+      },
+      {
+        "id": "hsm-promotion-gates-as-br-gates-6vs",
+        "value": 8.095381301955632e-13
+      }
+    ],
+    "authorities": [
+      {
+        "id": "hsm-runtime-foundation-validation-v99",
+        "value": 0.5729575931947832
+      },
+      {
+        "id": "hsm-agent-coordination-channel-hsn",
+        "value": 0.457282597488451
+      },
+      {
+        "id": "hsm-agent-file-leases-vnz",
+        "value": 0.457282597488451
+      },
+      {
+        "id": "hsm-native-vcs-git-jj-m0z",
+        "value": 0.30574539980190507
+      },
+      {
+        "id": "hsm-extension-trust-structured-runtime-m2k",
+        "value": 0.23630035589770754
+      },
+      {
+        "id": "hsm-semantic-compaction-resume-qcu",
+        "value": 0.19607054778432426
+      },
+      {
+        "id": "hsm-durable-dialogue-storage-emn",
+        "value": 0.19099947417576985
+      },
+      {
+        "id": "hsm-bead-task-run-correlation-7mm",
+        "value": 0.1304451538168767
+      },
+      {
+        "id": "hsm-e3q",
+        "value": 0.09777973614535018
+      },
+      {
+        "id": "hsm-tokio-runtime-baseline-harness-n6b",
+        "value": 0.040229808113383274
+      }
+    ]
+  }
+}
