@@ -18,6 +18,7 @@
       {"id":"executor-code-mode","path":"services/executor/src/code-mode-sessions.ts","decision":"adapter","owner":"hsm-executor","migration":"Sandboxed code-mode host behind the canonical execution API."}
     ],
     "adapter_contracts": [
+      {"id":"runtime-session-api","path":"crates/hsm-agent-runtime/src/lib.rs","decision":"canonical","owner":"hsm-agent-runtime","migration":"One surface-neutral API for prompt acceptance, ordered observation, cancellation, pending/failure outcomes, and exact terminal/result agreement above the kernel lifecycle."},
       {"id":"runtime-adapter-facade","path":"crates/hsm-agent-adapters/src/lib.rs","decision":"canonical","owner":"hsm-agent-adapters","migration":"Reuse the provider, tool, context, and turn seams; own only product-neutral memory, persistence, governance, and governed-execution ports with fail-closed evidence contracts."}
     ],
     "provider_paths": [

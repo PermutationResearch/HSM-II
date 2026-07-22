@@ -37,6 +37,8 @@ const PROTOCOL_VERSION: u32 = 1;
 pub enum EventError {
     #[error("failed to encode agent event")]
     Encode(#[source] serde_json::Error),
+    #[error("{0:?} is owned by the agent driver and cannot be emitted by an executor")]
+    ReservedLifecycle(AgentEventKind),
 }
 
 /// One ordered event emitted by an agent run.
@@ -96,6 +98,15 @@ pub enum AgentEventKind {
 }
 
 impl AgentEventKind {
+    /// Returns whether this event belongs exclusively to the lifecycle driver.
+    #[must_use]
+    pub const fn is_lifecycle(self) -> bool {
+        matches!(
+            self,
+            Self::RunStarted | Self::RunCompleted | Self::RunFailed
+        )
+    }
+
     /// Returns whether this event completes a turn.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -155,6 +166,22 @@ impl EventSink {
     ///
     /// Returns an error when the payload cannot be converted to JSON.
     pub fn emit<P: Serialize>(&self, kind: AgentEventKind, payload: P) -> Result<(), EventError> {
+        if kind.is_lifecycle() {
+            return Err(EventError::ReservedLifecycle(kind));
+        }
+        self.emit_inner(kind, payload)
+    }
+
+    pub(crate) fn emit_lifecycle<P: Serialize>(
+        &self,
+        kind: AgentEventKind,
+        payload: P,
+    ) -> Result<(), EventError> {
+        debug_assert!(kind.is_lifecycle());
+        self.emit_inner(kind, payload)
+    }
+
+    fn emit_inner<P: Serialize>(&self, kind: AgentEventKind, payload: P) -> Result<(), EventError> {
         let payload = to_raw_value(&payload).map_err(EventError::Encode)?;
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         drop(self.sender.send(AgentEvent {
@@ -177,9 +204,9 @@ mod tests {
     #[tokio::test]
     async fn events_are_ordered_and_receiver_drop_is_not_an_error() {
         let (sink, mut events) = EventSink::channel("session-1".to_owned());
-        sink.emit(AgentEventKind::RunStarted, json!({ "n": 1 }))
+        sink.emit_lifecycle(AgentEventKind::RunStarted, json!({ "n": 1 }))
             .unwrap();
-        sink.emit(AgentEventKind::RunCompleted, json!({ "n": 2 }))
+        sink.emit_lifecycle(AgentEventKind::RunCompleted, json!({ "n": 2 }))
             .unwrap();
         let first = events.recv().await.unwrap();
         let second = events.recv().await.unwrap();
@@ -190,7 +217,8 @@ mod tests {
             2
         );
         drop(events);
-        sink.emit(AgentEventKind::RunFailed, json!({})).unwrap();
+        sink.emit_lifecycle(AgentEventKind::RunFailed, json!({}))
+            .unwrap();
     }
 
     #[tokio::test]
@@ -261,5 +289,20 @@ mod tests {
         }
         assert!(AgentEventKind::RunCompleted.is_terminal());
         assert!(AgentEventKind::RunFailed.is_terminal());
+    }
+
+    #[test]
+    fn executors_cannot_forge_lifecycle_events() {
+        let (sink, _events) = EventSink::channel("s".into());
+        for kind in [
+            AgentEventKind::RunStarted,
+            AgentEventKind::RunCompleted,
+            AgentEventKind::RunFailed,
+        ] {
+            assert!(matches!(
+                sink.emit(kind, json!({})),
+                Err(super::EventError::ReservedLifecycle(rejected)) if rejected == kind
+            ));
+        }
     }
 }

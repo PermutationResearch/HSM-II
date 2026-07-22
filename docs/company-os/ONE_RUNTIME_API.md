@@ -1,0 +1,56 @@
+# One Runtime API
+
+Bead: `hsm-th1.5`
+
+`hsm-agent-runtime::RuntimeSession` is the surface-neutral API above the
+kernel-owned lifecycle. It accepts a `TurnExecutor` supplied by the embedder and
+owns the mechanics that must not drift between surfaces:
+
+- prompt acceptance through `hsm-agent-core::Agent`;
+- ordered observation of the exact `AgentEvent` stream;
+- cancellation followed by draining through the driver terminal;
+- exactly one driver-owned `run.completed` or `run.failed` event;
+- agreement between that event and the typed `TurnResult` / `AgentError`;
+- observer failure cancellation and drain before a persistent session is reused.
+
+Executors can no longer emit `run.started`, `run.completed`, or `run.failed`
+through `EventSink`; those lifecycle names are reserved for the kernel driver.
+
+## Entrypoint matrix
+
+This matrix is a migration ledger, not a claim that Gate 4 is already closed.
+
+| Surface | Current path | Runtime API status | Remaining cutover |
+|---|---|---|---|
+| Headless CLI | `hsm-agent-cli` → `ProviderTurnExecutor` | Migrated to `RuntimeSession::run_turn` | Keep real-process JSONL parity green |
+| Company Console AgentChat | Next route → Console orchestration → Rust `execute-worker` for work turns; direct Next provider path still exists for chat/skill flows | Not migrated | Rust execution must enter `RuntimeSession`; direct provider ownership must become an API-client path |
+| Eval | `hsm_eval` → `HsmRunner` / `BaselineRunner` → root `LlmClient` | Not migrated | Supply eval executors through `RuntimeSession` without treating promoted eval config as live product policy |
+| Meta-harness | `hsm_meta_harness` and `hsm_outer_loop` own eval/proposal loops | Not migrated | Run candidate turns through the eval runtime adapter; keep search/promotion outside lifecycle ownership |
+| Native worker / NIF | `company_os_native` delegates to `native_api::execute_worker_inner` | Indirect Company OS reuse, not runtime migration | The shared Rust worker execution must enter `RuntimeSession`; NIF remains an adapter |
+| External company worker | `agent-chat-harness` or `claude-harness` company driver → Console / `execute-worker` | Indirect Company OS reuse, not runtime migration | Consume canonical `AgentEvent` terminals rather than infer success from legacy completion telemetry |
+| External coding worker | `coding_worker_runtime` NDJSON process → governed tool re-entry → Company OS settlement | Not migrated | Wrap the admitted process turn in a `TurnExecutor`; map tool frames to `tool.call` / `tool.result`; EOF/pending stays failure |
+| Claude/Ax harness | Separate CLI/Ax loop with `CompletionEvent` / `HarnessState` | Protocol adapter only, not migrated | Project its execution through the runtime API or explicitly isolate it from the supported Company path |
+| Future ACP/A2A adapters | Not yet canonical | Contract ready | Construct a `RuntimeSession`; never create another lifecycle or terminal grammar |
+
+## Terminal contract
+
+Only these combinations are valid:
+
+| Driver terminal | Typed result | Surface outcome |
+|---|---|---|
+| `run.completed` | `Ok(TurnResult)` | success |
+| `run.failed` | `Err(AgentError)` | failure |
+
+Every other pairing is a `RuntimeError::TerminalMismatch`. A pending handoff,
+waiting approval, unresolved external interaction, ambiguous provider outcome,
+or reconciliation requirement is not success. The responsible adapter returns
+an `AgentError`, so the kernel emits `run.failed`; a later resume is a new
+admitted turn with its own evidence.
+
+## Closure proof still required
+
+Gate 4 closes only after the matrix has no supported surface marked “Not
+migrated” and end-to-end conformance covers event order, cancellation,
+reconciliation, tool evidence, pending handoffs, terminal uniqueness, and exit
+or HTTP outcome semantics. Merely wrapping an old independent loop without
+mapping its tool and terminal evidence does not count as migration.

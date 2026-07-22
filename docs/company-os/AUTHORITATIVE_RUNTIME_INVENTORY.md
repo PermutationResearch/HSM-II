@@ -14,8 +14,8 @@ The machine contract is `node scripts/runtime-inventory-contract.mjs`.
 Adding a Rust binary or an inventory row with no owner, decision, migration
 plan, or real path fails that contract.
 
-The inventory covers twelve lifecycle/entrypoint rows, one canonical
-adapter-contract facade, nine provider paths, six tool dispatch paths, six
+The inventory covers twelve lifecycle/entrypoint rows, two canonical runtime
+and adapter-contract facades, nine provider paths, six tool dispatch paths, six
 context stores, five persistence families, eight non-Rust entrypoints, six
 compatibility shims, and all 45 Cargo-discovered Rust binaries. Research and
 compatibility paths remain real code, but they are not the supported Company OS
@@ -27,8 +27,9 @@ execution path.
 flowchart TD
   Console["company-console"] --> API["company-os-api target"]
   CLI["CLI, eval, native, external workers"] --> API
-  Headless["hsm-agent-cli (local/CI adapter)"] --> Transport
-  Headless --> Kernel
+  Headless["hsm-agent-cli (local/CI adapter)"] --> Runtime["hsm-agent-runtime"]
+  Headless --> Transport
+  Runtime --> Kernel
   API --> Company["company-os-core target"]
   Company --> Transport["hsm-agent-transport"]
   Company --> Tools["hsm-agent-tools"]
@@ -64,11 +65,13 @@ governance, and governed-execution ports. Concrete Company OS, Postgres, HTTP,
 provider, registry, and sandbox types remain above it. The detailed contract
 and test matrix is in `STRICT_RUNTIME_ADAPTERS.md`.
 
-`hsm-agent-cli` is a focused local/CI package, not a product-state authority.
-It depends only on the canonical core and transport workspace crates and keeps
-its OpenAI-compatible HTTP mapping outside the kernel. The inventory contract
-forbids it from importing the root monolith, Company OS, stores, or concrete
-tool registries.
+`hsm-agent-runtime` is the one surface-neutral session API above the kernel. It
+owns prompt acceptance, ordered observation, cancellation-to-terminal draining,
+and terminal/result agreement without owning providers, tools, stores, or
+product state. `hsm-agent-cli` is a focused local/CI adapter over that API and
+the canonical transport. Its OpenAI-compatible HTTP mapping stays outside the
+kernel. The inventory contract forbids both packages from importing the root
+monolith, Company OS, stores, or concrete tool registries.
 
 ## Supported Product Path
 

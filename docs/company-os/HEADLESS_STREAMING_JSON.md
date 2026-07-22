@@ -2,8 +2,9 @@
 
 Bead: `hsm-headless-streaming-json-0vt`
 
-`hsm_agent` is the non-interactive CLI adapter over the canonical
-`hsm-agent-core` lifecycle and `hsm-agent-transport` provider path.
+`hsm_agent` is the non-interactive CLI adapter over the shared
+`hsm-agent-runtime` session API, canonical `hsm-agent-core` lifecycle, and
+`hsm-agent-transport` provider path.
 
 ```bash
 cargo run -p hsm-agent-cli --bin hsm_agent -- \
@@ -43,10 +44,11 @@ ordinary informational invocations and do not start a streaming run.
 ## Runtime and recovery boundary
 
 The CLI does not own an agent loop. It constructs `ProviderTurnExecutor`,
-submits one prompt to `hsm-agent-core::Agent`, and writes the resulting ordered
-events verbatim. Arbitrary OpenAI-compatible endpoints use
-`RecoveryCapability::ReconcileOnly`: an ambiguous provider outcome fails closed
-instead of retrying a request that may already have succeeded.
+submits one prompt through `hsm_agent_runtime::RuntimeSession`, and writes the
+kernel's resulting ordered events verbatim. Arbitrary OpenAI-compatible
+endpoints use `RecoveryCapability::ReconcileOnly`: an ambiguous provider
+outcome fails closed instead of retrying a request that may already have
+succeeded.
 
 The headless CLI is a local/CI embedder, not a second Company OS product path.
 It does not provide Company OS tenancy, task/run ledger, memory, governance, or

@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-use hsm_agent_core::{Agent, AgentEvent, AgentEventKind};
+use hsm_agent_core::AgentEvent;
+use hsm_agent_runtime::{RuntimeSession, RuntimeSurface};
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ProviderAttempt, ProviderTurnExecutor, RecoveryCapability,
     TransportError,
@@ -165,35 +166,11 @@ pub async fn run_streaming_json(
     if let Some(system_prompt) = system_prompt {
         executor = executor.system_prompt(system_prompt);
     }
-    let (agent, mut events) = Agent::builder(executor).session_id(&session_id).build()?;
-    let turn = agent.prompt(prompt).await?;
-    let mut terminal = None;
-    let mut last_seq = 0;
-
-    while let Some(event) = events.recv().await {
-        last_seq = event.seq;
-        let kind = event.kind;
-        write_event(writer, &event)?;
-        if kind.is_terminal() {
-            terminal = Some(kind);
-            break;
-        }
-    }
-
-    // The driver emits the terminal event before resolving the typed result,
-    // so no helper task is needed and no join failure can create a second
-    // adapter-owned terminal after the kernel terminal was already written.
-    let outcome = turn.result().await;
-    let Some(terminal) = terminal else {
-        write_synthetic_failure_at(
-            writer,
-            &session_id,
-            last_seq.saturating_add(1),
-            &format!("event stream ended before a terminal event after sequence {last_seq}"),
-        )?;
-        return Ok(false);
-    };
-    Ok(outcome.is_ok() && terminal == AgentEventKind::RunCompleted)
+    let mut runtime = RuntimeSession::new(RuntimeSurface::HeadlessCli, &session_id, executor)?;
+    let terminal = runtime
+        .run_turn(prompt, |event| write_event(writer, event))
+        .await?;
+    Ok(terminal.is_success())
 }
 
 fn write_event(writer: &mut impl Write, event: &AgentEvent) -> anyhow::Result<()> {

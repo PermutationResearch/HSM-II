@@ -309,7 +309,7 @@ async fn drive<E: TurnExecutor>(
         turn_index += 1;
         // Event emission failures are serialization bugs in payloads we build
         // ourselves; they must not take down the driver.
-        drop(events.emit(
+        drop(events.emit_lifecycle(
             crate::events::AgentEventKind::RunStarted,
             serde_json::json!({ "turn": turn_index }),
         ));
@@ -329,11 +329,11 @@ async fn drive<E: TurnExecutor>(
             }
         };
         match &outcome {
-            Ok(turn) => drop(events.emit(
+            Ok(turn) => drop(events.emit_lifecycle(
                 crate::events::AgentEventKind::RunCompleted,
                 serde_json::json!({ "turn": turn_index, "final_message": turn.final_message }),
             )),
-            Err(error) => drop(events.emit(
+            Err(error) => drop(events.emit_lifecycle(
                 crate::events::AgentEventKind::RunFailed,
                 serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
             )),

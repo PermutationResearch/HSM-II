@@ -13,6 +13,7 @@ members = [
     "crates/hsm-agent-cli",
     "crates/hsm-agent-context",
     "crates/hsm-agent-core",
+    "crates/hsm-agent-runtime",
     "crates/hsm-agent-tools",
     "crates/hsm-agent-tools-macros",
     "crates/hsm-agent-transport",
