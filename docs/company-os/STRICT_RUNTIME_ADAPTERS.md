@@ -13,8 +13,8 @@ narrow interfaces outside `hsm-agent-core`:
 | Turn execution | `TurnExecutor` via `hsm-agent-core` | kernel lifecycle fakes: success/failure, active cancellation, queued no-dispatch cancellation |
 | Memory | `MemoryAdapter` via `hsm-agent-adapters` | bounded fake search, explicit truncation, authority isolation |
 | Persistence | `PersistenceAdapter` via `hsm-agent-adapters` | fresh execute lease, exact completed replay, ambiguous/conflicting reconciliation |
-| Governance | `GovernanceAdapter` via `hsm-agent-adapters` | deny by default with a typed receipt |
-| Governed effects | `ExecutionAdapter` via `hsm-agent-adapters` | refuses denial or mismatched scope/action/digest before fake execution |
+| Governance | `GovernanceAdapter` via `hsm-agent-adapters` | deny by default; exact typed input bound to canonical SHA-256; issued receipt ledger |
+| Governed effects | `ExecutionAdapter` via `hsm-agent-adapters` | refuses forged receipt/lease, payload substitution, scope/action/digest mismatch, or a consumed lease before fake execution |
 
 ## Direction
 
@@ -34,9 +34,10 @@ Before any external effect, the composition layer obtains:
 A completed identical effect returns `Replay` with its receipt and is not
 executed again. An unfinished, conflicting, stale, or mismatched claim returns
 `ReconciliationRequired` or an evidence error. `ExecutionAdapter` validates
-authority scope, action, input digest, governance receipt, and lease before it
-performs work. These contracts preserve the existing Company OS provider and
-tool-cycle rule: ambiguous effects are never blindly replayed.
+authority scope, action, canonical payload digest, issued governance receipt,
+issued lease, generation, and single-use dispatch state before it performs
+work. These contracts preserve the existing Company OS provider and tool-cycle
+rule: ambiguous effects are never blindly replayed.
 
 ## Gate boundary
 

@@ -1,8 +1,9 @@
 use hsm_agent_adapters::{
+    canonical_input_digest,
     testing::{FakeExecution, FakeGovernance, FakeMemory, FakePersistence},
-    AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectReceipt, ExecutionAdapter,
-    ExecutionRequest, GovernanceAdapter, GovernanceRequest, MemoryAdapter, MemoryItem, MemoryQuery,
-    PersistenceAdapter,
+    AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease, EffectReceipt,
+    ExecutionAdapter, ExecutionRequest, GovernanceAdapter, GovernanceReceipt, GovernanceRequest,
+    MemoryAdapter, MemoryItem, MemoryQuery, PersistenceAdapter,
 };
 
 fn scope() -> AdapterScope {
@@ -20,6 +21,18 @@ fn intent(digest: &str) -> EffectIntent {
         action: "write_file".into(),
         input_digest: digest.into(),
     }
+}
+
+fn payload() -> serde_json::Value {
+    serde_json::json!({"path": "safe.txt", "content": "hello"})
+}
+
+fn payload_digest() -> String {
+    canonical_input_digest(&payload())
+}
+
+fn alternate_digest() -> String {
+    canonical_input_digest(&serde_json::json!({"path": "other.txt"}))
 }
 
 #[tokio::test]
@@ -80,28 +93,52 @@ async fn memory_does_not_cross_authority_boundaries() {
 
 #[tokio::test]
 async fn persistence_replays_completed_effect_without_a_second_execution_claim() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
     let persistence = FakePersistence::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
+    let governance_receipt = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+        })
+        .await
+        .expect("allow receipt");
     let EffectClaim::Execute { lease } = persistence
-        .claim(intent("sha256:a"))
+        .claim(intent(&digest))
         .await
         .expect("first claim")
     else {
         panic!("first claim must execute");
     };
+    let result = execution
+        .execute(ExecutionRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+            lease: lease.clone(),
+            governance: governance_receipt,
+        })
+        .await
+        .expect("execute claimed effect");
     let receipt = EffectReceipt {
         scope: lease.scope.clone(),
         effect_id: lease.effect_id.clone(),
         action: lease.action.clone(),
         input_digest: lease.input_digest.clone(),
-        evidence_digest: "sha256:evidence".into(),
-        succeeded: true,
+        evidence_digest: result.evidence_digest,
+        succeeded: result.succeeded,
     };
     persistence
         .complete(lease, receipt.clone())
         .await
         .expect("settle effect");
     assert_eq!(
-        persistence.claim(intent("sha256:a")).await.expect("replay"),
+        persistence.claim(intent(&digest)).await.expect("replay"),
         EffectClaim::Replay { receipt }
     );
 }
@@ -109,19 +146,20 @@ async fn persistence_replays_completed_effect_without_a_second_execution_claim()
 #[tokio::test]
 async fn persistence_fails_closed_for_in_flight_or_conflicting_effects() {
     let persistence = FakePersistence::default();
+    let digest = payload_digest();
     assert!(matches!(
-        persistence.claim(intent("sha256:a")).await,
+        persistence.claim(intent(&digest)).await,
         Ok(EffectClaim::Execute { .. })
     ));
     assert!(matches!(
-        persistence.claim(intent("sha256:a")).await,
+        persistence.claim(intent(&digest)).await,
         Ok(EffectClaim::ReconciliationRequired { .. })
     ));
     assert!(matches!(
-        persistence.claim(intent("sha256:b")).await,
+        persistence.claim(intent(&alternate_digest())).await,
         Ok(EffectClaim::ReconciliationRequired { .. })
     ));
-    let mut different_action = intent("sha256:a");
+    let mut different_action = intent(&digest);
     different_action.action = "delete_file".into();
     assert!(matches!(
         persistence.claim(different_action).await,
@@ -132,11 +170,12 @@ async fn persistence_fails_closed_for_in_flight_or_conflicting_effects() {
 #[tokio::test]
 async fn persistence_isolates_effect_identity_by_authority() {
     let persistence = FakePersistence::default();
+    let digest = payload_digest();
     assert!(matches!(
-        persistence.claim(intent("sha256:a")).await,
+        persistence.claim(intent(&digest)).await,
         Ok(EffectClaim::Execute { .. })
     ));
-    let mut foreign = intent("sha256:a");
+    let mut foreign = intent(&digest);
     foreign.scope.authority_id = "authority-b".into();
     assert!(matches!(
         persistence.claim(foreign).await,
@@ -148,11 +187,13 @@ async fn persistence_isolates_effect_identity_by_authority() {
 async fn governance_denies_by_default_and_execution_does_not_run() {
     let governance = FakeGovernance::default();
     let execution = FakeExecution::default();
+    let digest = payload_digest();
     let receipt = governance
         .authorize(GovernanceRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
+            input_digest: digest.clone(),
+            input: payload(),
         })
         .await
         .expect("deny receipt");
@@ -160,13 +201,13 @@ async fn governance_denies_by_default_and_execution_does_not_run() {
         .execute(ExecutionRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
-            input: serde_json::json!({"path": "safe.txt"}),
-            lease: hsm_agent_adapters::EffectLease {
+            input_digest: digest.clone(),
+            input: payload(),
+            lease: EffectLease {
                 scope: scope(),
                 effect_id: "write_file".into(),
                 action: "write_file".into(),
-                input_digest: "sha256:a".into(),
+                input_digest: digest,
                 generation: 1,
             },
             governance: receipt,
@@ -178,21 +219,39 @@ async fn governance_denies_by_default_and_execution_does_not_run() {
 }
 
 #[tokio::test]
+async fn governance_rejects_payload_digest_substitution() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let error = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: payload_digest(),
+            input: serde_json::json!({"path": "substituted.txt"}),
+        })
+        .await
+        .expect_err("governance must bind policy arguments to the digest");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+}
+
+#[tokio::test]
 async fn execution_requires_matching_governance_and_persistence_evidence() {
     let governance = FakeGovernance::default();
     governance.allow("write_file");
     let persistence = FakePersistence::default();
-    let execution = FakeExecution::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
     let receipt = governance
         .authorize(GovernanceRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
+            input_digest: digest.clone(),
+            input: payload(),
         })
         .await
         .expect("allow receipt");
     let EffectClaim::Execute { lease } = persistence
-        .claim(intent("sha256:a"))
+        .claim(intent(&digest))
         .await
         .expect("effect claim")
     else {
@@ -202,8 +261,8 @@ async fn execution_requires_matching_governance_and_persistence_evidence() {
         .execute(ExecutionRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
-            input: serde_json::json!({"path": "safe.txt"}),
+            input_digest: digest,
+            input: payload(),
             lease: lease.clone(),
             governance: receipt,
         })
@@ -231,11 +290,14 @@ async fn mismatched_evidence_is_rejected_before_execution() {
     let governance = FakeGovernance::default();
     governance.allow("write_file");
     let execution = FakeExecution::default();
+    let allowed_digest = payload_digest();
+    let other_digest = alternate_digest();
     let receipt = governance
         .authorize(GovernanceRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
+            input_digest: allowed_digest,
+            input: payload(),
         })
         .await
         .expect("allow receipt");
@@ -243,13 +305,13 @@ async fn mismatched_evidence_is_rejected_before_execution() {
         .execute(ExecutionRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:b".into(),
+            input_digest: other_digest.clone(),
             input: serde_json::json!({}),
-            lease: hsm_agent_adapters::EffectLease {
+            lease: EffectLease {
                 scope: scope(),
                 effect_id: "write_file".into(),
                 action: "write_file".into(),
-                input_digest: "sha256:b".into(),
+                input_digest: other_digest,
                 generation: 1,
             },
             governance: receipt,
@@ -265,11 +327,13 @@ async fn mismatched_authority_is_rejected_before_execution() {
     let governance = FakeGovernance::default();
     governance.allow("write_file");
     let execution = FakeExecution::default();
+    let digest = payload_digest();
     let receipt = governance
         .authorize(GovernanceRequest {
             scope: scope(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
+            input_digest: digest.clone(),
+            input: payload(),
         })
         .await
         .expect("allow receipt");
@@ -279,13 +343,13 @@ async fn mismatched_authority_is_rejected_before_execution() {
         .execute(ExecutionRequest {
             scope: foreign_scope.clone(),
             action: "write_file".into(),
-            input_digest: "sha256:a".into(),
+            input_digest: digest.clone(),
             input: serde_json::json!({}),
-            lease: hsm_agent_adapters::EffectLease {
+            lease: EffectLease {
                 scope: foreign_scope,
                 effect_id: "effect-a".into(),
                 action: "write_file".into(),
-                input_digest: "sha256:a".into(),
+                input_digest: digest,
                 generation: 1,
             },
             governance: receipt,
@@ -294,4 +358,171 @@ async fn mismatched_authority_is_rejected_before_execution() {
         .expect_err("cross-authority receipt must fail");
     assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
     assert_eq!(execution.call_count(), 0);
+}
+
+#[tokio::test]
+async fn forged_governance_receipt_is_rejected_before_execution() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let persistence = FakePersistence::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
+    let EffectClaim::Execute { lease } = persistence
+        .claim(intent(&digest))
+        .await
+        .expect("effect claim")
+    else {
+        panic!("fresh effect must execute");
+    };
+    let error = execution
+        .execute(ExecutionRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+            lease,
+            governance: GovernanceReceipt {
+                receipt_id: "forged".into(),
+                scope: scope(),
+                action: "write_file".into(),
+                input_digest: digest,
+                allowed: true,
+                reason: "forged".into(),
+            },
+        })
+        .await
+        .expect_err("unissued governance evidence must fail");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+    assert_eq!(execution.call_count(), 0);
+}
+
+#[tokio::test]
+async fn forged_effect_lease_is_rejected_before_execution() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let persistence = FakePersistence::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
+    let receipt = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+        })
+        .await
+        .expect("allow receipt");
+    let error = execution
+        .execute(ExecutionRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+            lease: EffectLease {
+                scope: scope(),
+                effect_id: "write_file".into(),
+                action: "write_file".into(),
+                input_digest: digest,
+                generation: 99,
+            },
+            governance: receipt,
+        })
+        .await
+        .expect_err("unissued lease must fail");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+    assert_eq!(execution.call_count(), 0);
+}
+
+#[tokio::test]
+async fn dispatched_lease_cannot_execute_twice() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let persistence = FakePersistence::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
+    let receipt = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+        })
+        .await
+        .expect("allow receipt");
+    let EffectClaim::Execute { lease } = persistence
+        .claim(intent(&digest))
+        .await
+        .expect("effect claim")
+    else {
+        panic!("fresh effect must execute");
+    };
+    let request = ExecutionRequest {
+        scope: scope(),
+        action: "write_file".into(),
+        input_digest: digest,
+        input: payload(),
+        lease,
+        governance: receipt,
+    };
+    execution
+        .execute(request.clone())
+        .await
+        .expect("first dispatch");
+    let error = execution
+        .execute(request)
+        .await
+        .expect_err("consumed lease must not dispatch again");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+    assert_eq!(execution.call_count(), 1);
+}
+
+#[tokio::test]
+async fn payload_substitution_is_rejected_without_consuming_the_lease() {
+    let governance = FakeGovernance::default();
+    governance.allow("write_file");
+    let persistence = FakePersistence::default();
+    let execution = FakeExecution::bound(&governance, &persistence);
+    let digest = payload_digest();
+    let receipt = governance
+        .authorize(GovernanceRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest.clone(),
+            input: payload(),
+        })
+        .await
+        .expect("allow receipt");
+    let EffectClaim::Execute { lease } = persistence
+        .claim(intent(&digest))
+        .await
+        .expect("effect claim")
+    else {
+        panic!("fresh effect must execute");
+    };
+    let substituted = ExecutionRequest {
+        scope: scope(),
+        action: "write_file".into(),
+        input_digest: digest.clone(),
+        input: serde_json::json!({"path": "unsafe.txt"}),
+        lease: lease.clone(),
+        governance: receipt.clone(),
+    };
+    let error = execution
+        .execute(substituted)
+        .await
+        .expect_err("substituted payload must fail");
+    assert!(matches!(error, AdapterError::EvidenceMismatch(_)));
+    assert_eq!(execution.call_count(), 0);
+    execution
+        .execute(ExecutionRequest {
+            scope: scope(),
+            action: "write_file".into(),
+            input_digest: digest,
+            input: payload(),
+            lease,
+            governance: receipt,
+        })
+        .await
+        .expect("valid payload still uses unconsumed lease");
+    assert_eq!(execution.call_count(), 1);
 }

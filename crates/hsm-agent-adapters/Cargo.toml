@@ -16,6 +16,7 @@ hsm-agent-tools = { path = "../hsm-agent-tools" }
 hsm-agent-transport = { path = "../hsm-agent-transport" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 thiserror = "1.0"
 
 [dev-dependencies]

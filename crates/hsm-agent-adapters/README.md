@@ -20,9 +20,13 @@ Postgres, HTTP, provider SDK, concrete registry, credential, or Console types.
 
 `PersistenceAdapter` is intentionally fail closed: a fresh effect may execute
 once; a completed identical effect replays its receipt; an unfinished or
-conflicting effect requires reconciliation. `ExecutionAdapter` receives both a
-governance receipt and effect lease and must validate them before any effect.
+conflicting effect requires reconciliation. Governance sees the exact typed
+input and its canonical SHA-256 binding. `ExecutionAdapter` receives both a
+governance receipt and effect lease and must validate their issuers, scope,
+action, input digest, payload binding, generation, and single-use state before
+any effect.
 
 Deterministic fakes live in `testing`. Contract tests prove bounded retrieval,
-deny-by-default governance, no-dispatch denial, evidence matching, stable
-completed replay, and reconciliation for ambiguous or conflicting claims.
+deny-by-default and argument-bound governance, forged-evidence refusal,
+single-dispatch leases, payload binding, stable completed replay, and
+reconciliation for ambiguous or conflicting claims.

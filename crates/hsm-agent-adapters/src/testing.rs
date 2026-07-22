@@ -8,9 +8,9 @@ use std::{
 use async_trait::async_trait;
 
 use crate::{
-    AdapterError, EffectClaim, EffectIntent, EffectLease, EffectReceipt, ExecutionAdapter,
-    ExecutionRequest, ExecutionResult, GovernanceAdapter, GovernanceReceipt, GovernanceRequest,
-    MemoryAdapter, MemoryItem, MemoryPage, MemoryQuery, PersistenceAdapter,
+    canonical_input_digest, AdapterError, EffectClaim, EffectIntent, EffectLease, EffectReceipt,
+    ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter, GovernanceReceipt,
+    GovernanceRequest, MemoryAdapter, MemoryItem, MemoryPage, MemoryQuery, PersistenceAdapter,
 };
 
 #[derive(Clone, Default)]
@@ -49,13 +49,18 @@ impl MemoryAdapter for FakeMemory {
 
 #[derive(Clone, Debug)]
 enum StoredEffect {
-    InFlight(EffectLease),
+    Claimed(EffectLease),
+    Dispatched(EffectLease),
     Complete(EffectReceipt),
 }
 
+type EffectKey = (String, String);
+type EffectLedger = Arc<Mutex<HashMap<EffectKey, StoredEffect>>>;
+type ReceiptLedger = Arc<Mutex<HashMap<String, GovernanceReceipt>>>;
+
 #[derive(Clone, Default)]
 pub struct FakePersistence {
-    effects: Arc<Mutex<HashMap<(String, String), StoredEffect>>>,
+    effects: EffectLedger,
 }
 
 #[async_trait]
@@ -76,7 +81,7 @@ impl PersistenceAdapter for FakePersistence {
             Some(StoredEffect::Complete(_)) => Ok(EffectClaim::ReconciliationRequired {
                 reason: "effect id was completed with different input".into(),
             }),
-            Some(StoredEffect::InFlight(lease))
+            Some(StoredEffect::Claimed(lease) | StoredEffect::Dispatched(lease))
                 if lease.scope == intent.scope
                     && lease.action == intent.action
                     && lease.input_digest == intent.input_digest =>
@@ -85,9 +90,11 @@ impl PersistenceAdapter for FakePersistence {
                     reason: "matching effect may already be in flight".into(),
                 })
             }
-            Some(StoredEffect::InFlight(_)) => Ok(EffectClaim::ReconciliationRequired {
-                reason: "effect id is claimed with different input".into(),
-            }),
+            Some(StoredEffect::Claimed(_) | StoredEffect::Dispatched(_)) => {
+                Ok(EffectClaim::ReconciliationRequired {
+                    reason: "effect id is claimed with different input".into(),
+                })
+            }
             None => {
                 let lease = EffectLease {
                     scope: intent.scope,
@@ -96,7 +103,7 @@ impl PersistenceAdapter for FakePersistence {
                     input_digest: intent.input_digest,
                     generation: 1,
                 };
-                effects.insert(key, StoredEffect::InFlight(lease.clone()));
+                effects.insert(key, StoredEffect::Claimed(lease.clone()));
                 Ok(EffectClaim::Execute { lease })
             }
         }
@@ -119,7 +126,7 @@ impl PersistenceAdapter for FakePersistence {
         let mut effects = self.effects.lock().expect("fake persistence lock");
         let key = (lease.scope.authority_id.clone(), lease.effect_id.clone());
         match effects.get(&key) {
-            Some(StoredEffect::InFlight(current)) if current == &lease => {
+            Some(StoredEffect::Dispatched(current)) if current == &lease => {
                 effects.insert(key, StoredEffect::Complete(receipt.clone()));
                 Ok(receipt)
             }
@@ -134,6 +141,7 @@ impl PersistenceAdapter for FakePersistence {
 #[derive(Clone, Default)]
 pub struct FakeGovernance {
     allowed_actions: Arc<Mutex<HashSet<String>>>,
+    issued_receipts: ReceiptLedger,
 }
 
 impl FakeGovernance {
@@ -151,16 +159,22 @@ impl GovernanceAdapter for FakeGovernance {
         &self,
         request: GovernanceRequest,
     ) -> Result<GovernanceReceipt, AdapterError> {
+        if canonical_input_digest(&request.input) != request.input_digest {
+            return Err(AdapterError::EvidenceMismatch(
+                "governance payload does not match its input digest".into(),
+            ));
+        }
         let allowed = self
             .allowed_actions
             .lock()
             .expect("fake governance lock")
             .contains(&request.action);
-        Ok(GovernanceReceipt {
-            receipt_id: format!(
-                "receipt:{}:{}",
-                request.scope.session_id, request.scope.turn
-            ),
+        let mut issued = self
+            .issued_receipts
+            .lock()
+            .expect("fake governance receipt lock");
+        let receipt = GovernanceReceipt {
+            receipt_id: format!("receipt:{}:{}", request.scope.session_id, issued.len() + 1),
             scope: request.scope,
             action: request.action,
             input_digest: request.input_digest,
@@ -170,16 +184,30 @@ impl GovernanceAdapter for FakeGovernance {
             } else {
                 "no allow rule".into()
             },
-        })
+        };
+        issued.insert(receipt.receipt_id.clone(), receipt.clone());
+        Ok(receipt)
     }
 }
 
 #[derive(Clone, Default)]
 pub struct FakeExecution {
     calls: Arc<Mutex<Vec<ExecutionRequest>>>,
+    issued_receipts: Option<ReceiptLedger>,
+    effects: Option<EffectLedger>,
 }
 
 impl FakeExecution {
+    /// Binds execution to the exact fake governance and persistence issuers.
+    #[must_use]
+    pub fn bound(governance: &FakeGovernance, persistence: &FakePersistence) -> Self {
+        Self {
+            calls: Arc::default(),
+            issued_receipts: Some(Arc::clone(&governance.issued_receipts)),
+            effects: Some(Arc::clone(&persistence.effects)),
+        }
+    }
+
     #[must_use]
     pub fn call_count(&self) -> usize {
         self.calls.lock().expect("fake execution lock").len()
@@ -203,6 +231,42 @@ impl ExecutionAdapter for FakeExecution {
                 "execution request, governance receipt, and effect lease disagree".into(),
             ));
         }
+        if canonical_input_digest(&request.input) != request.input_digest {
+            return Err(AdapterError::EvidenceMismatch(
+                "execution payload does not match its input digest".into(),
+            ));
+        }
+        let issued_receipts = self.issued_receipts.as_ref().ok_or_else(|| {
+            AdapterError::Refused("fake execution is not bound to governance evidence".into())
+        })?;
+        let issued = issued_receipts
+            .lock()
+            .expect("fake governance receipt lock");
+        if issued.get(&request.governance.receipt_id) != Some(&request.governance) {
+            return Err(AdapterError::EvidenceMismatch(
+                "governance receipt was not issued by the bound authority".into(),
+            ));
+        }
+        drop(issued);
+        let effects = self.effects.as_ref().ok_or_else(|| {
+            AdapterError::Refused("fake execution is not bound to persistence evidence".into())
+        })?;
+        let mut effects = effects.lock().expect("fake persistence lock");
+        let key = (
+            request.lease.scope.authority_id.clone(),
+            request.lease.effect_id.clone(),
+        );
+        match effects.get(&key) {
+            Some(StoredEffect::Claimed(current)) if current == &request.lease => {
+                effects.insert(key, StoredEffect::Dispatched(request.lease.clone()));
+            }
+            _ => {
+                return Err(AdapterError::EvidenceMismatch(
+                    "effect lease was not issued or was already dispatched".into(),
+                ));
+            }
+        }
+        drop(effects);
         self.calls
             .lock()
             .expect("fake execution lock")

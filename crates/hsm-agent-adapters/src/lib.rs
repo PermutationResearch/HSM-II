@@ -47,7 +47,8 @@ pub mod turn {
 }
 
 pub use ports::{
-    AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease, EffectReceipt,
-    ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter, GovernanceReceipt,
-    GovernanceRequest, MemoryAdapter, MemoryItem, MemoryPage, MemoryQuery, PersistenceAdapter,
+    canonical_input_digest, AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease,
+    EffectReceipt, ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter,
+    GovernanceReceipt, GovernanceRequest, MemoryAdapter, MemoryItem, MemoryPage, MemoryQuery,
+    PersistenceAdapter,
 };

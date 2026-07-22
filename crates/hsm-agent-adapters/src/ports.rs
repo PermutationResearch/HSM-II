@@ -1,6 +1,17 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// Stable SHA-256 binding for a typed JSON execution payload.
+///
+/// `serde_json`'s default map representation is key ordered, so equal values
+/// have one compact encoding in this crate's feature set.
+#[must_use]
+pub fn canonical_input_digest(input: &Value) -> String {
+    let encoded = serde_json::to_vec(input).expect("JSON values always serialize");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
 
 /// Product-neutral authority and turn identity passed to every adapter.
 ///
@@ -107,6 +118,8 @@ pub struct GovernanceRequest {
     pub scope: AdapterScope,
     pub action: String,
     pub input_digest: String,
+    /// Exact typed arguments presented for argument-sensitive policy.
+    pub input: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
