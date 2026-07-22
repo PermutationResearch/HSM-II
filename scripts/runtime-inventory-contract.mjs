@@ -172,6 +172,23 @@ const expectedAdapterCrates = [
   "hsm-agent-tools",
   "hsm-agent-transport",
 ];
+const allowedAdapterDependencies = [
+  "async-trait",
+  ...expectedAdapterCrates,
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+].sort();
+const adapterDependencies = (adaptersPackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null)
+  .map((dependency) => dependency.name)
+  .sort();
+if (JSON.stringify(adapterDependencies) !== JSON.stringify(allowedAdapterDependencies)) {
+  failures.push(
+    `hsm-agent-adapters direct dependencies changed: expected ${allowedAdapterDependencies.join(", ")}; got ${adapterDependencies.join(", ")}`,
+  );
+}
 const adapterCrateDependencies = (adaptersPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null && dependency.path)
   .map((dependency) => dependency.name)
@@ -213,10 +230,10 @@ const adapterPublicTraits = adapterSourceFiles
     return [...source.matchAll(/\bpub\s+trait\s+([A-Za-z0-9_]+)/g)].map((match) => match[1]);
   })
   .sort();
-for (const traitName of requiredAdapterTraits) {
-  if (!adapterPublicTraits.includes(traitName)) {
-    failures.push(`hsm-agent-adapters is missing ${traitName}`);
-  }
+if (JSON.stringify(adapterPublicTraits) !== JSON.stringify(requiredAdapterTraits)) {
+  failures.push(
+    `hsm-agent-adapters public traits changed: expected ${requiredAdapterTraits.join(", ")}; got ${adapterPublicTraits.join(", ")}`,
+  );
 }
 if (!existsSync(join(root, "crates/hsm-agent-adapters/README.md"))) {
   failures.push("hsm-agent-adapters README is missing");
@@ -229,6 +246,7 @@ const report = {
   rust_binaries: rustBins.length,
   core_direct_dependencies: coreDependencies,
   core_public_types: corePublicTypes,
+  adapter_direct_dependencies: adapterDependencies,
   adapter_internal_dependencies: adapterCrateDependencies,
   adapter_public_traits: adapterPublicTraits,
   failures,
