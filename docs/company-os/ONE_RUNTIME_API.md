@@ -27,10 +27,10 @@ This matrix is a migration ledger, not a claim that Gate 4 is already closed.
 | Eval | Eval binaries → `HsmRunner` / `BaselineRunner` → `EvalRuntime` → `RuntimeSession` → root `LlmClient` executor | Migrated for model turns | Keep eval memory, scoring, judges, and promoted config outside product-runtime policy; keep real-provider conformance green |
 | Meta-harness | `hsm_meta_harness` → surface-tagged `EvalRuntime` / `RuntimeSession`; `hsm_outer_loop` orchestrates artifacts and external commands but makes no provider calls | Migrated for model turns | Keep candidate search, proposal, comparison, and promotion outside lifecycle ownership |
 | Native worker / NIF | `company_os_native` delegates to the native-surface execute-worker wrapper; `native_hermes`, deterministic replies, external `coding_worker`, and reachable `rlm_repl` turns enter `RuntimeSession` | Migrated for supported turns | Keep the NIF a thin adapter and preserve runtime-event parity |
-| External company worker | `agent-chat-harness` or `claude-harness` company driver → Console / `execute-worker` | Indirect Company OS reuse, not runtime migration | Consume canonical `AgentEvent` terminals rather than infer success from legacy completion telemetry |
+| External company clients | `agent-chat-harness` is a headless client of the canonical Console stream; the extracted `claude-harness` company driver is retained only as standalone protocol/eval tooling | Canonical client path migrated; legacy wrapper isolated | Do not admit or settle Company tasks through legacy `CompletionEvent` inference |
 | External coding worker | `coding_worker_runtime` → `RuntimeSession` (`ExternalWorker` surface) → sandboxed NDJSON process → governed tool re-entry → Company OS settlement | Migrated | Keep successful governed-tool/receipt parity, exact-retransmit deduplication, malformed-stream failure, and process-tree cancellation conformance green |
 | RLM executor worker | `rlm_repl` → `RuntimeSession` (`ExternalWorker` surface) → model-authored TypeScript → sandbox executor → execution-scoped governed bridge → durable step receipts → Company OS settlement | Migrated | Keep exact host-recorded tool pairs, structured-terminal honesty, receipt-first event projection, cancellation reconciliation, and aggregate/runtime agreement green |
-| Claude/Ax harness | Separate CLI/Ax loop with `CompletionEvent` / `HarnessState` | Protocol adapter only, not migrated | Project its execution through the runtime API or explicitly isolate it from the supported Company path |
+| Claude/Ax harness | Separate CLI/Ax loop with `CompletionEvent` / `HarnessState`; absent from the Company execution registry, rejected by controlled execute, unavailable to execution profiles, and disabled as an AgentChat finalizer | Explicitly isolated protocol/eval tooling | It may observe or score a completed runtime turn, but cannot author Company execution success |
 | Future ACP/A2A adapters | Not yet canonical | Contract ready | Construct a `RuntimeSession`; never create another lifecycle or terminal grammar |
 
 ## Terminal contract
@@ -48,10 +48,10 @@ or reconciliation requirement is not success. The responsible adapter returns
 an `AgentError`, so the kernel emits `run.failed`; a later resume is a new
 admitted turn with its own evidence.
 
-## Closure proof still required
+## Closure proof
 
-Gate 4 closes only after the matrix has no supported surface marked “Not
-migrated” and end-to-end conformance covers event order, cancellation,
-reconciliation, tool evidence, pending handoffs, terminal uniqueness, and exit
-or HTTP outcome semantics. Merely wrapping an old independent loop without
-mapping its tool and terminal evidence does not count as migration.
+The matrix has no supported surface marked “Not migrated.” Shared and
+surface-specific conformance covers event order, cancellation, reconciliation,
+tool evidence, pending handoffs, terminal uniqueness, and exit or HTTP outcome
+semantics. The legacy HTTP harness was isolated instead of wrapping its
+independent inferred lifecycle around the runtime.

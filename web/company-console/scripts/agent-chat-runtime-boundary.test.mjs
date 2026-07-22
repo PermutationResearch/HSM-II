@@ -40,3 +40,22 @@ test("Rust Company OS chat endpoint owns the RuntimeSession lifecycle", async ()
   assert.match(openAiAdapter, /AgentEventKind::RunCompleted/);
   assert.match(openAiAdapter, /RuntimeTerminal::Failed/);
 });
+
+test("legacy Company and Ax harnesses cannot settle supported Company execution", async () => {
+  const [canonicalDispatch, companyHarness, profileServer, axGate, controller] = await Promise.all([
+    source("app/lib/canonical-worker-dispatch.ts"),
+    source("app/lib/agent-chat-company-harness.ts"),
+    source("app/lib/execution-profiles-server.ts"),
+    source("app/lib/agent-chat-ax-gate.ts"),
+    source("../../src/company_os/execution_controller.rs"),
+  ]);
+
+  assert.doesNotMatch(canonicalDispatch, /runExtractedCompanyHarnessTurn/);
+  assert.match(canonicalDispatch, /canonicalRunPreferred\(\): boolean \{\s*return false;/);
+  assert.match(companyHarness, /return process\.env\.HSM_OPERATOR_EXTRACTED_HARNESS === "1"/);
+  assert.match(profileServer, /harnessHealthy: false/);
+  assert.match(axGate, /operatorChatAxGateEnabled\(\): boolean \{\s*return false;/);
+  assert.match(controller, /"claude_harness" \| "ax_harness" => Err\(\(/);
+  assert.match(controller, /StatusCode::GONE/);
+  assert.match(controller, /legacy harness execution is isolated from Company task settlement/);
+});

@@ -13,12 +13,9 @@ export type HarnessCompletionEvent = {
   output_len?: number;
 };
 
-/** Canonical worker `/run` — any provider when harness URL is configured. */
+/** Standalone protocol/eval `/run`; never enabled implicitly for Company execution. */
 export function extractedCompanyHarnessEnabled(): boolean {
-  if (process.env.HSM_OPERATOR_EXTRACTED_HARNESS === "0") return false;
-  if (process.env.HSM_OPERATOR_EXTRACTED_HARNESS === "1") return true;
-  if (process.env.HSM_CANONICAL_WORKER_RUN === "0") return false;
-  return Boolean(companyHarnessBaseUrl());
+  return process.env.HSM_OPERATOR_EXTRACTED_HARNESS === "1";
 }
 
 export function companyHarnessBaseUrl(): string {

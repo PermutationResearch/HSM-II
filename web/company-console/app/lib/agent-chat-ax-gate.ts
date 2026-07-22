@@ -1,6 +1,7 @@
 /**
- * Optional operator-chat path: one typed Ax turn (`/run-ax`) with `ship` + `confidence` gate.
- * Enable with `HSM_OPERATOR_CHAT_AX_GATE=1` and `HSM_CLAUDE_HARNESS_URL` (or `HSM_CLAUDE_HARNESS=1` + default 3848).
+ * Legacy Ax protocol client retained for standalone eval tooling. It is
+ * deliberately disabled as an operator-chat execution/finalization path: Ax
+ * verdicts do not own the Company runtime terminal.
  */
 
 export type AxGateTurnResult =
@@ -28,7 +29,7 @@ type CompletionEvent = {
 };
 
 export function operatorChatAxGateEnabled(): boolean {
-  return process.env.HSM_OPERATOR_CHAT_AX_GATE === "1";
+  return false;
 }
 
 export function resolveHarnessBaseUrl(): string | null {

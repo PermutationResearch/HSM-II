@@ -1,5 +1,10 @@
 # Company execution harness (`services/claude-harness`)
 
+> Runtime-consolidation boundary: this service is standalone protocol/eval
+> tooling. It is not registered as a supported Company execution backend and
+> its `CompletionEvent` terminal must not settle a Company task. Canonical
+> Company work enters Rust `execute-worker` directly.
+
 **Default:** model-agnostic **`HSM_HARNESS_DRIVER=company`** → `execute-worker` + Ollama/OpenRouter/any gateway model.
 
 **Optional:** `HSM_HARNESS_DRIVER=claude` → Claude Code CLI (`claude -p`).

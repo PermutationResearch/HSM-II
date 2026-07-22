@@ -1,13 +1,13 @@
 /**
- * Canonical worker entry: POST harness `/run` (driver=company), then internal execute-worker.
- * Direct execute-worker is fallback only — same run_id and meta contract.
+ * Canonical worker entry. Company execution goes directly to Rust
+ * `execute-worker`, whose supported backends enter `RuntimeSession`.
+ *
+ * The extracted HTTP harness remains protocol/eval tooling; routing Company
+ * turns through it would add a second inferred completion lifecycle around the
+ * authoritative runtime turn.
  */
-import {
-  companyHarnessHealthy,
-  runExtractedCompanyHarnessTurn,
-  type ExtractedHarnessTurnResult,
-} from "@/app/lib/agent-chat-company-harness";
-import { normalizeFallbackReason, type FallbackReason } from "@/app/lib/fallback-reason";
+import type { ExtractedHarnessTurnResult } from "@/app/lib/agent-chat-company-harness";
+import type { FallbackReason } from "@/app/lib/fallback-reason";
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
 import { withFallback } from "@/app/lib/turn-plan";
 
@@ -36,11 +36,12 @@ export async function executorReachable(): Promise<boolean> {
 }
 
 export function canonicalRunPreferred(): boolean {
-  return process.env.HSM_CANONICAL_WORKER_RUN !== "0";
+  return false;
 }
 
 /**
- * Run canonical `/run` when configured; returns harness result or signals fallback.
+ * Preserve the existing dispatch result shape while selecting the one runtime
+ * path. The caller performs the direct `execute-worker` request.
  */
 export async function runCanonicalWorker(params: {
   plan: TurnPlanV1;
@@ -71,46 +72,8 @@ export async function runCanonicalWorker(params: {
     };
   }
 
-  if (!canonicalRunPreferred()) {
-    plan = withFallback(plan, "canonical_run_disabled");
-    return { plan, harnessCompleted: false, directExecuteStarted: false };
-  }
-
-  const harnessUp = await companyHarnessHealthy();
-  if (!harnessUp) {
-    plan = withFallback(plan, "harness_unhealthy");
-    return { plan, harnessCompleted: false, directExecuteStarted: false };
-  }
-
-  const harness = await runExtractedCompanyHarnessTurn({
-    taskId: params.taskId,
-    companyId: params.companyId,
-    prompt: params.prompt,
-    skillSlug: params.skillSlug,
-    backend,
-    workerLane: params.workerLane,
-    runId: params.runId,
-    maxWaitMs: params.maxWaitMs,
-  });
-
-  if (harness.error && !harness.events.length) {
-    plan = withFallback(plan, normalizeFallbackReason(harness.error ?? "harness_error"));
-    return {
-      plan,
-      harness,
-      harnessCompleted: false,
-      directExecuteStarted: false,
-      error: harness.error,
-      errorCode: "harness_failed",
-    };
-  }
-
-  return {
-    plan: { ...plan, harness_mode: "canonical_run" },
-    harness,
-    harnessCompleted: true,
-    directExecuteStarted: false,
-  };
+  plan = withFallback(plan, "canonical_run_disabled");
+  return { plan, harnessCompleted: false, directExecuteStarted: false };
 }
 
 export async function patchRunTurnPlan(

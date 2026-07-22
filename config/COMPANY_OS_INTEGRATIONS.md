@@ -11,7 +11,7 @@ Canonical Company OS chat model: **`openai/gpt-oss-120b:free`** via OpenRouter. 
 | **codegraph** | Pre-indexed code KG | Injected into `repo-intel` prompts (fewer tool rounds) | `HSM_CODEGRAPH_URL` or `HSM_CODEGRAPH_CLI` |
 | **graphjin** | Data + code graph ([GraphJin](https://github.com/dosco/graphjin)) | Optional prefix when gateway or snapshot configured | `HSM_GRAPHJIN_URL` / `HSM_GRAPHJIN_SNAPSHOT_PATH` |
 | **graphify** | Company + infra KG + skills | Injected for full-company skills (`orchestrate-review`, etc.) | `HSM_GRAPHIFY_URL` |
-| **Ax** | Typed DSPy programs ([ax-llm/ax](https://github.com/ax-llm/ax)) | Optional sidecar `POST /run-ax` | `HSM_CLAUDE_HARNESS=1`, `HSM_AX_*` |
+| **Ax** | Typed DSPy programs ([ax-llm/ax](https://github.com/ax-llm/ax)) | Optional standalone eval/observation sidecar; never Company task authority | `HSM_CLAUDE_HARNESS=1`, `HSM_AX_*` |
 | **osiris** | OSINT | Opt-in intel block on `osiris-intel` skill only | `HSM_OSIRIS_ENABLED=1` |
 
 **Unified stack overview:** [`COMPANY_OS_UNIFIED_STACK.md`](./COMPANY_OS_UNIFIED_STACK.md)

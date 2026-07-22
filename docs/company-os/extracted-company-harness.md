@@ -1,4 +1,10 @@
-# Extracted Company harness (any model)
+# Extracted Company harness (standalone protocol/eval compatibility)
+
+> Gate 4 isolation: this wrapper is not a supported Company execution or
+> settlement path. Canonical operator work calls Rust `execute-worker`
+> directly, and supported worker backends enter `RuntimeSession`. The wrapper
+> remains useful for protocol-shape tests and eval clients that do not settle a
+> Company task from its inferred `CompletionEvent` stream.
 
 Codex / Claude Code **shape** without requiring their CLIs:
 
@@ -45,4 +51,6 @@ curl -sN http://127.0.0.1:3848/run -H 'Content-Type: application/json' \
   -d '{"task_id":"<uuid>","company_id":"<uuid>","prompt":"/agent …","driver":"company","worker_backend":"rlm_repl"}'
 ```
 
-Rust controller: `POST /api/company/tasks/:id/execute` with `backend=claude_harness` still calls `/run` (set `HSM_HARNESS_DRIVER=company` globally).
+The Rust controlled-execute endpoint rejects `backend=claude_harness` and
+`backend=ax_harness` with HTTP 410. Call this standalone endpoint only for
+protocol/eval compatibility; it is not task authority.

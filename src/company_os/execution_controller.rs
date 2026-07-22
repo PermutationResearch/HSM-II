@@ -1,7 +1,15 @@
 //! Single-writer execution controller — routes task runs to registered backends.
 //!
-//! Backends: native Hermes worker (default), Claude harness (`/run`), Ax harness (`/run-ax`),
-//! remote daemon (checkout + poll; no direct RPC yet).
+//! Supported backends: native Hermes worker (default), RLM REPL, and remote
+//! daemon (checkout + poll; no direct RPC yet). The historical Claude/Ax HTTP
+//! harness protocol remains below for standalone compatibility tests and
+//! reconciliation of already-running records, but cannot admit new Company
+//! task execution because it owns a separate inferred terminal grammar.
+
+// Gate 4 deliberately leaves the legacy parser/settlement implementation
+// compiled for compatibility tests and stale-run recovery while removing every
+// production admission edge. Gate 6 owns physical module retirement.
+#![allow(dead_code)]
 
 use axum::{
     body::Bytes,
@@ -972,18 +980,6 @@ fn harness_control_token() -> Option<String> {
 }
 
 pub fn list_backends() -> Vec<ExecutionBackendInfo> {
-    let harness = match harness_base_url() {
-        Ok(harness) => harness,
-        Err(error) => {
-            tracing::warn!(
-                target: "hsm.execution_controller",
-                error = %error,
-                "harness backend configuration rejected"
-            );
-            None
-        }
-    };
-    let harness_ok = harness.is_some();
     vec![
         ExecutionBackendInfo {
             id: "native_hermes".to_string(),
@@ -992,28 +988,6 @@ pub fn list_backends() -> Vec<ExecutionBackendInfo> {
             available: true,
             endpoint: None,
             notes: Some("POST /api/company/tasks/:id/execute-worker (default)".to_string()),
-        },
-        ExecutionBackendInfo {
-            id: "claude_harness".to_string(),
-            label: "Claude Code harness".to_string(),
-            kind: "http_ndjson".to_string(),
-            available: harness_ok,
-            endpoint: harness
-                .as_ref()
-                .and_then(|base| harness_endpoint_url(base, "claude_harness").ok())
-                .map(|url| url.to_string()),
-            notes: None,
-        },
-        ExecutionBackendInfo {
-            id: "ax_harness".to_string(),
-            label: "Ax typed harness".to_string(),
-            kind: "http_ndjson".to_string(),
-            available: harness_ok,
-            endpoint: harness
-                .as_ref()
-                .and_then(|base| harness_endpoint_url(base, "ax_harness").ok())
-                .map(|url| url.to_string()),
-            notes: None,
         },
         ExecutionBackendInfo {
             id: "rlm_repl".to_string(),
@@ -1046,7 +1020,7 @@ pub fn list_backends() -> Vec<ExecutionBackendInfo> {
 
 #[derive(Debug, Deserialize)]
 pub struct ControlledExecuteBody {
-    /// `native_hermes` | `rlm_repl` | `claude_harness` | `ax_harness` | `remote_daemon`
+    /// `native_hermes` | `rlm_repl` | `remote_daemon`
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]
@@ -1166,9 +1140,14 @@ async fn post_controlled_execute(
                 "result": out.0,
             })))
         }
-        "claude_harness" | "ax_harness" => {
-            dispatch_harness_backend(&st, task_id, &backend, &body).await
-        }
+        "claude_harness" | "ax_harness" => Err((
+            StatusCode::GONE,
+            Json(json!({
+                "error": "legacy harness execution is isolated from Company task settlement",
+                "backend": backend,
+                "supported": ["native_hermes", "rlm_repl", "remote_daemon"],
+            })),
+        )),
         "remote_daemon" => {
             let Some(ref pool) = st.company_db else {
                 return Err(no_db());
@@ -1205,7 +1184,7 @@ async fn post_controlled_execute(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": format!("unknown backend: {other}"),
-                "allowed": ["native_hermes", "rlm_repl", "claude_harness", "ax_harness", "remote_daemon"],
+                "allowed": ["native_hermes", "rlm_repl", "remote_daemon"],
             })),
         )),
     }
@@ -2277,6 +2256,19 @@ mod tests {
             "success": true,
             "harness_state": "completed"
         })
+    }
+
+    #[test]
+    fn supported_registry_excludes_legacy_harness_lifecycles() {
+        let ids: Vec<String> = list_backends()
+            .into_iter()
+            .map(|backend| backend.id)
+            .collect();
+        assert!(ids.contains(&"native_hermes".to_string()));
+        assert!(ids.contains(&"rlm_repl".to_string()));
+        assert!(ids.contains(&"remote_daemon".to_string()));
+        assert!(!ids.contains(&"claude_harness".to_string()));
+        assert!(!ids.contains(&"ax_harness".to_string()));
     }
 
     async fn install_receipt_failure(pool: &PgPool, event_type: &str) {

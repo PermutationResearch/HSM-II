@@ -21,10 +21,12 @@ Every agent-chat turn produces a **`TurnPlan`** before any model or worker call.
 ## Worker path (one engine)
 
 ```
-dispatch → optional Ax gate → POST harness /run (driver=company) → execute-worker → rlm_repl
+dispatch → execute-worker → RuntimeSession → native_hermes | rlm_repl | coding_worker
 ```
 
-Direct `execute-worker` from Next is **fallback only** (`harness_mode: direct_execute_fallback`), same `run_id`.
+`harness_mode: direct_execute_fallback` is a compatibility field name for the
+canonical direct runtime path. The extracted `/run` wrapper and Ax gate are
+isolated protocol/eval tooling and cannot finalize an operator run.
 
 ## worker_lite vs worker_full (mechanical)
 
@@ -39,8 +41,8 @@ Enforced in Rust: `worker_lane` on `execute-worker`, prompt policy, REPL lite gu
 
 | Condition | Behavior |
 |-----------|----------|
-| Harness healthy | `canonical_run` |
-| Harness down, executor OK | `direct_execute_fallback` + enumerated `fallback_reason` |
+| Supported worker | Direct `execute-worker` runtime path |
+| Saved legacy harness profile | Falls back to a supported runtime lane |
 | Executor down (rlm_repl) | HTTP 503 typed error — no chat apology |
 | Chat classified but actionable | **Promotion** → `turn_upgraded` event, worker dispatch (one-way) |
 
@@ -58,7 +60,7 @@ Enforced in Rust: `worker_lane` on `execute-worker`, prompt policy, REPL lite gu
 
 ## Env
 
-- `HSM_CANONICAL_WORKER_RUN=1` — `/run` required (default in qwen3 profile)
+- `HSM_CANONICAL_WORKER_RUN` — retired compatibility flag; Company execution always uses the direct runtime path
 - `HSM_WORKER_BACKEND_EXPERIMENTAL=native_hermes` — opt-in ReAct backend
 - `HSM_OPERATOR_CHAT_DEBUG_PLAN=1` — route debug (console pill: future)
 

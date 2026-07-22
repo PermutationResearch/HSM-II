@@ -1,4 +1,3 @@
-import { companyHarnessHealthy } from "@/app/lib/agent-chat-company-harness";
 import { executorReachable } from "@/app/lib/canonical-worker-dispatch";
 import {
   parseExecutionProfileCookie,
@@ -25,7 +24,7 @@ function ralphIterationsFromPower(power: PowerModeState | null | undefined): num
 }
 
 function canonicalRunPreferred(): boolean {
-  return process.env.HSM_CANONICAL_WORKER_RUN !== "0";
+  return false;
 }
 
 export async function resolveProfileDispatchFromRequest(params: {
@@ -37,17 +36,14 @@ export async function resolveProfileDispatchFromRequest(params: {
   const tier = operatorTierFromRequest(params.cookieHeader);
   const power = params.powerMode ?? parsePowerModeCookieHeader(params.cookieHeader);
   const profileId = parseExecutionProfileCookie(params.cookieHeader);
-  const [harnessHealthy, executorHealthy] = await Promise.all([
-    companyHarnessHealthy(),
-    executorReachable(),
-  ]);
+  const executorHealthy = await executorReachable();
 
   const dispatch = resolveExecutionProfileDispatch({
     profileId,
     tier,
     registry: params.registry ?? [],
     fallbackBackend: params.fallbackBackend,
-    harnessHealthy,
+    harnessHealthy: false,
     executorHealthy,
     ralphIterationsFromPower: ralphIterationsFromPower(power),
     canonicalRunPreferred: canonicalRunPreferred(),
