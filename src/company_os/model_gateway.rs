@@ -12,8 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
-use super::workspace_catalog::decrypt_company_secret_stored;
-
 #[derive(Clone)]
 pub struct ActiveLlmGateway {
     pub pool: PgPool,
@@ -177,8 +175,8 @@ async fn load_byo_openrouter_key(
     pool: &PgPool,
     company_id: Uuid,
 ) -> Result<Option<String>, String> {
-    let row: Option<(String,)> = sqlx::query_as(
-        r#"SELECT secret_value FROM company_credentials
+    let row: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT provider_key,secret_value FROM company_credentials
            WHERE company_id = $1
              AND provider_key IN ('openrouter_api_key', 'openrouter', 'openrouter_byo')
              AND status = 'connected'
@@ -193,10 +191,12 @@ async fn load_byo_openrouter_key(
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let Some((enc,)) = row else {
+    let Some((provider_key, enc)) = row else {
         return Ok(None);
     };
-    let plain = decrypt_company_secret_stored(&enc).map_err(|e| e.to_string())?;
+    let context = super::workspace_catalog::company_credential_context(company_id, &provider_key);
+    let plain = super::workspace_catalog::decrypt_company_secret_stored_for(&context, &enc)
+        .map_err(|e| e.to_string())?;
     let t = plain.trim();
     if t.is_empty() {
         return Ok(None);

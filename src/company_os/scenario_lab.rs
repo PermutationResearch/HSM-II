@@ -6,7 +6,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -14,16 +14,88 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::http_api::emit_task_event;
+use super::work_package_governance::{
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_text, redact_value,
+    resolve_principal_tx, with_governance,
+};
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
 const MAX_PROMPT_CHARS: usize = 8_000;
 const MAX_TITLE_CHARS: usize = 120;
+const SCENARIO_GOVERNANCE_SCOPE: &str = "company_os:scenario";
+
+async fn scenario_governance_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let (actor, auth) =
+        resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    if auth.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated principal token required for Scenario Lab mutations"}),
+            ),
+        ));
+    }
+    let governance = governance_context_tx(
+        tx,
+        company_id,
+        &actor,
+        SCENARIO_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(|e| db_err("scenario_lab.governance", e))?;
+    let unscoped = governance["delegation"]["mode"] == "unscoped_bearer";
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|e| db_err("scenario_lab.delegation_policy", e))?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"delegation required for company_os:scenario"})),
+        ));
+    }
+    Ok((actor, governance))
+}
+
+async fn write_scenario_receipt(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    scenario_id: Uuid,
+    payload: Value,
+    governance: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,$3,'company_scenario',$4,$5,'info','system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(scenario_id.to_string())
+    .bind(SqlxJson(with_governance(
+        redact_value(&payload),
+        governance,
+    )))
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| db_err("scenario_lab.receipt", e))?;
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 struct ScenarioRequest {
@@ -155,13 +227,21 @@ async fn list_scenarios(
 async fn create_scenario(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ScenarioRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
     let input = normalize_input(body, None, None, None, None)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("scenario_lab.create.begin", e))?;
+    let (actor, governance) =
+        scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
 
     let scenario = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"
@@ -181,12 +261,33 @@ async fn create_scenario(
     .bind(SqlxJson(input.assumptions))
     .bind(SqlxJson(input.data_inputs))
     .bind(&input.created_by)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("scenario_lab.create_scenario", e))?
     .0;
+    let scenario_id = scenario
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(|| db_err("scenario_lab.create.id", "inserted scenario missing id"))?;
+    write_scenario_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "scenario_created",
+        scenario_id,
+        json!({"scenario":&scenario}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("scenario_lab.create.commit", e))?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "scenario": scenario }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "scenario": scenario, "governance": governance })),
+    ))
 }
 
 async fn get_scenario(
@@ -204,18 +305,22 @@ async fn get_scenario(
 async fn run_new_scenario(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ScenarioRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
     let input = normalize_input(body, None, None, None, None)?;
 
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("scenario_lab.run_new.begin", e))?;
+    let (actor, governance) =
+        scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
     let scenario_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO company_scenarios
@@ -235,7 +340,18 @@ async fn run_new_scenario(
     .await
     .map_err(|e| db_err("scenario_lab.run_new.insert_scenario", e))?;
 
-    let response = materialize_run(&mut tx, company_id, scenario_id, input).await?;
+    let response =
+        materialize_run(&mut tx, company_id, scenario_id, input, &actor, &governance).await?;
+    write_scenario_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "scenario_run_created",
+        scenario_id,
+        json!({"run_id":response["run"]["id"],"tasks_created":response["tasks_created"]}),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("scenario_lab.run_new.commit", e))?;
@@ -246,6 +362,7 @@ async fn run_new_scenario(
 async fn run_existing_scenario(
     State(st): State<ConsoleState>,
     Path((company_id, scenario_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<ScenarioRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -253,10 +370,13 @@ async fn run_existing_scenario(
     };
     verify_company(pool, company_id).await?;
 
+    let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("scenario_lab.run_existing.begin", e))?;
+    let (actor, governance) =
+        scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
     let defaults = sqlx::query_as::<_, (String, String, String, SqlxJson<Value>, SqlxJson<Value>)>(
         r#"
         SELECT title, prompt, scenario_type, assumptions, data_inputs
@@ -290,7 +410,18 @@ async fn run_existing_scenario(
     .await
     .map_err(|e| db_err("scenario_lab.run_existing.mark_running", e))?;
 
-    let response = materialize_run(&mut tx, company_id, scenario_id, input).await?;
+    let response =
+        materialize_run(&mut tx, company_id, scenario_id, input, &actor, &governance).await?;
+    write_scenario_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "scenario_rerun_created",
+        scenario_id,
+        json!({"run_id":response["run"]["id"],"tasks_created":response["tasks_created"]}),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("scenario_lab.run_existing.commit", e))?;
@@ -303,6 +434,8 @@ async fn materialize_run(
     company_id: Uuid,
     scenario_id: Uuid,
     input: ScenarioInput,
+    actor: &str,
+    governance: &Value,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let source_task = fetch_source_task(tx, company_id, input.source_task_id).await?;
     let data_used = build_data_used(tx, company_id, &input, source_task.clone()).await?;
@@ -480,19 +613,23 @@ async fn materialize_run(
     .map_err(|e| db_err("scenario_lab.materialize_run.update_scenario", e))?;
 
     sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload)
-           VALUES ($1,$2,'scenario_lab_run_completed','scenario_run',$3,$4)"#,
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, origin)
+           VALUES ($1,$2,'scenario_lab_run_completed','scenario_run',$3,$4,'system')"#,
     )
     .bind(company_id)
-    .bind(&input.created_by)
+    .bind(actor)
     .bind(run_id.to_string())
-    .bind(SqlxJson(json!({
-        "scenario_id": scenario_id,
-        "report_id": report_id,
-        "task_id": ledger_task_id,
-        "tasks_created": proof["tasks_created"],
-        "confidence": confidence
-    })))
+    .bind(SqlxJson(with_governance(
+        json!({
+            "scenario_id": scenario_id,
+            "report_id": report_id,
+            "task_id": ledger_task_id,
+            "tasks_created": proof["tasks_created"],
+            "confidence": confidence
+        }),
+        governance,
+    )))
     .execute(&mut **tx)
     .await
     .map_err(|e| db_err("scenario_lab.materialize_run.governance", e))?;
@@ -667,15 +804,34 @@ async fn build_data_used(
         "waiting": waiting,
         "blocked": blocked
     }));
-    match super::business_data::scenario_data_snapshot(tx, company_id).await {
-        Ok(snapshot) => items.push(snapshot),
-        Err(err) => items.push(json!({
-            "kind": "canonical_business_data_unavailable",
-            "source": "company_intelligence_data_layer",
-            "error": err.to_string(),
-            "note": "Scenario completed without canonical CRM/ERP/finance/order/inventory/support signals."
-        })),
-    }
+    // The canonical-data snapshot is a best-effort enrichment. Run it inside a
+    // SAVEPOINT so that if any of its reads fail, the rollback is local and the
+    // outer transaction — which still has the scenario run to persist — is not
+    // left in an aborted state.
+    let snapshot = {
+        let mut sp = (&mut *tx)
+            .begin()
+            .await
+            .map_err(|e| db_err("scenario_lab.build_data_used.snapshot_savepoint", e))?;
+        match super::business_data::scenario_data_snapshot(&mut sp, company_id).await {
+            Ok(snapshot) => {
+                sp.commit()
+                    .await
+                    .map_err(|e| db_err("scenario_lab.build_data_used.snapshot_commit", e))?;
+                snapshot
+            }
+            Err(err) => {
+                let _ = sp.rollback().await;
+                json!({
+                    "kind": "canonical_business_data_unavailable",
+                    "source": "company_intelligence_data_layer",
+                    "error": err.to_string(),
+                    "note": "Scenario completed without canonical CRM/ERP/finance/order/inventory/support signals."
+                })
+            }
+        }
+    };
+    items.push(snapshot);
     if let Some(task) = source_task {
         items.push(json!({
             "kind": "source_task",
@@ -857,7 +1013,12 @@ fn normalize_input(
     if prompt.chars().count() > MAX_PROMPT_CHARS {
         return Err(bad_request("prompt too long"));
     }
+    // Scrub the source before *any* title/type/assumption derivation so a
+    // credential cannot leak into a derived field even if that field is later
+    // persisted independently of the prompt.
+    let prompt = redact_secret_text(&prompt);
     let title = clean_optional(body.title)
+        .map(|title| redact_secret_text(&title))
         .or(default_title)
         .unwrap_or_else(|| derive_title(&prompt));
     let scenario_type = normalize_scenario_type(body.scenario_type.or(default_type), &prompt)?;
@@ -869,14 +1030,18 @@ fn normalize_input(
     );
     let data_inputs = Value::Array(value_array(body.data_inputs.unwrap_or(default_data_inputs)));
     let created_by = clean_optional(body.created_by).unwrap_or_else(|| "operator".to_string());
+    // Redact caller-supplied content at this single normalization sink, before
+    // it is persisted or materialized into run events. Free-text and structured
+    // fields get the entropy-strength pass; `created_by` is an identity, so it
+    // uses the gentler prefix-only redactor that preserves legitimate names.
     Ok(ScenarioInput {
-        title: truncate(&title, MAX_TITLE_CHARS),
+        title: truncate(&redact_secret_text(&title), MAX_TITLE_CHARS),
         prompt,
         scenario_type,
         source_task_id: body.source_task_id,
-        assumptions,
-        data_inputs,
-        created_by,
+        assumptions: redact_value(&assumptions),
+        data_inputs: redact_value(&data_inputs),
+        created_by: redact_text(&created_by),
         create_tasks: body.create_tasks.unwrap_or(true),
     })
 }
@@ -1244,4 +1409,96 @@ fn truncate(input: &str, max_chars: usize) -> String {
         out.push_str("...");
     }
     out
+}
+
+#[cfg(test)]
+mod governance_adoption_tests {
+    use super::*;
+
+    fn body(secret: &str) -> ScenarioRequest {
+        ScenarioRequest {
+            title: Some(format!("Investigate {secret}")),
+            prompt: Some(format!("What happens if {secret} is exposed?")),
+            scenario_type: Some("risk".into()),
+            source_task_id: None,
+            assumptions: Some(json!({"api_key": secret, "note": format!("keep {secret} safe")})),
+            data_inputs: Some(
+                json!([{"credential": secret}, {"note": format!("input {secret}")} ]),
+            ),
+            created_by: Some("operator".into()),
+            create_tasks: Some(false),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn scenario_run_redacts_caller_input_before_persistence(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('scenario-governance', 'Scenario Governance') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','owner') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsm_principal_scenario_test";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'operator',$2,'test','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(token))
+            .bind(principal_id)
+            .execute(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-scenario-governance"),
+            Some(pool.clone()),
+        );
+        let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+
+        let response =
+            run_new_scenario(State(state), Path(company_id), headers, Json(body(secret)))
+                .await
+                .expect("scenario run created")
+                .1
+                 .0;
+
+        assert!(!response.to_string().contains(secret));
+        let persisted: Value = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            r#"SELECT jsonb_build_object(
+                   'scenario', to_jsonb(s),
+                   'run', to_jsonb(r),
+                   'report', to_jsonb(rep),
+                   'events', COALESCE((SELECT jsonb_agg(to_jsonb(e)) FROM company_scenario_events e WHERE e.run_id=r.id), '[]'::jsonb)
+               )
+               FROM company_scenarios s
+               JOIN company_scenario_runs r ON r.scenario_id=s.id
+               JOIN company_scenario_reports rep ON rep.run_id=r.id
+               WHERE s.company_id=$1
+               LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .0;
+        assert!(!persisted.to_string().contains(secret));
+
+        let completion: SqlxJson<Value> = sqlx::query_scalar(
+            r#"SELECT jsonb_build_object('origin',origin,'payload',payload)
+               FROM governance_events
+               WHERE company_id=$1 AND action='scenario_lab_run_completed'
+               ORDER BY created_at DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(completion.0["origin"], "system");
+        assert_eq!(
+            completion.0["payload"]["governance"]["scope"],
+            SCENARIO_GOVERNANCE_SCOPE
+        );
+    }
 }

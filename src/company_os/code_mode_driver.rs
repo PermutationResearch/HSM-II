@@ -1,0 +1,1348 @@
+//! Governed code-mode driver: wires the Phase 5 protocol core and the Phase 6
+//! deferred-tool catalog into the agent loop (beads
+//! `hsm-nanocodex-governed-code-mode-b5l` + `hsm-nanocodex-mcp-tool-search-ls8`).
+//!
+//! ## Provenance (Apache-2.0 §4)
+//!
+//! The observe/yield/wait/terminate semantics are derived from nanocodex
+//! `crates/nanocodex-tools/src/code_mode/mod.rs` (`observe_cell`,
+//! `CodeModeRuntime::{execute,wait}`), pinned at commit
+//! `81386c9885c96c91fba235d634e391b198e660f1`
+//! (<https://github.com/gakonst/nanocodex>, `MIT OR Apache-2.0`,
+//! Copyright (c) 2026 Nanocodex Contributors). Vendored reference source
+//! lives at `third_party/nanocodex/`; see its `PROVENANCE.md`.
+//!
+//! **Modifications from upstream:**
+//! - **The host is a SEAM, never a spawned process.** Upstream's cell actor
+//!   spawns and owns a raw `node` child. Here [`CodeModeHostTransport`] is an
+//!   injected transport; the production implementation is the governed
+//!   executor sandbox host (`services/executor`, a later arc of `b5l`). This
+//!   module contains no `Command::new` and no fallback host.
+//! - **Every nested call is authorization-gated.** Upstream dispatches
+//!   nested `tool_call`s straight into its registry. Here each dispatch goes
+//!   through the Phase 5 [`NestedCallPolicy`]; a denial is answered with
+//!   [`refusal_result_message`] and nothing executes.
+//! - **Deferred MCP contract enforced in the dispatch path.** `tool_search`
+//!   is served from the Phase 6 [`DeferredCatalog`] (search activates); an
+//!   `mcp__`-prefixed call is refused unless a search activated it, and an
+//!   activated tool whose remote transport is not yet wired fails closed
+//!   with an explicit error instead of pretending to run (MCP transports are
+//!   the `ls8` transports arc).
+//! - **Single live cell.** Upstream parks multiple concurrent cells behind a
+//!   shared-host mutex; this driver serializes at the API instead: `exec`
+//!   refuses while a cell is parked. Nested calls are serviced only during
+//!   an `exec`/`wait` observation window (a parked cell's calls wait for the
+//!   next `wait`), and they are dispatched sequentially, not concurrently.
+//! - Content items are opaque `serde_json::Value`s rendered as text/compact
+//!   JSON; the rich content model arrives with the phase that needs it.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use hsm_agent_tools::code_mode::{
+    encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellRegistry,
+    CellSession, ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
+};
+use hsm_agent_tools::tool_search::{DeferredCatalog, SearchInput, TOOL_SEARCH_NAME};
+use hsm_agent_tools::{ToolContext, ToolDefinition, ToolInput, Tools};
+use serde_json::Value;
+use std::sync::Arc;
+
+/// Upstream `INITIAL_YIELD` (non-test) and `DEFAULT_WAIT_YIELD`.
+const INITIAL_YIELD: Duration = Duration::from_secs(10);
+const DEFAULT_WAIT_YIELD: Duration = Duration::from_secs(10);
+/// Cell output budget applied before anything reaches the model.
+const OUTPUT_TOKEN_BUDGET: usize = hsm_agent_tools::code_mode::DEFAULT_MAX_OUTPUT_TOKENS;
+
+/// Transport to the governed code-mode host. The production implementation is
+/// the sandboxed executor service; tests use a scripted fake. The driver
+/// never spawns the host itself.
+#[async_trait::async_trait]
+pub trait CodeModeHostTransport: Send {
+    /// Sends one encoded protocol line (newline included) to the host.
+    async fn send_line(&mut self, line: Vec<u8>) -> Result<(), String>;
+    /// Receives the next protocol line's content (newline stripped), or
+    /// `None` at end of stream.
+    async fn recv_line(&mut self) -> Result<Option<Vec<u8>>, String>;
+    /// Hard-terminates the host (upstream kills the child process). The
+    /// governed host maps this to sandbox teardown.
+    async fn terminate(&mut self);
+}
+
+/// What the governed dispatch path decided about one nested tool call.
+///
+/// Every variant is evidence: the model's cell asked for something and the
+/// governed layer either ran it or refused it for a stated reason. A refusal
+/// is as important to record as an execution — "the cell tried to call `bash`
+/// and was denied" is exactly the trail an operator needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DispatchDecision {
+    /// Durable admission recorded before any mutating or external effect.
+    Admitted,
+    /// The policy allowed it and the ToolRegistry ran it.
+    Executed { success: bool },
+    /// [`NestedCallPolicy`] denied it; the tool never ran.
+    RefusedByPolicy { reason: String },
+    /// An `mcp__` tool was called before any `tool_search` activated it.
+    RefusedNotActivated,
+    /// Activated, but the remote MCP call transport is not wired yet.
+    RefusedNoTransport,
+    /// The name is not in the registry.
+    UnknownTool,
+    /// Arguments could not be decoded for the tool.
+    InvalidArguments,
+    /// The built-in deferred-tool search ran.
+    ToolSearch { success: bool },
+}
+
+/// One nested-dispatch evidence record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchReceipt {
+    pub session_id: String,
+    pub cell_id: u64,
+    pub call_id: u64,
+    pub tool_name: String,
+    pub decision: DispatchDecision,
+}
+
+/// Sink for per-call capability evidence. The production implementation
+/// projects into `governance_events`; tests use a recording fake. Kept as a
+/// seam so this driver stays free of Postgres.
+#[async_trait::async_trait]
+pub trait DispatchReceipts: Send + Sync {
+    async fn record(&self, receipt: DispatchReceipt) -> Result<(), String>;
+}
+
+/// Result of one `exec` or `wait` observation window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeModeOutcome {
+    /// Human-readable status + output block (upstream `with_status` shape).
+    pub output: String,
+    pub success: bool,
+    /// `Some(cell_id)` when the cell is still running (yielded/timed out).
+    pub running_cell: Option<u64>,
+    /// Notifications emitted by the cell during this window.
+    pub notifications: Vec<String>,
+    /// Nested tool calls dispatched during this window.
+    pub nested_calls: usize,
+}
+
+struct LiveCell {
+    session: CellSession,
+}
+
+/// Drives governed code-mode cells over an injected host transport, routing
+/// every nested tool call through the policy gate, the Phase 4 [`Tools`]
+/// registry, and the Phase 6 deferred catalog.
+pub struct CodeModeDriver<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> {
+    transport: T,
+    policy: P,
+    tools: Arc<Tools>,
+    catalog: DeferredCatalog,
+    registry: CellRegistry,
+    stored: HashMap<String, Value>,
+    session_id: String,
+    live: Option<LiveCell>,
+    /// Mandatory durable evidence sink. A call cannot execute unless its
+    /// admission receipt persists first.
+    receipts: Arc<dyn DispatchReceipts>,
+}
+
+impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver<T, P> {
+    pub fn new(
+        transport: T,
+        policy: P,
+        tools: Arc<Tools>,
+        catalog: DeferredCatalog,
+        session_id: impl Into<String>,
+        receipts: Arc<dyn DispatchReceipts>,
+    ) -> Self {
+        Self {
+            transport,
+            policy,
+            tools,
+            catalog,
+            registry: CellRegistry::new(),
+            stored: HashMap::new(),
+            session_id: session_id.into(),
+            live: None,
+            receipts,
+        }
+    }
+
+    /// Read-only transport diagnostics, used by live boundary probes to
+    /// inspect executor-owned sandbox and evidence attestations.
+    #[must_use]
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// Records one dispatch decision. Persistence failure is authoritative:
+    /// callers must refuse admission or surface a failed outcome.
+    async fn receipt(
+        &self,
+        cell_id: u64,
+        call_id: u64,
+        tool_name: &str,
+        decision: DispatchDecision,
+    ) -> Result<(), String> {
+        self.receipts
+            .record(DispatchReceipt {
+                session_id: self.session_id.clone(),
+                cell_id,
+                call_id,
+                tool_name: tool_name.to_owned(),
+                decision,
+            })
+            .await
+    }
+
+    /// The compact prompt surface: `exec`, `wait`, and `tool_search` only.
+    /// The deferred catalog's tools stay OUT of the prompt until activated —
+    /// that is the Phase 6 contract; activated definitions are added by the
+    /// embedder via [`CodeModeDriver::activated_definitions`].
+    #[must_use]
+    pub fn initial_definitions(&self, sources: &[(String, Option<String>)]) -> Vec<ToolDefinition> {
+        vec![
+            exec_definition(),
+            wait_definition(),
+            hsm_agent_tools::tool_search::tool_search_definition(sources),
+        ]
+    }
+
+    /// Definitions of deferred tools a search has activated.
+    #[must_use]
+    pub fn activated_definitions(&self) -> Vec<ToolDefinition> {
+        self.catalog.available_definitions()
+    }
+
+    /// Starts a cell from raw `exec` source (optionally pragma-led) and
+    /// observes it until terminal, yield, or the yield deadline.
+    pub async fn exec(&mut self, source: &str) -> CodeModeOutcome {
+        let started_at = Instant::now();
+        if self.live.is_some() {
+            return failed(
+                started_at,
+                "a code-mode cell is already running; `wait` on it (or terminate it) first",
+            );
+        }
+        let parsed = match parse_exec_source(source) {
+            Ok(parsed) => parsed,
+            Err(message) => return failed(started_at, &message),
+        };
+        let cell_id = self.registry.allocate_cell_id();
+        let mut tool_metadata: Vec<Value> = Vec::new();
+        for definition in self
+            .tools
+            .definitions()
+            .into_iter()
+            .chain(self.catalog.available_definitions())
+        {
+            match serde_json::to_value(&definition) {
+                Ok(value) => tool_metadata.push(value),
+                Err(error) => {
+                    return failed(
+                        started_at,
+                        &format!("failed to encode tool metadata: {error}"),
+                    )
+                }
+            }
+        }
+        let message =
+            ExecuteMessage::new(cell_id, &parsed.code, tool_metadata, self.stored.clone());
+        let line = match encode_protocol_line(&message) {
+            Ok(line) => line,
+            Err(error) => return failed(started_at, &error.to_string()),
+        };
+        if let Err(error) = self.transport.send_line(line).await {
+            return failed(
+                started_at,
+                &format!("failed to start code-mode cell: {error}"),
+            );
+        }
+        self.live = Some(LiveCell {
+            session: CellSession::new(cell_id),
+        });
+        let yield_after = parsed
+            .yield_time_ms
+            .map_or(INITIAL_YIELD, Duration::from_millis);
+        self.observe(started_at, yield_after).await
+    }
+
+    /// `wait` tool: resumes, re-times, or terminates the parked cell.
+    pub async fn wait(&mut self, arguments_json: &str) -> CodeModeOutcome {
+        let started_at = Instant::now();
+        let arguments = match WaitArguments::parse(arguments_json) {
+            Ok(arguments) => arguments,
+            Err(message) => return failed(started_at, &message),
+        };
+        let cell_id = match arguments.numeric_cell_id() {
+            Ok(cell_id) => cell_id,
+            Err(message) => return failed(started_at, &message),
+        };
+        let live_id = self.live.as_ref().map(|live| live.session.cell_id());
+        if live_id != Some(cell_id) {
+            return failed(started_at, &format!("exec cell {cell_id} was not found"));
+        }
+        if arguments.terminate {
+            self.transport.terminate().await;
+            self.live = None;
+            return CodeModeOutcome {
+                output: format!(
+                    "Script terminated\nWall time {:.1} seconds\nOutput:\nexec cell {cell_id} was terminated",
+                    started_at.elapsed().as_secs_f64()
+                ),
+                success: true,
+                running_cell: None,
+                notifications: Vec::new(),
+                nested_calls: 0,
+            };
+        }
+        let yield_after = arguments
+            .yield_time_ms
+            .map_or(DEFAULT_WAIT_YIELD, Duration::from_millis);
+        self.observe(started_at, yield_after).await
+    }
+
+    /// Reads host events until the cell yields, terminates, fails, or the
+    /// deadline passes (upstream `observe_cell`).
+    async fn observe(&mut self, started_at: Instant, yield_after: Duration) -> CodeModeOutcome {
+        let deadline = tokio::time::Instant::now() + yield_after;
+        let mut notifications = Vec::new();
+        let mut nested_calls = 0_usize;
+        loop {
+            let Some(live) = self.live.as_mut() else {
+                return failed(started_at, "no live code-mode cell");
+            };
+            let cell_id = live.session.cell_id();
+            let received = match tokio::time::timeout_at(deadline, self.transport.recv_line()).await
+            {
+                // Deadline: the cell keeps running; control returns to the
+                // model with the wait handle.
+                Err(_) => {
+                    return running(started_at, cell_id, notifications, nested_calls);
+                }
+                Ok(Ok(received)) => received,
+                Ok(Err(error)) => {
+                    self.fail_host().await;
+                    return failed(
+                        started_at,
+                        &format!("failed to read local code-mode host: {error}"),
+                    );
+                }
+            };
+            let Some(line) = received else {
+                // EOF: a terminal exits this loop immediately, so reaching
+                // end-of-stream here is always the ended-before-result
+                // failure (`CellSession::on_eof` semantics).
+                self.live = None;
+                return failed(started_at, "local code-mode cell ended before a result");
+            };
+            let event = match serde_json::from_slice::<RuntimeEvent>(&line) {
+                Ok(event) => event,
+                Err(error) => {
+                    self.fail_host().await;
+                    return failed(
+                        started_at,
+                        &format!("local code-mode host emitted invalid JSON: {error}"),
+                    );
+                }
+            };
+            let action = match self
+                .live
+                .as_mut()
+                .expect("live cell")
+                .session
+                .on_event(event)
+            {
+                Ok(action) => action,
+                Err(error) => {
+                    self.fail_host().await;
+                    return failed(started_at, &error.to_string());
+                }
+            };
+            match action {
+                CellAction::DispatchNestedCall { id, name, input } => {
+                    nested_calls += 1;
+                    let response = self.dispatch_nested(cell_id, id, &name, input).await;
+                    let line = match encode_protocol_line(&response) {
+                        Ok(line) => line,
+                        Err(error) => {
+                            self.fail_host().await;
+                            return failed(started_at, &error.to_string());
+                        }
+                    };
+                    if let Err(error) = self.transport.send_line(line).await {
+                        self.fail_host().await;
+                        return failed(
+                            started_at,
+                            &format!("failed to return a nested tool result: {error}"),
+                        );
+                    }
+                }
+                CellAction::Notify { text } => notifications.push(text),
+                CellAction::Yielded { content } => {
+                    return CodeModeOutcome {
+                        output: with_status(
+                            &format!("Script running with cell ID {cell_id}"),
+                            started_at,
+                            &content,
+                        ),
+                        success: true,
+                        running_cell: Some(cell_id),
+                        notifications,
+                        nested_calls,
+                    };
+                }
+                CellAction::Completed { content, stored } => {
+                    hsm_agent_tools::code_mode::merge_stored(&mut self.stored, stored);
+                    self.live = None;
+                    return CodeModeOutcome {
+                        output: with_status("Script completed", started_at, &content),
+                        success: true,
+                        running_cell: None,
+                        notifications,
+                        nested_calls,
+                    };
+                }
+                CellAction::ScriptFailed {
+                    message,
+                    content,
+                    stored,
+                } => {
+                    hsm_agent_tools::code_mode::merge_stored(&mut self.stored, stored);
+                    self.live = None;
+                    let mut content = content;
+                    content.push(Value::String(format!("Script error:\n{message}")));
+                    return CodeModeOutcome {
+                        output: with_status("Script failed", started_at, &content),
+                        success: false,
+                        running_cell: None,
+                        notifications,
+                        nested_calls,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Routes one nested tool call: `tool_search` → catalog; `mcp__` names →
+    /// deferred-activation gate; everything else → policy gate → registry.
+    async fn dispatch_nested(
+        &mut self,
+        cell_id: u64,
+        call_id: u64,
+        name: &str,
+        input: Value,
+    ) -> ToolResultMessage {
+        // Every branch, including tool_search and deferred MCP, crosses the
+        // same capability boundary before it can inspect or mutate runtime
+        // state.
+        if let Err(reason) = self.policy.authorize(name, &input) {
+            if let Err(error) = self
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    DispatchDecision::RefusedByPolicy {
+                        reason: reason.clone(),
+                    },
+                )
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return refusal_result_message(cell_id, call_id, &reason);
+        }
+
+        if name == TOOL_SEARCH_NAME {
+            let parsed: Result<SearchInput, _> = serde_json::from_value(input);
+            let search = match parsed {
+                Ok(search) => search,
+                Err(error) => {
+                    if let Err(receipt_error) = self
+                        .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                        .await
+                    {
+                        return evidence_failure(cell_id, call_id, &receipt_error);
+                    }
+                    return ToolResultMessage::new(
+                        cell_id,
+                        call_id,
+                        Value::String(format!("invalid tool_search arguments: {error}")),
+                        false,
+                    );
+                }
+            };
+            if let Err(error) = self
+                .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            let message = match self.catalog.search(&search.query, search.limit) {
+                Ok(response) => match serde_json::to_value(&response) {
+                    Ok(value) => ToolResultMessage::new(cell_id, call_id, value, true),
+                    Err(error) => ToolResultMessage::new(
+                        cell_id,
+                        call_id,
+                        Value::String(format!("failed to encode search result: {error}")),
+                        false,
+                    ),
+                },
+                Err(message) => {
+                    ToolResultMessage::new(cell_id, call_id, Value::String(message), false)
+                }
+            };
+            if let Err(error) = self
+                .receipt(
+                    cell_id,
+                    call_id,
+                    name,
+                    DispatchDecision::ToolSearch {
+                        success: message.success,
+                    },
+                )
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return message;
+        }
+
+        if name.starts_with("mcp__") {
+            // Deferred contract: only a search-activated tool may be called.
+            if self.catalog.active_entry(name).is_none() {
+                if let Err(error) = self
+                    .receipt(
+                        cell_id,
+                        call_id,
+                        name,
+                        DispatchDecision::RefusedNotActivated,
+                    )
+                    .await
+                {
+                    return evidence_failure(cell_id, call_id, &error);
+                }
+                return refusal_result_message(
+                    cell_id,
+                    call_id,
+                    &format!("deferred MCP tool {name} was not activated by tool_search"),
+                );
+            }
+            // Activated, but the remote MCP call transport is a later `ls8`
+            // arc. Fail closed and say so — never pretend the call ran.
+            if let Err(error) = self
+                .receipt(cell_id, call_id, name, DispatchDecision::RefusedNoTransport)
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return ToolResultMessage::new(
+                cell_id,
+                call_id,
+                Value::String(format!(
+                    "MCP tool {name} is activated but the MCP call transport is not wired yet"
+                )),
+                false,
+            );
+        }
+
+        let Some(tool) = self.tools.get(name).cloned() else {
+            if let Err(error) = self
+                .receipt(cell_id, call_id, name, DispatchDecision::UnknownTool)
+                .await
+            {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return ToolResultMessage::new(
+                cell_id,
+                call_id,
+                Value::String(format!("unknown tool: {name}")),
+                false,
+            );
+        };
+        let tool_input = match ToolInput::function(&input) {
+            Ok(tool_input) => tool_input,
+            Err(error) => {
+                if let Err(receipt_error) = self
+                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .await
+                {
+                    return evidence_failure(cell_id, call_id, &receipt_error);
+                }
+                return ToolResultMessage::new(
+                    cell_id,
+                    call_id,
+                    Value::String(format!("invalid tool arguments: {error}")),
+                    false,
+                );
+            }
+        };
+        if let Err(error) = self
+            .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
+            .await
+        {
+            return evidence_failure(cell_id, call_id, &error);
+        }
+        let nested_call_id = format!("code-{call_id}");
+        let execution = tool
+            .execute(
+                tool_input,
+                ToolContext {
+                    session_id: &self.session_id,
+                    call_id: &nested_call_id,
+                },
+            )
+            .await;
+        if let Err(error) = self
+            .receipt(
+                cell_id,
+                call_id,
+                name,
+                DispatchDecision::Executed {
+                    success: execution.success,
+                },
+            )
+            .await
+        {
+            return evidence_failure(cell_id, call_id, &error);
+        }
+        // Upstream `execution.value()`: JSON output stays JSON, otherwise the
+        // raw text travels as a string.
+        let value = serde_json::from_str::<Value>(&execution.output)
+            .unwrap_or(Value::String(execution.output.clone()));
+        ToolResultMessage::new(cell_id, call_id, value, execution.success)
+    }
+
+    /// Host-level failure: terminate the transport and drop the live cell so
+    /// a poisoned host is never reused (upstream discards an unhealthy host).
+    async fn fail_host(&mut self) {
+        self.transport.terminate().await;
+        self.live = None;
+    }
+}
+
+fn evidence_failure(cell_id: u64, call_id: u64, error: &str) -> ToolResultMessage {
+    ToolResultMessage::new(
+        cell_id,
+        call_id,
+        Value::String(format!(
+            "tool call refused because durable dispatch evidence failed: {error}"
+        )),
+        false,
+    )
+}
+
+fn exec_definition() -> ToolDefinition {
+    ToolDefinition::function(
+        "exec",
+        "Runs JavaScript in the governed code-mode host. Provide raw JS source, \
+         optionally led by `// @exec: {\"yield_time_ms\": …, \"max_output_tokens\": …}`. \
+         Call registered tools as `tools[name](arguments)`.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "source": { "type": "string", "description": "Raw JavaScript source." }
+            },
+            "required": ["source"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn wait_definition() -> ToolDefinition {
+    ToolDefinition::function(
+        "wait",
+        "Waits on a yielded `exec` cell and returns new output or completion. \
+         Use only after `exec` returns `Script running with cell ID …`.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "cell_id": { "type": "string", "description": "Identifier of the running exec cell." },
+                "yield_time_ms": { "type": "number" },
+                "max_tokens": { "type": "number" },
+                "terminate": { "type": "boolean" }
+            },
+            "required": ["cell_id"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn render_content(content: &[Value]) -> String {
+    content
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => text.clone(),
+            Value::Object(object) => object
+                .get("text")
+                .and_then(Value::as_str)
+                .map_or_else(|| item.to_string(), str::to_owned),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn with_status(status: &str, started_at: Instant, content: &[Value]) -> String {
+    let header = format!(
+        "{status}\nWall time {:.1} seconds\nOutput:\n",
+        started_at.elapsed().as_secs_f64()
+    );
+    if content.is_empty() {
+        header
+    } else {
+        // The cell's output is budgeted BEFORE it reaches the model: a runaway
+        // script must not blow the context window. Truncation keeps the head
+        // and tail, so the opening context and the final result/error both
+        // survive. The status header is outside the budget so it is never the
+        // thing that gets cut.
+        let rendered = hsm_agent_tools::code_mode::truncate_output_text(
+            &render_content(content),
+            Some(OUTPUT_TOKEN_BUDGET),
+        );
+        format!("{header}{rendered}")
+    }
+}
+
+fn failed(started_at: Instant, message: &str) -> CodeModeOutcome {
+    CodeModeOutcome {
+        output: format!(
+            "Script failed\nWall time {:.1} seconds\nOutput:\n{message}",
+            started_at.elapsed().as_secs_f64()
+        ),
+        success: false,
+        running_cell: None,
+        notifications: Vec::new(),
+        nested_calls: 0,
+    }
+}
+
+fn running(
+    started_at: Instant,
+    cell_id: u64,
+    notifications: Vec<String>,
+    nested_calls: usize,
+) -> CodeModeOutcome {
+    CodeModeOutcome {
+        output: with_status(
+            &format!("Script running with cell ID {cell_id}"),
+            started_at,
+            &[],
+        ),
+        success: true,
+        running_cell: Some(cell_id),
+        notifications,
+        nested_calls,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hsm_agent_tools::tool_search::DeferredToolEntry;
+    use hsm_agent_tools::{Tool, ToolExecution};
+    use serde_json::{json, Map};
+
+    use super::*;
+
+    /// Scripted host: pops queued inbound lines, records outbound lines.
+    struct FakeHost {
+        inbound: VecDeque<Vec<u8>>,
+        outbound: Vec<Value>,
+        terminated: bool,
+        /// When true, `recv_line` on an empty queue pends forever (so the
+        /// observation deadline fires) instead of reporting EOF.
+        pend_when_empty: bool,
+    }
+
+    impl FakeHost {
+        fn scripted(events: &[Value]) -> Self {
+            Self {
+                inbound: events
+                    .iter()
+                    .map(|event| serde_json::to_vec(event).unwrap())
+                    .collect(),
+                outbound: Vec::new(),
+                terminated: false,
+                pend_when_empty: false,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CodeModeHostTransport for &mut FakeHost {
+        async fn send_line(&mut self, line: Vec<u8>) -> Result<(), String> {
+            let mut line = line;
+            line.pop(); // strip newline
+            self.outbound
+                .push(serde_json::from_slice(&line).expect("outbound json"));
+            Ok(())
+        }
+
+        async fn recv_line(&mut self) -> Result<Option<Vec<u8>>, String> {
+            match self.inbound.pop_front() {
+                Some(line) => Ok(Some(line)),
+                None if self.pend_when_empty => {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+                None => Ok(None),
+            }
+        }
+
+        async fn terminate(&mut self) {
+            self.terminated = true;
+        }
+    }
+
+    struct CountingReadTool(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Tool for CountingReadTool {
+        fn name(&self) -> &str {
+            "read"
+        }
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::function("read", "Reads a file", json!({"type": "object"}))
+        }
+        async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ToolExecution::text(r#"{"bytes": 42}"#)
+        }
+    }
+
+    fn tools(counter: &Arc<AtomicUsize>) -> Arc<Tools> {
+        Arc::new(
+            Tools::builder()
+                .tool(CountingReadTool(Arc::clone(counter)))
+                .build()
+                .unwrap(),
+        )
+    }
+
+    fn allow_all(_name: &str, _input: &Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordingReceipts {
+        seen: std::sync::Mutex<Vec<DispatchReceipt>>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl DispatchReceipts for RecordingReceipts {
+        async fn record(&self, receipt: DispatchReceipt) -> Result<(), String> {
+            if self.fail {
+                return Err("test evidence store unavailable".to_owned());
+            }
+            self.seen.lock().expect("receipts mutex").push(receipt);
+            Ok(())
+        }
+    }
+
+    fn test_driver<T, P>(
+        transport: T,
+        policy: P,
+        tools: Arc<Tools>,
+        catalog: DeferredCatalog,
+        session_id: impl Into<String>,
+    ) -> CodeModeDriver<T, P>
+    where
+        T: CodeModeHostTransport,
+        P: NestedCallPolicy + Send + Sync,
+    {
+        CodeModeDriver::new(
+            transport,
+            policy,
+            tools,
+            catalog,
+            session_id,
+            Arc::new(RecordingReceipts::default()),
+        )
+    }
+
+    fn catalog_with_drive() -> DeferredCatalog {
+        let mut catalog = DeferredCatalog::new(1);
+        let mut schema = Map::new();
+        schema.insert("type".to_owned(), json!("object"));
+        catalog.complete_server(
+            "drive",
+            Ok(vec![DeferredToolEntry::new(
+                "drive",
+                "files_search",
+                None,
+                "Search files in Google Drive",
+                &schema,
+                None,
+            )]),
+        );
+        catalog
+    }
+
+    #[tokio::test]
+    async fn exec_round_trip_dispatches_nested_calls_and_merges_stored() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {"path": "f"}}),
+            json!({"type": "done", "cell_id": 1, "content": [{"type": "input_text", "text": "42"}],
+                   "stored": {"answer": 42}}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver.exec("console.log(1)").await;
+        assert!(outcome.success, "outcome: {}", outcome.output);
+        assert!(outcome.output.starts_with("Script completed"));
+        assert_eq!(outcome.nested_calls, 1);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert_eq!(driver.stored["answer"], 42);
+        drop(driver);
+
+        // Wire fidelity: execute message first, then the JSON tool result.
+        assert_eq!(host.outbound[0]["type"], "execute");
+        assert_eq!(host.outbound[0]["cell_id"], 1);
+        assert_eq!(host.outbound[1]["type"], "tool_result");
+        assert_eq!(host.outbound[1]["value"], json!({"bytes": 42}));
+        assert_eq!(host.outbound[1]["success"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn stored_values_travel_into_the_next_cell() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "done", "cell_id": 1, "stored": {"k": "v"}}),
+            json!({"type": "done", "cell_id": 2}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        assert!(driver.exec("one()").await.success);
+        assert!(driver.exec("two()").await.success);
+        drop(driver);
+        assert_eq!(host.outbound[1]["type"], "execute");
+        assert_eq!(host.outbound[1]["stored"], json!({"k": "v"}));
+    }
+
+    #[tokio::test]
+    async fn a_policy_denied_call_is_refused_on_the_wire_and_never_executes() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let deny = |name: &str, _input: &Value| -> Result<(), String> {
+            Err(format!(
+                "{name} is outside the run authority capability set"
+            ))
+        };
+        let mut driver = test_driver(
+            &mut host,
+            deny,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(outcome.success);
+        assert_eq!(counter.load(Ordering::SeqCst), 0, "tool must not execute");
+        drop(driver);
+        assert_eq!(host.outbound[1]["type"], "tool_result");
+        assert_eq!(host.outbound[1]["success"], json!(false));
+        assert!(host.outbound[1]["value"]
+            .as_str()
+            .unwrap()
+            .contains("refused by policy"));
+    }
+
+    #[tokio::test]
+    async fn tool_search_activates_and_the_activation_gate_holds() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            // Before any search: the deferred tool is refused.
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            // The cell searches, activating the tool.
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            // Activated but transport-less: explicit fail-closed error.
+            json!({"type": "tool_call", "cell_id": 1, "id": 3,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            catalog_with_drive(),
+            "session-1",
+        );
+        let outcome = driver.exec("search()").await;
+        assert!(outcome.success);
+        assert_eq!(outcome.nested_calls, 3);
+        // The activation is visible to the embedder for prompt updates.
+        assert_eq!(driver.activated_definitions().len(), 1);
+        drop(driver);
+
+        let refusal = &host.outbound[1];
+        assert_eq!(refusal["success"], json!(false));
+        assert!(refusal["value"]
+            .as_str()
+            .unwrap()
+            .contains("was not activated by tool_search"));
+
+        let search = &host.outbound[2];
+        assert_eq!(search["success"], json!(true));
+        assert_eq!(
+            search["value"]["tools"][0]["name"],
+            json!("mcp__drive__files_search")
+        );
+
+        let gated = &host.outbound[3];
+        assert_eq!(gated["success"], json!(false));
+        assert!(gated["value"]
+            .as_str()
+            .unwrap()
+            .contains("transport is not wired yet"));
+    }
+
+    #[tokio::test]
+    async fn policy_denial_precedes_tool_search_and_deferred_mcp_branches() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let receipts = Arc::new(RecordingReceipts::default());
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "tool_search", "input": {"query": "drive"}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let deny = |name: &str, _input: &Value| -> Result<(), String> {
+            Err(format!("{name} is outside the capability set"))
+        };
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            deny,
+            tools(&counter),
+            catalog_with_drive(),
+            "session-1",
+            receipts.clone(),
+        );
+        let outcome = driver.exec("audit()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        assert!(driver.activated_definitions().is_empty());
+        let seen = receipts.seen.lock().expect("receipts mutex");
+        assert_eq!(seen.len(), 2);
+        assert!(seen
+            .iter()
+            .all(|receipt| matches!(receipt.decision, DispatchDecision::RefusedByPolicy { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_silent_cell_times_out_into_a_wait_handle_then_completes() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        host.pend_when_empty = true;
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver
+            .exec("// @exec: {\"yield_time_ms\": 20}\nslow()")
+            .await;
+        assert!(outcome.success);
+        assert_eq!(outcome.running_cell, Some(1));
+        assert!(outcome.output.contains("Script running with cell ID 1"));
+
+        // The host later produces the terminal; `wait` picks it up. Carry the
+        // parked cell into a fresh driver over the same host (same-module
+        // field access), releasing the old transport borrow first.
+        let live = driver.live.take();
+        drop(driver);
+        host.inbound
+            .push_back(serde_json::to_vec(&json!({"type": "done", "cell_id": 1})).unwrap());
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        driver.live = live;
+        let outcome = driver.wait(r#"{"cell_id":"1"}"#).await;
+        assert!(outcome.success, "outcome: {}", outcome.output);
+        assert!(outcome.output.starts_with("Script completed"));
+        assert_eq!(outcome.running_cell, None);
+    }
+
+    #[tokio::test]
+    async fn wait_terminate_stops_the_cell_and_tears_down_the_host() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        host.pend_when_empty = true;
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver
+            .exec("// @exec: {\"yield_time_ms\": 20}\nspin()")
+            .await;
+        assert_eq!(outcome.running_cell, Some(1));
+        let outcome = driver.wait(r#"{"cell_id":"1","terminate":true}"#).await;
+        assert!(outcome.success);
+        assert!(outcome.output.contains("was terminated"));
+        // The parked cell is gone: waiting on it again reports not-found.
+        let outcome = driver.wait(r#"{"cell_id":"1"}"#).await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("was not found"));
+        drop(driver);
+        assert!(host.terminated, "terminate must reach the transport");
+    }
+
+    #[tokio::test]
+    async fn a_foreign_cell_id_fails_the_host_closed() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host =
+            FakeHost::scripted(&[json!({"type": "notify", "cell_id": 99, "text": "hijack"})]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(!outcome.success);
+        assert!(outcome
+            .output
+            .contains("returned cell 99 while executing cell 1"));
+        assert!(host.terminated, "a poisoned host must be torn down");
+    }
+
+    #[tokio::test]
+    async fn eof_before_a_terminal_is_a_failure() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("ended before a result"));
+    }
+
+    #[tokio::test]
+    async fn exec_refuses_while_a_cell_is_parked() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        host.pend_when_empty = true;
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        assert_eq!(
+            driver
+                .exec("// @exec: {\"yield_time_ms\": 20}\na()")
+                .await
+                .running_cell,
+            Some(1)
+        );
+        let outcome = driver.exec("b()").await;
+        assert!(!outcome.success);
+        assert!(outcome.output.contains("already running"));
+    }
+
+    /// Every nested dispatch decision — executed AND refused — must leave an
+    /// evidence record, so an operator can see what cell code attempted and
+    /// what the governed layer did about it.
+    #[tokio::test]
+    async fn every_nested_dispatch_decision_is_receipted() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let receipts = Arc::new(RecordingReceipts::default());
+        let mut host = FakeHost::scripted(&[
+            // Deferred tool before any search: refused, not activated.
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            // Activate it.
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            // Now activated, but the MCP transport is unwired.
+            json!({"type": "tool_call", "cell_id": 1, "id": 3,
+                   "name": "mcp__drive__files_search", "input": {}}),
+            // Allowed and executed.
+            json!({"type": "tool_call", "cell_id": 1, "id": 4, "name": "read", "input": {}}),
+            // Denied by policy.
+            json!({"type": "tool_call", "cell_id": 1, "id": 5, "name": "bash", "input": {}}),
+            // Not in the registry at all.
+            json!({"type": "tool_call", "cell_id": 1, "id": 6, "name": "nope", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let deny_bash = |name: &str, _input: &Value| -> Result<(), String> {
+            if name == "bash" {
+                Err("bash is outside the run authority capability set".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            deny_bash,
+            tools(&counter),
+            catalog_with_drive(),
+            "session-1",
+            receipts.clone(),
+        );
+
+        let outcome = driver.exec("audit()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        drop(driver);
+
+        let seen = receipts.seen.lock().unwrap().clone();
+        let decisions: Vec<(String, DispatchDecision)> = seen
+            .iter()
+            .map(|receipt| (receipt.tool_name.clone(), receipt.decision.clone()))
+            .collect();
+        assert_eq!(
+            decisions,
+            vec![
+                (
+                    "mcp__drive__files_search".to_owned(),
+                    DispatchDecision::RefusedNotActivated
+                ),
+                ("tool_search".to_owned(), DispatchDecision::Admitted),
+                (
+                    "tool_search".to_owned(),
+                    DispatchDecision::ToolSearch { success: true }
+                ),
+                (
+                    "mcp__drive__files_search".to_owned(),
+                    DispatchDecision::RefusedNoTransport
+                ),
+                ("read".to_owned(), DispatchDecision::Admitted),
+                (
+                    "read".to_owned(),
+                    DispatchDecision::Executed { success: true }
+                ),
+                (
+                    "bash".to_owned(),
+                    DispatchDecision::RefusedByPolicy {
+                        reason: "bash is outside the run authority capability set".to_owned()
+                    }
+                ),
+                ("nope".to_owned(), DispatchDecision::UnknownTool),
+            ]
+        );
+        // Only the one permitted tool actually ran.
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        // Receipts carry the identity an operator needs to correlate them.
+        assert!(seen
+            .iter()
+            .all(|receipt| receipt.session_id == "session-1" && receipt.cell_id == 1));
+        assert_eq!(seen[6].call_id, 5, "the denied call keeps its call id");
+    }
+
+    #[tokio::test]
+    async fn receipt_persistence_failure_refuses_before_tool_execution() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+            Arc::new(RecordingReceipts {
+                fail: true,
+                ..RecordingReceipts::default()
+            }),
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(outcome.success, "the host handles the refused tool result");
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    /// A runaway cell must not blow the model's context: its output is budgeted
+    /// before it is ever returned.
+    #[tokio::test]
+    async fn a_runaway_cells_output_is_truncated_before_reaching_the_model() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        // Far past the 10k-token (40 KB) budget.
+        let flood = "F".repeat(120_000);
+        let tail = "FINAL-RESULT";
+        let mut host = FakeHost::scripted(&[json!({
+            "type": "done",
+            "cell_id": 1,
+            "content": [{"type": "input_text", "text": format!("{flood}{tail}")}]
+        })]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver.exec("flood()").await;
+        assert!(outcome.success);
+        assert!(
+            outcome.output.len() < 120_000,
+            "output was not budgeted: {} bytes",
+            outcome.output.len()
+        );
+        assert!(outcome.output.contains("truncated output"));
+        // The status header survives (it is outside the budget) and so does the
+        // cell's FINAL result — truncation takes the middle, not the tail.
+        assert!(outcome.output.starts_with("Script completed"));
+        assert!(
+            outcome.output.ends_with(tail),
+            "the final result was truncated away"
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_definitions_stay_compact() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        let driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            catalog_with_drive(),
+            "session-1",
+        );
+        let names: Vec<String> = driver
+            .initial_definitions(&[("drive".to_owned(), None)])
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        // The deferred drive tool is NOT in the prompt — only the trio.
+        assert_eq!(names, vec!["exec", "wait", "tool_search"]);
+    }
+}

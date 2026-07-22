@@ -1,9 +1,10 @@
-//! asupersync-style owned region handle for structured Company OS execution.
+//! In-memory asupersync-style owned-region capability probe.
 //!
 //! NIF resource: `ResourceArc<AsupersyncRegion>` when Rustler path is enabled.
-//! The stable build owns region lifecycle, cancellation, and deterministic replay
-//! in-process. When the optional nightly-only `asupersync-runtime` feature is
-//! enabled, the same handle advertises the upstream crate link proof.
+//! The handle demonstrates in-process region lifecycle, cancellation, and event
+//! replay only. It is not connected to Company OS worker dispatch, durable
+//! regions, child-process ownership, or production cancellation drain/replay.
+//! The optional feature reports only that the upstream crate is linked.
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -30,9 +31,9 @@ fn asupersync_link_probe() -> Value {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionStatus {
-    /// Stable Company OS owned-region runtime is active.
+    /// The in-memory Company OS compatibility probe is active.
     Active,
-    /// Optional upstream asupersync crate is linked behind the feature gate.
+    /// The optional upstream crate is linked; production wiring is still absent.
     UpstreamLinked,
     Cancelled,
 }
@@ -45,7 +46,7 @@ pub struct RegionEvent {
     pub payload: Value,
 }
 
-/// Region handle for supervised workflow steps (NIF `open_region/1`).
+/// In-memory region probe for supervised workflow-step semantics.
 #[derive(Debug, Clone)]
 pub struct AsupersyncRegion {
     pub region_id: Uuid,
@@ -122,19 +123,17 @@ impl AsupersyncRegion {
             "events": events,
             "deterministic_order": "seq_ascending",
             "replay_supported": true,
+            "production_replay_supported": false,
+            "scope": "in_memory_capability_probe",
         })
     }
 
-    fn external_runtime_linked(&self) -> bool {
-        cfg!(feature = "asupersync-runtime") && self.status == RegionStatus::UpstreamLinked
+    fn asupersync_feature_linked() -> bool {
+        cfg!(feature = "asupersync-runtime")
     }
 
     fn runtime_name(&self) -> &'static str {
-        if self.external_runtime_linked() {
-            "asupersync"
-        } else {
-            "company_os_owned_regions"
-        }
+        "company_os_owned_regions"
     }
 
     pub fn cancellation_report(&self) -> Value {
@@ -144,6 +143,9 @@ impl AsupersyncRegion {
             "cancelled": self.status == RegionStatus::Cancelled,
             "new_steps_refused_after_cancel": self.status == RegionStatus::Cancelled,
             "event_count": self.events.len(),
+            "scope": "in_memory_capability_probe",
+            "owned_child_cleanup": false,
+            "production_cancellation_drain_supported": false,
         })
     }
 
@@ -151,10 +153,19 @@ impl AsupersyncRegion {
         json!({
             "schema": "company_os.asupersync_runtime_promotion.v1",
             "default_executor": self.runtime_name(),
-            "asupersync_promoted_to_default_executor": self.external_runtime_linked(),
-            "stable_owned_region_default": !self.external_runtime_linked(),
+            "default_runtime_status": "compatibility_probe",
+            "capability_probe": true,
+            "worker_dispatch_wired": false,
+            "durable_regions": false,
+            "owned_child_cleanup": false,
+            "owned_region_runtime": false,
+            "cancellation_replay_supported": false,
+            "asupersync_feature_linked": Self::asupersync_feature_linked(),
+            "asupersync_promoted_to_default_executor": false,
+            "stable_owned_region_default": false,
             "upstream_feature_required_for_crate_default": "asupersync-runtime",
-            "cancellation_replay_tests": "implemented_in_src/company_os/asupersync_region.rs",
+            "probe_tests": "implemented_in_src/company_os/asupersync_region.rs",
+            "note": "feature linkage is visible but does not promote this in-memory probe to production execution",
         })
     }
 
@@ -176,20 +187,23 @@ impl AsupersyncRegion {
             "label": self.label,
             "status": self.status_label(),
             "default_runtime": self.runtime_name(),
+            "default_runtime_status": "compatibility_probe",
+            "capability_probe": true,
+            "worker_dispatch_wired": false,
+            "durable_regions": false,
+            "owned_child_cleanup": false,
+            "owned_region_runtime": false,
+            "cancellation_replay_supported": false,
             "asupersync_dependency_declared": true,
             "asupersync_feature_enabled": cfg!(feature = "asupersync-runtime"),
             "asupersync_linked": cfg!(feature = "asupersync-runtime"),
             "asupersync_link_probe": asupersync_link_probe(),
-            "asupersync_promoted_to_default_executor": self.external_runtime_linked(),
-            "stable_owned_region_default": !self.external_runtime_linked(),
+            "asupersync_promoted_to_default_executor": false,
+            "stable_owned_region_default": false,
             "runtime_promotion": self.runtime_promotion_report(),
             "cancellation_report": self.cancellation_report(),
             "replay": self.replay(),
-            "asupersync_runtime_note": if self.external_runtime_linked() {
-                "upstream asupersync crate is feature-linked and owns the default structured runtime lane"
-            } else {
-                "stable Company OS owned-region runtime is default; upstream asupersync promotion requires nightly feature asupersync-runtime"
-            },
+            "asupersync_runtime_note": "in-memory compatibility probe only; linking the optional crate does not provide worker wiring or production promotion",
         })
     }
 
@@ -255,12 +269,25 @@ mod tests {
             report["schema"],
             "company_os.asupersync_runtime_promotion.v1"
         );
-        if cfg!(feature = "asupersync-runtime") {
-            assert_eq!(report["default_executor"], "asupersync");
-            assert_eq!(report["asupersync_promoted_to_default_executor"], true);
-        } else {
-            assert_eq!(report["default_executor"], "company_os_owned_regions");
-            assert_eq!(report["stable_owned_region_default"], true);
-        }
+        assert_eq!(report["default_executor"], "company_os_owned_regions");
+        assert_eq!(report["default_runtime_status"], "compatibility_probe");
+        assert_eq!(
+            report["asupersync_feature_linked"],
+            cfg!(feature = "asupersync-runtime")
+        );
+        assert_eq!(report["asupersync_promoted_to_default_executor"], false);
+        assert_eq!(report["owned_region_runtime"], false);
+        assert_eq!(region.to_json()["owned_region_runtime"], false);
+    }
+
+    #[test]
+    fn cancelled_region_retains_compile_time_feature_linkage() {
+        let mut region = AsupersyncRegion::open("cancelled-feature-link");
+        region.cancel();
+
+        assert_eq!(
+            region.runtime_promotion_report()["asupersync_feature_linked"],
+            cfg!(feature = "asupersync-runtime")
+        );
     }
 }

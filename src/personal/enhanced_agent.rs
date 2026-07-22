@@ -18,7 +18,7 @@
 //! - Optional **BusinessPack** (`business/pack.yaml`) for domain packs (e.g. building management)
 //! - **Phased ops:** message-driven `HEARTBEAT.md` ticks (`HSM_HEARTBEAT_INTERVAL_SECS` / `heartbeat_interval_secs` in config), optional turn journal (`HSM_MEMORY_JOURNAL` / `memory_journal`), optional outbound JSON webhook (`HSM_OUTBOUND_WEBHOOK_URL`) for Zapier/Make/Monday-style inbound hooks
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +27,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
@@ -234,6 +235,19 @@ fn llm_turn0_max_attempts() -> u32 {
     }
 }
 
+/// A reconcile-only Company OS provider boundary must never turn an
+/// incomplete result into a second in-process provider request. Outside that
+/// boundary retain the legacy turn-zero retry policy.
+fn provider_turn_max_attempts(private_scope_active: bool, turn: usize) -> u32 {
+    if private_scope_active {
+        1
+    } else if turn == 0 {
+        llm_turn0_max_attempts()
+    } else {
+        1
+    }
+}
+
 /// Agent-facing tool failure text — include `result` when set (partial multi-step tools).
 fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     if output.success {
@@ -245,6 +259,43 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     } else {
         format!("ERROR: {err}\n\nDetails: {}", output.result)
     }
+}
+
+/// A replay identity must not depend on a generated UUID or JSON object order.
+/// `cycle_id` is the durable incoming-message/run boundary; `ordinal` is the
+/// native agent loop turn that produced this tool request.
+fn stable_tool_call_identity(
+    cycle_id: &str,
+    ordinal: usize,
+    tool_name: &str,
+    parameters: &serde_json::Value,
+) -> String {
+    fn canonical(value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(object) => serde_json::Value::Object(
+                object
+                    .iter()
+                    .map(|(key, value)| (key.clone(), canonical(value)))
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect(),
+            ),
+            serde_json::Value::Array(values) => {
+                serde_json::Value::Array(values.iter().map(canonical).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    let payload = json!({
+        "schema": "company_os.stable_tool_call_identity.v1",
+        "cycle_id": cycle_id,
+        "ordinal": ordinal,
+        "tool_name": tool_name,
+        "parameters": canonical(parameters),
+    });
+    let bytes = serde_json::to_vec(&payload).expect("stable tool identity serializes");
+    format!("toolcycle:{:x}", Sha256::digest(bytes))
 }
 
 fn tool_prompt_cap_from_env() -> usize {
@@ -1244,14 +1295,6 @@ impl EnhancedPersonalAgent {
                             harness_run: None,
                             idempotency_key: None,
                         };
-                        crate::runtime_control::publish_completion(
-                            crate::runtime_control::CompletionEvent::tool_start_with_input(
-                                &call.name,
-                                &call.call_id,
-                                call.parameters.clone(),
-                                "model emitted tool call".to_string(),
-                            ),
-                        );
                         let result = self.tool_registry.execute(call).await;
                         if result.output.success {
                             crate::tools::web_ingest::ingest_web_tool_success(
@@ -2298,7 +2341,7 @@ impl EnhancedPersonalAgent {
     /// 2. Otherwise → native multi-turn tool loop via existing LLM (OpenRouter/Qwen) + tool_registry
     async fn process_with_hermes(
         &mut self,
-        _msg: &Message,
+        msg: &Message,
         context: &mut MessageContext,
         task: &str,
     ) -> Result<AgentResponse> {
@@ -2374,8 +2417,8 @@ impl EnhancedPersonalAgent {
 
         let is_company_os_worker = task.contains("## Your execution identity")
             || task.contains("Bound context (always use for company_* tools)")
-            || _msg.channel_id == "company-os"
-            || _msg.channel_id == "company-os-auto";
+            || msg.channel_id == "company-os"
+            || msg.channel_id == "company-os-auto";
         let operator_text = crate::worker_intent::extract_operator_message(task);
         let operator_meta_intent =
             is_company_os_worker && crate::worker_intent::is_operator_meta_question(&operator_text);
@@ -2533,36 +2576,125 @@ impl EnhancedPersonalAgent {
         let mut task_fields_satisfied = false;
 
         for turn in 0..max_turns {
-            let turn0_attempts = if turn == 0 {
-                llm_turn0_max_attempts()
-            } else {
-                1
+            let recovered_provider_response = match self
+                .tool_registry
+                .recover_private_provider_turn(turn as u64)
+                .await
+            {
+                Ok(Some(crate::company_os::provider_recovery::RecoveredProviderTurn::NoOperation))
+                | Ok(None) => None,
+                Ok(Some(
+                    crate::company_os::provider_recovery::RecoveredProviderTurn::ReplayAcceptedResponse { response },
+                ))
+                | Ok(Some(
+                    crate::company_os::provider_recovery::RecoveredProviderTurn::RetrievedOrRetried { response },
+                )) => Some(response),
+                Ok(Some(
+                    crate::company_os::provider_recovery::RecoveredProviderTurn::ReconciliationRequired,
+                )) => {
+                    final_content = "Company OS provider recovery requires reconciliation; the prior provider outcome is ambiguous and no new provider request was sent.".to_string();
+                    break;
+                }
+                Err(error) => {
+                    final_content = format!(
+                        "Company OS provider request was not started because private recovery validation failed: {error}"
+                    );
+                    break;
+                }
             };
-            let mut llm_result = self
-                .llm
-                .chat(&system_prompt, &current_query, &conversation)
-                .await;
-            let mut attempt = 1u32;
-            while (llm_result.timed_out || llm_result.text.is_empty()) && attempt < turn0_attempts {
-                let backoff_secs = 2u64.saturating_pow(attempt.min(4));
-                warn!(
-                    "LLM turn {} attempt {}/{} failed (timed_out={}, empty={}); retry in {}s",
-                    turn,
-                    attempt,
-                    turn0_attempts,
-                    llm_result.timed_out,
-                    llm_result.text.is_empty(),
-                    backoff_secs
-                );
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                attempt += 1;
-                llm_result = self
+            let (llm_result, attempt, replayed_private_response) = if let Some(response) =
+                recovered_provider_response
+            {
+                (
+                    crate::ollama_client::LlmResult {
+                        text: response,
+                        latency_ms: 0,
+                        tokens_generated: 0,
+                        cached: true,
+                        timed_out: false,
+                        provider_finished: true,
+                    },
+                    0u32,
+                    true,
+                )
+            } else {
+                let private_scope_active = match self
+                    .tool_registry
+                    .checkpoint_private_provider_dispatch_intent(turn as u64)
+                    .await
+                {
+                    Ok(active) => active,
+                    Err(error) => {
+                        final_content = format!(
+                                "Company OS provider request was not started because its private dispatch checkpoint failed: {error}"
+                            );
+                        break;
+                    }
+                };
+                // A reconcile-only provider cannot prove an incomplete
+                // attempt did not reach the provider. Do not issue an
+                // in-process blind retry beneath the durable boundary.
+                let turn0_attempts = provider_turn_max_attempts(private_scope_active, turn);
+                let mut llm_result = self
                     .llm
                     .chat(&system_prompt, &current_query, &conversation)
                     .await;
+                let mut attempt = 1u32;
+                while (llm_result.timed_out
+                    || llm_result.text.is_empty()
+                    || !llm_result.provider_finished)
+                    && attempt < turn0_attempts
+                {
+                    let backoff_secs = 2u64.saturating_pow(attempt.min(4));
+                    warn!(
+                        "LLM turn {} attempt {}/{} failed (timed_out={}, empty={}); retry in {}s",
+                        turn,
+                        attempt,
+                        turn0_attempts,
+                        llm_result.timed_out,
+                        llm_result.text.is_empty(),
+                        backoff_secs
+                    );
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    attempt += 1;
+                    llm_result = self
+                        .llm
+                        .chat(&system_prompt, &current_query, &conversation)
+                        .await;
+                }
+                (llm_result, attempt, false)
+            };
+
+            if !llm_result.timed_out && !llm_result.text.is_empty() && llm_result.provider_finished
+            {
+                if !replayed_private_response {
+                    if let Err(error) = self
+                        .tool_registry
+                        .checkpoint_private_provider_accepted_response(
+                            turn as u64,
+                            &llm_result.text,
+                        )
+                        .await
+                    {
+                        final_content = format!(
+                            "Company OS provider response was not accepted because its private response checkpoint failed: {error}"
+                        );
+                        break;
+                    }
+                }
+                if let Err(error) = self
+                    .tool_registry
+                    .checkpoint_private_provider_finish(turn as u64)
+                    .await
+                {
+                    final_content = format!(
+                        "Company OS provider response was not accepted because its private resume checkpoint failed: {error}"
+                    );
+                    break;
+                }
             }
 
-            if llm_result.timed_out || llm_result.text.is_empty() {
+            if llm_result.timed_out || llm_result.text.is_empty() || !llm_result.provider_finished {
                 if turn == 0 {
                     let preview: String = task.chars().take(240).collect();
                     final_content = format!(
@@ -2570,7 +2702,7 @@ impl EnhancedPersonalAgent {
                          (timed_out={}, empty={}, prompt_chars={}): {}…",
                         attempt,
                         llm_result.timed_out,
-                        llm_result.text.is_empty(),
+                        llm_result.text.is_empty() || !llm_result.provider_finished,
                         task.len(),
                         preview
                     );
@@ -2776,17 +2908,13 @@ impl EnhancedPersonalAgent {
                                 .map(|a| a.len())
                                 .unwrap_or(0)
                         );
-                        crate::runtime_control::publish_completion(
-                            crate::runtime_control::CompletionEvent::tool_start_with_input(
-                                tool_name,
-                                &uuid::Uuid::new_v4().to_string(),
-                                params.clone(),
-                                "model emitted batch tool call".to_string(),
-                            ),
-                        );
                         let batch_output = self
                             .tool_registry
-                            .execute_tools_batch_from_params(params.clone())
+                            .execute_tools_batch_from_agent_cycle(
+                                &msg.id,
+                                turn as u64,
+                                params.clone(),
+                            )
                             .await;
                         tools_executed.push(tool_name.to_string());
                         let tool_output = if batch_output.success {
@@ -2827,24 +2955,32 @@ impl EnhancedPersonalAgent {
 
                     if self.tool_registry.has(tool_name) {
                         info!("Agent Loop turn {}: calling tool {}", turn + 1, tool_name);
-                        let call_id = uuid::Uuid::new_v4().to_string();
+                        let call_id = stable_tool_call_identity(&msg.id, turn, tool_name, params);
+                        if let Err(error) = self
+                            .tool_registry
+                            .bind_private_tool_cycle_call(&call_id, turn as u64)
+                        {
+                            warn!(
+                                "Agent Loop turn {}: private tool-cycle binding rejected {}: {}",
+                                turn + 1,
+                                tool_name,
+                                error
+                            );
+                            conversation.push((current_query.clone(), response_text.clone()));
+                            current_query = format!(
+                                "Tool '{}' was not executed because its private Company OS checkpoint binding failed: {}",
+                                tool_name, error
+                            );
+                            continue;
+                        }
                         Self::publish_tool_input_deltas(tool_name, &call_id, params);
                         let call = ToolCallEntry {
                             name: tool_name.to_string(),
                             parameters: params.clone(),
                             call_id: call_id.clone(),
                             harness_run: None,
-                            idempotency_key: None,
+                            idempotency_key: Some(call_id.clone()),
                         };
-                        crate::runtime_control::publish_completion(
-                            crate::runtime_control::CompletionEvent::tool_start_with_input(
-                                &call.name,
-                                &call.call_id,
-                                call.parameters.clone(),
-                                "model emitted tool call".to_string(),
-                            ),
-                        );
-
                         let result = self.tool_registry.execute(call).await;
                         if result.output.success {
                             crate::tools::web_ingest::ingest_web_tool_success(
@@ -3803,15 +3939,6 @@ impl EnhancedPersonalAgent {
                             harness_run: None,
                             idempotency_key: None,
                         };
-                        crate::runtime_control::publish_completion(
-                            crate::runtime_control::CompletionEvent::tool_start_with_input(
-                                &call.name,
-                                &call.call_id,
-                                call.parameters.clone(),
-                                "model emitted tool call".to_string(),
-                            ),
-                        );
-
                         let result = self.tool_registry.execute(call).await;
                         if result.output.success {
                             crate::tools::web_ingest::ingest_web_tool_success(
@@ -3999,7 +4126,10 @@ impl EnhancedPersonalAgent {
 
     /// Emit provider-agnostic incremental input previews so UI can render tool args before execution.
     fn publish_tool_input_deltas(tool_name: &str, call_id: &str, params: &serde_json::Value) {
-        let rendered = serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
+        let redacted = trace2skill::redact_params(params);
+        let rendered = crate::harness::redact_secrets(
+            &serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".to_string()),
+        );
         if rendered.is_empty() {
             return;
         }
@@ -4415,6 +4545,106 @@ fn current_timestamp() -> u64 {
 /// This avoids circular references between gateway and agent
 pub struct ChannelMessageHandler {
     sender: mpsc::Sender<(Message, oneshot::Sender<String>)>,
+}
+
+#[cfg(test)]
+mod telemetry_contract_tests {
+    use super::{provider_turn_max_attempts, stable_tool_call_identity, EnhancedPersonalAgent};
+    use serde_json::json;
+    use tokio::time::{timeout, Duration};
+
+    #[test]
+    fn stable_tool_identity_ignores_json_object_key_order() {
+        let first =
+            stable_tool_call_identity("run-1", 2, "bash", &json!({"cmd":"rg", "path":"src"}));
+        let reordered =
+            stable_tool_call_identity("run-1", 2, "bash", &json!({"path":"src", "cmd":"rg"}));
+        let different_turn =
+            stable_tool_call_identity("run-1", 3, "bash", &json!({"cmd":"rg", "path":"src"}));
+        assert_eq!(first, reordered);
+        assert_ne!(first, different_turn);
+        assert!(first.starts_with("toolcycle:"));
+    }
+
+    #[test]
+    fn private_reconcile_only_provider_turns_never_retry() {
+        assert_eq!(provider_turn_max_attempts(true, 0), 1);
+        assert_eq!(provider_turn_max_attempts(true, 7), 1);
+    }
+
+    #[test]
+    fn enhanced_agent_never_publishes_registry_owned_tool_starts() {
+        let source = include_str!("enhanced_agent.rs");
+        let registry_start_constructor = ["CompletionEvent::tool_start", "_with_input"].concat();
+        assert!(
+            !source.contains(&registry_start_constructor),
+            "ToolRegistry must be the sole owner of tool_start events"
+        );
+    }
+
+    #[test]
+    fn batch_path_has_no_unmatched_outer_tool_start() {
+        let source = include_str!("enhanced_agent.rs");
+        let batch_start = source
+            .find("if tool_name == crate::tools::EXECUTE_TOOLS_BATCH")
+            .expect("batch dispatch path");
+        let batch_end = source[batch_start..]
+            .find("if self.tool_registry.has(tool_name)")
+            .map(|offset| batch_start + offset)
+            .expect("ordinary dispatch path after batch");
+        assert!(
+            !source[batch_start..batch_end].contains("publish_completion"),
+            "batch telemetry must come from its registry-owned child calls"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_input_deltas_redact_nested_keys_and_secret_values_before_publish() {
+        let raw_key_secret = "delta-key-secret-must-not-leak";
+        let raw_value_secret = "Bearer sk-delta-value-secret-must-not-leak";
+        let call_id = "redacted-delta-contract";
+        let mut events = crate::runtime_control::subscribe_completions();
+
+        EnhancedPersonalAgent::publish_tool_input_deltas(
+            "http_request",
+            call_id,
+            &json!({
+                "authorization": raw_key_secret,
+                "nested": [{"label": raw_value_secret}],
+                "shape": {"visible": "kept"}
+            }),
+        );
+
+        let forwarded = timeout(Duration::from_secs(1), async {
+            let mut matching = Vec::new();
+            loop {
+                let event = events.recv().await.expect("completion channel open");
+                if event.call_id.as_deref() == Some(call_id) {
+                    let done = event
+                        .input
+                        .as_ref()
+                        .and_then(|input| input.get("done"))
+                        .and_then(|done| done.as_bool())
+                        .unwrap_or(false);
+                    matching.push(event);
+                    if done {
+                        break matching;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("delta callback received terminal preview");
+
+        let serialized = serde_json::to_string(&forwarded).expect("serialize forwarded deltas");
+        assert!(!serialized.contains(raw_key_secret), "{serialized}");
+        assert!(
+            !serialized.contains("sk-delta-value-secret"),
+            "{serialized}"
+        );
+        assert!(serialized.contains("[REDACTED]"), "{serialized}");
+        assert!(serialized.contains("visible"), "{serialized}");
+    }
 }
 
 #[async_trait]

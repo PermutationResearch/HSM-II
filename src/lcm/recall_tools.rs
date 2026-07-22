@@ -91,12 +91,25 @@ impl ToolHandler for LcmRecallTool {
                         NodeType::CompactionPointer {
                             summary_text,
                             archived_node_ids,
+                            admission,
                             ..
                         } => {
                             out.push_str(&format!(
-                                "[compaction pointer — {} archived nodes]\n{summary_text}\n\n",
+                                "[compaction pointer — {} archived nodes]\n{summary_text}\n",
                                 archived_node_ids.len()
                             ));
+                            if let Some(receipt) = admission {
+                                let verdict =
+                                    format!("{:?}", receipt.report.verdict).to_lowercase();
+                                out.push_str(&format!(
+                                    "[admission: verdict={verdict} preserved={}/{} losses={} rollback leaf: {}]\n",
+                                    receipt.report.preserved,
+                                    receipt.report.expected,
+                                    receipt.report.losses.len(),
+                                    receipt.rollback_leaf
+                                ));
+                            }
+                            out.push('\n');
                         }
                         NodeType::LargeFile {
                             path,
@@ -210,7 +223,13 @@ impl ToolHandler for TraceRecallTool {
             })
         });
 
-        let all_steps = trace_store::load_trace_steps(&self.pool, trace_id).await;
+        let all_steps = trace_store::load_trace_steps(&self.pool, trace_id)
+            .await
+            .map_err(|error| {
+                ToolError::ExecutionError(format!(
+                    "failed to load trace steps for trace_id={trace_id}: {error}"
+                ))
+            })?;
 
         if all_steps.is_empty() {
             return Ok(format!(
@@ -393,4 +412,64 @@ pub fn make_recall_tools(
     }
 
     tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lcm::semantic_quality::{
+        CompactionAdmission, MarkerKind, MarkerLoss, QualityReport, Verdict,
+    };
+    use crate::lcm::storage::MemoryStorage;
+    use crate::lcm::DagNode;
+    use chrono::Utc;
+
+    #[tokio::test]
+    async fn recall_renders_admission_receipt_for_pointer_nodes() {
+        let mut ctx = LcmContext::new(Box::new(MemoryStorage::new()))
+            .await
+            .unwrap();
+        let admission = CompactionAdmission {
+            admitted: true,
+            report: QualityReport {
+                verdict: Verdict::Degraded,
+                expected: 2,
+                preserved: 1,
+                losses: vec![MarkerLoss {
+                    kind: MarkerKind::FileReference,
+                    evidence: "src/a.rs".into(),
+                    critical: false,
+                }],
+            },
+            source_ids: vec!["m1".into()],
+            preserved_recent_turns: 2,
+            rollback_leaf: "leaf-7".into(),
+            refusal_reason: None,
+        };
+        ctx.dag.nodes.insert(
+            "ptr_1".into(),
+            DagNode {
+                id: "ptr_1".into(),
+                node_type: NodeType::CompactionPointer {
+                    archived_node_ids: vec!["m1".into()],
+                    summary_text: "[LCM COMPACTION: 1 turn(s) archived]".into(),
+                    tokens: 10,
+                    admission: Some(admission),
+                },
+                created_at: Utc::now(),
+                parents: Vec::new(),
+                children: Vec::new(),
+                in_active_context: true,
+                depth: 1,
+            },
+        );
+
+        let tool = LcmRecallTool {
+            lcm: Arc::new(RwLock::new(ctx)),
+        };
+        let out = tool.execute(&json!({"node_ids": ["ptr_1"]})).await.unwrap();
+        assert!(out.contains("leaf-7"), "missing rollback leaf: {out}");
+        assert!(out.contains("degraded"), "missing verdict: {out}");
+        assert!(out.contains("1/2"), "missing preservation ratio: {out}");
+    }
 }

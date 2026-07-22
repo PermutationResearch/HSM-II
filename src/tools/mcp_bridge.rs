@@ -65,10 +65,20 @@ pub fn coder_tool_schema_to_parameters_json(schema: &ToolSchema) -> Value {
     })
 }
 
-fn decode_mcp_tool_result(body: &str) -> Result<String, String> {
+struct DecodedMcpToolResult {
+    text: String,
+    data: Option<Value>,
+}
+
+fn decode_mcp_tool_result(body: &str) -> Result<DecodedMcpToolResult, String> {
     let parsed = match serde_json::from_str::<Value>(body) {
         Ok(v) => v,
-        Err(_) => return Ok(body.to_string()),
+        Err(_) => {
+            return Ok(DecodedMcpToolResult {
+                text: body.to_string(),
+                data: None,
+            })
+        }
     };
 
     if let Some(err) = parsed.get("error") {
@@ -86,11 +96,18 @@ fn decode_mcp_tool_result(body: &str) -> Result<String, String> {
     }
 
     if let Some(out) = value.get("output").and_then(|v| v.as_str()) {
-        return Ok(out.to_string());
+        return Ok(DecodedMcpToolResult {
+            text: out.to_string(),
+            data: value.get("structuredContent").cloned(),
+        });
     }
+    let structured = value.get("structuredContent").cloned();
     if let Some(content) = value.get("content") {
         if let Some(text) = content.as_str() {
-            return Ok(text.to_string());
+            return Ok(DecodedMcpToolResult {
+                text: text.to_string(),
+                data: structured,
+            });
         }
         if let Some(items) = content.as_array() {
             let parts: Vec<String> = items
@@ -99,18 +116,25 @@ fn decode_mcp_tool_result(body: &str) -> Result<String, String> {
                 .map(|s| s.to_string())
                 .collect();
             if !parts.is_empty() {
-                return Ok(parts.join("\n"));
+                return Ok(DecodedMcpToolResult {
+                    text: parts.join("\n"),
+                    data: structured,
+                });
             }
         }
     }
     if let Some(sc) = value.get("structuredContent") {
-        return Ok(serde_json::to_string_pretty(sc).unwrap_or_else(|_| sc.to_string()));
+        return Ok(DecodedMcpToolResult {
+            text: serde_json::to_string_pretty(sc).unwrap_or_else(|_| sc.to_string()),
+            data: Some(sc.clone()),
+        });
     }
 
-    match value {
-        Value::String(s) => Ok(s.clone()),
-        _ => Ok(serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())),
-    }
+    let text = match value {
+        Value::String(s) => s.clone(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+    };
+    Ok(DecodedMcpToolResult { text, data: None })
 }
 
 /// Single MCP tool backed by HTTP JSON-RPC `tools/call`.
@@ -229,7 +253,14 @@ impl Tool for McpHttpTool {
         }
 
         match decode_mcp_tool_result(&body) {
-            Ok(s) => ToolOutput::success(s).with_metadata(json!({ "provider": "mcp_http" })),
+            Ok(decoded) => {
+                let mut output = ToolOutput::success(decoded.text)
+                    .with_metadata(json!({ "provider": "mcp_http" }));
+                if let Some(data) = decoded.data {
+                    output = output.with_data(data);
+                }
+                output
+            }
             Err(e) => ToolOutput::error(e),
         }
     }
@@ -425,5 +456,21 @@ pub async fn register_personal_mcp_tools(registry: &mut ToolRegistry) {
             discover,
             "registered MCP tools on personal agent registry"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_preserves_mcp_structured_content_and_text() {
+        let decoded = decode_mcp_tool_result(
+            r#"{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"customer 42"}],"structuredContent":{"customer_id":42}}}"#,
+        )
+        .expect("decode MCP result");
+
+        assert_eq!(decoded.text, "customer 42");
+        assert_eq!(decoded.data, Some(json!({"customer_id": 42})));
     }
 }

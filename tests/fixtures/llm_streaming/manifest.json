@@ -1,0 +1,48 @@
+{
+  "schema": "hsm.llm_streaming_fixture_manifest.v1",
+  "provenance": "Hand-authored from public provider wire-format documentation (OpenAI/OpenRouter chat-completions SSE, Anthropic Messages SSE, Ollama /api/chat NDJSON). No recorded customer or developer traffic was used; no credential ever existed in these files — redaction holds by construction and is enforced by the fixtures_contain_no_credential_material test.",
+  "redaction_rules": [
+    "no API keys or key-shaped prefixes",
+    "no bearer/authorization header material",
+    "no access or refresh tokens",
+    "identifiers are fixture-namespaced (chatcmpl-fixture-*, msg_fixture_*, call_fixture_*, toolu_fixture_*)"
+  ],
+  "verified_by": "tests/provider_streaming_conformance.rs (fixture replay, manifest integrity, redaction guard)",
+  "fixtures": [
+    {
+      "file": "openai_chat_stream.sse",
+      "provider": "openai-compatible",
+      "sha256": "e7a872826bc2e69d2d7afd048f0f8eb8b3f036b6bd7732975b08f7566bb31321",
+      "proves": [
+        "multibyte UTF-8 reassembly across arbitrary chunk boundaries",
+        "separated reasoning channel is never merged into text",
+        "fragmented tool-call arguments concatenate to complete JSON",
+        "usage is taken from the final chunk",
+        "data: [DONE] is the only accepted terminal"
+      ]
+    },
+    {
+      "file": "anthropic_messages_stream.sse",
+      "provider": "anthropic",
+      "sha256": "2d099d8d05784d0ec750a9099f540cde2b45ec340374527ce2117033c227ff33",
+      "proves": [
+        "thinking blocks are separated from text blocks",
+        "tool_use content_block_start opens the call; input_json_delta fragments accumulate",
+        "usage merges message_start input_tokens with message_delta output_tokens",
+        "ping/unknown events are ignored",
+        "message_stop is the only accepted terminal"
+      ]
+    },
+    {
+      "file": "ollama_chat_stream.ndjson",
+      "provider": "ollama",
+      "sha256": "4f7eafe529df435e3b58b7a7c930a43d358a21e396f95e536f98bee2712facc8",
+      "proves": [
+        "NDJSON incremental content frames yield deltas",
+        "message.thinking is a separated channel",
+        "usage derives from prompt_eval_count and eval_count on the done frame",
+        "done:true is the only accepted terminal"
+      ]
+    }
+  ]
+}

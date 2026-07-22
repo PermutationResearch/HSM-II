@@ -3,8 +3,7 @@
 //! Bash execution, grep search, and file finding.
 
 use std::collections::HashSet;
-use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::Value;
@@ -12,7 +11,7 @@ use tracing::debug;
 
 use super::{object_schema, Tool, ToolOutput};
 use crate::tools::security::sanitize_working_dir_input;
-use crate::tools::subprocess_env::{apply_minimal_env_std, warn_host_bash_unsafe_once};
+use crate::tools::subprocess_env::{apply_minimal_env_tokio, warn_host_bash_unsafe_once};
 
 /// Maximum output size (100KB)
 const MAX_OUTPUT_SIZE: usize = 100 * 1024;
@@ -57,13 +56,15 @@ impl BashTool {
             .unwrap_or(false)
     }
 
-    fn execute_argv_blocking(
+    async fn execute_argv_owned(
         argv: Vec<String>,
         working_dir: Option<String>,
+        timeout: Duration,
     ) -> Result<(String, String, i32), String> {
         if crate::harness::srt_sandbox_enabled() {
-            let cwd = working_dir.as_deref().map(Path::new);
-            return crate::harness::run_srt_argv_blocking(&argv, cwd);
+            return Err(
+                "bash argv execution is disabled with HSM_SRT until cancellable process-tree termination is available".to_string(),
+            );
         }
         if argv.is_empty() || argv[0].is_empty() {
             return Err("argv must be a non-empty array with a program path or name first".into());
@@ -80,21 +81,16 @@ impl BashTool {
                 ));
             }
         }
-        let cwd = working_dir.as_deref().map(std::path::Path::new);
         warn_host_bash_unsafe_once();
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]);
-        if let Some(c) = cwd {
-            cmd.current_dir(c);
+        let mut command = tokio::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        if let Some(cwd) = working_dir.as_deref() {
+            command.current_dir(cwd);
         }
-        apply_minimal_env_std(&mut cmd);
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute argv command: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        let code = output.status.code().unwrap_or(-1);
-        Ok((stdout, stderr, code))
+        apply_minimal_env_tokio(&mut command);
+        crate::harness::run_owned_command(command, timeout, MAX_OUTPUT_SIZE)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     fn format_bash_triple(stdout: String, stderr: String, code: i32) -> ToolOutput {
@@ -102,9 +98,13 @@ impl BashTool {
         let stderr_len = stderr.len();
 
         let truncated_stdout = if stdout.len() > MAX_OUTPUT_SIZE {
+            let mut boundary = MAX_OUTPUT_SIZE;
+            while !stdout.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
             format!(
                 "{}...\n[Output truncated, total: {} bytes]",
-                &stdout[..MAX_OUTPUT_SIZE],
+                &stdout[..boundary],
                 stdout.len()
             )
         } else {
@@ -124,34 +124,35 @@ impl BashTool {
             )
         };
 
-        ToolOutput::success(result_text).with_metadata(serde_json::json!({
+        let output = if code == 0 {
+            ToolOutput::success(result_text)
+        } else {
+            ToolOutput::error(result_text)
+        };
+        output.with_metadata(serde_json::json!({
             "exit_code": code,
             "stdout_bytes": stdout_len,
             "stderr_bytes": stderr_len,
         }))
     }
 
-    fn execute_bash_blocking(
+    async fn execute_bash_owned(
         command: String,
         working_dir: Option<String>,
+        timeout: Duration,
     ) -> Result<(String, String, i32), String> {
         if crate::harness::srt_sandbox_enabled() {
-            let cwd = working_dir.as_deref().map(Path::new);
-            return crate::harness::run_srt_bash_blocking(&command, cwd);
+            return Err(
+                "bash execution is disabled with HSM_SRT until cancellable process-tree termination is available".to_string(),
+            );
         }
         warn_host_bash_unsafe_once();
         let cwd = working_dir.as_deref().map(std::path::Path::new);
-        let mut cmd = crate::harness::host_bash_command(&command, cwd);
-
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute command: {}", e))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        let code = output.status.code().unwrap_or(-1);
-
-        Ok((stdout, stderr, code))
+        let command =
+            tokio::process::Command::from(crate::harness::host_bash_command(&command, cwd));
+        crate::harness::run_owned_command(command, timeout, MAX_OUTPUT_SIZE)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -162,7 +163,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. Isolation: Docker by default for shell commands (HSM_THREAD_WORKSPACE=1); argv runs on host with minimal env. Host hardening: HSM_BASH_ISOLATE=firejail|unshare, HSM_SRT=1 wraps host bash/argv with Anthropic `srt` (npm i -g @anthropic-ai/sandbox-runtime; see src/harness/srt_sandbox.rs). HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
+        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. Isolation: Docker by default for shell commands (HSM_THREAD_WORKSPACE=1); argv runs on host with minimal env. Host hardening: HSM_BASH_ISOLATE=firejail|unshare. HSM_SRT=1 fails closed for this tool until cancellable process-tree termination is available. HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -232,24 +233,11 @@ impl Tool for BashTool {
                 );
             }
             debug!("Executing argv: {:?}", argv);
-            let timeout = tokio::time::Duration::from_secs(CMD_TIMEOUT_SECS);
-            let argv_clone = argv.clone();
-            let wd = cwd.clone();
-            let result = tokio::time::timeout(
-                timeout,
-                tokio::task::spawn_blocking(move || Self::execute_argv_blocking(argv_clone, wd)),
-            )
-            .await;
-            return match result {
-                Err(_) => ToolOutput::error(format!(
-                    "argv command timed out after {} seconds",
-                    CMD_TIMEOUT_SECS
-                )),
-                Ok(Err(e)) => ToolOutput::error(format!("argv task failed: {e}")),
-                Ok(Ok(Err(e))) => ToolOutput::error(e),
-                Ok(Ok(Ok((stdout, stderr, code)))) => {
-                    Self::format_bash_triple(stdout, stderr, code)
-                }
+            return match Self::execute_argv_owned(argv, cwd, Duration::from_secs(CMD_TIMEOUT_SECS))
+                .await
+            {
+                Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
+                Err(error) => ToolOutput::error(error),
             };
         }
 
@@ -270,28 +258,16 @@ impl Tool for BashTool {
 
         debug!("Executing bash: {}", command);
 
-        let timeout = tokio::time::Duration::from_secs(CMD_TIMEOUT_SECS);
-        let cmd_for_docker = command.clone();
-        let result = tokio::time::timeout(timeout, async move {
-            if crate::harness::docker_bash_enabled() {
-                crate::harness::run_in_docker(&cmd_for_docker, cwd.as_deref()).await
-            } else {
-                let cmd_inner = command;
-                let wd = cwd;
-                tokio::task::spawn_blocking(move || Self::execute_bash_blocking(cmd_inner, wd))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("bash task failed: {e}")))
-            }
-        })
-        .await;
+        let timeout = Duration::from_secs(CMD_TIMEOUT_SECS);
+        let result = if crate::harness::docker_bash_enabled() {
+            crate::harness::run_in_docker(&command, cwd.as_deref(), timeout).await
+        } else {
+            Self::execute_bash_owned(command, cwd, timeout).await
+        };
 
         match result {
-            Ok(Ok((stdout, stderr, code))) => Self::format_bash_triple(stdout, stderr, code),
-            Ok(Err(e)) => ToolOutput::error(e),
-            Err(_) => ToolOutput::error(format!(
-                "Command timed out after {} seconds",
-                CMD_TIMEOUT_SECS
-            )),
+            Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
+            Err(error) => ToolOutput::error(error),
         }
     }
 }
@@ -299,6 +275,45 @@ impl Tool for BashTool {
 impl Default for BashTool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod bash_tool_tests {
+    use super::{BashTool, FindTool, GrepTool};
+
+    #[test]
+    fn nonzero_exit_is_failed_tool_evidence() {
+        let output = BashTool::format_bash_triple(String::new(), "failed".into(), 1);
+        assert!(!output.success);
+        assert_eq!(output.metadata.as_ref().expect("metadata")["exit_code"], 1);
+    }
+
+    #[test]
+    fn oversized_multibyte_stdout_truncates_without_panicking() {
+        let stdout = "€".repeat((super::MAX_OUTPUT_SIZE / 3) + 2);
+        let output = BashTool::format_bash_triple(stdout, String::new(), 0);
+        assert!(output.success);
+        assert!(output.result.contains("[Output truncated"));
+    }
+
+    #[tokio::test]
+    async fn recursive_grep_does_not_read_workspace_credential_files() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(temp.path().join(".env"), "TOKEN=secret").expect("write env");
+        std::fs::write(temp.path().join(".env.local"), "TOKEN=secret").expect("write env local");
+
+        let result = GrepTool::new()
+            .grep_internal("secret", &temp.path().to_string_lossy(), None)
+            .await
+            .expect("grep completes");
+        assert_eq!(result, "No matches found");
+
+        let listing = FindTool::new()
+            .find_internal(&temp.path().to_string_lossy(), None, None)
+            .await
+            .expect("find completes");
+        assert!(!listing.contains(".env"));
     }
 }
 
@@ -313,27 +328,47 @@ impl GrepTool {
         Self
     }
 
-    fn grep_internal(
+    async fn grep_internal(
         &self,
         pattern: &str,
         path: &str,
         file_pattern: Option<&str>,
     ) -> Result<String, String> {
-        let mut cmd = Command::new("grep");
-        apply_minimal_env_std(&mut cmd);
+        let mut cmd = tokio::process::Command::new("grep");
+        apply_minimal_env_tokio(&mut cmd);
         cmd.arg("-r")
             .arg("-n")
             .arg("-I") // Ignore binary files
             .arg("--include")
             .arg(file_pattern.unwrap_or("*"))
+            .args([
+                "--exclude=.env",
+                "--exclude=.env.*",
+                "--exclude=.netrc",
+                "--exclude=.git-credentials",
+                "--exclude-dir=.git",
+                "--exclude-dir=.ssh",
+                "--exclude-dir=.aws",
+                "--exclude-dir=.kube",
+                "--exclude-dir=.docker",
+                "--exclude-dir=.azure",
+                "--exclude-dir=.claude",
+                "--exclude-dir=.cursor",
+                "--exclude-dir=.codex",
+            ])
             .arg(pattern)
             .arg(path);
 
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute grep: {}", e))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (stdout, stderr, code) = crate::harness::run_owned_command(
+            cmd,
+            Duration::from_secs(CMD_TIMEOUT_SECS),
+            MAX_OUTPUT_SIZE,
+        )
+        .await
+        .map_err(|error| format!("grep failed: {error}"))?;
+        if code > 1 {
+            return Err(format!("grep exited {code}: {}", stderr.trim()));
+        }
         let lines: Vec<&str> = stdout.lines().collect();
 
         if lines.is_empty() {
@@ -404,7 +439,7 @@ impl Tool for GrepTool {
 
         debug!("Grep: {} in {} (include: {:?})", pattern, path_s, include);
 
-        match self.grep_internal(pattern, &path_s, include) {
+        match self.grep_internal(pattern, &path_s, include).await {
             Ok(result) => ToolOutput::success(result),
             Err(e) => ToolOutput::error(e),
         }
@@ -428,14 +463,14 @@ impl FindTool {
         Self
     }
 
-    fn find_internal(
+    async fn find_internal(
         &self,
         path: &str,
         name_pattern: Option<&str>,
         file_type: Option<&str>,
     ) -> Result<String, String> {
-        let mut cmd = Command::new("find");
-        apply_minimal_env_std(&mut cmd);
+        let mut cmd = tokio::process::Command::new("find");
+        apply_minimal_env_tokio(&mut cmd);
         cmd.arg(path);
 
         // Max depth to prevent hanging on large directories
@@ -453,12 +488,23 @@ impl FindTool {
             };
         }
 
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute find: {}", e))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let lines: Vec<&str> = stdout.lines().collect();
+        let (stdout, stderr, code) = crate::harness::run_owned_command(
+            cmd,
+            Duration::from_secs(CMD_TIMEOUT_SECS),
+            MAX_OUTPUT_SIZE,
+        )
+        .await
+        .map_err(|error| format!("find failed: {error}"))?;
+        if code != 0 {
+            return Err(format!("find exited {code}: {}", stderr.trim()));
+        }
+        let lines: Vec<&str> = stdout
+            .lines()
+            .filter(|line| {
+                crate::tools::security::deny_untrusted_workspace_path(std::path::Path::new(line))
+                    .is_ok()
+            })
+            .collect();
 
         if lines.is_empty() {
             return Ok("No files found".to_string());
@@ -523,7 +569,7 @@ impl Tool for FindTool {
             path_s, name, file_type
         );
 
-        match self.find_internal(&path_s, name, file_type) {
+        match self.find_internal(&path_s, name, file_type).await {
             Ok(result) => ToolOutput::success(result),
             Err(e) => ToolOutput::error(e),
         }

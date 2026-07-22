@@ -3,6 +3,8 @@
 //! Handles session persistence, loading, and event tracking
 
 use super::*;
+use crate::company_os::dialogue_migration::{self, DialogueRead};
+use hsm_core::CompanyId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,22 @@ use std::path::{Path, PathBuf};
 type SessionListener = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONTEXT_SUMMARY_BYTES: u64 = 512 * 1024;
+
+/// Fixed tenant scope for personal coder sessions, which have no Company OS
+/// tenant of their own. Durable dialogue sidecars still require a company
+/// identity, so they are scoped under this documented constant.
+const PERSONAL_CODER_COMPANY: uuid::Uuid =
+    uuid::Uuid::from_u128(0xC0DE_55E5_5170_4A6E_9E1D_0000_0000_0001);
+
+/// Operator-visible state of a session's durable dialogue sidecar.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DialogueSidecarState {
+    /// The migrated store verified and matches the legacy session content.
+    Verified { event_count: usize },
+    /// The legacy JSON remains authoritative; the store is absent, stale,
+    /// diverged, or unreadable. The reason is explicit, never silent.
+    Degraded { reason: String },
+}
 
 /// Session metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,6 +134,16 @@ pub enum SessionEvent {
     SessionCleared {
         session_id: String,
     },
+    /// The durable dialogue sidecar verified against the legacy session.
+    DialogueStoreVerified {
+        session_id: String,
+        event_count: usize,
+    },
+    /// The durable dialogue sidecar is unusable; legacy JSON is authoritative.
+    DialogueStoreDegraded {
+        session_id: String,
+        reason: String,
+    },
 }
 
 /// Session manager
@@ -124,6 +152,8 @@ pub struct SessionManager {
     current_session_id: Option<String>,
     storage_dir: PathBuf,
     event_listeners: Vec<SessionListener>,
+    company_id: CompanyId,
+    dialogue_state: HashMap<String, DialogueSidecarState>,
 }
 
 impl SessionManager {
@@ -136,7 +166,22 @@ impl SessionManager {
             current_session_id: None,
             storage_dir,
             event_listeners: Vec::new(),
+            company_id: CompanyId::new(PERSONAL_CODER_COMPANY),
+            dialogue_state: HashMap::new(),
         }
+    }
+
+    /// Scope dialogue sidecars under a real Company OS tenant instead of the
+    /// personal-coder default.
+    pub fn with_company_id(mut self, company_id: CompanyId) -> Self {
+        self.company_id = company_id;
+        self
+    }
+
+    /// Operator-visible dialogue sidecar state recorded by the last
+    /// load/save of this session, if any.
+    pub fn dialogue_sidecar_state(&self, session_id: &str) -> Option<&DialogueSidecarState> {
+        self.dialogue_state.get(session_id)
     }
 
     /// Create a new session
@@ -199,9 +244,12 @@ impl SessionManager {
             return false;
         }
         if self.sessions.remove(session_id).is_some() {
-            // Delete from disk too
+            // Delete from disk too, including the dialogue sidecar.
             let path = self.session_file_path(session_id);
             std::fs::remove_file(path).ok();
+            let store_dir = self.dialogue_store_dir(session_id);
+            std::fs::remove_dir_all(&store_dir).ok();
+            self.dialogue_state.remove(session_id);
 
             if self.current_session_id.as_deref() == Some(session_id) {
                 self.current_session_id = None;
@@ -212,8 +260,14 @@ impl SessionManager {
         }
     }
 
-    /// Save session to disk
-    pub fn save(&self, session_id: &str) -> Result<(), SessionError> {
+    /// Save session to disk.
+    ///
+    /// The legacy JSON write is authoritative and must succeed. Afterwards the
+    /// durable dialogue sidecar is re-snapshotted and verified; a sidecar
+    /// failure does not fail the save — it is recorded and emitted as an
+    /// explicit degraded state, and the legacy JSON remains the fallback
+    /// source of truth (Task 8 dual-read contract).
+    pub fn save(&mut self, session_id: &str) -> Result<(), SessionError> {
         if safe_session_id(session_id).is_none() {
             return Err(SessionError::InvalidSessionId);
         }
@@ -228,6 +282,17 @@ impl SessionManager {
             .map_err(|e| SessionError::SerializationError(e.to_string()))?;
 
         std::fs::write(&path, json).map_err(|e| SessionError::IoError(e.to_string()))?;
+
+        let store_dir = self.dialogue_store_dir(session_id);
+        let state = match dialogue_migration::refresh_store(session, self.company_id, &store_dir) {
+            Ok(receipt) => DialogueSidecarState::Verified {
+                event_count: receipt.migrated_event_count,
+            },
+            Err(error) => DialogueSidecarState::Degraded {
+                reason: format!("sidecar refresh failed: {error}"),
+            },
+        };
+        self.record_dialogue_state(session_id, state);
 
         self.emit_event(SessionEvent::SessionSaved {
             session_id: session_id.to_string(),
@@ -256,7 +321,23 @@ impl SessionManager {
         }
 
         let id = session.id.clone();
+
+        // Dual-read: check whether the durable dialogue sidecar verifies
+        // against the legacy content just loaded. The legacy JSON is what the
+        // caller receives either way; the sidecar state is recorded so a
+        // degraded store is operator-visible instead of silent.
+        let store_dir = self.dialogue_store_dir(&id);
+        let state = match dialogue_migration::load_verified_for_session(&session, &store_dir) {
+            DialogueRead::Store(store) => DialogueSidecarState::Verified {
+                event_count: store.event_count(),
+            },
+            DialogueRead::LegacyFallback { degraded_reason } => DialogueSidecarState::Degraded {
+                reason: degraded_reason,
+            },
+        };
+
         self.sessions.insert(id.clone(), session);
+        self.record_dialogue_state(&id, state);
 
         self.emit_event(SessionEvent::SessionLoaded {
             session_id: id.clone(),
@@ -292,9 +373,10 @@ impl SessionManager {
     }
 
     /// Save all sessions
-    pub fn save_all(&self) -> Result<(), SessionError> {
-        for session_id in self.sessions.keys() {
-            self.save(session_id)?;
+    pub fn save_all(&mut self) -> Result<(), SessionError> {
+        let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for session_id in session_ids {
+            self.save(&session_id)?;
         }
         Ok(())
     }
@@ -315,6 +397,28 @@ impl SessionManager {
 
     fn session_file_path(&self, session_id: &str) -> PathBuf {
         self.storage_dir.join(format!("{}.json", session_id))
+    }
+
+    fn dialogue_store_dir(&self, session_id: &str) -> PathBuf {
+        self.storage_dir.join(format!("{}.dialogue", session_id))
+    }
+
+    fn record_dialogue_state(&mut self, session_id: &str, state: DialogueSidecarState) {
+        match &state {
+            DialogueSidecarState::Verified { event_count } => {
+                self.emit_event(SessionEvent::DialogueStoreVerified {
+                    session_id: session_id.to_string(),
+                    event_count: *event_count,
+                });
+            }
+            DialogueSidecarState::Degraded { reason } => {
+                self.emit_event(SessionEvent::DialogueStoreDegraded {
+                    session_id: session_id.to_string(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+        self.dialogue_state.insert(session_id.to_string(), state);
     }
 }
 
@@ -470,6 +574,176 @@ impl ProjectContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session_with_secret(manager: &mut SessionManager) -> String {
+        let session = manager.create_session("dual-read");
+        session.provider_config.api_key = Some("sk-wiring-secret".to_string());
+        session.add_message(Message {
+            role: MessageRole::User,
+            content: "hello".to_string(),
+            tool_calls: None,
+            tool_results: None,
+            timestamp: 1,
+        });
+        session.add_message(Message {
+            role: MessageRole::Assistant,
+            content: "hi".to_string(),
+            tool_calls: None,
+            tool_results: None,
+            timestamp: 2,
+        });
+        session.id.clone()
+    }
+
+    #[test]
+    fn save_creates_verified_sidecar_and_never_persists_api_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+
+        manager.save(&id).expect("save");
+        assert_eq!(
+            manager.dialogue_sidecar_state(&id),
+            // header + user + assistant
+            Some(&DialogueSidecarState::Verified { event_count: 3 })
+        );
+
+        // The secret may live in the legacy JSON (existing behavior) but must
+        // never reach any persisted sidecar byte.
+        let store_dir = dir.path().join(format!("{id}.dialogue"));
+        assert!(store_dir.is_dir());
+        for entry in std::fs::read_dir(&store_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let raw = std::fs::read_to_string(&path).unwrap_or_default();
+                assert!(
+                    !raw.contains("sk-wiring-secret"),
+                    "api_key leaked into {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn load_reports_verified_state_and_resave_refreshes_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+        manager.save(&id).expect("save");
+
+        // Fresh manager: dual-read verifies the sidecar on load.
+        let mut fresh = SessionManager::new(dir.path());
+        fresh.load(&id).expect("load");
+        assert_eq!(
+            fresh.dialogue_sidecar_state(&id),
+            Some(&DialogueSidecarState::Verified { event_count: 3 })
+        );
+
+        // New message + save re-snapshots and re-verifies.
+        fresh.get_mut(&id).unwrap().add_message(Message {
+            role: MessageRole::User,
+            content: "again".to_string(),
+            tool_calls: None,
+            tool_results: None,
+            timestamp: 3,
+        });
+        fresh.save(&id).expect("resave");
+        assert_eq!(
+            fresh.dialogue_sidecar_state(&id),
+            Some(&DialogueSidecarState::Verified { event_count: 4 })
+        );
+    }
+
+    #[test]
+    fn load_degrades_explicitly_when_legacy_diverges_from_receipt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+        manager.save(&id).expect("save");
+
+        // Mutate the legacy JSON behind the receipt's back.
+        let path = dir.path().join(format!("{id}.json"));
+        let mut session = Session::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        session.messages[0].content = "tampered".to_string();
+        std::fs::write(&path, session.to_json().unwrap()).unwrap();
+
+        let mut fresh = SessionManager::new(dir.path());
+        fresh.load(&id).expect("legacy load still works");
+        match fresh.dialogue_sidecar_state(&id) {
+            Some(DialogueSidecarState::Degraded { reason }) => {
+                assert!(reason.contains("diverged"), "{reason}");
+            }
+            other => panic!("expected degraded sidecar, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_degrades_explicitly_when_no_sidecar_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+        manager.save(&id).expect("save");
+        // Remove the sidecar entirely: pre-migration legacy sessions look
+        // exactly like this and must be visible as degraded, not silent.
+        std::fs::remove_dir_all(dir.path().join(format!("{id}.dialogue"))).unwrap();
+
+        let mut fresh = SessionManager::new(dir.path());
+        fresh.load(&id).expect("legacy load still works");
+        match fresh.dialogue_sidecar_state(&id) {
+            Some(DialogueSidecarState::Degraded { reason }) => {
+                assert!(reason.contains("no migration receipt"), "{reason}");
+            }
+            other => panic!("expected degraded sidecar, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_degrades_when_sidecar_segment_is_corrupted() {
+        // Dual-read acceptance: a byte-corrupted sidecar must surface as
+        // Degraded through the production load() path, with the legacy JSON
+        // still loading — never a silent truncated thread.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+        manager.save(&id).expect("save");
+
+        let store_dir = dir.path().join(format!("{id}.dialogue"));
+        let mut corrupted = false;
+        for entry in std::fs::read_dir(&store_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().map(|e| e == "ndjson").unwrap_or(false) {
+                std::fs::write(&path, b"\x00garbled not-ndjson frame\x01").unwrap();
+                corrupted = true;
+            }
+        }
+        assert!(corrupted, "expected a sidecar segment to corrupt");
+
+        let mut fresh = SessionManager::new(dir.path());
+        fresh
+            .load(&id)
+            .expect("legacy load still works despite corrupt sidecar");
+        match fresh.dialogue_sidecar_state(&id) {
+            Some(DialogueSidecarState::Degraded { reason }) => {
+                assert!(!reason.is_empty(), "degrade must carry a reason");
+            }
+            other => panic!("expected degraded sidecar on corruption, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delete_removes_dialogue_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut manager = SessionManager::new(dir.path());
+        let id = session_with_secret(&mut manager);
+        manager.save(&id).expect("save");
+        let store_dir = dir.path().join(format!("{id}.dialogue"));
+        assert!(store_dir.is_dir());
+
+        assert!(manager.delete(&id));
+        assert!(!store_dir.exists());
+        assert!(manager.dialogue_sidecar_state(&id).is_none());
+    }
 
     #[test]
     fn session_manager_rejects_path_like_session_ids() {

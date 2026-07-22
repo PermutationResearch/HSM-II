@@ -1,4 +1,11 @@
-//! Communication protocols for multi-agent coordination.
+//! Legacy in-process simulation communication protocols.
+//!
+//! This module is retained only for the visual/simulation binary. It is not a
+//! Company OS transport: it has no company, task, run, attempt, principal, or
+//! Bead identity; it cannot issue governance receipts, mutate Company OS state,
+//! or provide delivery/acknowledgement authority. Company OS coordination must
+//! use `company_os::agent_channel`. Retirement contract and removal condition:
+//! `docs/company-os/legacy-communication-retirement.md`.
 //!
 //! Provides:
 //! - Gossip protocol for epidemic information spread
@@ -18,13 +25,50 @@ pub use message::{Message, MessageMetadata, MessageType};
 pub use protocol::{DeliveryGuarantee, MessageEnvelope, MessagePriority, RoutingStrategy};
 pub use swarm::{FlockingForces, StigmergicField, SwarmCommunication, WaggleDance};
 
-/// Communication hub managing all protocols
+/// In-memory hub for the legacy visual/simulation runtime only.
+///
+/// Do not use this as a Company OS coordination transport. Its `AgentId` is a
+/// simulation-local number, not a Company OS identity.
 pub struct CommunicationHub {
     gossip: GossipProtocol,
     swarm: SwarmCommunication,
     message_log: Vec<MessageEnvelope>,
     local_agent_id: AgentId,
     max_message_history: usize,
+}
+
+#[cfg(test)]
+mod legacy_compatibility_boundary_tests {
+    #[test]
+    fn company_os_and_agent_chat_do_not_route_through_legacy_communication() {
+        let company_os = concat!(
+            include_str!("../company_os/http_api.rs"),
+            include_str!("../company_os/http_worker.rs"),
+            include_str!("../company_os/http_tasks.rs"),
+            include_str!("../company_os/agent_channel.rs"),
+            include_str!("../bin/hsm_console.rs"),
+        );
+        let agent_chat = concat!(
+            include_str!("../../web/company-console/app/lib/agent-chat-server.ts"),
+            include_str!("../../web/company-console/app/lib/agent-chat-stream-server.ts"),
+        );
+
+        for source in [company_os, agent_chat] {
+            assert!(!source.contains("CommunicationHub"));
+            assert!(!source.contains("insert_legacy_simulation_message"));
+            assert!(!source.contains("fetch_legacy_simulation_messages"));
+            assert!(!source.contains("/api/legacy-simulation/messages"));
+        }
+    }
+
+    #[test]
+    fn simulator_names_its_only_message_route_as_legacy() {
+        let simulator = include_str!("../main.rs");
+        assert!(simulator.contains("/api/legacy-simulation/messages"));
+        assert!(simulator.contains("insert_legacy_simulation_message"));
+        assert!(simulator.contains("fetch_legacy_simulation_messages"));
+        assert!(!simulator.contains(".route(\"/api/messages\", get(handle_messages))"));
+    }
 }
 
 impl CommunicationHub {

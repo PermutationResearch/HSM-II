@@ -40,7 +40,8 @@ impl Tool for ExecuteToolsBatchTool {
          Use when you already know the full fan-out and results are not interdependent. \
          Default mode=parallel runs calls concurrently; mode=sequential runs in order and \
          stops on first failure. Cannot nest batch meta-tools or finalize_response. \
-         Returns JSON array of {id, tool, ok, result} objects. Prefer this over emitting \
+         Each call may provide an idempotency_key independent from its display id. Returns \
+         JSON array of {id, tool, ok, result} objects. Prefer this over emitting \
          many separate tool JSON lines to save latency."
     }
 
@@ -60,6 +61,10 @@ impl Tool for ExecuteToolsBatchTool {
                                 "type": "string",
                                 "description": "Optional label in the output (defaults to tool[index])."
                             },
+                            "idempotency_key": {
+                                "type": "string",
+                                "description": "Optional stable idempotency key, independent from the display id and canonical call identity."
+                            },
                             "tool": {
                                 "type": "string",
                                 "description": "Registered tool name (e.g. read, grep, company_memory_search)."
@@ -69,7 +74,8 @@ impl Tool for ExecuteToolsBatchTool {
                                 "description": "Tool parameters object."
                             }
                         },
-                        "required": ["tool", "params"]
+                        "required": ["tool", "params"],
+                        "additionalProperties": false
                     }
                 },
                 "mode": {
@@ -78,7 +84,8 @@ impl Tool for ExecuteToolsBatchTool {
                     "description": "parallel (default): concurrent execution. sequential: stop on first error."
                 }
             },
-            "required": ["calls"]
+            "required": ["calls"],
+            "additionalProperties": false
         })
     }
 
@@ -86,5 +93,25 @@ impl Tool for ExecuteToolsBatchTool {
         super::ToolOutput::error(
             "execute_tools_batch is dispatched by the agent runtime; emit it as a normal tool call JSON.",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_schema_exposes_independent_idempotency_key() {
+        let tool = ExecuteToolsBatchTool::new();
+        let schema = tool.parameters_schema();
+        let item = &schema["properties"]["calls"]["items"];
+
+        assert_eq!(item["properties"]["idempotency_key"]["type"], "string");
+        assert!(item["properties"]["idempotency_key"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("independent"));
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(schema["additionalProperties"], false);
     }
 }

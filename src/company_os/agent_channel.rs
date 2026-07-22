@@ -1,0 +1,2748 @@
+//! Durable Company OS agent coordination channel (bead
+//! hsm-agent-coordination-channel-hsn, runtime program Task 13A).
+//!
+//! IRC/mail-style direct/group/thread/broadcast messaging for agents, as a
+//! coordination *projection*: Beads remains task/dependency authority and
+//! dialogue storage remains conversation authority. Bead ID is the canonical
+//! work-thread correlation key. Every envelope is company/task/run/attempt
+//! scoped; messages are append-only with a monotonic per-channel sequence,
+//! idempotent send, a durable delivery cursor + explicit acknowledgement, and
+//! advisory expiring presence. `task_id`/`run_id` are scope columns, never
+//! authority foreign keys.
+//!
+//! Governance: send, delivery (cursor advance), and acknowledgement each mint
+//! an `authored_channel_*` receipt in the same transaction — the reserved
+//! namespace the public governance lane refuses, so coordination evidence
+//! cannot be forged from outside.
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::no_db;
+use super::work_package_governance::{
+    redact_text, resolve_admin_principal_tx, resolve_principal_tx,
+};
+
+pub const SEND_RECEIPT_ACTION: &str = "authored_channel_send";
+pub const DELIVERY_RECEIPT_ACTION: &str = "authored_channel_delivery";
+pub const ACK_RECEIPT_ACTION: &str = "authored_channel_ack";
+pub const MODERATION_RECEIPT_ACTION: &str = "authored_channel_moderation";
+pub const MEMBERSHIP_RECEIPT_ACTION: &str = "authored_channel_membership_add";
+
+const MAX_BODY_CHARS: usize = 16_384;
+const MAX_ATTACHMENTS: usize = 32;
+const MAX_READ_LIMIT: i64 = 500;
+const DEFAULT_READ_LIMIT: i64 = 100;
+const MAX_CHANNEL_LIST_LIMIT: i64 = 200;
+const DEFAULT_CHANNEL_LIST_LIMIT: i64 = 100;
+const MAX_MODERATION_LIST_LIMIT: i64 = 200;
+const DEFAULT_MODERATION_LIST_LIMIT: i64 = 100;
+const MAX_PENDING_MESSAGES_PER_CHANNEL: i64 = 2_000;
+const MAX_MESSAGES_PER_SENDER_PER_MINUTE: i64 = 30;
+const MAX_PRESENCE_TTL_SECS: i64 = 300;
+const DEFAULT_PRESENCE_TTL_SECS: i64 = 60;
+
+#[derive(Debug)]
+pub enum ChannelError {
+    /// Caller input the store cannot accept.
+    Invalid(String),
+    /// A truthfulness/authorization refusal (unknown channel, bad target…).
+    Refused(String),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ChannelError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl std::fmt::Display for ChannelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(m) => write!(f, "invalid channel request: {m}"),
+            Self::Refused(m) => write!(f, "channel request refused: {m}"),
+            Self::Db(e) => write!(f, "channel storage error: {e}"),
+        }
+    }
+}
+
+/// Channel target specification (used to find-or-create a channel).
+#[derive(Clone, Debug)]
+pub enum ChannelSpec {
+    /// Two principals; order-independent.
+    Direct {
+        a: String,
+        b: String,
+    },
+    Named(String),
+    /// Work-thread keyed by Bead ID.
+    TaskThread {
+        bead_id: String,
+    },
+    Broadcast(String),
+}
+
+impl ChannelSpec {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Direct { .. } => "direct",
+            Self::Named(_) => "named",
+            Self::TaskThread { .. } => "task_thread",
+            Self::Broadcast(_) => "broadcast",
+        }
+    }
+
+    /// Canonical order-independent key for a direct channel.
+    fn direct_key(&self) -> Option<String> {
+        match self {
+            Self::Direct { a, b } => {
+                let (a, b) = (a.trim(), b.trim());
+                let mut pair = [a, b];
+                pair.sort_unstable();
+                Some(format!("{} {}", pair[0], pair[1]))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct Channel {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub kind: String,
+    pub name: Option<String>,
+    pub direct_key: Option<String>,
+    pub bead_id: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ChannelMessage {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub channel_id: Uuid,
+    pub sequence: i64,
+    pub sender: String,
+    pub body: String,
+    pub attachment_refs: Value,
+    pub task_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub attempt: Option<i32>,
+    pub bead_id: Option<String>,
+    pub receipt_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Immutable visibility/retention fact for an existing message. Original
+/// channel messages are deliberately never redacted, deleted, or rewritten.
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ChannelModerationEvent {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub message_id: Uuid,
+    pub sequence: i64,
+    pub action: String,
+    pub actor: String,
+    pub reason: String,
+    pub receipt_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Latest non-visible moderation/retention facts for the operator ledger.
+/// It deliberately excludes message bodies: hiding a message from ordinary
+/// delivery must not create a second text-bearing API that defeats that hide.
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ChannelModerationProjection {
+    pub message_id: Uuid,
+    pub message_sequence: i64,
+    pub sender: String,
+    pub message_created_at: DateTime<Utc>,
+    pub action: String,
+    pub reason: String,
+    pub actor: String,
+    pub event_sequence: i64,
+    pub event_created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModerationAction {
+    Hide,
+    Restore,
+    Expire,
+}
+
+impl ModerationAction {
+    fn parse(raw: &str) -> Result<Self, ChannelError> {
+        match raw.trim() {
+            "hide" => Ok(Self::Hide),
+            "restore" => Ok(Self::Restore),
+            "expire" => Ok(Self::Expire),
+            _ => Err(ChannelError::Invalid(
+                "moderation action must be hide, restore, or expire".into(),
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Hide => "hide",
+            Self::Restore => "restore",
+            Self::Expire => "expire",
+        }
+    }
+}
+
+/// Envelope scope carried on every message (projection, not authority).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EnvelopeScope {
+    #[serde(default)]
+    pub task_id: Option<Uuid>,
+    #[serde(default)]
+    pub run_id: Option<Uuid>,
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub bead_id: Option<String>,
+}
+
+async fn insert_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_id: &str,
+    payload: Value,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, $2, $3, 'agent_channel', $4, $5, 'info')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_id)
+    .bind(sqlx::types::Json(payload))
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Find or create the channel for a spec. Idempotent: a concurrent creator's
+/// row is returned rather than duplicated. `created_by` records the opener.
+pub async fn ensure_channel(
+    pool: &PgPool,
+    company_id: Uuid,
+    spec: &ChannelSpec,
+    created_by: &str,
+) -> Result<Channel, ChannelError> {
+    if let ChannelSpec::Direct { a, b } = spec {
+        let (a, b) = (a.trim(), b.trim());
+        if a.is_empty()
+            || b.is_empty()
+            || a == b
+            || a.chars().any(char::is_whitespace)
+            || b.chars().any(char::is_whitespace)
+        {
+            return Err(ChannelError::Invalid(
+                "direct peers must be distinct non-empty principal slugs without whitespace".into(),
+            ));
+        }
+    }
+    let name = match spec {
+        ChannelSpec::Named(n) | ChannelSpec::Broadcast(n) => Some(n.trim().to_string()),
+        _ => None,
+    };
+    if matches!(spec, ChannelSpec::Named(_) | ChannelSpec::Broadcast(_))
+        && name.as_deref().map(str::is_empty).unwrap_or(true)
+    {
+        return Err(ChannelError::Invalid("channel name is required".into()));
+    }
+    let direct_key = spec.direct_key();
+    let bead_id = match spec {
+        ChannelSpec::TaskThread { bead_id } => Some(bead_id.trim().to_string()),
+        _ => None,
+    };
+
+    // Named and broadcast both use `name`; distinguish by the stored kind so a
+    // named channel and a broadcast channel can share a display name.
+    let existing: Option<Channel> = sqlx::query_as(
+        r#"SELECT * FROM agent_channels
+           WHERE company_id = $1 AND kind = $2
+             AND (name IS NOT DISTINCT FROM $3)
+             AND (direct_key IS NOT DISTINCT FROM $4)
+             AND (bead_id IS NOT DISTINCT FROM $5)"#,
+    )
+    .bind(company_id)
+    .bind(spec.kind())
+    .bind(name.as_deref())
+    .bind(direct_key.as_deref())
+    .bind(bead_id.as_deref())
+    .fetch_optional(pool)
+    .await?;
+    if let Some(channel) = existing {
+        ensure_initial_members(pool, &channel, spec, created_by).await?;
+        return Ok(channel);
+    }
+
+    let inserted: Option<Channel> = sqlx::query_as(
+        r#"INSERT INTO agent_channels (company_id, kind, name, direct_key, bead_id, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT DO NOTHING
+           RETURNING *"#,
+    )
+    .bind(company_id)
+    .bind(spec.kind())
+    .bind(name.as_deref())
+    .bind(direct_key.as_deref())
+    .bind(bead_id.as_deref())
+    .bind(created_by)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.constraint().is_some() => ChannelError::Invalid(format!(
+            "channel rejected: {}",
+            db.constraint().unwrap_or("?")
+        )),
+        _ => ChannelError::Db(e),
+    })?;
+
+    let channel = match inserted {
+        Some(channel) => Ok(channel),
+        // Lost a create race: return the winner.
+        None => ensure_channel_reread(pool, company_id, spec, name, direct_key, bead_id).await,
+    }?;
+    ensure_initial_members(pool, &channel, spec, created_by).await?;
+    Ok(channel)
+}
+
+async fn ensure_initial_members(
+    pool: &PgPool,
+    channel: &Channel,
+    spec: &ChannelSpec,
+    added_by: &str,
+) -> Result<(), ChannelError> {
+    let principals: Vec<&str> = match spec {
+        ChannelSpec::Direct { a, b } => vec![a.trim(), b.trim()],
+        ChannelSpec::Named(_) => vec![added_by.trim()],
+        _ => vec![],
+    };
+    for principal in principals.into_iter().filter(|p| !p.is_empty()) {
+        sqlx::query("INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+            .bind(channel.company_id).bind(channel.id).bind(principal).bind(added_by.trim()).execute(pool).await?;
+    }
+    Ok(())
+}
+
+async fn require_channel_access(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+) -> Result<(), ChannelError> {
+    let allowed: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM agent_channels c WHERE c.company_id=$1 AND c.id=$2
+             AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
+                 SELECT 1 FROM agent_channel_members m WHERE m.company_id=c.company_id AND m.channel_id=c.id AND m.principal=$3)))"#,
+    ).bind(company_id).bind(channel_id).bind(principal.trim()).fetch_one(pool).await?;
+    if allowed {
+        Ok(())
+    } else {
+        Err(ChannelError::Refused(
+            "principal is not a channel member".into(),
+        ))
+    }
+}
+
+/// Add a member to a named channel. The lower-level contract permits only the
+/// durable creator; an HTTP/admin wrapper may add an explicit owner/admin path
+/// later without weakening this default.
+pub async fn add_named_channel_member(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    added_by: &str,
+) -> Result<bool, ChannelError> {
+    if principal.trim().is_empty() || added_by.trim().is_empty() {
+        return Err(ChannelError::Invalid(
+            "member and added_by are required".into(),
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_channels WHERE company_id=$1 AND id=$2 AND kind='named' AND created_by=$3)",
+    ).bind(company_id).bind(channel_id).bind(added_by.trim()).fetch_one(&mut *tx).await?;
+    if !allowed {
+        return Err(ChannelError::Refused(
+            "only the named-channel creator may add members".into(),
+        ));
+    }
+    let inserted = sqlx::query_scalar::<_, String>(
+        "INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING principal",
+    ).bind(company_id).bind(channel_id).bind(principal.trim()).bind(added_by.trim()).fetch_optional(&mut *tx).await?;
+    if inserted.is_some() {
+        insert_receipt_tx(
+            &mut tx,
+            company_id,
+            added_by.trim(),
+            MEMBERSHIP_RECEIPT_ACTION,
+            &channel_id.to_string(),
+            json!({
+                "schema": "company_os.channel_membership.v1",
+                "channel_id": channel_id,
+                "member": principal.trim(),
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    } else {
+        tx.rollback().await?;
+        Ok(false)
+    }
+}
+
+pub async fn list_channels_for_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    principal: &str,
+    limit: i64,
+) -> Result<Vec<Channel>, ChannelError> {
+    Ok(sqlx::query_as::<_, Channel>(
+        r#"SELECT c.id,c.company_id,c.kind,c.name,c.direct_key,c.bead_id,c.created_by,c.created_at FROM agent_channels c
+           WHERE c.company_id=$1 AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
+             SELECT 1 FROM agent_channel_members m WHERE m.company_id=c.company_id AND m.channel_id=c.id AND m.principal=$2))
+           ORDER BY c.created_at DESC,c.id DESC LIMIT $3"#,
+    ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).fetch_all(pool).await?)
+}
+
+/// List only durable channels belonging to the requested tenant. This is a
+/// discovery projection for the Console; it does not create a channel or
+/// confer task/dialogue authority.
+pub async fn list_channels(
+    pool: &PgPool,
+    company_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Channel>, ChannelError> {
+    Ok(sqlx::query_as::<_, Channel>(
+        r#"SELECT id, company_id, kind, name, direct_key, bead_id, created_by, created_at
+           FROM agent_channels
+           WHERE company_id = $1
+           ORDER BY created_at DESC, id DESC
+           LIMIT $2"#,
+    )
+    .bind(company_id)
+    .bind(limit.clamp(1, MAX_CHANNEL_LIST_LIMIT))
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn ensure_channel_reread(
+    pool: &PgPool,
+    company_id: Uuid,
+    spec: &ChannelSpec,
+    name: Option<String>,
+    direct_key: Option<String>,
+    bead_id: Option<String>,
+) -> Result<Channel, ChannelError> {
+    sqlx::query_as(
+        r#"SELECT * FROM agent_channels
+           WHERE company_id = $1 AND kind = $2
+             AND (name IS NOT DISTINCT FROM $3)
+             AND (direct_key IS NOT DISTINCT FROM $4)
+             AND (bead_id IS NOT DISTINCT FROM $5)"#,
+    )
+    .bind(company_id)
+    .bind(spec.kind())
+    .bind(name.as_deref())
+    .bind(direct_key.as_deref())
+    .bind(bead_id.as_deref())
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ChannelError::Refused("channel vanished during create race".into()))
+}
+
+fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
+    let Some(array) = refs.as_array() else {
+        return Err(ChannelError::Invalid(
+            "attachment_refs must be an array".into(),
+        ));
+    };
+    if array.len() > MAX_ATTACHMENTS {
+        return Err(ChannelError::Invalid(format!(
+            "too many attachment refs (max {MAX_ATTACHMENTS})"
+        )));
+    }
+    for item in array {
+        // References only: an object with a `ref` string, never inline bytes.
+        let has_ref = item.get("ref").and_then(Value::as_str).is_some();
+        let has_bytes = item.get("bytes").is_some() || item.get("data").is_some();
+        if !has_ref || has_bytes {
+            return Err(ChannelError::Invalid(
+                "each attachment must be a reference {ref: string}, never inline bytes".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Send a message. Idempotent by `idempotency_key`: a retry returns the prior
+/// message and consumes no sequence number (the allocation is rolled back on
+/// conflict, so sequences stay gapless). Body/attachments are bounded, text is
+/// scrubbed, and an `authored_channel_send` receipt is minted in the same
+/// transaction. Returns `(message, created)`.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_message(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    if sender.trim().is_empty() {
+        return Err(ChannelError::Invalid("sender is required".into()));
+    }
+    if idempotency_key.trim().is_empty() {
+        return Err(ChannelError::Invalid("idempotency_key is required".into()));
+    }
+    if body.chars().count() > MAX_BODY_CHARS {
+        return Err(ChannelError::Invalid(format!(
+            "body exceeds {MAX_BODY_CHARS} chars; put long content in dialogue/artifacts"
+        )));
+    }
+    validate_attachments(&attachment_refs)?;
+    require_channel_access(pool, company_id, channel_id, sender).await?;
+
+    // Fast path: a prior send with this key already exists.
+    if let Some(existing) = sqlx::query_as::<_, ChannelMessage>(
+        r#"SELECT * FROM agent_channel_messages WHERE company_id = $1 AND idempotency_key = $2"#,
+    )
+    .bind(company_id)
+    .bind(idempotency_key.trim())
+    .fetch_optional(pool)
+    .await?
+    {
+        return Ok((existing, false));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind(company_id.to_string())
+        .bind(sender.trim())
+        .execute(&mut *tx)
+        .await?;
+    let recent: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM agent_channel_messages
+           WHERE company_id=$1 AND sender=$2 AND created_at >= NOW()-INTERVAL '1 minute'"#,
+    )
+    .bind(company_id)
+    .bind(sender.trim())
+    .fetch_one(&mut *tx)
+    .await?;
+    if recent >= MAX_MESSAGES_PER_SENDER_PER_MINUTE {
+        return Err(ChannelError::Refused(
+            "sender exceeded durable one-minute message rate".into(),
+        ));
+    }
+    // Allocate a monotonic sequence under the channel row lock; a rollback on
+    // idempotency conflict undoes this, keeping sequences gapless.
+    let seq: Option<i64> = sqlx::query_scalar(
+        r#"UPDATE agent_channels SET next_seq = next_seq + 1
+           WHERE company_id = $1 AND id = $2
+           RETURNING next_seq - 1"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(seq) = seq else {
+        return Err(ChannelError::Refused("unknown channel".into()));
+    };
+    let pending: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending >= MAX_PENDING_MESSAGES_PER_CHANNEL {
+        return Err(ChannelError::Refused(
+            "channel queue is at its durable pending-message limit".into(),
+        ));
+    }
+
+    let receipt_id = insert_receipt_tx(
+        &mut tx,
+        company_id,
+        sender,
+        SEND_RECEIPT_ACTION,
+        &channel_id.to_string(),
+        json!({
+            "schema": "company_os.channel_send.v1",
+            "channel_id": channel_id,
+            "sequence": seq,
+            "bead_id": scope.bead_id,
+        }),
+    )
+    .await?;
+
+    let insert = sqlx::query_as::<_, ChannelMessage>(
+        r#"INSERT INTO agent_channel_messages
+               (company_id, channel_id, sequence, sender, idempotency_key, body,
+                attachment_refs, task_id, run_id, attempt, bead_id, receipt_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           RETURNING *"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(seq)
+    .bind(sender.trim())
+    .bind(idempotency_key.trim())
+    .bind(redact_text(body))
+    .bind(sqlx::types::Json(attachment_refs))
+    .bind(scope.task_id)
+    .bind(scope.run_id)
+    .bind(scope.attempt)
+    .bind(scope.bead_id.as_deref())
+    .bind(receipt_id)
+    .fetch_one(&mut *tx)
+    .await;
+
+    match insert {
+        Ok(message) => {
+            tx.commit().await?;
+            Ok((message, true))
+        }
+        Err(sqlx::Error::Database(db))
+            if db.constraint() == Some("uq_agent_channel_messages_idem") =>
+        {
+            // Concurrent duplicate: undo the sequence allocation + receipt.
+            tx.rollback().await?;
+            let existing = sqlx::query_as::<_, ChannelMessage>(
+                r#"SELECT * FROM agent_channel_messages WHERE company_id = $1 AND idempotency_key = $2"#,
+            )
+            .bind(company_id)
+            .bind(idempotency_key.trim())
+            .fetch_one(pool)
+            .await?;
+            Ok((existing, false))
+        }
+        Err(e) => Err(ChannelError::Db(e)),
+    }
+}
+
+/// Bounded read of messages after a sequence (durable replay). Ordered by
+/// sequence; capped at `MAX_READ_LIMIT`.
+pub async fn read_since(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    after_seq: i64,
+    limit: i64,
+) -> Result<Vec<ChannelMessage>, ChannelError> {
+    let limit = limit.clamp(1, MAX_READ_LIMIT);
+    let rows = sqlx::query_as::<_, ChannelMessage>(
+        r#"SELECT m.* FROM agent_channel_messages m
+           LEFT JOIN LATERAL (
+             SELECT action FROM agent_channel_moderation_events e
+             WHERE e.company_id=m.company_id AND e.message_id=m.id
+             ORDER BY e.sequence DESC LIMIT 1
+           ) moderation ON true
+           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.sequence > $3
+             AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+           ORDER BY sequence
+           LIMIT $4"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(after_seq)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn read_since_for_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    after_seq: i64,
+    limit: i64,
+) -> Result<Vec<ChannelMessage>, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    read_since(pool, company_id, channel_id, after_seq, limit).await
+}
+
+fn validate_moderation_reason(reason: &str) -> Result<String, ChannelError> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ChannelError::Invalid(
+            "moderation reason is required".into(),
+        ));
+    }
+    if reason.chars().count() > 512 {
+        return Err(ChannelError::Invalid(
+            "moderation reason exceeds 512 chars".into(),
+        ));
+    }
+    Ok(redact_text(reason))
+}
+
+/// Append one immutable visibility/retention transition and its governance
+/// receipt in the caller's transaction. This deliberately never mutates the
+/// original message: reads project only the latest append-only fact.
+async fn append_moderation_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    message_id: Uuid,
+    actor: &str,
+    action: ModerationAction,
+    reason: &str,
+) -> Result<ChannelModerationEvent, ChannelError> {
+    if actor.trim().is_empty() {
+        return Err(ChannelError::Invalid("moderator is required".into()));
+    }
+    let reason = validate_moderation_reason(reason)?;
+    // The message-row lock serializes moderation events for exactly this
+    // immutable message, so allocation never depends on timestamp/UUID order.
+    let channel_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT channel_id FROM agent_channel_messages WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(message_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(channel_id) = channel_id else {
+        return Err(ChannelError::Refused(
+            "message not found in this company".into(),
+        ));
+    };
+    let sequence: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(sequence) + 1, 0) FROM agent_channel_moderation_events WHERE company_id=$1 AND message_id=$2",
+    )
+    .bind(company_id)
+    .bind(message_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let receipt_id = insert_receipt_tx(
+        tx,
+        company_id,
+        actor.trim(),
+        MODERATION_RECEIPT_ACTION,
+        &message_id.to_string(),
+        json!({
+            "schema": "company_os.channel_moderation.v1",
+            "channel_id": channel_id,
+            "message_id": message_id,
+            "action": action.as_str(),
+            "reason": reason,
+        }),
+    )
+    .await?;
+    Ok(sqlx::query_as::<_, ChannelModerationEvent>(
+        r#"INSERT INTO agent_channel_moderation_events
+               (company_id, message_id, sequence, action, actor, reason, receipt_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *"#,
+    )
+    .bind(company_id)
+    .bind(message_id)
+    .bind(sequence)
+    .bind(action.as_str())
+    .bind(actor.trim())
+    .bind(reason)
+    .bind(receipt_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Append a moderation/retention event for focused persistence tests. The
+/// production HTTP path authorizes an active owner/admin in the same
+/// transaction before calling the lower-level append helper.
+#[cfg(test)]
+async fn moderate_message(
+    pool: &PgPool,
+    company_id: Uuid,
+    message_id: Uuid,
+    actor: &str,
+    action: ModerationAction,
+    reason: &str,
+) -> Result<ChannelModerationEvent, ChannelError> {
+    let mut tx = pool.begin().await?;
+    let event =
+        append_moderation_event_tx(&mut tx, company_id, message_id, actor, action, reason).await?;
+    tx.commit().await?;
+    Ok(event)
+}
+
+/// List the current hidden/expired records for a channel's operator-only
+/// moderation ledger. This contains visibility evidence, never original text.
+async fn list_active_moderation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    limit: i64,
+) -> Result<Vec<ChannelModerationProjection>, ChannelError> {
+    Ok(sqlx::query_as::<_, ChannelModerationProjection>(
+        r#"SELECT m.id AS message_id,
+                  m.sequence AS message_sequence,
+                  m.sender,
+                  m.created_at AS message_created_at,
+                  latest.action,
+                  latest.reason,
+                  latest.actor,
+                  latest.sequence AS event_sequence,
+                  latest.created_at AS event_created_at
+           FROM agent_channel_messages m
+           JOIN LATERAL (
+             SELECT action, reason, actor, sequence, created_at
+             FROM agent_channel_moderation_events e
+             WHERE e.company_id=m.company_id AND e.message_id=m.id
+             ORDER BY e.sequence DESC
+             LIMIT 1
+           ) latest ON true
+           WHERE m.company_id=$1 AND m.channel_id=$2
+             AND latest.action IN ('hide','expire')
+           ORDER BY m.sequence DESC
+           LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(limit.clamp(1, MAX_MODERATION_LIST_LIMIT))
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Advance a principal's delivery cursor and mint a delivery receipt. The
+/// cursor only ever moves forward (a lower `through_seq` is ignored).
+pub async fn advance_cursor(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    through_seq: i64,
+) -> Result<i64, ChannelError> {
+    if principal.trim().is_empty() {
+        return Err(ChannelError::Invalid("principal is required".into()));
+    }
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let mut tx = pool.begin().await?;
+    let cursor: i64 = sqlx::query_scalar(
+        r#"INSERT INTO agent_channel_cursors (company_id, channel_id, principal, delivered_through)
+           VALUES ($1, $2, $3, GREATEST($4, 0))
+           ON CONFLICT (company_id, channel_id, principal) DO UPDATE
+               SET delivered_through = GREATEST(agent_channel_cursors.delivered_through, EXCLUDED.delivered_through),
+                   updated_at = now()
+           RETURNING delivered_through"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(principal.trim())
+    .bind(through_seq)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.constraint().is_some() => {
+            ChannelError::Refused("unknown channel".into())
+        }
+        _ => ChannelError::Db(e),
+    })?;
+    insert_receipt_tx(
+        &mut tx,
+        company_id,
+        principal.trim(),
+        DELIVERY_RECEIPT_ACTION,
+        &channel_id.to_string(),
+        json!({
+            "schema": "company_os.channel_delivery.v1",
+            "channel_id": channel_id,
+            "delivered_through": cursor,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(cursor)
+}
+
+/// Explicitly acknowledge a message. Idempotent per (message, principal); a
+/// second ack returns the existing one with no new receipt.
+pub async fn acknowledge(
+    pool: &PgPool,
+    company_id: Uuid,
+    message_id: Uuid,
+    principal: &str,
+) -> Result<bool, ChannelError> {
+    if principal.trim().is_empty() {
+        return Err(ChannelError::Invalid("principal is required".into()));
+    }
+    let mut tx = pool.begin().await?;
+    let channel_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT channel_id FROM agent_channel_messages WHERE company_id = $1 AND id = $2"#,
+    )
+    .bind(company_id)
+    .bind(message_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(channel_id) = channel_id else {
+        return Err(ChannelError::Invalid(
+            "message not found in this company".into(),
+        ));
+    };
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+
+    let receipt_id = insert_receipt_tx(
+        &mut tx,
+        company_id,
+        principal.trim(),
+        ACK_RECEIPT_ACTION,
+        &message_id.to_string(),
+        json!({
+            "schema": "company_os.channel_ack.v1",
+            "channel_id": channel_id,
+            "message_id": message_id,
+        }),
+    )
+    .await?;
+
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO agent_channel_acks (company_id, channel_id, message_id, principal, receipt_id)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (company_id, message_id, principal) DO NOTHING
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(message_id)
+    .bind(principal.trim())
+    .bind(receipt_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    match inserted {
+        Some(_) => {
+            tx.commit().await?;
+            Ok(true)
+        }
+        None => {
+            // Already acked: discard the fresh receipt with the transaction.
+            tx.rollback().await?;
+            Ok(false)
+        }
+    }
+}
+
+/// Overdue-ack evidence: messages older than `deadline` on a channel with no
+/// acknowledgement from `principal`, up to the channel head. This is how the
+/// coordination layer surfaces "an agent has not confirmed the handoff."
+pub async fn overdue_acks(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    older_than: DateTime<Utc>,
+) -> Result<Vec<Value>, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let rows = sqlx::query(
+        r#"SELECT m.id, m.sequence, m.sender, m.created_at
+           FROM agent_channel_messages m
+           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
+             AND m.sender <> $4
+             AND NOT EXISTS (
+                 SELECT 1 FROM agent_channel_acks a
+                 WHERE a.company_id = m.company_id AND a.message_id = m.id AND a.principal = $4
+             )
+           ORDER BY m.sequence"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(older_than)
+    .bind(principal.trim())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "message_id": r.get::<Uuid, _>("id"),
+                "sequence": r.get::<i64, _>("sequence"),
+                "sender": r.get::<String, _>("sender"),
+                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+            })
+        })
+        .collect())
+}
+
+/// Advisory heartbeat: refresh a principal's presence with a bounded TTL.
+/// Presence is never authoritative for scheduling — it only says "recently
+/// alive," and it expires.
+pub async fn heartbeat(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    ttl_secs: i64,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, ChannelError> {
+    if principal.trim().is_empty() {
+        return Err(ChannelError::Invalid("principal is required".into()));
+    }
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let ttl = ttl_secs.clamp(1, MAX_PRESENCE_TTL_SECS);
+    let expires_at = now + ChronoDuration::seconds(ttl);
+    sqlx::query(
+        r#"INSERT INTO agent_channel_presence (company_id, channel_id, principal, last_heartbeat, expires_at)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (company_id, channel_id, principal) DO UPDATE
+               SET last_heartbeat = EXCLUDED.last_heartbeat, expires_at = EXCLUDED.expires_at"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(principal.trim())
+    .bind(now)
+    .bind(expires_at)
+    .execute(pool)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.constraint().is_some() => {
+            ChannelError::Refused("unknown channel".into())
+        }
+        _ => ChannelError::Db(e),
+    })?;
+    Ok(expires_at)
+}
+
+/// Live (non-expired) presences on a channel as of `now`.
+pub async fn live_presence(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, ChannelError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        r#"SELECT principal FROM agent_channel_presence
+           WHERE company_id = $1 AND channel_id = $2 AND expires_at > $3
+           ORDER BY principal"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn live_presence_for_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    live_presence(pool, company_id, channel_id, now).await
+}
+
+// ── HTTP surface ─────────────────────────────────────────────────────────────
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/agent-channels",
+            get(get_channels).post(post_channel),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/messages",
+            get(get_messages).post(post_message),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/members",
+            post(post_member),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/cursor",
+            post(post_cursor),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/overdue",
+            get(get_overdue),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/presence",
+            get(get_presence).post(post_heartbeat),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channels/:channel_id/moderation",
+            get(get_moderation_ledger),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channel-messages/:message_id/ack",
+            post(post_ack),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-channel-messages/:message_id/moderation",
+            post(post_moderation),
+        )
+}
+
+type ApiError = (StatusCode, Json<Value>);
+
+fn channel_api_error(e: ChannelError) -> ApiError {
+    let status = match &e {
+        ChannelError::Invalid(_) => StatusCode::BAD_REQUEST,
+        ChannelError::Refused(_) => StatusCode::CONFLICT,
+        ChannelError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(json!({ "error": e.to_string() })))
+}
+
+fn internal(e: sqlx::Error) -> ApiError {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": e.to_string() })),
+    )
+}
+
+async fn resolve_actor(
+    pool: &PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: Option<&str>,
+) -> Result<String, ApiError> {
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let (actor, _auth) =
+        resolve_principal_tx(&mut tx, company_id, headers, claimed.unwrap_or(""), "agent").await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(actor)
+}
+
+async fn require_authenticated_moderator_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: &str,
+) -> Result<String, ApiError> {
+    // Moderating another actor's durable message is never a bootstrap action:
+    // accepting an `actor` field alone would permit identity spoofing. Require
+    // an authenticated Company OS principal token and then check the active
+    // owner/admin policy in this same transaction.
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed, "operator").await?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "channel moderation requires an authenticated owner/admin principal token"
+            })),
+        ));
+    }
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if !is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "active owner/admin principal required for channel moderation"
+            })),
+        ));
+    }
+    Ok(actor)
+}
+
+#[derive(Deserialize)]
+struct ChannelBody {
+    kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    peer: Option<String>,
+    #[serde(default)]
+    bead_id: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChannelsQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn get_channels(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(q): Query<ChannelsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let channels = list_channels_for_principal(
+        pool,
+        company_id,
+        &actor,
+        q.limit.unwrap_or(DEFAULT_CHANNEL_LIST_LIMIT),
+    )
+    .await
+    .map_err(channel_api_error)?;
+    Ok(Json(json!({ "channels": channels })))
+}
+
+async fn post_channel(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<ChannelBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let spec = match body.kind.as_str() {
+        "direct" => {
+            let peer = body
+                .peer
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| {
+                    channel_api_error(ChannelError::Invalid("direct requires peer".into()))
+                })?;
+            ChannelSpec::Direct {
+                a: actor.clone(),
+                b: peer.to_string(),
+            }
+        }
+        "named" => ChannelSpec::Named(body.name.clone().unwrap_or_default()),
+        "broadcast" => ChannelSpec::Broadcast(body.name.clone().unwrap_or_default()),
+        "task_thread" => {
+            let bead = body
+                .bead_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| {
+                    channel_api_error(ChannelError::Invalid("task_thread requires bead_id".into()))
+                })?;
+            ChannelSpec::TaskThread {
+                bead_id: bead.to_string(),
+            }
+        }
+        other => {
+            return Err(channel_api_error(ChannelError::Invalid(format!(
+                "unknown channel kind: {other}"
+            ))))
+        }
+    };
+    let channel = ensure_channel(pool, company_id, &spec, &actor)
+        .await
+        .map_err(channel_api_error)?;
+    Ok((StatusCode::OK, Json(json!({ "channel": channel }))))
+}
+
+#[derive(Deserialize)]
+struct MessageBody {
+    idempotency_key: String,
+    body: String,
+    #[serde(default)]
+    attachment_refs: Option<Value>,
+    #[serde(default)]
+    scope: EnvelopeScope,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MemberBody {
+    principal: String,
+}
+
+async fn post_member(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<MemberBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let member = body.principal.trim();
+    if member.is_empty() {
+        return Err(channel_api_error(ChannelError::Invalid(
+            "member principal is required".into(),
+        )));
+    }
+
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let (actor, auth) = resolve_principal_tx(&mut tx, company_id, &headers, "", "agent").await?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({ "error": "adding a channel member requires an authenticated principal token" }),
+            ),
+        ));
+    }
+    let authorized: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM agent_channels c
+             WHERE c.company_id=$1 AND c.id=$2 AND c.kind='named'
+               AND (c.created_by=$3 OR EXISTS(
+                 SELECT 1 FROM company_agents a
+                 WHERE a.company_id=$1 AND a.name=$3 AND a.status='active'
+                   AND lower(a.role) IN ('owner','admin')
+               )))"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !authorized {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "named-channel creator or active owner/admin required" })),
+        ));
+    }
+    let inserted = sqlx::query_scalar::<_, String>(
+        "INSERT INTO agent_channel_members(company_id,channel_id,principal,added_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING principal",
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(member)
+    .bind(&actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if inserted.is_some() {
+        insert_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            MEMBERSHIP_RECEIPT_ACTION,
+            &channel_id.to_string(),
+            json!({
+                "schema": "company_os.channel_membership.v1",
+                "channel_id": channel_id,
+                "member": member,
+            }),
+        )
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({ "added": true, "principal": member })),
+        ))
+    } else {
+        tx.rollback().await.map_err(internal)?;
+        Ok((
+            StatusCode::OK,
+            Json(json!({ "added": false, "principal": member })),
+        ))
+    }
+}
+
+async fn post_message(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<MessageBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let (message, created) = send_message(
+        pool,
+        company_id,
+        channel_id,
+        &actor,
+        &body.idempotency_key,
+        &body.body,
+        body.attachment_refs.unwrap_or_else(|| json!([])),
+        &body.scope,
+    )
+    .await
+    .map_err(channel_api_error)?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({ "message": message, "created": created })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    #[serde(default)]
+    after_seq: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn get_messages(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(q): Query<MessagesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let messages = read_since_for_principal(
+        pool,
+        company_id,
+        channel_id,
+        &actor,
+        q.after_seq.unwrap_or(0),
+        q.limit.unwrap_or(DEFAULT_READ_LIMIT),
+    )
+    .await
+    .map_err(channel_api_error)?;
+    Ok(Json(json!({ "messages": messages })))
+}
+
+#[derive(Deserialize)]
+struct CursorBody {
+    through_seq: i64,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+async fn post_cursor(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<CursorBody>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let cursor = advance_cursor(pool, company_id, channel_id, &actor, body.through_seq)
+        .await
+        .map_err(channel_api_error)?;
+    Ok(Json(json!({ "delivered_through": cursor })))
+}
+
+async fn post_ack(
+    State(st): State<ConsoleState>,
+    Path((company_id, message_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let claimed = body.get("actor").and_then(Value::as_str);
+    let actor = resolve_actor(pool, company_id, &headers, claimed).await?;
+    let acked = acknowledge(pool, company_id, message_id, &actor)
+        .await
+        .map_err(channel_api_error)?;
+    Ok(Json(json!({ "acked": acked })))
+}
+
+#[derive(Deserialize)]
+struct ModerationBody {
+    action: String,
+    reason: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+async fn post_moderation(
+    State(st): State<ConsoleState>,
+    Path((company_id, message_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<ModerationBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let action = ModerationAction::parse(&body.action).map_err(channel_api_error)?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let actor = require_authenticated_moderator_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        body.actor.as_deref().unwrap_or(""),
+    )
+    .await?;
+    let event = append_moderation_event_tx(
+        &mut tx,
+        company_id,
+        message_id,
+        &actor,
+        action,
+        &body.reason,
+    )
+    .await
+    .map_err(channel_api_error)?;
+    tx.commit().await.map_err(internal)?;
+    Ok((StatusCode::CREATED, Json(json!({ "moderation": event }))))
+}
+
+#[derive(Deserialize)]
+struct ModerationLedgerQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn get_moderation_ledger(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    Query(q): Query<ModerationLedgerQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let _actor = require_authenticated_moderator_tx(&mut tx, company_id, &headers, "").await?;
+    let entries = list_active_moderation_tx(
+        &mut tx,
+        company_id,
+        channel_id,
+        q.limit.unwrap_or(DEFAULT_MODERATION_LIST_LIMIT),
+    )
+    .await
+    .map_err(channel_api_error)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({ "entries": entries })))
+}
+
+#[derive(Deserialize)]
+struct OverdueQuery {
+    #[serde(default)]
+    older_than_secs: Option<i64>,
+}
+
+async fn get_overdue(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(q): Query<OverdueQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let cutoff = Utc::now() - ChronoDuration::seconds(q.older_than_secs.unwrap_or(0).max(0));
+    let overdue = overdue_acks(pool, company_id, channel_id, &actor, cutoff)
+        .await
+        .map_err(channel_api_error)?;
+    Ok(Json(json!({ "overdue": overdue })))
+}
+
+#[derive(Deserialize)]
+struct HeartbeatBody {
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+async fn post_heartbeat(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<HeartbeatBody>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
+    let expires_at = heartbeat(
+        pool,
+        company_id,
+        channel_id,
+        &actor,
+        body.ttl_secs.unwrap_or(DEFAULT_PRESENCE_TTL_SECS),
+        Utc::now(),
+    )
+    .await
+    .map_err(channel_api_error)?;
+    Ok(Json(
+        json!({ "principal": actor, "expires_at": expires_at }),
+    ))
+}
+
+async fn get_presence(
+    State(st): State<ConsoleState>,
+    Path((company_id, channel_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let actor = resolve_actor(pool, company_id, &headers, None).await?;
+    let present = live_presence_for_principal(pool, company_id, channel_id, &actor, Utc::now())
+        .await
+        .map_err(channel_api_error)?;
+    Ok(Json(json!({ "present": present })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Channel Co', '/tmp/agent-channel', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("chan-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    async fn receipt_count(pool: &PgPool, company_id: Uuid, action: &str) -> i64 {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM governance_events WHERE company_id = $1 AND action = $2"#,
+        )
+        .bind(company_id)
+        .bind(action)
+        .fetch_one(pool)
+        .await
+        .expect("count")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn channels_are_idempotent_across_kinds(pool: PgPool) {
+        let company_id = company(&pool).await;
+        // Direct is order-independent.
+        let c1 = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "alice".into(),
+                b: "bob".into(),
+            },
+            "alice",
+        )
+        .await
+        .expect("direct");
+        let c2 = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "bob".into(),
+                b: "alice".into(),
+            },
+            "bob",
+        )
+        .await
+        .expect("direct reverse");
+        assert_eq!(c1.id, c2.id, "direct channel is order-independent");
+
+        // Task thread keyed by bead id.
+        let t1 = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::TaskThread {
+                bead_id: "hsm-abc".into(),
+            },
+            "alice",
+        )
+        .await
+        .expect("task thread");
+        let t2 = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::TaskThread {
+                bead_id: "hsm-abc".into(),
+            },
+            "bob",
+        )
+        .await
+        .expect("task thread again");
+        assert_eq!(t1.id, t2.id);
+        assert_ne!(c1.id, t1.id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn channel_discovery_is_tenant_scoped_ordered_and_bounded(pool: PgPool) {
+        let company_a = company(&pool).await;
+        let company_b = company(&pool).await;
+        for name in ["one", "two", "three"] {
+            ensure_channel(&pool, company_a, &ChannelSpec::Named(name.into()), "alice")
+                .await
+                .expect("create channel");
+        }
+        ensure_channel(
+            &pool,
+            company_b,
+            &ChannelSpec::Named("foreign".into()),
+            "bob",
+        )
+        .await
+        .expect("create foreign channel");
+
+        let bounded = list_channels(&pool, company_a, 2)
+            .await
+            .expect("list bounded channels");
+        assert_eq!(bounded.len(), 2);
+        assert!(bounded
+            .iter()
+            .all(|channel| channel.company_id == company_a));
+        assert!(bounded[0].created_at >= bounded[1].created_at);
+
+        let clamped = list_channels(&pool, company_a, 0)
+            .await
+            .expect("clamp list lower bound");
+        assert_eq!(clamped.len(), 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn direct_and_named_membership_prevents_confidentiality_bypass(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let direct = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "alice".into(),
+                b: "bob".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap();
+        let named = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("private".into()),
+            "alice",
+        )
+        .await
+        .unwrap();
+        let thread = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::TaskThread {
+                bead_id: "hsm-mail-test".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap();
+
+        let visible = list_channels_for_principal(&pool, company_id, "charlie", 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            visible.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![thread.id]
+        );
+        assert!(send_message(
+            &pool,
+            company_id,
+            direct.id,
+            "charlie",
+            "forged",
+            "no",
+            json!([]),
+            &EnvelopeScope::default()
+        )
+        .await
+        .is_err());
+        assert!(
+            read_since_for_principal(&pool, company_id, named.id, "charlie", -1, 10)
+                .await
+                .is_err()
+        );
+
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            direct.id,
+            "alice",
+            "legit",
+            "hello",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_since_for_principal(&pool, company_id, direct.id, "bob", -1, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(acknowledge(&pool, company_id, message.id, "charlie")
+            .await
+            .is_err());
+        assert!(acknowledge(&pool, company_id, message.id, "bob")
+            .await
+            .unwrap());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn membership_http_is_authenticated_authorized_and_receipt_backed(pool: PgPool) {
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("private-http".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let mut headers = std::collections::HashMap::new();
+        for (name, role) in [
+            ("alice", "worker"),
+            ("owner", "owner"),
+            ("mallory", "worker"),
+        ] {
+            let agent_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,$3,'active') RETURNING id",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(role)
+            .fetch_one(&pool)
+            .await
+            .expect("agent");
+            let token = format!("hsmp_channel_{name}_membership");
+            sqlx::query(
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+            )
+            .bind(company_id)
+            .bind(name)
+            .bind(hash_principal_token(&token))
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .expect("token");
+            let mut principal_headers = HeaderMap::new();
+            principal_headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("header"));
+            headers.insert(name, principal_headers);
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-membership"),
+            Some(pool.clone()),
+        );
+
+        let unauthenticated = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            HeaderMap::new(),
+            Json(MemberBody {
+                principal: "bob".into(),
+            }),
+        )
+        .await
+        .expect_err("anonymous membership mutation must fail");
+        assert_eq!(unauthenticated.0, StatusCode::UNAUTHORIZED);
+
+        let (created, _) = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            headers["alice"].clone(),
+            Json(MemberBody {
+                principal: "bob".into(),
+            }),
+        )
+        .await
+        .expect("creator adds member");
+        assert_eq!(created, StatusCode::CREATED);
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_RECEIPT_ACTION).await,
+            1
+        );
+
+        let (replayed, _) = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            headers["alice"].clone(),
+            Json(MemberBody {
+                principal: "bob".into(),
+            }),
+        )
+        .await
+        .expect("duplicate is idempotent");
+        assert_eq!(replayed, StatusCode::OK);
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_RECEIPT_ACTION).await,
+            1
+        );
+
+        let unauthorized = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            headers["mallory"].clone(),
+            Json(MemberBody {
+                principal: "eve".into(),
+            }),
+        )
+        .await
+        .expect_err("non-creator worker cannot add");
+        assert_eq!(unauthorized.0, StatusCode::FORBIDDEN);
+
+        let (admin_created, _) = post_member(
+            State(state.clone()),
+            Path((company_id, channel.id)),
+            headers["owner"].clone(),
+            Json(MemberBody {
+                principal: "carol".into(),
+            }),
+        )
+        .await
+        .expect("owner adds member");
+        assert_eq!(admin_created, StatusCode::CREATED);
+        assert_eq!(
+            receipt_count(&pool, company_id, MEMBERSHIP_RECEIPT_ACTION).await,
+            2
+        );
+
+        let hidden_presence = get_presence(
+            State(state),
+            Path((company_id, channel.id)),
+            headers["mallory"].clone(),
+        )
+        .await
+        .expect_err("non-member cannot enumerate presence");
+        assert_eq!(hidden_presence.0, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn queue_cap_refuses_before_receipt_or_sequence_promotion(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("cap".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        sqlx::query("INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs) SELECT $1,$2,g,'seed-'||g,'seed-'||g,'x','[]'::jsonb FROM generate_series(0,1999) g")
+            .bind(company_id).bind(channel.id).execute(&pool).await.expect("seed queue");
+        let err = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "over-cap",
+            "no",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await;
+        assert!(matches!(err, Err(ChannelError::Refused(_))));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sender_rate_cap_refuses_distinct_send_but_not_idempotent_replay(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("rate".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        sqlx::query("INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs) SELECT $1,$2,g,'alice','rate-'||g,'x','[]'::jsonb FROM generate_series(0,29) g")
+            .bind(company_id).bind(channel.id).execute(&pool).await.expect("seed rate");
+        assert!(matches!(
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                "rate-30",
+                "no",
+                json!([]),
+                &EnvelopeScope::default()
+            )
+            .await,
+            Err(ChannelError::Refused(_))
+        ));
+        assert!(matches!(
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                "rate-0",
+                "x",
+                json!([]),
+                &EnvelopeScope::default()
+            )
+            .await,
+            Ok((_, false))
+        ));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn send_is_idempotent_gapless_and_receipt_backed(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("ops".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+
+        let scope = EnvelopeScope {
+            bead_id: Some("hsm-abc".into()),
+            ..Default::default()
+        };
+        let (m1, created1) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k1",
+            "first",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send 1");
+        assert!(created1);
+        assert_eq!(m1.sequence, 0);
+        assert!(m1.receipt_id.is_some());
+
+        let (m2, created2) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k2",
+            "second",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send 2");
+        assert!(created2);
+        assert_eq!(m2.sequence, 1, "monotonic per-channel sequence");
+
+        // Idempotent retry: same key returns the prior message, consumes no seq.
+        let (again, created_again) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k1",
+            "first",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("retry");
+        assert!(!created_again);
+        assert_eq!(again.id, m1.id);
+
+        // A third distinct send is sequence 2 — the retry left no gap.
+        let (m3, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k3",
+            "third",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send 3");
+        assert_eq!(m3.sequence, 2, "no gap from the idempotent retry");
+        assert_eq!(
+            receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,
+            3
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_duplicate_sends_yield_one_message(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("race".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let scope = EnvelopeScope::default();
+
+        let (a, b) = tokio::join!(
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                "dup",
+                "hi",
+                json!([]),
+                &scope
+            ),
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                "dup",
+                "hi",
+                json!([]),
+                &scope
+            ),
+        );
+        let a = a.expect("a");
+        let b = b.expect("b");
+        assert_eq!(a.0.id, b.0.id, "both converge on one message");
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM agent_channel_messages WHERE company_id = $1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert_eq!(count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn body_and_attachments_are_bounded_and_reference_only(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("b".into()), "alice")
+            .await
+            .expect("channel");
+        let scope = EnvelopeScope::default();
+
+        let too_long = "x".repeat(MAX_BODY_CHARS + 1);
+        let err = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k",
+            &too_long,
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect_err("oversized body");
+        assert!(matches!(err, ChannelError::Invalid(_)));
+
+        // Inline bytes are refused; only references allowed.
+        let inline = json!([{ "ref": "vault://x", "bytes": "AAAA" }]);
+        let err = send_message(
+            &pool, company_id, channel.id, "alice", "k", "hi", inline, &scope,
+        )
+        .await
+        .expect_err("inline bytes");
+        assert!(matches!(err, ChannelError::Invalid(_)));
+
+        // A pure reference is accepted.
+        let ok = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k",
+            "hi",
+            json!([{ "ref": "artifact://123", "kind": "log" }]),
+            &scope,
+        )
+        .await;
+        assert!(ok.is_ok());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cursor_advances_forward_only_and_replays_bounded(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("c".into()), "alice")
+            .await
+            .expect("channel");
+        add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
+            .await
+            .expect("add bob");
+        let scope = EnvelopeScope::default();
+        for i in 0..5 {
+            send_message(
+                &pool,
+                company_id,
+                channel.id,
+                "alice",
+                &format!("k{i}"),
+                "m",
+                json!([]),
+                &scope,
+            )
+            .await
+            .expect("send");
+        }
+
+        // Replay from cursor 1 → sequences 2,3,4.
+        let after1 = read_since(&pool, company_id, channel.id, 1, 100)
+            .await
+            .expect("read");
+        assert_eq!(
+            after1.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+
+        // Cursor moves forward and refuses to regress.
+        let c = advance_cursor(&pool, company_id, channel.id, "bob", 3)
+            .await
+            .expect("advance");
+        assert_eq!(c, 3);
+        let regress = advance_cursor(&pool, company_id, channel.id, "bob", 1)
+            .await
+            .expect("regress");
+        assert_eq!(regress, 3, "cursor never moves backward");
+        assert!(receipt_count(&pool, company_id, DELIVERY_RECEIPT_ACTION).await >= 2);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn ack_is_idempotent_and_overdue_evidence_is_exact(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("a".into()), "alice")
+            .await
+            .expect("channel");
+        add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
+            .await
+            .expect("add bob");
+        let scope = EnvelopeScope::default();
+        let (m, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k",
+            "handoff",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send");
+
+        // Before ack: bob is overdue on alice's message.
+        let overdue = overdue_acks(&pool, company_id, channel.id, "bob", Utc::now())
+            .await
+            .expect("overdue");
+        assert_eq!(overdue.len(), 1);
+        assert_eq!(overdue[0]["message_id"], json!(m.id));
+
+        // Ack once, then again (idempotent).
+        assert!(acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("ack"));
+        assert!(!acknowledge(&pool, company_id, m.id, "bob")
+            .await
+            .expect("re-ack"));
+        assert_eq!(
+            receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
+            1
+        );
+
+        // After ack: no longer overdue. The sender is never overdue on their own.
+        let after = overdue_acks(&pool, company_id, channel.id, "bob", Utc::now())
+            .await
+            .expect("overdue after");
+        assert!(after.is_empty());
+        let self_overdue = overdue_acks(&pool, company_id, channel.id, "alice", Utc::now())
+            .await
+            .expect("self overdue");
+        assert!(
+            self_overdue.is_empty(),
+            "sender is not overdue on their own message"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn presence_is_advisory_and_expires(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("p".into()), "alice")
+            .await
+            .expect("channel");
+        let now = Utc::now();
+
+        heartbeat(&pool, company_id, channel.id, "alice", 60, now)
+            .await
+            .expect("hb");
+        add_named_channel_member(&pool, company_id, channel.id, "stale", "alice")
+            .await
+            .expect("add stale member");
+        // An already-expired heartbeat (ttl in the past via a past `now`).
+        heartbeat(
+            &pool,
+            company_id,
+            channel.id,
+            "stale",
+            1,
+            now - ChronoDuration::seconds(120),
+        )
+        .await
+        .expect("stale hb");
+
+        let live = live_presence(&pool, company_id, channel.id, now)
+            .await
+            .expect("live");
+        assert_eq!(
+            live,
+            vec!["alice".to_string()],
+            "expired presence is not live"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn messages_are_append_only(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("ao".into()), "alice")
+            .await
+            .expect("channel");
+        let scope = EnvelopeScope::default();
+        let (m, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "k",
+            "x",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send");
+        let update =
+            sqlx::query(r#"UPDATE agent_channel_messages SET body = 'tampered' WHERE id = $1"#)
+                .bind(m.id)
+                .execute(&pool)
+                .await;
+        assert!(update.is_err(), "messages must be append-only");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cross_tenant_message_is_rejected(pool: PgPool) {
+        let company_a = company(&pool).await;
+        let company_b = company(&pool).await;
+        let channel_b = ensure_channel(&pool, company_b, &ChannelSpec::Named("b".into()), "bob")
+            .await
+            .expect("channel b");
+        // Sending into company B's channel under company A must fail (unknown
+        // channel within the tenant).
+        let err = send_message(
+            &pool,
+            company_a,
+            channel_b.id,
+            "alice",
+            "k",
+            "x",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect_err("cross tenant");
+        assert!(matches!(err, ChannelError::Refused(_)));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn moderation_visibility_is_append_only_receipt_backed_and_reversible(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("moderation".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "moderation-message",
+            "handoff",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("message");
+
+        let hidden = moderate_message(
+            &pool,
+            company_id,
+            message.id,
+            "owner",
+            ModerationAction::Hide,
+            "contains an accidental secret",
+        )
+        .await
+        .expect("hide");
+        assert_eq!(hidden.action, "hide");
+        assert_eq!(hidden.sequence, 0);
+        assert!(hidden.receipt_id.is_some());
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read hidden")
+            .is_empty());
+
+        let restored = moderate_message(
+            &pool,
+            company_id,
+            message.id,
+            "owner",
+            ModerationAction::Restore,
+            "operator reviewed the redacted message",
+        )
+        .await
+        .expect("restore");
+        assert_eq!(restored.sequence, 1);
+        assert_eq!(
+            read_since(&pool, company_id, channel.id, -1, 10)
+                .await
+                .expect("read restored")
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            vec![message.id]
+        );
+
+        let expired = moderate_message(
+            &pool,
+            company_id,
+            message.id,
+            "owner",
+            ModerationAction::Expire,
+            "retention window elapsed",
+        )
+        .await
+        .expect("expire");
+        assert_eq!(expired.sequence, 2);
+        assert!(read_since(&pool, company_id, channel.id, -1, 10)
+            .await
+            .expect("read expired")
+            .is_empty());
+        let mut tx = pool.begin().await.expect("moderation ledger transaction");
+        let ledger = list_active_moderation_tx(&mut tx, company_id, channel.id, 100)
+            .await
+            .expect("moderation ledger");
+        tx.commit().await.expect("ledger commit");
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].message_id, message.id);
+        assert_eq!(ledger[0].action, "expire");
+        assert_eq!(ledger[0].event_sequence, 2);
+        assert_eq!(
+            receipt_count(&pool, company_id, MODERATION_RECEIPT_ACTION).await,
+            3,
+            "each visibility/retention transition has exactly one receipt"
+        );
+
+        let update =
+            sqlx::query("UPDATE agent_channel_moderation_events SET reason='tampered' WHERE id=$1")
+                .bind(hidden.id)
+                .execute(&pool)
+                .await;
+        assert!(update.is_err(), "moderation facts are append-only");
+        let delete = sqlx::query("DELETE FROM agent_channel_moderation_events WHERE id=$1")
+            .bind(hidden.id)
+            .execute(&pool)
+            .await;
+        assert!(delete.is_err(), "moderation facts cannot be deleted");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn moderation_rejects_cross_tenant_and_invalid_inputs_without_receipts(pool: PgPool) {
+        let company_a = company(&pool).await;
+        let company_b = company(&pool).await;
+        let channel_b = ensure_channel(
+            &pool,
+            company_b,
+            &ChannelSpec::Named("foreign".into()),
+            "bob",
+        )
+        .await
+        .expect("channel");
+        let (message_b, _) = send_message(
+            &pool,
+            company_b,
+            channel_b.id,
+            "bob",
+            "foreign-message",
+            "private",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("message");
+
+        let foreign = moderate_message(
+            &pool,
+            company_a,
+            message_b.id,
+            "owner",
+            ModerationAction::Hide,
+            "not ours",
+        )
+        .await;
+        assert!(matches!(foreign, Err(ChannelError::Refused(_))));
+        assert_eq!(
+            receipt_count(&pool, company_a, MODERATION_RECEIPT_ACTION).await,
+            0
+        );
+
+        assert!(matches!(
+            ModerationAction::parse("purge"),
+            Err(ChannelError::Invalid(_))
+        ));
+        let too_long = "x".repeat(513);
+        let invalid = moderate_message(
+            &pool,
+            company_b,
+            message_b.id,
+            "owner",
+            ModerationAction::Hide,
+            &too_long,
+        )
+        .await;
+        assert!(matches!(invalid, Err(ChannelError::Invalid(_))));
+        assert_eq!(
+            receipt_count(&pool, company_b, MODERATION_RECEIPT_ACTION).await,
+            0,
+            "invalid transition never leaves a receipt"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn moderation_event_and_receipt_rollback_together(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("atomic".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "atomic-message",
+            "handoff",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("message");
+
+        let mut tx = pool.begin().await.expect("transaction");
+        append_moderation_event_tx(
+            &mut tx,
+            company_id,
+            message.id,
+            "owner",
+            ModerationAction::Hide,
+            "rollback proof",
+        )
+        .await
+        .expect("append in transaction");
+        tx.rollback().await.expect("rollback");
+
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channel_moderation_events WHERE company_id=$1 AND message_id=$2",
+        )
+        .bind(company_id)
+        .bind(message.id)
+        .fetch_one(&pool)
+        .await
+        .expect("event count");
+        assert_eq!(events, 0);
+        assert_eq!(
+            receipt_count(&pool, company_id, MODERATION_RECEIPT_ACTION).await,
+            0,
+            "event and governance receipt share the same transaction"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn moderation_http_requires_authenticated_admin_principal(pool: PgPool) {
+        use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("auth".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "auth-message",
+            "handoff",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("message");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("owner");
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'worker','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("worker");
+        let owner_token = "hsmp_channel_owner_token";
+        let worker_token = "hsmp_channel_worker_token";
+        for (principal, token, principal_id) in [
+            ("owner", owner_token, owner_id),
+            ("worker", worker_token, worker_id),
+        ] {
+            sqlx::query(
+                "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+            )
+            .bind(company_id)
+            .bind(principal)
+            .bind(hash_principal_token(token))
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("principal token");
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-channel-moderation"),
+            Some(pool.clone()),
+        );
+
+        let unauthenticated = post_moderation(
+            State(state.clone()),
+            Path((company_id, message.id)),
+            HeaderMap::new(),
+            Json(ModerationBody {
+                action: "hide".into(),
+                reason: "spoof attempt".into(),
+                actor: Some("owner".into()),
+            }),
+        )
+        .await
+        .expect_err("body claim alone is not authority");
+        assert_eq!(unauthenticated.0, StatusCode::UNAUTHORIZED);
+
+        let mut worker_headers = HeaderMap::new();
+        worker_headers.insert(
+            PRINCIPAL_TOKEN_HEADER,
+            worker_token.parse().expect("header"),
+        );
+        let worker = post_moderation(
+            State(state.clone()),
+            Path((company_id, message.id)),
+            worker_headers,
+            Json(ModerationBody {
+                action: "hide".into(),
+                reason: "worker attempt".into(),
+                actor: Some("worker".into()),
+            }),
+        )
+        .await
+        .expect_err("worker cannot moderate");
+        assert_eq!(worker.0, StatusCode::FORBIDDEN);
+
+        let mut owner_headers = HeaderMap::new();
+        owner_headers.insert(PRINCIPAL_TOKEN_HEADER, owner_token.parse().expect("header"));
+        let (status, Json(body)) = post_moderation(
+            State(state),
+            Path((company_id, message.id)),
+            owner_headers.clone(),
+            Json(ModerationBody {
+                action: "hide".into(),
+                reason: "owner review".into(),
+                actor: Some("owner".into()),
+            }),
+        )
+        .await
+        .expect("authenticated owner moderates");
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["moderation"]["action"], "hide");
+
+        let unauthenticated_ledger = get_moderation_ledger(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-channel-moderation"),
+                Some(pool.clone()),
+            )),
+            Path((company_id, channel.id)),
+            Query(ModerationLedgerQuery { limit: None }),
+            HeaderMap::new(),
+        )
+        .await
+        .expect_err("hidden-message metadata is also admin-token-gated");
+        assert_eq!(unauthenticated_ledger.0, StatusCode::UNAUTHORIZED);
+
+        let Json(ledger) = get_moderation_ledger(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-channel-moderation"),
+                Some(pool),
+            )),
+            Path((company_id, channel.id)),
+            Query(ModerationLedgerQuery { limit: None }),
+            owner_headers,
+        )
+        .await
+        .expect("authenticated owner reads visibility ledger");
+        assert_eq!(ledger["entries"][0]["message_id"], json!(message.id));
+        assert!(ledger["entries"][0].get("body").is_none());
+    }
+}

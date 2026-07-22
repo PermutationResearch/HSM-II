@@ -29,7 +29,7 @@ pub async fn load_skill_snapshot(
     if normalized.is_empty() || normalized.eq_ignore_ascii_case("operator-chat") {
         return None;
     }
-    let row: Option<(String, String)> = sqlx::query_as(
+    let row: Option<(String, String)> = match sqlx::query_as(
         r#"SELECT COALESCE(body, ''), COALESCE(description, '')
            FROM company_skills
            WHERE company_id = $1 AND lower(slug) = lower($2)
@@ -39,8 +39,19 @@ pub async fn load_skill_snapshot(
     .bind(normalized)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm.trace_store",
+                %company_id,
+                skill_slug = normalized,
+                %error,
+                "failed to load skill snapshot"
+            );
+            return None;
+        }
+    };
     let (body, description) = row?;
     let combined = if body.trim().is_empty() {
         description
@@ -66,7 +77,7 @@ pub async fn load_skill_snapshot(
 #[derive(Clone, Debug)]
 pub struct TraceStep {
     pub turn: i16,
-    /// `llm_call` | `tool_start` | `tool_end` | `decision`
+    /// `llm_call` | `tool_start` | `tool_end` | `decision` | `compaction`
     pub step_kind: String,
     pub tool_name: Option<String>,
     pub input: Option<Value>,
@@ -100,6 +111,53 @@ impl TraceStep {
             output,
             latency_ms,
         }
+    }
+
+    /// Receipt for a compaction admission decision. The full admission —
+    /// verdict, loss report, summary source IDs, and the rollback pointer to
+    /// the pre-compaction leaf — is stored in `output`.
+    pub fn compaction_receipt(
+        turn: i16,
+        admission: &crate::lcm::semantic_quality::CompactionAdmission,
+    ) -> Self {
+        Self {
+            turn,
+            step_kind: "compaction".into(),
+            tool_name: None,
+            input: None,
+            output: serde_json::to_value(admission).ok(),
+            latency_ms: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod compaction_receipt_tests {
+    use super::*;
+    use crate::lcm::semantic_quality::{CompactionAdmission, QualityReport, Verdict};
+
+    #[test]
+    fn compaction_receipt_step_serializes_verdict_and_rollback() {
+        let admission = CompactionAdmission {
+            admitted: true,
+            report: QualityReport {
+                verdict: Verdict::Pass,
+                expected: 3,
+                preserved: 3,
+                losses: Vec::new(),
+            },
+            source_ids: vec!["e1".into(), "e2".into()],
+            preserved_recent_turns: 2,
+            rollback_leaf: "leaf-1".into(),
+            refusal_reason: None,
+        };
+        let step = TraceStep::compaction_receipt(4, &admission);
+        assert_eq!(step.step_kind, "compaction");
+        assert!(step.tool_name.is_none());
+        let out = step.output.expect("receipt payload");
+        assert_eq!(out["admitted"], serde_json::json!(true));
+        assert_eq!(out["rollback_leaf"], serde_json::json!("leaf-1"));
+        assert_eq!(out["report"]["verdict"], serde_json::json!("pass"));
     }
 }
 
@@ -168,6 +226,7 @@ impl TraceWriter {
         let error_taxonomy =
             crate::company_os::trace2skill_bridge::build_error_taxonomy(&steps, outcome);
         let result: Result<Uuid, sqlx::Error> = async {
+            let mut tx = self.pool.begin().await?;
             let trace_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO agent_run_traces
                    (company_id, run_id, task_id, actor, prompt_hash, context_snapshot,
@@ -191,10 +250,10 @@ impl TraceWriter {
             .bind(skill_snapshot.as_ref().map(|s| s.slug.as_str()))
             .bind(skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
             .bind(SqlxJson(&error_taxonomy))
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
 
-            for step in self.steps {
+            for step in &self.steps {
                 sqlx::query(
                     r#"INSERT INTO agent_run_trace_steps
                        (trace_id, turn, step_kind, tool_name, input, output, latency_ms)
@@ -207,46 +266,50 @@ impl TraceWriter {
                 .bind(step.input.as_ref().map(SqlxJson))
                 .bind(step.output.as_ref().map(SqlxJson))
                 .bind(step.latency_ms)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
             }
 
-            crate::company_os::trace2skill_bridge::propose_skill_from_trace(
-                &self.pool,
-                self.company_id,
-                trace_id,
-                self.task_id,
-                &self.actor,
-                outcome,
-                &steps,
-                skill_snapshot.as_ref(),
-                skill_excerpt,
-            )
-            .await;
-
-            if let Some(tid) = self.task_id {
-                crate::company_os::trace2skill_bridge::record_re_run_outcome(
-                    &self.pool, tid, trace_id, outcome,
-                )
-                .await;
-            }
-
-            super::context_map_peek::propose_context_map_from_trace(
-                &self.pool,
-                self.company_id,
-                trace_id,
-                self.task_id,
-                outcome,
-                &steps,
-            )
-            .await;
-
+            tx.commit().await?;
             Ok(trace_id)
         }
         .await;
 
         match result {
-            Ok(id) => Some(id),
+            Ok(trace_id) => {
+                // Derivations are intentionally best-effort and may only observe complete traces.
+                // Keep them outside the transaction so they cannot extend or invalidate the flush.
+                crate::company_os::trace2skill_bridge::propose_skill_from_trace(
+                    &self.pool,
+                    self.company_id,
+                    trace_id,
+                    self.task_id,
+                    &self.actor,
+                    outcome,
+                    &steps,
+                    skill_snapshot.as_ref(),
+                    skill_excerpt,
+                )
+                .await;
+
+                if let Some(tid) = self.task_id {
+                    crate::company_os::trace2skill_bridge::record_re_run_outcome(
+                        &self.pool, tid, trace_id, outcome,
+                    )
+                    .await;
+                }
+
+                super::context_map_peek::propose_context_map_from_trace(
+                    &self.pool,
+                    self.company_id,
+                    trace_id,
+                    self.task_id,
+                    outcome,
+                    &steps,
+                )
+                .await;
+                Some(trace_id)
+            }
             Err(e) => {
                 tracing::warn!(target: "hsm.trace_store", error = %e, "failed to persist trace");
                 None
@@ -256,20 +319,21 @@ impl TraceWriter {
 }
 
 /// Full trace header as JSON (for the API response).
-pub async fn load_trace_header(pool: &PgPool, trace_id: Uuid) -> Option<Value> {
+pub async fn load_trace_header(
+    pool: &PgPool,
+    trace_id: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
         "SELECT row_to_json(t)::jsonb FROM agent_run_traces t WHERE id = $1",
     )
     .bind(trace_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten()
-    .map(|j| j.0)
+    .map(|row| row.map(|j| j.0))
 }
 
 /// All steps for a trace, ordered by (turn, created_at).
-pub async fn load_trace_steps(pool: &PgPool, trace_id: Uuid) -> Vec<Value> {
+pub async fn load_trace_steps(pool: &PgPool, trace_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"SELECT row_to_json(s)::jsonb
            FROM agent_run_trace_steps s
@@ -279,10 +343,7 @@ pub async fn load_trace_steps(pool: &PgPool, trace_id: Uuid) -> Vec<Value> {
     .bind(trace_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|j| j.0)
-    .collect()
+    .map(|rows| rows.into_iter().map(|j| j.0).collect())
 }
 
 /// Sample recent failed traces for a given failure class (for benchmark curation).
@@ -291,7 +352,7 @@ pub async fn sample_traces_for_class(
     company_id: Uuid,
     failure_class: &str,
     limit: i64,
-) -> Vec<Uuid> {
+) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
         r#"SELECT id FROM agent_run_traces
            WHERE company_id = $1 AND failure_class = $2
@@ -303,11 +364,14 @@ pub async fn sample_traces_for_class(
     .bind(limit)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
 }
 
 /// Sample recent success traces for use as regression guards.
-pub async fn sample_success_traces(pool: &PgPool, company_id: Uuid, limit: i64) -> Vec<Uuid> {
+pub async fn sample_success_traces(
+    pool: &PgPool,
+    company_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
         r#"SELECT id FROM agent_run_traces
            WHERE company_id = $1 AND outcome = 'success' AND failure_class IS NULL
@@ -318,7 +382,6 @@ pub async fn sample_success_traces(pool: &PgPool, company_id: Uuid, limit: i64) 
     .bind(limit)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
 }
 
 /// Sample recent traces from a failure class other than the target (for neighbor set).
@@ -327,7 +390,7 @@ pub async fn sample_neighbor_traces(
     company_id: Uuid,
     exclude_class: &str,
     limit: i64,
-) -> Vec<Uuid> {
+) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
         r#"SELECT id FROM agent_run_traces
            WHERE company_id = $1
@@ -341,7 +404,6 @@ pub async fn sample_neighbor_traces(
     .bind(limit)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
 }
 
 /// Extract shell exit code from common tool result strings.
@@ -382,4 +444,75 @@ pub fn build_context_snapshot(
         "has_handoff": has_handoff,
         "skill_slugs": skill_slugs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn step_insert_failure_rolls_back_trace_header(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug, display_name) VALUES ('trace-atomic-flush', 'Trace atomic flush') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"CREATE FUNCTION fail_trace_step_insert() RETURNS trigger AS $$
+               BEGIN
+                   RAISE EXCEPTION 'forced trace step insert failure';
+               END;
+               $$ LANGUAGE plpgsql"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install failing trace step function");
+        sqlx::query(
+            r#"CREATE TRIGGER fail_trace_step_insert
+               BEFORE INSERT ON agent_run_trace_steps
+               FOR EACH ROW EXECUTE FUNCTION fail_trace_step_insert()"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install failing trace step trigger");
+
+        let mut writer = TraceWriter::new(
+            pool.clone(),
+            company_id,
+            None,
+            None,
+            "atomic-flush-test".to_string(),
+            "persist this trace atomically",
+            json!({"source": "test"}),
+            None,
+        );
+        writer.record_step(TraceStep::tool_start(
+            1,
+            "forced_failure",
+            Some(json!({"input": true})),
+        ));
+
+        let trace_id = writer
+            .finish(
+                "error",
+                Some("forced_step_failure"),
+                RunStats {
+                    total_turns: 1,
+                    total_tool_calls: 1,
+                    total_tokens: None,
+                    latency_ms: None,
+                },
+            )
+            .await;
+
+        assert_eq!(trace_id, None);
+        let header_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_run_traces WHERE company_id = $1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count trace headers");
+        assert_eq!(header_count, 0, "failed flush left a trace header behind");
+    }
 }

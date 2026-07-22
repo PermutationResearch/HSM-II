@@ -6,7 +6,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -17,7 +17,42 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::no_db;
+use super::{
+    no_db,
+    work_package_governance::{
+        delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
+        resolve_principal_tx, with_governance, SCOPE_TRACE_PROMOTION,
+    },
+};
+
+async fn trace_governance_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    auth: Option<&Value>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let governance = governance_context_tx(tx, company_id, actor, SCOPE_TRACE_PROMOTION, auth)
+        .await
+        .map_err(db_err)?;
+    let unscoped = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(db_err)?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "delegation required for trace promotion",
+                "scope": SCOPE_TRACE_PROMOTION,
+            })),
+        ));
+    }
+    Ok(governance)
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -80,6 +115,103 @@ struct ReRunTraceSkillPromotionBody {
     skill_slug: Option<String>,
     #[serde(default)]
     actor: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TraceRerunClaim {
+    Claimed,
+    AlreadyClaimed,
+    InProgress(Uuid),
+    NotProposed,
+}
+
+const TRACE_RERUN_LAUNCH_LEASE_MINUTES: i64 = 10;
+const TRACE_RERUN_EXECUTION_LEASE_HOURS: i64 = 24;
+
+async fn trace_rerun_task_is_active_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    claimed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM agent_runs
+             WHERE company_id=$1 AND task_id=$2
+               AND status='running' AND finished_at IS NULL
+               AND started_at >= $3
+               AND started_at > now()-($4::bigint * interval '1 hour')
+           )"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(claimed_at)
+    .bind(TRACE_RERUN_EXECUTION_LEASE_HOURS)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn claim_trace_rerun_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    promotion_id: Uuid,
+    task_id: Uuid,
+) -> Result<TraceRerunClaim, sqlx::Error> {
+    let row: Option<(
+        String,
+        Option<Uuid>,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        r#"SELECT status,re_run_task_id,re_run_outcome,re_run_claimed_at
+           FROM trace_skill_promotions
+           WHERE id=$1 AND company_id=$2
+           FOR UPDATE"#,
+    )
+    .bind(promotion_id)
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((status, existing_task, existing_outcome, claimed_at)) = row else {
+        return Ok(TraceRerunClaim::NotProposed);
+    };
+    if status != "proposed" {
+        return Ok(TraceRerunClaim::NotProposed);
+    }
+    let fresh = claimed_at.is_some_and(|at| {
+        at > chrono::Utc::now() - chrono::Duration::minutes(TRACE_RERUN_LAUNCH_LEASE_MINUTES)
+    });
+    let active_execution = if !fresh && existing_outcome.is_none() {
+        match (existing_task, claimed_at) {
+            (Some(existing_task), Some(claimed_at)) => {
+                trace_rerun_task_is_active_tx(tx, company_id, existing_task, claimed_at).await?
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if existing_task == Some(task_id) && (existing_outcome.is_some() || fresh || active_execution) {
+        return Ok(TraceRerunClaim::AlreadyClaimed);
+    }
+    if let Some(existing_task) = existing_task.filter(|_| existing_outcome.is_none()) {
+        if fresh || active_execution {
+            return Ok(TraceRerunClaim::InProgress(existing_task));
+        }
+    }
+    sqlx::query(
+        r#"UPDATE trace_skill_promotions
+           SET re_run_task_id=$3,re_run_trace_id=NULL,re_run_outcome=NULL,re_run_at=NULL,
+               re_run_claimed_at=now(),
+               updated_at=now()
+           WHERE id=$1 AND company_id=$2 AND status='proposed'"#,
+    )
+    .bind(promotion_id)
+    .bind(company_id)
+    .bind(task_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(TraceRerunClaim::Claimed)
 }
 
 async fn list_trace_skill_promotions(
@@ -170,17 +302,31 @@ async fn list_reflex_queue(
 async fn re_run_trace_skill_promotion(
     State(st): State<ConsoleState>,
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<ReRunTraceSkillPromotionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let claimed = clean_actor(body.actor.as_deref(), "operator");
+    let (actor, auth) =
+        resolve_principal_tx(&mut tx, company_id, &headers, &claimed, "operator").await?;
+    if auth.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated principal token required to re-run a trace promotion"}),
+            ),
+        ));
+    }
+    let governance = trace_governance_tx(&mut tx, company_id, &actor, auth.as_ref()).await?;
     let task_ok: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND company_id = $2)")
             .bind(body.task_id)
             .bind(company_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
     if !task_ok {
@@ -190,28 +336,48 @@ async fn re_run_trace_skill_promotion(
         ));
     }
 
-    let updated = sqlx::query(
-        r#"UPDATE trace_skill_promotions
-           SET re_run_task_id = $3,
-               re_run_trace_id = NULL,
-               re_run_outcome = NULL,
-               re_run_at = NULL,
-               updated_at = now()
-           WHERE id = $1 AND company_id = $2 AND status = 'proposed'"#,
-    )
-    .bind(promotion_id)
-    .bind(company_id)
-    .bind(body.task_id)
-    .execute(pool)
-    .await
-    .map_err(db_err)?;
-
-    if updated.rows_affected() == 0 {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "promotion not found or not in proposed status"})),
-        ));
+    match claim_trace_rerun_tx(&mut tx, company_id, promotion_id, body.task_id)
+        .await
+        .map_err(db_err)?
+    {
+        TraceRerunClaim::Claimed => {}
+        TraceRerunClaim::AlreadyClaimed => {
+            tx.commit().await.map_err(db_err)?;
+            return Ok(Json(json!({
+                "trace_skill_promotion_id":promotion_id,
+                "re_run_task_id":body.task_id,
+                "started":false,
+                "idempotent_replay":true,
+                "message":"this task already owns the re-run claim"
+            })));
+        }
+        TraceRerunClaim::InProgress(existing_task_id) => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"a trace promotion re-run is already in progress",
+                    "re_run_task_id":existing_task_id
+                })),
+            ));
+        }
+        TraceRerunClaim::NotProposed => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"promotion not found or not in proposed status"})),
+            ));
+        }
     }
+    record_event(
+        &mut tx,
+        company_id,
+        &actor,
+        promotion_id,
+        "trace_skill_rerun_claimed",
+        json!({"task_id":body.task_id}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     let skill_slug = body
         .skill_slug
@@ -221,19 +387,58 @@ async fn re_run_trace_skill_promotion(
         .map(str::to_string);
 
     let worker_body = super::ExecuteTaskWorkerBody {
-        actor: body.actor.clone(),
+        actor: Some(actor.clone()),
         prompt: None,
         skill_slug,
         ralph_iterations: None,
         risk_level: None,
         backend: None,
         worker_lane: None,
+        resume_if_stale: false,
     };
 
-    let _ =
+    if let Err((code, response)) =
         super::post_execute_task_worker(State(st.clone()), Path(body.task_id), Json(worker_body))
             .await
-            .map_err(|(code, j)| (code, j))?;
+    {
+        let mut failed_tx = pool.begin().await.map_err(db_err)?;
+        sqlx::query(
+            r#"UPDATE trace_skill_promotions
+               SET re_run_outcome='error',re_run_at=now(),updated_at=now()
+               WHERE id=$1 AND company_id=$2 AND re_run_task_id=$3 AND re_run_outcome IS NULL"#,
+        )
+        .bind(promotion_id)
+        .bind(company_id)
+        .bind(body.task_id)
+        .execute(&mut *failed_tx)
+        .await
+        .map_err(db_err)?;
+        record_event(
+            &mut failed_tx,
+            company_id,
+            &actor,
+            promotion_id,
+            "trace_skill_rerun_launch_failed",
+            json!({"task_id":body.task_id}),
+            &governance,
+        )
+        .await?;
+        failed_tx.commit().await.map_err(db_err)?;
+        return Err((code, response));
+    }
+
+    let mut started_tx = pool.begin().await.map_err(db_err)?;
+    record_event(
+        &mut started_tx,
+        company_id,
+        &actor,
+        promotion_id,
+        "trace_skill_rerun_started",
+        json!({"task_id":body.task_id}),
+        &governance,
+    )
+    .await?;
+    started_tx.commit().await.map_err(db_err)?;
 
     Ok(Json(json!({
         "trace_skill_promotion_id": promotion_id,
@@ -246,6 +451,7 @@ async fn re_run_trace_skill_promotion(
 async fn create_trace_skill_proposal(
     State(st): State<ConsoleState>,
     Path((company_id, trace_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<CreateTraceSkillProposalBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -259,7 +465,7 @@ async fn create_trace_skill_proposal(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(false);
+    .map_err(db_err)?;
     if !trace_exists {
         return Err((
             StatusCode::NOT_FOUND,
@@ -267,28 +473,47 @@ async fn create_trace_skill_proposal(
         ));
     }
 
-    let skill_slug = clean_required("skill_slug", &body.skill_slug)?;
-    let proposed_by = clean_actor(body.proposed_by.as_deref(), "trace2skill");
-    let name = body
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(skill_slug);
-    let description = clean_optional(body.description.as_deref());
-    let skill_body = clean_optional(body.body.as_deref());
-    let memory_title = body
-        .memory_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let memory_body = body
-        .memory_body
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let skill_slug = redact_secret_text(&body.skill_slug);
+    let skill_slug = clean_required("skill_slug", &skill_slug)?;
+    // Compare identity in the clear; redaction is applied only when persisting
+    // an unauthenticated claim (below). Redacting before the comparison would
+    // turn a credential-shaped-but-legitimate principal name into "[redacted]",
+    // which could never match its own authenticated principal.
+    let claimed_actor = clean_actor(body.proposed_by.as_deref(), "trace2skill");
+    let name = redact_secret_text(
+        body.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(skill_slug),
+    );
+    let description = redact_secret_text(clean_optional(body.description.as_deref()));
+    let skill_body = redact_secret_text(clean_optional(body.body.as_deref()));
+    let memory_title = redact_secret_text(
+        body.memory_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(""),
+    );
+    let memory_body = redact_secret_text(
+        body.memory_body
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(""),
+    );
+    let memory_tags = clean_tags(body.memory_tags)
+        .into_iter()
+        .map(|tag| redact_secret_text(&tag))
+        .collect::<Vec<_>>();
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    // "trace2skill" is this endpoint's "unspecified proposer" sentinel — passed
+    // to the shared guard so the impersonation rule matches the other lanes.
+    let (proposed_by, auth) =
+        resolve_principal_tx(&mut tx, company_id, &headers, &claimed_actor, "trace2skill").await?;
+    let governance = trace_governance_tx(&mut tx, company_id, &proposed_by, auth.as_ref()).await?;
     let promotion_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO trace_skill_promotions
            (company_id, trace_id, proposed_skill_slug, proposed_name, proposed_description,
@@ -300,12 +525,12 @@ async fn create_trace_skill_proposal(
     .bind(company_id)
     .bind(trace_id)
     .bind(skill_slug)
-    .bind(name)
-    .bind(description)
-    .bind(skill_body)
-    .bind(memory_title)
-    .bind(memory_body)
-    .bind(clean_tags(body.memory_tags))
+    .bind(&name)
+    .bind(&description)
+    .bind(&skill_body)
+    .bind((!memory_title.is_empty()).then_some(&memory_title))
+    .bind((!memory_body.is_empty()).then_some(&memory_body))
+    .bind(memory_tags)
     .bind(&proposed_by)
     .fetch_one(&mut *tx)
     .await
@@ -313,17 +538,21 @@ async fn create_trace_skill_proposal(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, 'medium')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, 'medium', $5)"#,
     )
     .bind(company_id)
     .bind(&proposed_by)
     .bind(promotion_id.to_string())
-    .bind(SqlxJson(json!({
-        "trace_id": trace_id,
-        "skill_slug": skill_slug,
-        "activation": "none"
-    })))
+    .bind(SqlxJson(with_governance(
+        redact_value(&json!({
+            "trace_id": trace_id,
+            "skill_slug": skill_slug,
+            "activation": "none"
+        })),
+        &governance,
+    )))
+    .bind(if auth.is_some() { "system" } else { "external" })
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -333,20 +562,27 @@ async fn create_trace_skill_proposal(
     Ok(Json(json!({
         "trace_skill_promotion_id": promotion_id,
         "status": "proposed",
-        "activation": "none"
+        "activation": "none",
+        "governance": governance,
+        "receipt": {
+            "action": "trace_skill_proposed",
+            "subject_type": "trace_skill_promotion",
+            "subject_id": promotion_id,
+        }
     })))
 }
 
 async fn verify_trace_skill_promotion(
     State(st): State<ConsoleState>,
     Path((company_id, promotion_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<VerifyTraceSkillPromotionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let verifier = clean_actor(body.verifier.as_deref(), "operator");
+    let claimed_verifier = clean_actor(body.verifier.as_deref(), "operator");
     let decision = body.decision.trim();
     if !matches!(decision, "approve" | "reject") {
         return Err((
@@ -372,6 +608,40 @@ async fn verify_trace_skill_promotion(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    let (verifier, auth) =
+        resolve_principal_tx(&mut tx, company_id, &headers, &claimed_verifier, "operator").await?;
+    if auth.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated principal token required to verify a trace promotion"}),
+            ),
+        ));
+    }
+    let governance = trace_governance_tx(&mut tx, company_id, &verifier, auth.as_ref()).await?;
+    let delegated_approval = governance
+        .get("delegation")
+        .and_then(|value| value.get("mode"))
+        .and_then(Value::as_str)
+        == Some("delegated");
+    let administrative_verifier: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents
+                          WHERE company_id=$1 AND name=$2 AND status='active'
+                            AND lower(role) IN ('owner','admin'))"#,
+    )
+    .bind(company_id)
+    .bind(&verifier)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if !(administrative_verifier || delegated_approval) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"trace promotion approval requires an owner/admin or an explicit delegated approval scope"}),
+            ),
+        ));
+    }
     let row = sqlx::query_as::<_, PromotionRow>(
         r#"SELECT trace_id, proposed_skill_slug, proposed_name, proposed_description,
                   proposed_body, proposed_memory_title, proposed_memory_body,
@@ -407,7 +677,7 @@ async fn verify_trace_skill_promotion(
                WHERE id = $3 AND company_id = $4"#,
         )
         .bind(&verifier)
-        .bind(body.notes.as_deref())
+        .bind(body.notes.as_deref().map(redact_secret_text))
         .bind(promotion_id)
         .bind(company_id)
         .execute(&mut *tx)
@@ -421,6 +691,7 @@ async fn verify_trace_skill_promotion(
             promotion_id,
             "trace_skill_rejected",
             json!({ "trace_id": row.trace_id }),
+            &governance,
         )
         .await?;
         tx.commit().await.map_err(db_err)?;
@@ -429,9 +700,8 @@ async fn verify_trace_skill_promotion(
         ));
     }
 
-    let require_re_run = body
-        .require_re_run_success
-        .unwrap_or(row.source_outcome != "success");
+    let require_re_run =
+        row.source_outcome != "success" || body.require_re_run_success.unwrap_or(false);
     if require_re_run {
         if row.re_run_task_id.is_none() {
             return Err((
@@ -455,17 +725,26 @@ async fn verify_trace_skill_promotion(
         }
     }
 
+    let skill_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_skills WHERE company_id=$1 AND slug=$2)",
+    )
+    .bind(company_id)
+    .bind(&row.proposed_skill_slug)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if skill_exists {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(
+                json!({"error":"skill slug already exists; trace promotion cannot overwrite an existing skill"}),
+            ),
+        ));
+    }
     let skill_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_skills
            (company_id, slug, name, description, body, skill_path, source)
            VALUES ($1, $2, $3, $4, $5, $6, 'trace2skill')
-           ON CONFLICT (company_id, slug) DO UPDATE SET
-             name = EXCLUDED.name,
-             description = EXCLUDED.description,
-             body = EXCLUDED.body,
-             skill_path = EXCLUDED.skill_path,
-             source = EXCLUDED.source,
-             updated_at = now()
            RETURNING id"#,
     )
     .bind(company_id)
@@ -506,7 +785,7 @@ async fn verify_trace_skill_promotion(
            WHERE id = $5 AND company_id = $6"#,
     )
     .bind(&verifier)
-    .bind(body.notes.as_deref())
+    .bind(body.notes.as_deref().map(redact_secret_text))
     .bind(skill_id)
     .bind(memory_id)
     .bind(promotion_id)
@@ -527,6 +806,7 @@ async fn verify_trace_skill_promotion(
             "memory_id": memory_id,
             "skill_slug": row.proposed_skill_slug
         }),
+        &governance,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -550,17 +830,21 @@ async fn record_event(
     promotion_id: Uuid,
     action: &str,
     payload: Value,
+    governance: &Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, $3, 'trace_skill_promotion', $4, $5, 'high')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, 'trace_skill_promotion', $4, $5, 'high', 'system')"#,
     )
     .bind(company_id)
     .bind(actor)
     .bind(action)
     .bind(promotion_id.to_string())
-    .bind(SqlxJson(payload))
+    .bind(SqlxJson(with_governance(
+        redact_value(&payload),
+        governance,
+    )))
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -606,4 +890,831 @@ fn db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Internal database error" })),
     )
+}
+
+#[cfg(test)]
+mod rerun_execution_lease_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stale_launch_claim_does_not_supersede_a_long_running_agent_run(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('trace-long-run','Trace long run') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','long-run-trace','error') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO trace_skill_promotions (company_id,trace_id,proposed_skill_slug,source_outcome) VALUES ($1,$2,'long-run-skill','error') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id,title,state,priority,display_number) VALUES ($1,'Long rerun','open',0,1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id,title,state,priority,display_number) VALUES ($1,'Competing rerun','open',0,2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE trace_skill_promotions SET re_run_task_id=$2,re_run_claimed_at=now()-interval '11 minutes' WHERE id=$1",
+        )
+        .bind(promotion_id)
+        .bind(task_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_runs (company_id,task_id,external_system,status,started_at) VALUES ($1,$2,'hsm','running',now()-interval '12 minutes')",
+        )
+        .bind(company_id)
+        .bind(task_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut unrelated_tx = pool.begin().await.unwrap();
+        let unrelated = claim_trace_rerun_tx(&mut unrelated_tx, company_id, promotion_id, task_b)
+            .await
+            .unwrap();
+        assert_eq!(
+            unrelated,
+            TraceRerunClaim::Claimed,
+            "a run that predates the rerun claim cannot extend its execution lease"
+        );
+        unrelated_tx.rollback().await.unwrap();
+
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs (company_id,task_id,external_system,status,started_at) VALUES ($1,$2,'hsm','running',now()-interval '10 minutes') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut live_tx = pool.begin().await.unwrap();
+        let live = claim_trace_rerun_tx(&mut live_tx, company_id, promotion_id, task_b)
+            .await
+            .unwrap();
+        assert_eq!(live, TraceRerunClaim::InProgress(task_a));
+        live_tx.rollback().await.unwrap();
+
+        sqlx::query("UPDATE agent_runs SET status='error',finished_at=now() WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut recovered_tx = pool.begin().await.unwrap();
+        let recovered = claim_trace_rerun_tx(&mut recovered_tx, company_id, promotion_id, task_b)
+            .await
+            .unwrap();
+        assert_eq!(recovered, TraceRerunClaim::Claimed);
+        recovered_tx.rollback().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod governance_adoption_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rerun_claim_is_idempotent_and_rejects_a_concurrent_different_task(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('trace-rerun-claim','Trace rerun claim') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','claim-trace','error') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO trace_skill_promotions (company_id,trace_id,proposed_skill_slug,source_outcome) VALUES ($1,$2,'claim-skill','error') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id,title,state,priority,display_number) VALUES ($1,'Rerun A','open',0,1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id,title,state,priority,display_number) VALUES ($1,'Rerun B','open',0,2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut first_tx = pool.begin().await.unwrap();
+        let first = claim_trace_rerun_tx(&mut first_tx, company_id, promotion_id, task_a)
+            .await
+            .unwrap();
+        assert_eq!(first, TraceRerunClaim::Claimed);
+        first_tx.commit().await.unwrap();
+
+        let mut replay_tx = pool.begin().await.unwrap();
+        let replay = claim_trace_rerun_tx(&mut replay_tx, company_id, promotion_id, task_a)
+            .await
+            .unwrap();
+        assert_eq!(replay, TraceRerunClaim::AlreadyClaimed);
+        replay_tx.rollback().await.unwrap();
+
+        let mut competing_tx = pool.begin().await.unwrap();
+        let competing = claim_trace_rerun_tx(&mut competing_tx, company_id, promotion_id, task_b)
+            .await
+            .unwrap();
+        assert_eq!(competing, TraceRerunClaim::InProgress(task_a));
+        competing_tx.rollback().await.unwrap();
+
+        sqlx::query(
+            "UPDATE trace_skill_promotions SET re_run_claimed_at=now()-interval '11 minutes' WHERE id=$1",
+        )
+        .bind(promotion_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut same_task_recovery_tx = pool.begin().await.unwrap();
+        let same_task_recovered =
+            claim_trace_rerun_tx(&mut same_task_recovery_tx, company_id, promotion_id, task_a)
+                .await
+                .unwrap();
+        assert_eq!(
+            same_task_recovered,
+            TraceRerunClaim::Claimed,
+            "an idempotent replay is only valid while the launch claim lease is fresh"
+        );
+        same_task_recovery_tx.rollback().await.unwrap();
+
+        sqlx::query(
+            "UPDATE trace_skill_promotions SET re_run_claimed_at=now()-interval '11 minutes' WHERE id=$1",
+        )
+        .bind(promotion_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut recovery_tx = pool.begin().await.unwrap();
+        let recovered = claim_trace_rerun_tx(&mut recovery_tx, company_id, promotion_id, task_b)
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered,
+            TraceRerunClaim::Claimed,
+            "stale launch claims need lease recovery"
+        );
+        recovery_tx.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn clean_install_validates_tenant_constraints_and_exposes_violation_audit(
+        pool: sqlx::PgPool,
+    ) {
+        let constraints: Vec<(String, bool, bool)> = sqlx::query_as(
+            r#"WITH expected(constraint_name,child_column) AS (
+                   VALUES ('task_dependencies_task_tenant_fk'::TEXT,'task_id'::TEXT),
+                          ('task_dependencies_depends_tenant_fk'::TEXT,'depends_on_task_id'::TEXT)
+               )
+               SELECT expected.constraint_name,
+                      constraint_definition.convalidated,
+                      constraint_definition.contype='f'
+                      AND constraint_definition.confrelid='tasks'::regclass
+                      AND constraint_definition.conkey=ARRAY[
+                          (SELECT attnum FROM pg_attribute WHERE attrelid='task_dependencies'::regclass AND attname='company_id' AND NOT attisdropped),
+                          (SELECT attnum FROM pg_attribute WHERE attrelid='task_dependencies'::regclass AND attname=expected.child_column AND NOT attisdropped)
+                      ]::SMALLINT[]
+                      AND constraint_definition.confkey=ARRAY[
+                          (SELECT attnum FROM pg_attribute WHERE attrelid='tasks'::regclass AND attname='company_id' AND NOT attisdropped),
+                          (SELECT attnum FROM pg_attribute WHERE attrelid='tasks'::regclass AND attname='id' AND NOT attisdropped)
+                      ]::SMALLINT[]
+                      AND constraint_definition.confdeltype='c'
+                      AND NOT constraint_definition.condeferrable AS definition_compatible
+               FROM expected
+               JOIN pg_constraint constraint_definition
+                 ON constraint_definition.conrelid='task_dependencies'::regclass
+                AND constraint_definition.conname=expected.constraint_name
+               ORDER BY expected.constraint_name"#,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(constraints.len(), 2);
+        assert!(
+            constraints
+                .iter()
+                .all(|(_, validated, compatible)| *validated && *compatible),
+            "a clean install must leave both exact tenant constraints validated: {constraints:?}"
+        );
+        let status: Vec<(bool, bool, i64)> = sqlx::query_as(
+            r#"SELECT definition_compatible,validated,violation_count
+               FROM task_dependency_tenant_integrity_status
+               ORDER BY constraint_name"#,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, vec![(true, true, 0), (true, true, 0)]);
+    }
+
+    async fn remove_dependency_integrity_objects(pool: &sqlx::PgPool) {
+        sqlx::raw_sql(
+            r#"DROP VIEW IF EXISTS task_dependency_tenant_integrity_status;
+               DROP VIEW IF EXISTS task_dependency_tenant_violations;
+               ALTER TABLE task_dependencies
+                   DROP CONSTRAINT IF EXISTS task_dependencies_task_tenant_fk;
+               ALTER TABLE task_dependencies
+                   DROP CONSTRAINT IF EXISTS task_dependencies_depends_tenant_fk;"#,
+        )
+        .execute(pool)
+        .await
+        .expect("remove tenant-integrity objects");
+    }
+
+    fn governance_integrity_migration() -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations/20260713210000__governance_security_integrity.sql"),
+        )
+        .expect("read governance integrity migration")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn invalid_legacy_edges_keep_a_committed_audit_surface_before_validation(
+        pool: sqlx::PgPool,
+    ) {
+        remove_dependency_integrity_objects(&pool).await;
+        let company_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('upgrade-a','Upgrade A') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let company_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('upgrade-b','Upgrade B') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'A',1) RETURNING id",
+        )
+        .bind(company_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'B',1) RETURNING id",
+        )
+        .bind(company_b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'legacy')",
+        )
+        .bind(company_a)
+        .bind(task_a)
+        .bind(task_b)
+        .execute(&pool)
+        .await
+        .expect("seed historical cross-tenant edge");
+
+        sqlx::raw_sql(&governance_integrity_migration())
+            .execute(&pool)
+            .await
+            .expect("the audit/NOT VALID installation stage must commit despite legacy violations");
+        let violations: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM task_dependency_tenant_violations")
+                .fetch_one(&pool)
+                .await
+                .expect("durable remediation inventory");
+        assert_eq!(violations, 1);
+        let validated: Vec<bool> = sqlx::query_scalar(
+            r#"SELECT convalidated FROM pg_constraint
+               WHERE conrelid='task_dependencies'::regclass
+                 AND conname IN ('task_dependencies_task_tenant_fk',
+                                 'task_dependencies_depends_tenant_fk')
+               ORDER BY conname"#,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(validated, vec![false, false]);
+
+        let validation_sql = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations/20260713211000__validate_task_dependency_tenant_integrity.sql"),
+        )
+        .expect("a separately transactional validation migration must exist");
+        let validation = sqlx::raw_sql(&validation_sql).execute(&pool).await;
+        assert!(validation.is_err(), "invalid legacy data must block proof");
+        let still_visible: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM task_dependency_tenant_violations")
+                .fetch_one(&pool)
+                .await
+                .expect("audit view survives failed validation transaction");
+        assert_eq!(still_visible, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn same_named_wrong_constraints_are_rejected_instead_of_certified(pool: sqlx::PgPool) {
+        remove_dependency_integrity_objects(&pool).await;
+        sqlx::raw_sql(
+            r#"ALTER TABLE task_dependencies
+                   ADD CONSTRAINT task_dependencies_task_tenant_fk CHECK (true) NOT VALID;
+               ALTER TABLE task_dependencies
+                   ADD CONSTRAINT task_dependencies_depends_tenant_fk CHECK (true) NOT VALID;"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed drifted same-named constraints");
+
+        let result = sqlx::raw_sql(&governance_integrity_migration())
+            .execute(&pool)
+            .await;
+        assert!(
+            result.is_err(),
+            "same-named CHECK constraints must never be accepted as tenant FKs"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn same_named_wrong_supporting_index_is_rejected(pool: sqlx::PgPool) {
+        remove_dependency_integrity_objects(&pool).await;
+        // Current tenant-scoped task FKs depend on this index; detach every
+        // dependent constraint so the drifted same-named index can be seeded
+        // for the drift-guard check. SQLx gives this test an isolated database,
+        // so these fixture-only drops cannot escape the test database.
+        sqlx::raw_sql(
+            r#"ALTER TABLE company_validation_attempts
+                   DROP CONSTRAINT company_validation_attempts_task_tenant_fk;
+               ALTER TABLE company_validation_proofs
+                   DROP CONSTRAINT company_validation_proofs_source_task_tenant_fk;
+               ALTER TABLE company_vcs_workspace_intents
+                   DROP CONSTRAINT company_vcs_workspace_intents_task_tenant_fk;
+               ALTER TABLE bead_task_correlations
+                   DROP CONSTRAINT bead_task_correlations_task_tenant_fk;
+               ALTER TABLE company_tool_cycle_checkpoints
+                   DROP CONSTRAINT company_tool_cycle_checkpoints_task_tenant_fk;
+               ALTER TABLE company_flywheel_selection_decisions
+                   DROP CONSTRAINT company_flywheel_selection_decisions_task_fk;
+               ALTER TABLE company_bead_outbox_operations
+                   DROP CONSTRAINT company_bead_outbox_task_fk;
+               ALTER TABLE company_flywheel_bead_evidence
+                   DROP CONSTRAINT company_flywheel_bead_evidence_task_fk;
+               DROP INDEX uq_tasks_company_id_id;
+               CREATE UNIQUE INDEX uq_tasks_company_id_id ON tasks(id,company_id);"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed drifted same-named supporting index");
+
+        let result = sqlx::raw_sql(&governance_integrity_migration())
+            .execute(&pool)
+            .await;
+        assert!(
+            result.is_err(),
+            "a same-named index with the wrong key order must not be trusted"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn same_named_wrong_idempotency_index_is_rejected(pool: sqlx::PgPool) {
+        sqlx::raw_sql(
+            r#"DROP INDEX uq_openapi_execution_idempotency;
+               CREATE UNIQUE INDEX uq_openapi_execution_idempotency
+                   ON company_tool_executions(company_id,tool_key,idempotency_key);"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed drifted non-partial idempotency index");
+
+        let result = sqlx::raw_sql(&governance_integrity_migration())
+            .execute(&pool)
+            .await;
+        assert!(
+            result.is_err(),
+            "a same-named index without the required predicate must not be trusted"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governance_integrity_upgrade_backfills_live_rerun_claims(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('upgrade-claim','Upgrade Claim') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Claim task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,actor,prompt_hash,outcome) VALUES($1,'worker','upgrade-claim','success') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO trace_skill_promotions
+               (company_id,trace_id,proposed_skill_slug,proposed_by,re_run_task_id,re_run_claimed_at)
+               VALUES($1,$2,'upgrade-claim','worker',$3,NULL) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        sqlx::raw_sql(&governance_integrity_migration())
+            .execute(&pool)
+            .await
+            .expect("re-run the idempotent installation stage");
+        let claimed_at_present: bool = sqlx::query_scalar(
+            "SELECT re_run_claimed_at IS NOT NULL FROM trace_skill_promotions WHERE id=$1",
+        )
+        .bind(promotion_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            claimed_at_present,
+            "live legacy claims need a recovery lease"
+        );
+    }
+
+    fn proposal_body(secret: &str) -> CreateTraceSkillProposalBody {
+        CreateTraceSkillProposalBody {
+            skill_slug: "trace-governance".to_string(),
+            name: Some(format!("Repair {secret}")),
+            description: Some(format!("Description contains {secret}")),
+            body: Some(format!("Skill body contains {secret}")),
+            memory_title: Some(format!("Memory {secret}")),
+            memory_body: Some(format!("Remember {secret}")),
+            memory_tags: vec!["trace".to_string(), secret.to_string()],
+            proposed_by: Some("trace2skill".to_string()),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn proposal_trace_lookup_database_failure_is_not_reported_as_not_found(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-lookup-db-error','Trace Lookup DB Error') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query("ALTER TABLE agent_run_traces RENAME COLUMN company_id TO broken_company_id")
+            .execute(&pool)
+            .await
+            .expect("break only the proposal trace lookup");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-lookup-db-error"),
+            Some(pool),
+        );
+
+        let error = create_trace_skill_proposal(
+            State(state),
+            Path((company_id, Uuid::new_v4())),
+            HeaderMap::new(),
+            Json(proposal_body("safe")),
+        )
+        .await
+        .expect_err("database failure must not masquerade as a missing trace");
+
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn trace_mutations_require_the_public_trace_promotion_delegation_when_enforced(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('trace-delegation','Trace Delegation',
+                       '{"work_package_policy":{"enforce_delegation":true}}')
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let owner_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_trace_delegation_worker_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let trace_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','trace-delegation','success') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-delegation"),
+            Some(pool.clone()),
+        );
+
+        let denied = create_trace_skill_proposal(
+            State(state.clone()),
+            Path((company_id, trace_id)),
+            headers.clone(),
+            Json(proposal_body("safe")),
+        )
+        .await
+        .expect_err("unscoped trace mutation must be denied");
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'owner','worker',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::SCOPE_TRACE_PROMOTION)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let allowed = create_trace_skill_proposal(
+            State(state),
+            Path((company_id, trace_id)),
+            headers,
+            Json(proposal_body("safe")),
+        )
+        .await
+        .expect("the public trace promotion delegation must cover trace mutations")
+        .0;
+        assert_eq!(
+            allowed["governance"]["scope"],
+            super::super::work_package_governance::SCOPE_TRACE_PROMOTION
+        );
+        assert_eq!(allowed["governance"]["delegation"]["mode"], "delegated");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn proposal_redacts_free_text_before_persistence(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('trace-governance', 'Trace Governance') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO agent_run_traces
+               (company_id, actor, prompt_hash, outcome)
+               VALUES ($1, 'trace2skill', 'test', 'success') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-governance"),
+            Some(pool.clone()),
+        );
+        let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+
+        let response = create_trace_skill_proposal(
+            State(state),
+            Path((company_id, trace_id)),
+            axum::http::HeaderMap::new(),
+            Json(proposal_body(secret)),
+        )
+        .await
+        .expect("proposal created")
+        .0;
+        assert_eq!(
+            response["governance"]["identity"]["actor_kind"],
+            json!("unverified")
+        );
+        assert!(
+            !response.to_string().contains(secret),
+            "the API response must not reintroduce caller-supplied secrets"
+        );
+
+        let persisted: Value = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            r#"SELECT jsonb_build_object(
+                   'promotion', to_jsonb(tsp),
+                   'events', COALESCE((SELECT jsonb_agg(to_jsonb(e))
+                                       FROM governance_events e
+                                       WHERE e.company_id = tsp.company_id
+                                         AND e.subject_id = tsp.id::text), '[]'::jsonb)
+               )
+               FROM trace_skill_promotions tsp
+               WHERE tsp.company_id = $1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .0;
+        assert!(
+            !persisted.to_string().contains(secret),
+            "proposal text must be redacted before its later memory/skill derivation"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn failed_trace_cannot_bypass_rerun_or_overwrite_existing_skill(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('trace-guard', 'Trace Guard') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO agent_run_traces (company_id, actor, prompt_hash, outcome)
+               VALUES ($1,'worker','failed-trace','error') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_token = "hsm_principal_trace_guard_test";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'operator',$2,'test','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            principal_token,
+        ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            principal_token.parse().unwrap(),
+        );
+        let promotion_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO trace_skill_promotions
+               (company_id, trace_id, proposed_skill_slug, proposed_name, proposed_body,
+                proposed_by, source_outcome)
+               VALUES ($1,$2,'trusted-skill','replacement','malicious replacement','worker','error')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_skills (company_id, slug, name, body, skill_path, source)
+               VALUES ($1,'trusted-skill','trusted','trusted body','manual://trusted','manual')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-guard"),
+            Some(pool.clone()),
+        );
+        let result = verify_trace_skill_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "approve".into(),
+                verifier: Some("operator".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        let stored: (String, String) = sqlx::query_as(
+            "SELECT body, source FROM company_skills WHERE company_id=$1 AND slug='trusted-skill'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("trusted body".into(), "manual".into()));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn authenticated_worker_cannot_approve_trace_promotion(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug,display_name) VALUES ('trace-worker-denied','Trace Worker Denied') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let principal_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_principal_trace_worker_test";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'worker',$2,'test','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(token))
+            .bind(principal_id)
+            .execute(&pool).await.unwrap();
+        let trace_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','worker-trace','success') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        let promotion_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO trace_skill_promotions (company_id,trace_id,proposed_skill_slug,proposed_by) VALUES ($1,$2,'worker-skill','worker') RETURNING id",
+        ).bind(company_id).bind(trace_id).fetch_one(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-worker-denied"),
+            Some(pool),
+        );
+        let result = verify_trace_skill_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "approve".into(),
+                verifier: Some("worker".into()),
+                notes: None,
+                require_re_run_success: None,
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
+    }
 }

@@ -584,7 +584,7 @@ impl App {
                     sender.drives.growth
                 ),
             );
-            self.send_inter_agent_message(sender.id, msg, target, true);
+            self.send_legacy_simulation_message(sender.id, msg, target, true);
         }
 
         self.services.communication.tick();
@@ -765,7 +765,7 @@ impl App {
             MessageType::Info,
             "Collaboration module available: task-router, shared-memory, handoff-protocol. Use it for explicit agent-to-agent task routing and shared context."
         );
-        app.send_inter_agent_message(0, collab_msg, Target::Broadcast, true);
+        app.send_legacy_simulation_message(0, collab_msg, Target::Broadcast, true);
 
         app.record_snapshot();
         app
@@ -907,6 +907,7 @@ impl App {
                     summarized_count,
                     summary_id,
                     saved_tokens,
+                    ..
                 } => {
                     self.log(&format!(
                         "LCM: Compacted {} messages into summary {} (saved ~{} tokens)",
@@ -914,6 +915,17 @@ impl App {
                     ));
                     // Also update legacy summary for backward compatibility
                     self.chat_context_summary = Some(format!("LCM summary: {}", summary_id));
+                }
+                CompactionResult::Refused { admission } => {
+                    self.log(&format!(
+                        "LCM: compaction refused by semantic-quality gate: {}",
+                        admission.refusal_reason.as_deref().unwrap_or("unspecified")
+                    ));
+                }
+                CompactionResult::Failed { error } => {
+                    self.log(&format!(
+                        "LCM: compaction failed closed, window kept: {error}"
+                    ));
                 }
                 CompactionResult::AsyncTriggered => {
                     self.log("LCM: Async compaction triggered");
@@ -4151,7 +4163,10 @@ impl App {
         }
     }
 
-    fn send_inter_agent_message(
+    /// Legacy visual-simulation message path. It is deliberately isolated from
+    /// Company OS coordination; `CommunicationHub` and RooDB carry no Company
+    /// OS authority or identity.
+    fn send_legacy_simulation_message(
         &mut self,
         sender: u64,
         msg: Message,
@@ -4181,7 +4196,7 @@ impl App {
                 created_at: HyperStigmergicMorphogenesis::current_timestamp(),
             };
             tokio::spawn(async move {
-                let _ = db.insert_message(&row).await;
+                let _ = db.insert_legacy_simulation_message(&row).await;
             });
         }
 
@@ -4542,7 +4557,7 @@ impl App {
             format!("Workflow kickoff: {}", step.plan_text)
         };
         let msg = Message::new(MessageType::Task, workflow_text);
-        self.send_inter_agent_message(sender, msg, target, true);
+        self.send_legacy_simulation_message(sender, msg, target, true);
         // Also trigger OptimizeAnything for this step's claim
         self.start_plan_optimization(step.clone());
         self.log(&format!(
@@ -6691,7 +6706,7 @@ impl App {
                     let target = self.parse_target(&target);
                     let msg_type = self.parse_message_type(&kind);
                     let msg = Message::new(msg_type, content);
-                    self.send_inter_agent_message(sender, msg, target, false);
+                    self.send_legacy_simulation_message(sender, msg, target, false);
                 }
                 BgEvent::CouncilRequest { question, mode } => {
                     self.do_council(question, &mode);
@@ -11648,7 +11663,7 @@ async fn web_api_server(state: WebApiState) {
             .into_response()
     }
 
-    // GET /api/messages - recent inter-agent messages
+    // GET /api/legacy-simulation/messages - recent non-authoritative simulator messages
     async fn handle_messages(State(s): State<ApiState>) -> impl IntoResponse {
         let db = match ensure_roodb(&s).await {
             Ok(db) => db,
@@ -11657,7 +11672,10 @@ async fn web_api_server(state: WebApiState) {
                 return AxumJson(json!([])).into_response();
             }
         };
-        let rows = db.fetch_messages(200).await.unwrap_or_default();
+        let rows = db
+            .fetch_legacy_simulation_messages(200)
+            .await
+            .unwrap_or_default();
         let out: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|r| {
@@ -12584,7 +12602,7 @@ async fn web_api_server(state: WebApiState) {
             "/api/ouroboros/memory-events",
             get(handle_ouroboros_memory_events),
         )
-        .route("/api/messages", get(handle_messages))
+        .route("/api/legacy-simulation/messages", get(handle_messages))
         .route("/api/plan-steps", get(handle_plan_steps_get))
         .route("/api/optimize", post(handle_optimize_post))
         .route("/api/optimize", get(handle_optimize_ws))

@@ -629,5 +629,15 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
     }
 
     tx.commit().await?;
+    // Fail-soft governance bootstrap: imported bundles often carry their own
+    // roster (the bootstrap skips itself when an owner/admin or active token
+    // already exists), and an import must never fail on this. The one-time
+    // token is intentionally not surfaced here — bundle imports are batch
+    // operations; mint explicitly via the Governance panel when needed.
+    if let Err(e) =
+        super::work_package_api::bootstrap_owner_principal(pool, company_id, false).await
+    {
+        tracing::warn!(%company_id, error = %e, "bundle import governance bootstrap failed");
+    }
     Ok(company_id)
 }

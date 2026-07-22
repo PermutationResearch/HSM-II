@@ -10,6 +10,7 @@ use super::memory_retrieval::{
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::runtime_policy_activation;
+use super::work_package_governance::{redact_secret_text, redact_text};
 
 /// Governance provenance stamped on every canonical memory write.
 #[derive(Clone, Debug, Default)]
@@ -463,6 +464,29 @@ async fn active_policy_version_label(pool: &PgPool, company_id: Uuid) -> Option<
         .map(|p| p.version)
 }
 
+/// Transaction-scoped active policy version lookup, so a memory written inside
+/// an open transaction gets the same provenance stamp as one written on the
+/// pool. Without this, `write_memory_tx` callers (e.g. the HTTP memory create
+/// path) persist a NULL `policy_version` and lose the link to the policy in
+/// force at write time.
+async fn active_policy_version_label_tx<'e, E>(
+    executor: E,
+    company_id: Uuid,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT version FROM runtime_policy_versions
+           WHERE company_id = $1 AND is_active = true
+           ORDER BY activated_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(executor)
+    .await
+}
+
 async fn insert_memory<'e, E>(
     executor: E,
     req: &mut MemoryWriteRequest,
@@ -470,6 +494,7 @@ async fn insert_memory<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
+    minimize_memory_request(req);
     req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
     let kind = req.kind.clone().unwrap_or_else(|| "general".to_string());
     let (s0, s1) = match (
@@ -608,14 +633,47 @@ where
     .await
 }
 
+/// Apply secret minimization at the one persistence sink shared by HTTP,
+/// workers, imports, context snapshots, and promotion paths. Company memory is
+/// not a credential vault and currently has no typed protected-vault artifact;
+/// any future exception must be explicit in the request type rather than
+/// inferred from caller-controlled tags or source strings.
+fn minimize_memory_request(req: &mut MemoryWriteRequest) {
+    req.title = redact_secret_text(&req.title);
+    req.body = redact_secret_text(&req.body);
+    req.tags = req
+        .tags
+        .iter()
+        .map(|value| redact_secret_text(value))
+        .collect();
+    req.source = redact_text(&req.source);
+    req.kind = req.kind.as_deref().map(redact_text);
+    req.context_key = req.context_key.as_deref().map(redact_text);
+    req.artifact_type = req.artifact_type.as_deref().map(redact_text);
+    req.summary_l0 = req.summary_l0.as_deref().map(redact_secret_text);
+    req.summary_l1 = req.summary_l1.as_deref().map(redact_secret_text);
+    req.source_type = req.source_type.as_deref().map(redact_text);
+    req.source_uri = req.source_uri.as_deref().map(redact_text);
+    req.entity_type = req.entity_type.as_deref().map(redact_text);
+    req.entity_id = req.entity_id.as_deref().map(redact_text);
+    req.provenance.written_by = req.provenance.written_by.as_deref().map(redact_text);
+    req.provenance.writer_model = req.provenance.writer_model.as_deref().map(redact_text);
+    req.provenance.policy_version = req.provenance.policy_version.as_deref().map(redact_text);
+    if let Some(ingest) = req.ingest.as_mut() {
+        ingest.redacted_body = ingest.redacted_body.as_deref().map(redact_secret_text);
+    }
+}
+
 /// Insert with provenance; triggers async embedding refresh.
 pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<Uuid, sqlx::Error> {
     if req.provenance.policy_version.is_none() {
         req.provenance.policy_version = active_policy_version_label(pool, req.company_id).await;
     }
+    let id = insert_memory(pool, &mut req).await?;
+    // `insert_memory` applies the central minimization pass in place. Embed the
+    // sanitized values, never the pre-minimization caller payload.
     let title = req.title.clone();
     let body = req.body.clone();
-    let id = insert_memory(pool, &mut req).await?;
     spawn_memory_embed(pool, id, title, body);
     Ok(id)
 }
@@ -633,6 +691,10 @@ pub async fn write_memory_tx(
     tx: &mut Transaction<'_, Postgres>,
     req: &mut MemoryWriteRequest,
 ) -> Result<Uuid, sqlx::Error> {
+    if req.provenance.policy_version.is_none() {
+        req.provenance.policy_version =
+            active_policy_version_label_tx(&mut **tx, req.company_id).await?;
+    }
     insert_memory(&mut **tx, req).await
 }
 
@@ -762,5 +824,26 @@ mod tests {
         let out = truncate_to_byte_budget(s, 8);
         assert!(out.ends_with('…'));
         assert!(out.len() <= 12);
+    }
+
+    #[test]
+    fn central_memory_sink_redacts_every_ordinary_write_request() {
+        let secret = "sk_live_memory_sink_secret_123456789";
+        let mut request = MemoryWriteRequest::shared_task_completion(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            format!("Title {secret}"),
+            format!("Body {secret}"),
+            secret.to_string(),
+        );
+        request.tags.push(secret.to_string());
+        request.summary_l0 = Some(format!("summary {secret}"));
+        request.context_key = Some(secret.to_string());
+
+        minimize_memory_request(&mut request);
+
+        assert!(!format!("{request:?}").contains(secret));
+        assert!(request.title.contains("Title"));
+        assert!(request.body.contains("Body"));
     }
 }

@@ -3,7 +3,7 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, patch, post},
     Json, Router,
@@ -11,7 +11,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -23,6 +23,44 @@ use super::memory_retrieval::{
 };
 use super::memory_summaries::derive_summary_l0_l1;
 use super::no_db;
+use super::work_package_governance::{
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_value,
+    resolve_principal_tx, with_governance,
+};
+
+const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
+
+fn db_err_json(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": e.to_string()})),
+    )
+}
+
+async fn enforce_memory_delegation_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    governance: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let enforced = delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(db_err_json)?;
+    let unscoped = governance
+        .get("delegation")
+        .and_then(|value| value.get("mode"))
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if enforced && unscoped {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "delegation required",
+                "detail": "this company enforces scoped delegation; grant company_os:memory to this principal"
+            })),
+        ));
+    }
+    Ok(())
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -411,6 +449,9 @@ struct CreateMemoryBody {
     context_key: Option<String>,
     #[serde(default)]
     artifact_type: Option<String>,
+    /// Optional free-text claim; a supplied principal token binds the actor.
+    #[serde(default)]
+    actor: Option<String>,
 }
 
 fn normalize_memory_kind(raw: Option<&str>) -> Result<String, &'static str> {
@@ -422,15 +463,58 @@ fn normalize_memory_kind(raw: Option<&str>) -> Result<String, &'static str> {
     }
 }
 
+/// Resolve the mutation actor from an optional per-principal token. Memory
+/// uses the same company-level principal-token policy as the authored
+/// work-package and task routes. When delegation enforcement is enabled,
+/// `company_os:memory` must be covered by an active scoped grant.
+async fn resolve_memory_principal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
+    resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await
+}
+
+async fn write_memory_governance_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: Uuid,
+    payload: Value,
+    governance: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, $4, $5, $6, 'info', $7)"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id.to_string())
+    .bind(sqlx::types::Json(with_governance(
+        redact_value(&payload),
+        governance,
+    )))
+    .bind(if governance["auth_mode"] == "principal_token" { "system" } else { "external" })
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn create_memory(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateMemoryBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let title = body.title.trim().to_string();
+    let title = redact_secret_text(&body.title).trim().to_string();
     if title.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -482,22 +566,28 @@ async fn create_memory(
     let source = body
         .source
         .as_deref()
+        .map(redact_secret_text)
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("human")
         .to_string();
 
-    let body_trim = body.body.trim().to_string();
+    let body_trim = redact_secret_text(&body.body).trim().to_string();
     let mut s0 = body
         .summary_l0
         .as_ref()
-        .map(|s| s.trim())
+        .map(|s| redact_secret_text(s))
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let mut s1 = body
         .summary_l1
         .as_ref()
-        .map(|s| s.trim())
+        .map(|s| redact_secret_text(s))
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     if s0.is_none() && s1.is_none() {
@@ -509,10 +599,20 @@ async fn create_memory(
     let context_key = body
         .context_key
         .as_deref()
+        .map(redact_secret_text)
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
-        .or_else(|| context_key_from_tags(&body.tags));
+        .or_else(|| {
+            context_key_from_tags(
+                &body
+                    .tags
+                    .iter()
+                    .map(|tag| redact_secret_text(tag))
+                    .collect::<Vec<_>>(),
+            )
+        });
     let artifact_type = normalize_artifact_type(
         body.artifact_type
             .as_deref()
@@ -520,23 +620,53 @@ async fn create_memory(
     )
     .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
 
-    let req = super::memory_arbitrator::MemoryWriteRequest::http_create(
+    let tags = body
+        .tags
+        .iter()
+        .map(|tag| redact_secret_text(tag))
+        .collect::<Vec<_>>();
+    let claimed_actor = body.actor.as_deref().unwrap_or("operator");
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let (actor, auth) =
+        resolve_memory_principal(&mut tx, company_id, &headers, claimed_actor).await?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+
+    let mut req = super::memory_arbitrator::MemoryWriteRequest::http_create(
         company_id,
         scope,
         body.company_agent_id,
         title,
         body_trim,
-        body.tags,
+        tags,
         source,
         kind,
         context_key,
         artifact_type,
         s0,
         s1,
-        Some("human".into()),
+        Some(actor.clone()),
     );
 
-    let memory_id = super::memory_arbitrator::write_memory(pool, req)
+    let memory_id = super::memory_arbitrator::write_memory_tx(&mut tx, &mut req)
         .await
         .map_err(|e| {
             (
@@ -551,7 +681,7 @@ async fn create_memory(
            FROM company_memory_entries WHERE id = $1"#,
     )
     .bind(memory_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -560,7 +690,40 @@ async fn create_memory(
         )
     })?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "entry": row }))))
+    write_memory_governance_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_created",
+        "company_memory_entry",
+        memory_id,
+        json!({ "entry": &row }),
+        &governance,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    super::memory_arbitrator::spawn_memory_embed(
+        pool,
+        memory_id,
+        row.title.clone(),
+        row.body.clone(),
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "entry": row, "governance": governance })),
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -577,11 +740,14 @@ struct PatchMemoryBody {
     summary_l1: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
 }
 
 async fn patch_memory(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<PatchMemoryBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -590,7 +756,8 @@ async fn patch_memory(
     let title_upd = body
         .title
         .as_ref()
-        .map(|s| s.trim())
+        .map(|s| redact_secret_text(s))
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let kind_upd = if let Some(ref k) = body.kind {
         Some(
@@ -600,6 +767,47 @@ async fn patch_memory(
     } else {
         None
     };
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    let (actor, auth) = resolve_memory_principal(
+        &mut tx,
+        company_id,
+        &headers,
+        body.actor.as_deref().unwrap_or("operator"),
+    )
+    .await?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(db_err_json)?;
+    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let body_upd = body
+        .body
+        .as_ref()
+        .map(|s| redact_secret_text(s))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tags_upd = body.tags.as_ref().map(|tags| {
+        tags.iter()
+            .map(|tag| redact_secret_text(tag))
+            .collect::<Vec<_>>()
+    });
+    let summary_l0_upd = body
+        .summary_l0
+        .as_ref()
+        .map(|s| redact_secret_text(s))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let summary_l1_upd = body
+        .summary_l1
+        .as_ref()
+        .map(|s| redact_secret_text(s))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let row = sqlx::query_as::<_, CompanyMemoryRow>(
         r#"UPDATE company_memory_entries SET
             title = COALESCE($3, title),
@@ -615,28 +823,13 @@ async fn patch_memory(
     )
     .bind(memory_id)
     .bind(company_id)
-    .bind(title_upd)
-    .bind(
-        body.body
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty()),
-    )
-    .bind(body.tags.as_ref())
-    .bind(
-        body.summary_l0
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty()),
-    )
-    .bind(
-        body.summary_l1
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty()),
-    )
+    .bind(title_upd.as_deref())
+    .bind(body_upd.as_deref())
+    .bind(tags_upd.as_ref())
+    .bind(summary_l0_upd.as_deref())
+    .bind(summary_l1_upd.as_deref())
     .bind(kind_upd.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -650,6 +843,19 @@ async fn patch_memory(
             Json(json!({ "error": "memory entry not found" })),
         ));
     };
+    write_memory_governance_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_updated",
+        "company_memory_entry",
+        memory_id,
+        json!({"entry": &row}),
+        &governance,
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
     if body.title.is_some() || body.body.is_some() {
         let pool_e = pool.clone();
         let mid = memory_id;
@@ -666,34 +872,65 @@ async fn patch_memory(
 async fn post_delete_memory_entry(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    delete_memory(State(st), Path((company_id, memory_id))).await
+    delete_memory(State(st), Path((company_id, memory_id)), headers).await
 }
 
 async fn delete_memory(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let r = sqlx::query("DELETE FROM company_memory_entries WHERE id = $1 AND company_id = $2")
-        .bind(memory_id)
-        .bind(company_id)
-        .execute(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    if r.rows_affected() == 0 {
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    let (actor, auth) = resolve_memory_principal(&mut tx, company_id, &headers, "operator").await?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(db_err_json)?;
+    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
+        r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
+           RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
+                     summary_l0, summary_l1, kind, created_at::text, updated_at::text"#,
+    )
+    .bind(memory_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some(deleted) = deleted else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "memory entry not found" })),
         ));
-    }
+    };
+    write_memory_governance_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_deleted",
+        "company_memory_entry",
+        memory_id,
+        json!({"entry": deleted}),
+        &governance,
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
     Ok(Json(json!({ "ok": true, "id": memory_id })))
 }
 
@@ -898,6 +1135,8 @@ struct CreateEdgeBody {
     confidence: f32,
     #[serde(default)]
     metadata: Option<Value>,
+    #[serde(default)]
+    actor: Option<String>,
 }
 fn default_confidence() -> f32 {
     1.0
@@ -906,12 +1145,47 @@ fn default_confidence() -> f32 {
 async fn create_memory_edge(
     State(st): State<ConsoleState>,
     Path((company_id, memory_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<CreateEdgeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let meta = body.metadata.unwrap_or(json!({}));
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    let (actor, auth) = resolve_memory_principal(
+        &mut tx,
+        company_id,
+        &headers,
+        body.actor.as_deref().unwrap_or("operator"),
+    )
+    .await?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(db_err_json)?;
+    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let endpoints_exist: bool = sqlx::query_scalar(
+        r#"SELECT (SELECT count(*) FROM company_memory_entries
+                   WHERE company_id=$1 AND id IN ($2,$3)) = 2"#,
+    )
+    .bind(company_id)
+    .bind(memory_id)
+    .bind(body.to_memory_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    if !endpoints_exist {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"both memory endpoints must belong to the company"})),
+        ));
+    }
+    let meta = redact_value(&body.metadata.unwrap_or(json!({})));
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO memory_edges (company_id, from_memory_id, to_memory_id, relation_type, confidence, metadata)
            VALUES ($1, $2, $3, $4, $5, $6)
@@ -920,40 +1194,113 @@ async fn create_memory_edge(
            RETURNING id"#,
     )
     .bind(company_id).bind(memory_id).bind(body.to_memory_id)
-    .bind(&body.relation_type).bind(body.confidence).bind(sqlx::types::Json(meta))
-    .fetch_one(pool).await
+    .bind(&body.relation_type).bind(body.confidence).bind(sqlx::types::Json(meta.clone()))
+    .fetch_one(&mut *tx).await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
     if body.relation_type == "supersedes" {
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE company_memory_entries SET is_latest = false WHERE id = $1 AND company_id = $2",
         )
         .bind(body.to_memory_id)
         .bind(company_id)
-        .execute(pool)
-        .await;
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err_json)?;
     }
+    write_memory_governance_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_edge_created",
+        "memory_edge",
+        id,
+        json!({"from_memory_id":memory_id,"to_memory_id":body.to_memory_id,
+               "relation_type":body.relation_type,"confidence":body.confidence,"metadata":meta}),
+        &governance,
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
     Ok(Json(json!({ "id": id })))
 }
 
 async fn delete_memory_edge(
     State(st): State<ConsoleState>,
     Path((company_id, edge_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    sqlx::query("DELETE FROM memory_edges WHERE id = $1 AND company_id = $2")
-        .bind(edge_id)
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    let (actor, auth) = resolve_memory_principal(&mut tx, company_id, &headers, "operator").await?;
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        MEMORY_GOVERNANCE_SCOPE,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(db_err_json)?;
+    enforce_memory_delegation_tx(&mut tx, company_id, &governance).await?;
+    let deleted: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        "DELETE FROM memory_edges WHERE id=$1 AND company_id=$2 RETURNING to_jsonb(memory_edges)",
+    )
+    .bind(edge_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+    let Some(deleted) = deleted else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"memory edge not found"})),
+        ));
+    };
+    if deleted.0.get("relation_type").and_then(Value::as_str) == Some("supersedes") {
+        let predecessor_id = deleted
+            .0
+            .get("to_memory_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or_else(|| db_err_json("deleted supersedes edge missing to_memory_id"))?;
+        sqlx::query(
+            r#"UPDATE company_memory_entries m
+               SET is_latest = NOT EXISTS (
+                     SELECT 1 FROM memory_edges e
+                     WHERE e.company_id=$1 AND e.to_memory_id=m.id AND e.relation_type='supersedes'
+                   ) AND NOT EXISTS (
+                     SELECT 1 FROM company_memory_entries newer
+                     WHERE newer.company_id=$1 AND newer.supersedes_memory_id=m.id
+                   )
+               WHERE m.company_id=$1 AND m.id=$2"#,
+        )
         .bind(company_id)
-        .execute(pool)
+        .bind(predecessor_id)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-        })?;
+        .map_err(db_err_json)?;
+    }
+    write_memory_governance_receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "memory_edge_deleted",
+        "memory_edge",
+        edge_id,
+        json!({"edge":deleted.0}),
+        &governance,
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1179,4 +1526,311 @@ pub async fn fetch_agent_memory_addon(
         out.push_str(&chunk);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod governance_adoption_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_create_redacts_input_and_stamps_governance_context(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('memory-governance-create', 'Memory Governance Create') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-memory-governance-create"),
+            Some(pool.clone()),
+        );
+        let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+
+        let created = create_memory(
+            State(state),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(CreateMemoryBody {
+                title: format!("Customer credential {secret}"),
+                body: format!("Do not retain this credential: {secret}"),
+                scope: "shared".into(),
+                company_agent_id: None,
+                tags: vec![format!("token:{secret}"), "safe-tag".into()],
+                source: Some(format!("operator-{secret}")),
+                summary_l0: Some(format!("L0 {secret}")),
+                summary_l1: Some(format!("L1 {secret}")),
+                kind: None,
+                context_key: Some(format!("context-{secret}")),
+                artifact_type: None,
+                actor: None,
+            }),
+        )
+        .await
+        .expect("memory created")
+        .1;
+
+        assert_eq!(created["governance"]["scope"], "company_os:memory");
+        assert!(!created.to_string().contains(secret));
+        let memory_id = Uuid::parse_str(created["entry"]["id"].as_str().unwrap()).unwrap();
+        let stored: (String, String, Vec<String>, String, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT title, body, tags, source, summary_l0, summary_l1 FROM company_memory_entries WHERE id=$1",
+            )
+            .bind(memory_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!format!("{stored:?}").contains(secret));
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='memory_created' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!receipt.0.to_string().contains(secret));
+        assert_eq!(receipt.0["governance"]["scope"], "company_os:memory");
+    }
+
+    async fn test_memory(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let memory_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO company_memory_entries (company_id, scope, title, body)
+               VALUES ($1,'shared','original','original') RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, memory_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_patch_redacts_and_writes_governance_receipt(pool: PgPool) {
+        let (company_id, memory_id) = test_memory(&pool, "memory-patch-governance").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-memory-patch-governance"),
+            Some(pool.clone()),
+        );
+        let secret = "sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+        let response = patch_memory(
+            State(state),
+            Path((company_id, memory_id)),
+            HeaderMap::new(),
+            Json(PatchMemoryBody {
+                title: Some(format!("updated {secret}")),
+                body: Some(format!("body {secret}")),
+                tags: Some(vec![format!("credential:{secret}")]),
+                summary_l0: Some(format!("summary {secret}")),
+                summary_l1: None,
+                kind: None,
+                actor: None,
+            }),
+        )
+        .await
+        .expect("patch succeeds")
+        .0;
+        assert!(!response.to_string().contains(secret));
+        let receipt: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='memory_updated' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(memory_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("governance receipt exists");
+        assert_eq!(receipt.0["governance"]["scope"], MEMORY_GOVERNANCE_SCOPE);
+        assert!(!receipt.0.to_string().contains(secret));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_edge_rejects_cross_company_target(pool: PgPool) {
+        let (company_id, memory_id) = test_memory(&pool, "memory-edge-local").await;
+        let (_, foreign_memory_id) = test_memory(&pool, "memory-edge-foreign").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-memory-edge-scope"),
+            Some(pool),
+        );
+        let result = create_memory_edge(
+            State(state),
+            Path((company_id, memory_id)),
+            HeaderMap::new(),
+            Json(CreateEdgeBody {
+                to_memory_id: foreign_memory_id,
+                relation_type: "supersedes".into(),
+                confidence: 1.0,
+                metadata: Some(json!({"api_key":"secret-value"})),
+                actor: None,
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deleting_supersedes_edge_recomputes_predecessor_latest_state(pool: PgPool) {
+        let (company_id, newer_id) = test_memory(&pool, "memory-edge-delete-latest").await;
+        let predecessor_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_memory_entries (company_id,scope,title,body) VALUES ($1,'shared','predecessor','body') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-memory-edge-delete-latest"),
+            Some(pool.clone()),
+        );
+        let edge_id = create_memory_edge(
+            State(state.clone()),
+            Path((company_id, newer_id)),
+            HeaderMap::new(),
+            Json(CreateEdgeBody {
+                to_memory_id: predecessor_id,
+                relation_type: "supersedes".into(),
+                confidence: 1.0,
+                metadata: None,
+                actor: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .unwrap();
+        let before: bool =
+            sqlx::query_scalar("SELECT is_latest FROM company_memory_entries WHERE id=$1")
+                .bind(predecessor_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!before);
+        let _ = delete_memory_edge(State(state), Path((company_id, edge_id)), HeaderMap::new())
+            .await
+            .unwrap();
+        let after: bool =
+            sqlx::query_scalar("SELECT is_latest FROM company_memory_entries WHERE id=$1")
+                .bind(predecessor_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(after);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_enforcement_denies_unscoped_and_accepts_matching_delegation(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('memory-delegation-enforced','Memory Delegation Enforced',
+                       '{"work_package_policy":{"enforce_delegation":true}}')
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let owner_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'memory-worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_principal_memory_delegation_test";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES ($1,'memory-worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-memory-delegation-enforced"),
+            Some(pool.clone()),
+        );
+        let make_body = || CreateMemoryBody {
+            title: "delegated memory".into(),
+            body: "safe body".into(),
+            scope: "shared".into(),
+            company_agent_id: None,
+            tags: vec![],
+            source: Some("test".into()),
+            summary_l0: None,
+            summary_l1: None,
+            kind: None,
+            context_key: None,
+            artifact_type: None,
+            actor: Some("memory-worker".into()),
+        };
+
+        let denied = create_memory(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(make_body()),
+        )
+        .await;
+        assert_eq!(denied.unwrap_err().0, StatusCode::FORBIDDEN);
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "denied mutation must roll back");
+
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'owner','memory-worker',$2,now()+interval '1 hour',
+                       'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(MEMORY_GOVERNANCE_SCOPE)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let created = create_memory(State(state), Path(company_id), headers, Json(make_body()))
+            .await
+            .expect("matching memory delegation permits mutation")
+            .1;
+        assert_eq!(created["governance"]["delegation"]["mode"], "delegated");
+        let origin: String = sqlx::query_scalar(
+            "SELECT origin FROM governance_events WHERE company_id=$1 AND action='memory_created' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(origin, "system");
+    }
 }

@@ -480,6 +480,9 @@ async fn call_cloud_chat(
         .as_str()
         .unwrap_or("")
         .to_string();
+    let provider_finished = json["choices"][0]["finish_reason"]
+        .as_str()
+        .is_some_and(|reason| !reason.trim().is_empty());
     let eval_count = json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
     let latency = start.elapsed().as_millis() as u64;
 
@@ -501,6 +504,7 @@ async fn call_cloud_chat(
         tokens_generated: eval_count,
         cached: false,
         timed_out: false,
+        provider_finished,
     })
 }
 
@@ -615,6 +619,10 @@ pub struct LlmResult {
     pub tokens_generated: usize,
     pub cached: bool,
     pub timed_out: bool,
+    /// True only when the provider returned its explicit terminal marker. A
+    /// nonempty body without this marker is incomplete and must not advance a
+    /// resumable Company OS cycle.
+    pub provider_finished: bool,
 }
 
 /// Ollama client with latency budgeting
@@ -719,6 +727,7 @@ impl OllamaClient {
                     tokens_generated: response.eval_count.unwrap_or(0) as usize,
                     cached: false,
                     timed_out: false,
+                    provider_finished: true,
                 };
                 crate::company_os::spawn_record_llm_spend(
                     &self.config.model,
@@ -844,6 +853,7 @@ impl OllamaClient {
         {
             Ok(Ok(response)) => {
                 let latency = start.elapsed().as_millis() as u64;
+                let provider_finished = response.final_data.is_some();
                 self.record_call(
                     latency,
                     response
@@ -864,6 +874,7 @@ impl OllamaClient {
                         .unwrap_or(0),
                     cached: false,
                     timed_out: false,
+                    provider_finished,
                 };
                 crate::company_os::spawn_record_llm_spend(
                     &self.config.model,
@@ -941,6 +952,7 @@ impl OllamaClient {
                 tokens_generated: 0,
                 cached: false,
                 timed_out: true,
+                provider_finished: false,
             }
         } else {
             result
@@ -1026,6 +1038,7 @@ impl OllamaClient {
             tokens_generated: 0,
             cached: false,
             timed_out: true,
+            provider_finished: false,
         }
     }
 }

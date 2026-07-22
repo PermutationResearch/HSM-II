@@ -1,7 +1,11 @@
-//! Beads Ledger — Rust-native task ledger that replaces external `br` CLI.
+//! Beads Ledger — in-process view over the real beads ledger owned by the
+//! external `br` CLI (`.beads/beads.db`).
 //!
-//! Implements the beads_rust protocol: flat beads, typed edges, JSONL sync,
-//! dependency commands, ready/blocked work, audit trail.
+//! It does not replace `br`: [`BeadsLedger::hydrate_from_br_issues`] loads
+//! `br list --json` / `br dep list --json` output into this flat-bead model so
+//! Rust callers (e.g. the `company_beads_insight` tool) can run triage and
+//! graph analysis without shelling out per query. Mutations to the durable
+//! ledger still go through `br`.
 //!
 //! Key invariant: **Beads stay flat. Hierarchy is tags, typed edges, filters, and saved views.**
 
@@ -315,8 +319,17 @@ impl BeadsLedger {
         Ok(())
     }
 
-    /// Get ready work — beads that are open and not blocked.
+    /// Get ready work — beads that are open and not blocked by dependencies.
     pub fn ready_work(&self) -> Vec<ReadyWork> {
+        self.work_queue()
+            .into_iter()
+            .filter(|item| item.blocked_by.is_empty())
+            .collect()
+    }
+
+    /// Get the full open work queue — every open bead, including ones blocked
+    /// by dependencies (those carry `blocked_by` and a zero readiness score).
+    pub fn work_queue(&self) -> Vec<ReadyWork> {
         let beads = self.beads.read().unwrap();
         let mut ready = Vec::new();
 
@@ -408,6 +421,52 @@ impl BeadsLedger {
             .filter(|b| matches_bead_filters(b, &filters))
             .cloned()
             .collect())
+    }
+
+    /// Get every bead in the ledger, regardless of state.
+    pub fn all_beads(&self) -> Vec<Bead> {
+        let beads = self.beads.read().unwrap();
+        beads.values().cloned().collect()
+    }
+
+    /// Insert an already-shaped bead (used when hydrating from an external
+    /// source such as the `br` CLI). Overwrites any bead with the same id.
+    pub fn insert_bead(&self, bead: Bead) {
+        self.record_audit(
+            &bead.id,
+            "hydrated",
+            None,
+            Some(bead.state.to_string()),
+            &bead.source,
+        );
+        let mut beads = self.beads.write().unwrap();
+        beads.insert(bead.id.clone(), bead);
+    }
+
+    /// Hydrate the ledger from `br list --json` output (`{"issues":[...]}` or a
+    /// bare issue array), with optional `depends_on` edges per issue id.
+    /// Returns the number of beads loaded.
+    pub fn hydrate_from_br_issues(
+        &self,
+        issues_json: &serde_json::Value,
+        deps_by_id: &BTreeMap<String, Vec<String>>,
+    ) -> usize {
+        let issues = issues_json
+            .get("issues")
+            .and_then(|v| v.as_array())
+            .or_else(|| issues_json.as_array());
+        let Some(issues) = issues else {
+            return 0;
+        };
+        let mut loaded = 0;
+        for issue in issues {
+            let Some(bead) = bead_from_br_issue(issue, deps_by_id) else {
+                continue;
+            };
+            self.insert_bead(bead);
+            loaded += 1;
+        }
+        loaded
     }
 
     /// Get beads by project.
@@ -527,6 +586,125 @@ pub struct BeadStats {
     pub cancelled: usize,
 }
 
+/// Map one `br` CLI issue object onto the flat bead shape.
+/// Lenient by design: unknown states fall back to `Open`, priorities accept
+/// both `br` integers (0-4) and label strings.
+pub fn bead_from_br_issue(
+    issue: &serde_json::Value,
+    deps_by_id: &BTreeMap<String, Vec<String>>,
+) -> Option<Bead> {
+    let id = issue.get("id")?.as_str()?.trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let title = issue
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let state = match issue
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("open")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "in_progress" => BeadState::InProgress,
+        "blocked" => BeadState::Blocked,
+        "closed" | "done" => BeadState::Done,
+        "cancelled" | "canceled" | "tombstoned" => BeadState::Cancelled,
+        _ => BeadState::Open,
+    };
+    let priority = match issue.get("priority") {
+        Some(serde_json::Value::Number(n)) => match n.as_i64().unwrap_or(2) {
+            0 => "urgent",
+            1 => "high",
+            2 => "normal",
+            _ => "low",
+        }
+        .to_string(),
+        Some(serde_json::Value::String(s)) => s.trim().to_ascii_lowercase(),
+        _ => "normal".to_string(),
+    };
+    let tags = issue
+        .get("labels")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let typed_edges = deps_by_id
+        .get(&id)
+        .map(|targets| {
+            targets
+                .iter()
+                .map(|target| TypedEdge {
+                    edge_type: "depends_on".into(),
+                    target_id: target.clone(),
+                    confidence: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let created_at = issue
+        .get("created_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let updated_at = issue
+        .get("updated_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let notes = issue
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|description| {
+            vec![BeadNote {
+                id: "note-1".into(),
+                author: issue
+                    .get("created_by")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("br")
+                    .to_string(),
+                content: description.to_string(),
+                timestamp: created_at.clone(),
+                kind: NoteKind::Update,
+            }]
+        })
+        .unwrap_or_default();
+
+    Some(Bead {
+        id: id.clone(),
+        schema: "company_os.bead.v1".into(),
+        source: "beads_db".into(),
+        source_ref: issue
+            .get("source_repo")
+            .and_then(|v| v.as_str())
+            .unwrap_or(".")
+            .to_string(),
+        intent: title,
+        priority,
+        state,
+        tags,
+        typed_edges,
+        dedupe_keys: vec![format!("br:{id}")],
+        evidence_refs: vec![],
+        project_hint: None,
+        customer_hint: None,
+        created_at,
+        updated_at,
+        notes,
+    })
+}
+
 fn matches_bead_filters(bead: &Bead, filters: &ViewFilters) -> bool {
     if let Some(ref states) = filters.states {
         let state_str = bead.state.to_string().to_lowercase();
@@ -628,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn ready_work_detects_blocking() {
+    fn work_queue_detects_blocking_and_ready_work_excludes_it() {
         let ledger = test_ledger();
         ledger.create_bead(&test_params("bead-1"));
         let mut p2 = test_params("bead-2");
@@ -638,10 +816,69 @@ mod tests {
             confidence: None,
         });
         ledger.create_bead(&p2);
-        let ready = ledger.ready_work();
-        assert_eq!(ready.len(), 2);
-        let blocked = ready.iter().find(|r| !r.blocked_by.is_empty()).unwrap();
+
+        let queue = ledger.work_queue();
+        assert_eq!(queue.len(), 2);
+        let blocked = queue.iter().find(|r| !r.blocked_by.is_empty()).unwrap();
         assert_eq!(blocked.blocked_by, vec!["bead-1"]);
+
+        let ready = ledger.ready_work();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].bead.id, "bead-1");
+        assert!(ready[0].blocked_by.is_empty());
+    }
+
+    #[test]
+    fn hydrate_from_br_issue_json_maps_fields() {
+        let ledger = test_ledger();
+        let issues = serde_json::json!({
+            "issues": [
+                {
+                    "id": "hsm-1",
+                    "title": "Wire br ready into evidence packs",
+                    "description": "Use the real br CLI.",
+                    "status": "open",
+                    "priority": 1,
+                    "labels": ["beads", "company-os"],
+                    "created_at": "2026-06-13T03:11:43Z",
+                    "created_by": "cno",
+                    "updated_at": "2026-06-13T03:11:43Z",
+                    "source_repo": "."
+                },
+                {
+                    "id": "hsm-2",
+                    "title": "Closed item",
+                    "status": "closed",
+                    "priority": 0
+                }
+            ]
+        });
+        let mut deps = BTreeMap::new();
+        deps.insert("hsm-2".to_string(), vec!["hsm-1".to_string()]);
+
+        let loaded = ledger.hydrate_from_br_issues(&issues, &deps);
+        assert_eq!(loaded, 2);
+
+        let all = ledger.all_beads();
+        assert_eq!(all.len(), 2);
+        let open = all.iter().find(|b| b.id == "hsm-1").unwrap();
+        assert_eq!(open.state, BeadState::Open);
+        assert_eq!(open.priority, "high");
+        assert_eq!(open.intent, "Wire br ready into evidence packs");
+        assert!(open.tags.contains(&"beads".to_string()));
+        assert_eq!(open.notes.len(), 1);
+        assert_eq!(open.dedupe_keys, vec!["br:hsm-1".to_string()]);
+
+        let closed = all.iter().find(|b| b.id == "hsm-2").unwrap();
+        assert_eq!(closed.state, BeadState::Done);
+        assert_eq!(closed.priority, "urgent");
+        assert_eq!(closed.typed_edges.len(), 1);
+        assert_eq!(closed.typed_edges[0].target_id, "hsm-1");
+
+        // Closed bead never shows up as ready work.
+        let ready = ledger.ready_work();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].bead.id, "hsm-1");
     }
 
     #[test]

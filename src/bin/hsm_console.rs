@@ -95,11 +95,28 @@ async fn main() -> anyhow::Result<()> {
     let state = ConsoleState::with_paperclip_layer(home.clone(), company_db, paperclip);
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
+    hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
     if let Some(pool) = state.company_db.clone() {
         hyper_stigmergy::company_os::start_automation_worker(pool.clone(), home.clone());
         tracing::info!("Company OS automation worker started");
-        hyper_stigmergy::company_os::start_oauth_refresh_worker(pool);
+        hyper_stigmergy::company_os::start_oauth_refresh_worker(pool.clone());
         tracing::info!("Company OS OAuth token refresh worker started (2-min interval)");
+        hyper_stigmergy::company_os::start_daemon_scheduler(pool.clone());
+        tracing::info!(
+            "Company OS daemon scheduler started (60-s interval; HSM_DAEMON_SCHEDULER=0 disables)"
+        );
+        hyper_stigmergy::company_os::replanner::start_replanner(pool.clone());
+        tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
+        hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
+            pool.clone(),
+        );
+        tracing::info!(
+            "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
+        );
+        hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(pool);
+        tracing::info!(
+            "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
+        );
     }
     let metrics = Arc::new(hyper_stigmergy::observability::MetricsRegistry::new()?);
     let mut health = hyper_stigmergy::observability::HealthChecker::new();

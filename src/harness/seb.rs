@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -159,18 +160,44 @@ impl CertificateScope {
 
     /// Check if a specific filesystem path is readable.
     pub fn can_read(&self, path: &str) -> bool {
-        if self.filesystem.denied.iter().any(|d| path.starts_with(d)) {
+        let Some(target) = resolved_scope_path(path) else {
+            return false;
+        };
+        if self
+            .filesystem
+            .denied
+            .iter()
+            .filter_map(|path| resolved_scope_path(path))
+            .any(|denied| target.starts_with(denied))
+        {
             return false;
         }
-        self.filesystem.readable.iter().any(|r| path.starts_with(r))
+        self.filesystem
+            .readable
+            .iter()
+            .filter_map(|path| resolved_scope_path(path))
+            .any(|readable| target.starts_with(readable))
     }
 
     /// Check if a specific filesystem path is writable.
     pub fn can_write(&self, path: &str) -> bool {
-        if self.filesystem.denied.iter().any(|d| path.starts_with(d)) {
+        let Some(target) = resolved_scope_path(path) else {
+            return false;
+        };
+        if self
+            .filesystem
+            .denied
+            .iter()
+            .filter_map(|path| resolved_scope_path(path))
+            .any(|denied| target.starts_with(denied))
+        {
             return false;
         }
-        self.filesystem.writable.iter().any(|w| path.starts_with(w))
+        self.filesystem
+            .writable
+            .iter()
+            .filter_map(|path| resolved_scope_path(path))
+            .any(|writable| target.starts_with(writable))
     }
 
     /// Check if a specific tool is allowed.
@@ -195,7 +222,7 @@ impl CertificateScope {
 
     /// Check if a network host is allowed.
     pub fn can_reach(&self, host: &str) -> bool {
-        if self.network.blocked && self.network.allowed_hosts.is_empty() {
+        if self.network.blocked {
             return false;
         }
         if self.network.allowed_hosts.is_empty() {
@@ -206,6 +233,65 @@ impl CertificateScope {
             .iter()
             .any(|h| host == h || host.ends_with(&format!(".{}", h)))
     }
+
+    /// Check an outbound URL against the certificate's host and effective-port scope.
+    pub fn can_reach_url(&self, target: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(target) else {
+            return false;
+        };
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        self.can_reach_host_port(host, url.port_or_known_default())
+    }
+
+    /// Check an explicit host and port when a registry tool exposes them separately.
+    pub fn can_reach_host_port(&self, host: &str, port: Option<u16>) -> bool {
+        self.can_reach(host)
+            && (self.network.allowed_ports.is_empty()
+                || port.is_some_and(|port| self.network.allowed_ports.contains(&port)))
+    }
+}
+
+fn lexical_absolute(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(Path::new("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    Some(normalized)
+}
+
+/// Resolve symlinks in an existing target or its nearest existing parent, then
+/// append only the lexically-normalized missing suffix. This keeps checks safe
+/// for both reads and files that have not been created yet.
+fn resolved_scope_path(path: &str) -> Option<PathBuf> {
+    let normalized = lexical_absolute(Path::new(path))?;
+    let mut existing = normalized.as_path();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        missing.push(existing.file_name()?.to_os_string());
+        existing = existing.parent()?;
+    }
+    let mut resolved = existing.canonicalize().ok()?;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    Some(resolved)
 }
 
 /// A capability certificate — short-lived, scoped, revocable authority
@@ -389,14 +475,152 @@ impl ExecutionBroker {
         Ok(cert)
     }
 
-    /// Verify a certificate is valid for a specific action.
-    /// Returns Ok(()) if allowed, Err with reason if denied.
-    pub async fn verify(
+    /// Verify that a certificate belongs to the task/agent currently invoking it.
+    pub async fn verify_binding(
         &self,
         certificate_id: &str,
-        action: &str,
-        target: Option<&str>,
+        agent_id: u64,
+        task_key: &str,
     ) -> anyhow::Result<()> {
+        let certs = self.certificates.read().await;
+        let cert = certs
+            .get(certificate_id)
+            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        if cert.agent_id != agent_id || cert.task_key != task_key {
+            return Err(anyhow::anyhow!(
+                "Certificate {} is bound to task '{}' agent {}, not task '{}' agent {}",
+                certificate_id,
+                cert.task_key,
+                cert.agent_id,
+                task_key,
+                agent_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// Return the execution-duration cap carried by a certificate.
+    pub async fn execution_limit_secs(&self, certificate_id: &str) -> anyhow::Result<u64> {
+        self.certificates
+            .read()
+            .await
+            .get(certificate_id)
+            .map(|certificate| certificate.scope.max_execution_secs)
+            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))
+    }
+
+    /// Verify a concrete network destination exposed by the registry call.
+    pub async fn verify_network_destination(
+        &self,
+        certificate_id: &str,
+        url: Option<&str>,
+        host: Option<&str>,
+        port: Option<u16>,
+    ) -> anyhow::Result<()> {
+        let now_ms = now_millis();
+        let certs = self.certificates.read().await;
+        let cert = certs
+            .get(certificate_id)
+            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        if !cert.is_valid(now_ms) {
+            return Err(anyhow::anyhow!(
+                "Certificate {} is expired or revoked",
+                certificate_id
+            ));
+        }
+        let allowed = match (url, host) {
+            (Some(url), _) => cert.scope.can_reach_url(url),
+            (None, Some(host)) => cert.scope.can_reach_host_port(host, port),
+            (None, None) => {
+                !cert.scope.network.blocked
+                    && cert.scope.network.allowed_hosts.is_empty()
+                    && cert.scope.network.allowed_ports.is_empty()
+            }
+        };
+        if !allowed {
+            let parsed_url = url.and_then(|target| reqwest::Url::parse(target).ok());
+            let audit_host = parsed_url
+                .as_ref()
+                .and_then(reqwest::Url::host_str)
+                .or(host);
+            let audit_port = parsed_url
+                .as_ref()
+                .and_then(reqwest::Url::port_or_known_default)
+                .or(port);
+            self.record_audit(AuditEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp_ms: now_ms,
+                certificate_id: certificate_id.to_string(),
+                agent_id: cert.agent_id,
+                event_type: AuditEventType::ScopeViolation,
+                description: "Network destination not in scope".into(),
+                metadata: serde_json::json!({
+                    "host": audit_host,
+                    "port": audit_port,
+                }),
+            })
+            .await;
+            return Err(anyhow::anyhow!(
+                "Network destination not permitted by certificate {}",
+                certificate_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify one concrete filesystem target after the exact tool identity has
+    /// passed [`Self::verify`]. This separates mixed read/write tools (such as
+    /// archive extraction) without replacing their certificate tool name with
+    /// a synthetic `read` or `write` action.
+    pub async fn verify_filesystem_target(
+        &self,
+        certificate_id: &str,
+        path: &str,
+        writable: bool,
+    ) -> anyhow::Result<()> {
+        let now_ms = now_millis();
+        let certs = self.certificates.read().await;
+        let cert = certs
+            .get(certificate_id)
+            .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+        if !cert.is_valid(now_ms) {
+            return Err(anyhow::anyhow!(
+                "Certificate {} is expired or revoked",
+                certificate_id
+            ));
+        }
+        let allowed = if writable {
+            cert.scope.can_write(path)
+        } else {
+            cert.scope.can_read(path)
+        };
+        if !allowed {
+            let access = if writable { "Write to" } else { "Read from" };
+            self.record_audit(AuditEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp_ms: now_ms,
+                certificate_id: certificate_id.to_string(),
+                agent_id: cert.agent_id,
+                event_type: AuditEventType::ScopeViolation,
+                description: format!("{access} '{path}' not in scope"),
+                metadata: serde_json::json!({
+                    "path": path,
+                    "access": if writable { "write" } else { "read" },
+                }),
+            })
+            .await;
+            return Err(anyhow::anyhow!(
+                "{access} '{}' not permitted by certificate {}",
+                path,
+                certificate_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify a certificate is valid for a specific action.
+    /// Returns Ok(()) if allowed, Err with reason if denied.
+    pub async fn verify_tool(&self, certificate_id: &str, action: &str) -> anyhow::Result<()> {
         let now_ms = now_millis();
         let certs = self.certificates.read().await;
 
@@ -445,27 +669,6 @@ impl ExecutionBroker {
             ));
         }
 
-        // Check mutation budget
-        if !cert.has_mutation_budget() {
-            self.record_audit(AuditEvent {
-                id: uuid::Uuid::new_v4().to_string(),
-                timestamp_ms: now_ms,
-                certificate_id: certificate_id.to_string(),
-                agent_id: cert.agent_id,
-                event_type: AuditEventType::MutationDenied,
-                description: format!(
-                    "Mutation budget exhausted ({}/{})",
-                    cert.mutations_used, cert.scope.max_mutations
-                ),
-                metadata: serde_json::Value::Null,
-            })
-            .await;
-            return Err(anyhow::anyhow!(
-                "Mutation budget exhausted for certificate {}",
-                certificate_id
-            ));
-        }
-
         // Check tool permission
         if !cert.scope.can_use_tool(action) {
             self.record_audit(AuditEvent {
@@ -489,52 +692,6 @@ impl ExecutionBroker {
             ));
         }
 
-        // Check filesystem permission (if target is a path)
-        if let Some(path) = target {
-            if action == "write" || action == "edit" {
-                if !cert.scope.can_write(path) {
-                    self.record_audit(AuditEvent {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp_ms: now_ms,
-                        certificate_id: certificate_id.to_string(),
-                        agent_id: cert.agent_id,
-                        event_type: AuditEventType::ScopeViolation,
-                        description: format!("Write to '{}' not in scope", path),
-                        metadata: serde_json::json!({
-                            "path": path,
-                        }),
-                    })
-                    .await;
-                    return Err(anyhow::anyhow!(
-                        "Write to '{}' not permitted by certificate {}",
-                        path,
-                        certificate_id
-                    ));
-                }
-            }
-            if action == "read" {
-                if !cert.scope.can_read(path) {
-                    self.record_audit(AuditEvent {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp_ms: now_ms,
-                        certificate_id: certificate_id.to_string(),
-                        agent_id: cert.agent_id,
-                        event_type: AuditEventType::ScopeViolation,
-                        description: format!("Read from '{}' not in scope", path),
-                        metadata: serde_json::json!({
-                            "path": path,
-                        }),
-                    })
-                    .await;
-                    return Err(anyhow::anyhow!(
-                        "Read from '{}' not permitted by certificate {}",
-                        path,
-                        certificate_id
-                    ));
-                }
-            }
-        }
-
         // Record successful verification
         self.record_audit(AuditEvent {
             id: uuid::Uuid::new_v4().to_string(),
@@ -542,10 +699,9 @@ impl ExecutionBroker {
             certificate_id: certificate_id.to_string(),
             agent_id: cert.agent_id,
             event_type: AuditEventType::CertificateVerified,
-            description: format!("Verified '{}' on {:?}", action, target),
+            description: format!("Verified tool '{action}'"),
             metadata: serde_json::json!({
                 "action": action,
-                "target": target,
             }),
         })
         .await;
@@ -560,6 +716,26 @@ impl ExecutionBroker {
         let cert = certs
             .get_mut(certificate_id)
             .ok_or_else(|| anyhow::anyhow!("Certificate {} not found", certificate_id))?;
+
+        if !cert.has_mutation_budget() {
+            self.record_audit(AuditEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp_ms: now_ms,
+                certificate_id: certificate_id.to_string(),
+                agent_id: cert.agent_id,
+                event_type: AuditEventType::MutationDenied,
+                description: format!(
+                    "Mutation budget exhausted ({}/{})",
+                    cert.mutations_used, cert.scope.max_mutations
+                ),
+                metadata: serde_json::Value::Null,
+            })
+            .await;
+            return Err(anyhow::anyhow!(
+                "Mutation budget exhausted for certificate {}",
+                certificate_id
+            ));
+        }
 
         cert.record_mutation();
 
@@ -729,10 +905,7 @@ mod tests {
         assert_eq!(cert.agent_id, 1);
 
         // Verify should succeed
-        broker
-            .verify(&cert.id, "read", Some("/tmp/test.txt"))
-            .await
-            .unwrap();
+        broker.verify_tool(&cert.id, "read").await.unwrap();
     }
 
     #[tokio::test]
@@ -749,9 +922,7 @@ mod tests {
             .unwrap();
 
         // Write should be denied
-        let result = broker
-            .verify(&cert.id, "write", Some("/tmp/test.txt"))
-            .await;
+        let result = broker.verify_tool(&cert.id, "write").await;
         assert!(result.is_err());
     }
 
@@ -770,7 +941,7 @@ mod tests {
 
         broker.revoke(&cert.id, "task completed").await.unwrap();
 
-        let result = broker.verify(&cert.id, "read", Some("/tmp/test.txt")).await;
+        let result = broker.verify_tool(&cert.id, "read").await;
         assert!(result.is_err());
     }
 
@@ -793,10 +964,8 @@ mod tests {
         broker.record_mutation(&cert.id).await.unwrap();
         broker.record_mutation(&cert.id).await.unwrap();
 
-        // Third mutation should fail
-        let result = broker
-            .verify(&cert.id, "write", Some("/tmp/test.txt"))
-            .await;
+        // Third mutation reservation should fail atomically.
+        let result = broker.record_mutation(&cert.id).await;
         assert!(result.is_err());
     }
 
@@ -813,10 +982,7 @@ mod tests {
             .await
             .unwrap();
 
-        broker
-            .verify(&cert.id, "read", Some("/tmp/test.txt"))
-            .await
-            .unwrap();
+        broker.verify_tool(&cert.id, "read").await.unwrap();
 
         let audit = broker.get_audit_log().await;
         assert_eq!(audit.len(), 2); // issued + verified
@@ -833,6 +999,7 @@ mod tests {
                 denied: vec!["/home/user/secrets".into()],
             },
             network: NetworkScope {
+                blocked: false,
                 allowed_hosts: vec!["api.example.com".into()],
                 ..Default::default()
             },
@@ -851,5 +1018,92 @@ mod tests {
         assert!(!scope.can_use_tool("bash"));
         assert!(scope.can_reach("api.example.com"));
         assert!(!scope.can_reach("evil.com"));
+    }
+
+    #[test]
+    fn filesystem_scope_rejects_traversal_prefix_and_symlink_escapes() {
+        let root = tempfile::tempdir().expect("scope root");
+        let inside = root.path().join("inside");
+        let sibling = root.path().join("inside-sibling");
+        let outside = tempfile::tempdir().expect("outside root");
+        std::fs::create_dir_all(&inside).expect("inside directory");
+        std::fs::create_dir_all(&sibling).expect("sibling directory");
+        std::fs::write(inside.join("ok.txt"), "ok").expect("inside file");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), inside.join("escape")).expect("escape symlink");
+
+        let scope = CertificateScope {
+            filesystem: FilesystemScope {
+                readable: vec![inside.to_string_lossy().into_owned()],
+                writable: vec![inside.to_string_lossy().into_owned()],
+                denied: vec![],
+            },
+            ..CertificateScope::default()
+        };
+
+        assert!(scope.can_read(inside.join("ok.txt").to_str().unwrap()));
+        assert!(scope.can_write(inside.join("new/deep.txt").to_str().unwrap()));
+        assert!(!scope.can_read(sibling.join("secret.txt").to_str().unwrap()));
+        assert!(!scope.can_write(
+            inside
+                .join("nested/../../inside-sibling/secret.txt")
+                .to_str()
+                .unwrap()
+        ));
+        #[cfg(unix)]
+        assert!(!scope.can_write(inside.join("escape/new.txt").to_str().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn read_only_certificate_allows_read_aliases_without_mutation_budget() {
+        let broker = ExecutionBroker::new(vec![0u8; 32]);
+        let mut scope = CertificateScope::read_only();
+        scope
+            .tools
+            .allowed
+            .extend(["read_file".into(), "file_view".into()]);
+        let cert = broker
+            .issue_certificate(CertificateRequest {
+                agent_id: 1,
+                task_key: "read-only".into(),
+                requested_scope: scope,
+                justification: "read aliases".into(),
+            })
+            .await
+            .unwrap();
+
+        broker
+            .verify_tool(&cert.id, "read_file")
+            .await
+            .expect("read_file must not consume or require mutation budget");
+        broker
+            .verify_tool(&cert.id, "file_view")
+            .await
+            .expect("file_view must not consume or require mutation budget");
+        broker
+            .verify_filesystem_target(&cert.id, "Cargo.toml", false)
+            .await
+            .expect("read aliases share registry-derived filesystem scope checks");
+        assert!(broker.verify_tool(&cert.id, "write_file").await.is_err());
+    }
+
+    #[test]
+    fn network_scope_enforces_block_host_and_effective_port() {
+        let blocked = CertificateScope::read_only();
+        assert!(!blocked.can_reach_url("https://api.example.com/resource"));
+
+        let scope = CertificateScope {
+            network: NetworkScope {
+                blocked: false,
+                allowed_hosts: vec!["api.example.com".into()],
+                allowed_ports: vec![443],
+            },
+            ..CertificateScope::default()
+        };
+        assert!(scope.can_reach_url("https://api.example.com/resource"));
+        assert!(!scope.can_reach_url("https://evil.example/resource"));
+        assert!(!scope.can_reach_url("http://api.example.com/resource"));
+        assert!(!scope.can_reach_url("https://api.example.com:8443/resource"));
     }
 }

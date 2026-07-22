@@ -1,7 +1,7 @@
 //! Workspace-level credentials and skill-bank APIs for the company console.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
 use axum::{
@@ -34,6 +34,10 @@ pub fn router() -> Router<ConsoleState> {
             get(list_credentials)
                 .put(put_credential)
                 .delete(delete_credential),
+        )
+        .route(
+            "/api/company/companies/:company_id/credentials/rewrap",
+            axum::routing::post(rewrap_credentials),
         )
         .route(
             "/api/company/companies/:company_id/skills/bank",
@@ -449,33 +453,11 @@ struct OperatorInboxFailureRow {
 }
 
 fn mask_secret(secret: &str) -> String {
-    let trimmed = secret.trim();
-    let chars = trimmed.chars().count();
-    if chars <= 4 {
-        return "••••".to_string();
-    }
-    let tail: String = trimmed
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("••••{tail}")
+    let _ = secret;
+    "configured".to_string()
 }
 
-fn require_encryption_key() -> bool {
-    std::env::var("HSM_COMPANY_REQUIRE_CREDENTIAL_ENCRYPTION")
-        .map(|v| {
-            let s = v.trim();
-            s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(true)
-}
-
-fn credential_key_bytes() -> Option<[u8; 32]> {
-    let raw = std::env::var("HSM_COMPANY_CREDENTIALS_KEY").ok()?;
+fn decode_credential_key(raw: &str) -> Option<[u8; 32]> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -497,31 +479,92 @@ fn credential_key_bytes() -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn encrypt_credential_secret(secret: &str) -> Result<String, String> {
-    let Some(key) = credential_key_bytes() else {
-        if require_encryption_key() {
-            return Err("credential encryption is required but HSM_COMPANY_CREDENTIALS_KEY is missing/invalid".to_string());
-        }
-        return Ok(secret.to_string());
+fn current_credential_key_id() -> String {
+    std::env::var("HSM_COMPANY_CREDENTIALS_KEY_ID")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
+fn credential_key_bytes_for(key_id: &str) -> Option<[u8; 32]> {
+    let current = current_credential_key_id();
+    let raw = if key_id == current {
+        std::env::var("HSM_COMPANY_CREDENTIALS_KEY").ok()?
+    } else {
+        let suffix: String = key_id
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        std::env::var(format!("HSM_COMPANY_CREDENTIALS_KEY_{suffix}")).ok()?
+    };
+    decode_credential_key(&raw)
+}
+
+#[cfg(test)]
+pub(crate) fn credential_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap()
+}
+
+pub(crate) fn encrypt_credential_secret_for(context: &str, secret: &str) -> Result<String, String> {
+    let key_id = current_credential_key_id();
+    let Some(key) = credential_key_bytes_for(&key_id) else {
+        return Err(
+            "credential encryption is required but HSM_COMPANY_CREDENTIALS_KEY is missing/invalid"
+                .to_string(),
+        );
     };
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher init failed: {e}"))?;
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce), secret.as_bytes())
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: secret.as_bytes(),
+                aad: context.as_bytes(),
+            },
+        )
         .map_err(|_| "credential encryption failed".to_string())?;
     let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce);
     let ct_b64 = base64::engine::general_purpose::STANDARD.encode(ct);
-    Ok(format!("enc:v1:{nonce_b64}:{ct_b64}"))
+    Ok(format!("enc:v2:{key_id}:{nonce_b64}:{ct_b64}"))
 }
 
-/// Decrypt a value produced by [`encrypt_credential_secret`], or return plaintext when not `enc:v1:`.
-pub(crate) fn decrypt_company_secret_stored(stored: &str) -> Result<String, String> {
+pub(crate) fn decrypt_company_secret_stored_for(
+    context: &str,
+    stored: &str,
+) -> Result<String, String> {
     let t = stored.trim();
-    if !t.starts_with("enc:v1:") {
-        return Ok(t.to_string());
+    if t.starts_with("enc:v2:") {
+        let mut parts = t.splitn(5, ':');
+        let _enc = parts.next();
+        let _ver = parts.next();
+        let key_id = parts.next().unwrap_or("");
+        let nonce_b64 = parts.next().unwrap_or("");
+        let ct_b64 = parts.next().unwrap_or("");
+        if key_id.is_empty() {
+            return Err("credential ciphertext key id missing".to_string());
+        }
+        let Some(key) = credential_key_bytes_for(key_id) else {
+            return Err(format!("credential key id is unavailable: {key_id}"));
+        };
+        return decrypt_credential_payload(&key, nonce_b64, ct_b64, Some(context));
     }
-    let Some(key) = credential_key_bytes() else {
+    if !t.starts_with("enc:v1:") {
+        return Err("plaintext credential storage is not accepted".to_string());
+    }
+    let current_id = current_credential_key_id();
+    let Some(key) = credential_key_bytes_for(&current_id) else {
         return Err(
             "cannot decrypt credential: HSM_COMPANY_CREDENTIALS_KEY is missing/invalid".to_string(),
         );
@@ -534,6 +577,15 @@ pub(crate) fn decrypt_company_secret_stored(stored: &str) -> Result<String, Stri
     if ver != "v1" {
         return Err("unsupported credential ciphertext version".to_string());
     }
+    decrypt_credential_payload(&key, nonce_b64, ct_b64, None)
+}
+
+fn decrypt_credential_payload(
+    key: &[u8; 32],
+    nonce_b64: &str,
+    ct_b64: &str,
+    context: Option<&str>,
+) -> Result<String, String> {
     let nonce_bytes = base64::engine::general_purpose::STANDARD
         .decode(nonce_b64)
         .map_err(|_| "credential nonce decode failed".to_string())?;
@@ -543,34 +595,60 @@ pub(crate) fn decrypt_company_secret_stored(stored: &str) -> Result<String, Stri
     if nonce_bytes.len() != 12 {
         return Err("credential nonce length invalid".to_string());
     }
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher init failed: {e}"))?;
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher init failed: {e}"))?;
     let pt = cipher
-        .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_slice())
+        .decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: ct.as_slice(),
+                aad: context.unwrap_or("").as_bytes(),
+            },
+        )
         .map_err(|_| "credential decryption failed".to_string())?;
     String::from_utf8(pt).map_err(|_| "credential decrypted to non-utf8".to_string())
 }
 
-async fn audit_high_risk_action(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-    actor: &str,
-    action: &str,
-    subject_type: &str,
-    subject_id: &str,
-    payload: Value,
-) {
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, $3, $4, $5, $6, 'high')"#,
+fn legacy_secret_for_rewrap(context: &str, stored: &str) -> Result<String, String> {
+    let trimmed = stored.trim();
+    if trimmed.starts_with("enc:") {
+        decrypt_company_secret_stored_for(context, trimmed)
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn decode_secret_for_rewrap(context: &str, stored: &str) -> Result<(String, bool), String> {
+    let trimmed = stored.trim();
+    if trimmed.starts_with("enc:v2:") {
+        let key_id = trimmed.split(':').nth(2).unwrap_or("");
+        let plaintext = decrypt_company_secret_stored_for(context, trimmed)?;
+        return Ok((plaintext, key_id != current_credential_key_id()));
+    }
+    Ok((legacy_secret_for_rewrap(context, trimmed)?, true))
+}
+
+pub(crate) fn company_credential_context(company_id: Uuid, provider_key: &str) -> String {
+    format!(
+        "company:{company_id}:credential:{}",
+        provider_key.trim().to_ascii_lowercase()
     )
-    .bind(company_id)
-    .bind(actor)
-    .bind(action)
-    .bind(subject_type)
-    .bind(subject_id)
-    .bind(SqlxJson(payload))
-    .execute(pool)
-    .await;
+}
+
+pub(crate) fn connector_secret_context(
+    company_id: Uuid,
+    provider: &str,
+    account_ref: &str,
+    field: &str,
+) -> String {
+    format!(
+        "company:{company_id}:connector:{}:{}:{field}",
+        provider.trim().to_ascii_lowercase(),
+        account_ref.trim()
+    )
+}
+
+pub(crate) fn tool_operand_context(company_id: Uuid, execution_id: Uuid) -> String {
+    format!("company:{company_id}:tool_execution:{execution_id}:operands")
 }
 
 async fn list_credentials(
@@ -592,7 +670,12 @@ async fn list_credentials(
     .fetch_all(pool)
     .await
     .map_err(|e| db_err("list_credentials", &e))?;
-    Ok(Json(json!({ "credentials": rows })))
+    let credentials = rows
+        .into_iter()
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .map(|value| super::work_package_governance::redact_value(&value))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "credentials": credentials })))
 }
 
 async fn put_credential(
@@ -619,8 +702,35 @@ async fn put_credential(
             Json(json!({ "error": "secret_value required" })),
         ));
     }
-    let encrypted_secret = encrypt_credential_secret(secret_value)
+    let safe_notes = body
+        .notes
+        .as_deref()
+        .map(super::work_package_governance::redact_secret_text);
+    let safe_metadata =
+        super::work_package_governance::redact_value(&body.metadata.unwrap_or_else(|| json!({})));
+    let safe_label = super::work_package_governance::redact_secret_text(
+        body.label.as_deref().unwrap_or(&provider_key),
+    );
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("put_credential.begin", &e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let credential_context = company_credential_context(company_id, &provider_key);
+    let encrypted_secret = encrypt_credential_secret_for(&credential_context, secret_value)
         .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({ "error": e }))))?;
+    if !encrypted_secret.starts_with("enc:v2:") {
+        return Err((
+            StatusCode::FAILED_DEPENDENCY,
+            Json(json!({"error":"credential encryption did not produce an enc:v2 envelope"})),
+        ));
+    }
     let row = sqlx::query_as::<_, CredentialRow>(
         r#"INSERT INTO company_credentials (
                company_id, provider_key, label, env_var, secret_value, masked_preview, notes, status, metadata
@@ -641,16 +751,16 @@ async fn put_credential(
     )
     .bind(company_id)
     .bind(&provider_key)
-    .bind(body.label.as_deref().unwrap_or(&provider_key))
+    .bind(&safe_label)
     .bind(body.env_var.as_deref())
     .bind(&encrypted_secret)
     .bind(mask_secret(secret_value))
-    .bind(body.notes.as_deref())
-    .bind(SqlxJson(body.metadata.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .bind(safe_notes.as_deref())
+    .bind(SqlxJson(safe_metadata))
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("put_credential", &e))?;
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO company_connectors
               (company_id, connector_key, label, provider_key, auth_mode, credential_provider_key, policy, metadata, status)
            VALUES
@@ -663,32 +773,34 @@ async fn put_credential(
     )
     .bind(company_id)
     .bind(&provider_key)
-    .bind(body.label.as_deref().unwrap_or(&provider_key))
+    .bind(&safe_label)
     .bind(&provider_key)
     .bind(&provider_key)
-    .execute(pool)
-    .await;
-    let actor = headers
-        .get("x-hsm-actor")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("workspace_credentials");
-    audit_high_risk_action(
-        pool,
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("put_credential.connector_projection", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
         company_id,
-        actor,
+        &actor,
         "credential_upsert",
         "credential",
         &provider_key,
         json!({
             "provider_key": provider_key,
             "status": "connected",
-            "encrypted": encrypted_secret.starts_with("enc:v1:"),
+            "encrypted": true,
         }),
+        &governance,
     )
-    .await;
-    Ok(Json(json!({ "credential": row })))
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("put_credential.commit", &e))?;
+    let credential = super::work_package_governance::redact_value(
+        &serde_json::to_value(row).unwrap_or_else(|_| json!({})),
+    );
+    Ok(Json(json!({ "credential": credential })))
 }
 
 async fn delete_credential(
@@ -708,11 +820,22 @@ async fn delete_credential(
             Json(json!({ "error": "provider_key required" })),
         ));
     }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("delete_credential.begin", &e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let result =
         sqlx::query("DELETE FROM company_credentials WHERE company_id = $1 AND provider_key = $2")
             .bind(company_id)
             .bind(&provider_key)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| db_err("delete_credential", &e))?;
     if result.rows_affected() == 0 {
@@ -721,23 +844,393 @@ async fn delete_credential(
             Json(json!({ "error": "credential not found" })),
         ));
     }
-    let actor = headers
-        .get("x-hsm-actor")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("workspace_credentials");
-    audit_high_risk_action(
-        pool,
+    sqlx::query("UPDATE company_connectors SET status='error',updated_at=NOW() WHERE company_id=$1 AND credential_provider_key=$2")
+        .bind(company_id).bind(&provider_key).execute(&mut *tx).await
+        .map_err(|e| db_err("delete_credential.connector_projection", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
         company_id,
-        actor,
+        &actor,
         "credential_delete",
         "credential",
         &provider_key,
-        json!({ "provider_key": provider_key }),
+        json!({"provider_key":provider_key}),
+        &governance,
     )
-    .await;
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("delete_credential.commit", &e))?;
     Ok(Json(json!({ "ok": true, "provider_key": provider_key })))
+}
+
+/// One-shot, repeatable migration for credentials written before encrypted
+/// envelopes became mandatory. The AES key intentionally never enters SQL, so
+/// this must run in the application process under authenticated owner/admin
+/// authority. Every row is locked and the full rewrap plus receipt commits
+/// atomically; a single malformed/encryption failure rolls the operation back.
+async fn rewrap_credentials(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("rewrap_credentials.begin", &e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("rewrap_credentials.authority", &e))?;
+    if !is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"credential rewrap requires an authenticated owner/admin"})),
+        ));
+    }
+
+    let credential_rows = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT id,provider_key,secret_value FROM company_credentials WHERE company_id=$1 FOR UPDATE",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("rewrap_credentials.credentials", &e))?;
+    let mut company_credentials_rewrapped = 0usize;
+    for (id, provider_key, stored) in &credential_rows {
+        let context = company_credential_context(company_id, provider_key);
+        let (plaintext, needs_rewrap) = decode_secret_for_rewrap(&context, stored)
+            .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
+        if !needs_rewrap {
+            continue;
+        }
+        company_credentials_rewrapped += 1;
+        let encrypted = encrypt_credential_secret_for(&context, &plaintext)
+            .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
+        sqlx::query("UPDATE company_credentials SET secret_value=$2,masked_preview='configured',updated_at=NOW() WHERE id=$1")
+            .bind(id)
+            .bind(encrypted)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| db_err("rewrap_credentials.credential_update", &e))?;
+    }
+
+    let connector_rows = sqlx::query_as::<
+        _,
+        (Uuid, String, String, SqlxJson<Value>, Option<String>),
+    >(
+        "SELECT id,provider,account_ref,auth_state,refresh_token FROM connector_accounts WHERE company_id=$1 FOR UPDATE",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("rewrap_credentials.connectors", &e))?;
+    let mut connector_auth_rewrapped = 0usize;
+    let mut connector_refresh_rewrapped = 0usize;
+    for (id, provider, account_ref, SqlxJson(auth_state), refresh_token) in connector_rows {
+        let auth_context =
+            connector_secret_context(company_id, &provider, &account_ref, "auth_state");
+        let refresh_context =
+            connector_secret_context(company_id, &provider, &account_ref, "refresh_token");
+        let (serialized_auth, auth_needs_rewrap) =
+            match auth_state.get("__encrypted").and_then(Value::as_str) {
+                Some(stored) => decode_secret_for_rewrap(&auth_context, stored)
+                    .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?,
+                None => (
+                    serde_json::to_string(&auth_state).map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error":e.to_string()})),
+                        )
+                    })?,
+                    true,
+                ),
+            };
+        let decoded_refresh = refresh_token
+            .as_deref()
+            .map(|stored| decode_secret_for_rewrap(&refresh_context, stored))
+            .transpose()
+            .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
+        let refresh_needs_rewrap = decoded_refresh
+            .as_ref()
+            .is_some_and(|(_, needs_rewrap)| *needs_rewrap);
+        if !auth_needs_rewrap && !refresh_needs_rewrap {
+            continue;
+        }
+        let encrypted_auth = if auth_needs_rewrap {
+            connector_auth_rewrapped += 1;
+            Some(SqlxJson(json!({
+                "__encrypted": encrypt_credential_secret_for(&auth_context, &serialized_auth).map_err(|e| (
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(json!({"error":e}))
+                ))?
+            })))
+        } else {
+            None
+        };
+        let encrypted_refresh = if refresh_needs_rewrap {
+            connector_refresh_rewrapped += 1;
+            let plaintext = &decoded_refresh.as_ref().unwrap().0;
+            Some(
+                encrypt_credential_secret_for(&refresh_context, plaintext)
+                    .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?,
+            )
+        } else {
+            None
+        };
+        sqlx::query(
+            "UPDATE connector_accounts SET auth_state=COALESCE($2,auth_state),refresh_token=COALESCE($3,refresh_token),access_token_hint=CASE WHEN $2::jsonb IS NULL THEN access_token_hint ELSE 'configured' END,updated_at=NOW() WHERE id=$1",
+        )
+        .bind(id)
+        .bind(encrypted_auth)
+        .bind(encrypted_refresh)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("rewrap_credentials.connector_update", &e))?;
+    }
+
+    let counts = json!({
+        "company_credentials": company_credentials_rewrapped,
+        "connector_auth_states": connector_auth_rewrapped,
+        "connector_refresh_tokens": connector_refresh_rewrapped,
+    });
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "credential_rewrap_completed",
+        "company",
+        &company_id.to_string(),
+        counts.clone(),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("rewrap_credentials.commit", &e))?;
+    Ok(Json(json!({"ok":true,"rewrapped":counts})))
+}
+
+#[cfg(test)]
+mod credential_governance_tests {
+    use super::*;
+
+    #[test]
+    fn v2_envelopes_are_key_identified_context_bound_and_plaintext_fails_closed() {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "test-key");
+        let company_id = Uuid::new_v4();
+        let context = company_credential_context(company_id, "billing");
+        let envelope = encrypt_credential_secret_for(&context, "super-secret").unwrap();
+        assert!(envelope.starts_with("enc:v2:test-key:"));
+        assert_eq!(
+            decrypt_company_secret_stored_for(&context, &envelope).unwrap(),
+            "super-secret"
+        );
+        assert!(decrypt_company_secret_stored_for(
+            &company_credential_context(company_id, "other-provider"),
+            &envelope
+        )
+        .is_err());
+        assert!(decrypt_company_secret_stored_for(&context, "plaintext-secret").is_err());
+        assert!(decrypt_company_secret_stored_for(&context, "enc:v2:test-key:bad:bad").is_err());
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_mutations_require_delegation_and_store_only_encrypted_material(
+        pool: sqlx::PgPool,
+    ) {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name,metadata) VALUES('credential-governance','Credential Governance','{\"work_package_policy\":{\"enforce_delegation\":true}}') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'owner','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let raw_token = "hsmp_workspace_credential_worker_test";
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker',$2,'owner','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(raw_token))
+            .bind(worker_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = ConsoleState::new("/tmp/hsm-credential-governance".into(), Some(pool.clone()));
+        let body = || PutCredentialBody {
+            provider_key: "example".into(),
+            label: Some("Example".into()),
+            env_var: None,
+            secret_value: "plaintext-must-never-persist".into(),
+            notes: Some("safe".into()),
+            metadata: Some(json!({"region":"ca"})),
+        };
+
+        let denied = put_credential(
+            State(state.clone()),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(body()),
+        )
+        .await
+        .expect_err("principal token required before credential processing");
+        assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw_token.parse().unwrap(),
+        );
+        let denied = put_credential(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(body()),
+        )
+        .await
+        .expect_err("unscoped worker denied while delegation enforcement is enabled");
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'owner','worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+            .bind(owner_id)
+            .bind(worker_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let _ = put_credential(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(body()),
+        )
+        .await
+        .expect("delegated credential write succeeds");
+        let stored: String = sqlx::query_scalar(
+            "SELECT secret_value FROM company_credentials WHERE company_id=$1 AND provider_key='example'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(stored.starts_with("enc:v2:"));
+        assert!(!stored.contains("plaintext-must-never-persist"));
+        let receipt_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='credential_upsert' AND origin='system' AND payload#>>'{governance,delegation,mode}'='delegated')",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(receipt_ok);
+
+        let _ = delete_credential(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(DeleteCredentialBody {
+                provider_key: "example".into(),
+            }),
+        )
+        .await
+        .expect("delegated credential delete succeeds");
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_credentials WHERE company_id=$1 AND provider_key='example'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+
+        let owner_token = "hsmp_workspace_credential_owner_test";
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'owner','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(owner_token))
+            .bind(owner_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO company_delegations(company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES($1,'owner','owner',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::SCOPE_CONNECTORS)
+            .bind(owner_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO company_credentials(company_id,provider_key,label,secret_value,masked_preview) VALUES($1,'legacy','Legacy','legacy-company-secret','legacy')")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO connector_accounts(company_id,provider,account_ref,auth_state,refresh_token) VALUES($1,'legacy','primary',$2,'legacy-refresh-secret')")
+            .bind(company_id)
+            .bind(SqlxJson(json!({"access_token":"legacy-access-secret"})))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut owner_headers = HeaderMap::new();
+        owner_headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            owner_token.parse().unwrap(),
+        );
+        let Json(rewrapped) = rewrap_credentials(
+            State(ConsoleState::new(
+                "/tmp/hsm-credential-rewrap".into(),
+                Some(pool.clone()),
+            )),
+            Path(company_id),
+            owner_headers,
+        )
+        .await
+        .expect("owner rewrap succeeds");
+        assert_eq!(rewrapped["rewrapped"]["company_credentials"], 1);
+        let company_encrypted: bool = sqlx::query_scalar("SELECT secret_value LIKE 'enc:v2:%' FROM company_credentials WHERE company_id=$1 AND provider_key='legacy'")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let connector_encrypted: bool = sqlx::query_scalar("SELECT auth_state->>'__encrypted' LIKE 'enc:v2:%' AND refresh_token LIKE 'enc:v2:%' FROM connector_accounts WHERE company_id=$1 AND provider='legacy'")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert!(company_encrypted && connector_encrypted);
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -1247,6 +1740,10 @@ async fn promote_skill_proposal_governed(
                WHERE company_id = $1
                  AND action = 'worker_run_event'
                  AND subject_id = $2
+                 -- origin='system' only: without this a caller could POST a
+                 -- forged external 'failed' worker_run_event for a victim task
+                 -- to block a legitimate skill promotion (denial-of-promotion).
+                 AND origin = 'system'
                  AND COALESCE(payload->>'event','') IN ('failed','preflight_blocked')"#,
         )
         .bind(company_id)

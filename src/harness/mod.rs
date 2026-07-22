@@ -55,6 +55,7 @@ mod lh_trace;
 pub mod memory_scoping;
 mod migrations;
 pub mod notebook_report;
+mod owned_process;
 pub mod permissions;
 mod posix_sandbox;
 pub mod proactive_clarification;
@@ -64,6 +65,7 @@ mod redact;
 pub mod result_verifier;
 mod resume;
 mod runtime;
+pub mod runtime_baseline;
 mod scheduler;
 pub mod seb;
 pub mod self_correction;
@@ -87,6 +89,10 @@ pub use anti_sycophancy::{
     AntiSycophancyRunResult, CriticParse, CriticVerdict,
 };
 pub use approval::{ApprovalOutcome, ApprovalService, ApprovalStore, PendingApproval};
+pub use beads_ledger::{
+    bead_from_br_issue, Bead, BeadCreateParams, BeadState, BeadStats, BeadsLedger, ReadyWork,
+};
+pub use beads_viewer::{AgentBrief, BeadsViewer, GraphInsight, TriageRecommendation};
 pub use cc_orchestrator::{
     CcAgentSlot, CcCrossReviewMode, CcDraft, CcOrchestrator, CcOrchestratorConfig, CcReview,
     CcRunResult, CcTask,
@@ -111,6 +117,7 @@ pub use lh_contract::{
 };
 pub use lh_trace::{llm_chat_span, record_policy_result, tool_execution_span};
 pub use migrations::{Migration, MigrationRunner};
+pub(crate) use owned_process::{run_owned_command, OwnedProcessError, ProcessGroupGuard};
 pub use posix_sandbox::{bash_host_isolate_from_env, host_bash_command, BashHostIsolate};
 pub use redact::redact_secrets;
 pub use resume::ResumeSessionMap;
@@ -125,7 +132,8 @@ pub use store::HarnessStore;
 pub use thread_workspace::{
     activate_thread_workspace, activate_thread_workspace_at, appliance_home, current_root,
     deactivate_thread_workspace, ensure_thread_workspace_on_disk, resolve_tool_fs_path,
-    sanitize_thread_id, thread_workspace_enabled, workspace_dirs, HarnessTurnCleanup,
+    sanitize_thread_id, thread_workspace_enabled, with_tool_workspace_root, workspace_dirs,
+    HarnessTurnCleanup,
 };
 pub use tool_checkpoint::append_tool_checkpoint;
 pub use types::{ErrorClass, HarnessState, HarnessStepKey, ResumeToken, TaskOutcome};

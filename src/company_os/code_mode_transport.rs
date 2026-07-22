@@ -1,0 +1,390 @@
+//! HTTP transport from [`CodeModeDriver`] to the governed executor code-mode
+//! host (bead `hsm-nanocodex-governed-code-mode-b5l`, transport-bridge arc).
+//!
+//! This is the seam that makes governed code mode real end to end:
+//!
+//! ```text
+//! CodeModeDriver (policy + ToolRegistry)   <- this transport ->   services/executor
+//!                                                                   CodeModeHost
+//!                                                                     node cell (sandboxed)
+//! ```
+//!
+//! The monolith NEVER spawns the JavaScript host itself — the adoption plan
+//! forbids a raw-`node` host outside the executor sandbox (§2), so the host is
+//! owned by the executor and reached over its control-authorized HTTP session
+//! API. The wire format on both sides is the unchanged NDJSON protocol; this
+//! type only moves one line per request:
+//!
+//! | trait method   | route                                        |
+//! |----------------|----------------------------------------------|
+//! | (construction) | `POST /code-mode/session`                    |
+//! | `send_line`    | `POST /code-mode/session/{id}/send`          |
+//! | `recv_line`    | `GET  /code-mode/session/{id}/next?wait_ms=` |
+//! | `terminate`    | `DELETE /code-mode/session/{id}`             |
+//!
+//! `next` long-polls and may answer `pending` when the cell is simply quiet;
+//! that is NOT end-of-stream, so `recv_line` keeps polling and lets the
+//! driver's own yield deadline decide when to park the cell. A `409` means the
+//! executor already tore the session down after a protocol failure (8 MiB cap,
+//! host death) — surfaced as an error so the driver fails the cell closed
+//! instead of hanging.
+
+use serde::Deserialize;
+
+use super::code_mode_driver::CodeModeHostTransport;
+
+/// How long each `next` request waits server-side before answering `pending`.
+const NEXT_WAIT_MS: u64 = 5_000;
+
+fn executor_base_url() -> String {
+    std::env::var("HSM_EXECUTOR_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:3849".to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn executor_control_token() -> Option<String> {
+    std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
+        .ok()
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty())
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeModeSandboxAttestation {
+    pub mechanism: String,
+    pub profile: String,
+    pub enforced: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedSession {
+    session_id: String,
+    sandbox: CodeModeSandboxAttestation,
+    evidence_boundary: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedCodeModeEvidence {
+    pub execution_id: String,
+    pub status: String,
+    pub tool_result_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct NextFrame {
+    #[serde(default)]
+    line: Option<serde_json::Value>,
+    #[serde(default)]
+    eof: bool,
+    #[serde(default)]
+    pending: bool,
+    #[serde(default)]
+    evidence: Option<FinishedCodeModeEvidence>,
+}
+
+/// A live code-mode session on the executor.
+pub struct HttpCodeModeTransport {
+    client: reqwest::Client,
+    base: String,
+    session_id: String,
+    control_token: Option<String>,
+    sandbox: CodeModeSandboxAttestation,
+    evidence_boundary: String,
+    last_evidence: Option<FinishedCodeModeEvidence>,
+}
+
+impl HttpCodeModeTransport {
+    /// Opens a session, spawning a sandboxed host for `workspace_root`.
+    ///
+    /// # Errors
+    ///
+    /// When the executor is unreachable, refuses the control token, or cannot
+    /// spawn the host.
+    pub async fn open(workspace_root: &str) -> Result<Self, String> {
+        let client = reqwest::Client::new();
+        let base = executor_base_url();
+        let control_token = executor_control_token();
+        let mut request = client
+            .post(format!("{base}/code-mode/session"))
+            .json(&serde_json::json!({ "workspaceRoot": workspace_root }));
+        if let Some(token) = &control_token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("executor code-mode session request failed: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!(
+                "executor refused a code-mode session ({status}): {body}"
+            ));
+        }
+        let created: CreatedSession = response
+            .json()
+            .await
+            .map_err(|error| format!("executor code-mode session reply is invalid: {error}"))?;
+        if !created.sandbox.enforced
+            || !matches!(created.sandbox.mechanism.as_str(), "seatbelt" | "landlock")
+            || created.sandbox.profile != "code-mode"
+            || created.evidence_boundary != "per_cell"
+        {
+            return Err(format!(
+                "executor code-mode session lacks required sandbox/evidence attestation: {:?}, boundary={}",
+                created.sandbox, created.evidence_boundary
+            ));
+        }
+        Ok(Self {
+            client,
+            base,
+            session_id: created.session_id,
+            control_token,
+            sandbox: created.sandbox,
+            evidence_boundary: created.evidence_boundary,
+            last_evidence: None,
+        })
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    #[must_use]
+    pub fn sandbox_attestation(&self) -> &CodeModeSandboxAttestation {
+        &self.sandbox
+    }
+
+    #[must_use]
+    pub fn evidence_boundary(&self) -> &str {
+        &self.evidence_boundary
+    }
+
+    #[must_use]
+    pub fn last_evidence(&self) -> Option<&FinishedCodeModeEvidence> {
+        self.last_evidence.as_ref()
+    }
+
+    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.control_token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CodeModeHostTransport for HttpCodeModeTransport {
+    async fn send_line(&mut self, line: Vec<u8>) -> Result<(), String> {
+        // The driver hands us an encoded NDJSON line; the route takes the
+        // message as a JSON body, so strip the trailing newline and re-parse.
+        let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
+        let message: serde_json::Value = serde_json::from_slice(trimmed)
+            .map_err(|error| format!("outbound code-mode line is not JSON: {error}"))?;
+        let response = self
+            .authorized(
+                self.client
+                    .post(format!(
+                        "{}/code-mode/session/{}/send",
+                        self.base, self.session_id
+                    ))
+                    .json(&message),
+            )
+            .send()
+            .await
+            .map_err(|error| format!("code-mode send failed: {error}"))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            Err(format!("code-mode send rejected ({status}): {body}"))
+        }
+    }
+
+    async fn recv_line(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            let response = self
+                .authorized(self.client.get(format!(
+                    "{}/code-mode/session/{}/next?wait_ms={NEXT_WAIT_MS}",
+                    self.base, self.session_id
+                )))
+                .send()
+                .await
+                .map_err(|error| format!("code-mode receive failed: {error}"))?;
+            if !response.status().is_success() {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                return Err(format!("code-mode receive rejected ({status}): {body}"));
+            }
+            let frame: NextFrame = response
+                .json()
+                .await
+                .map_err(|error| format!("code-mode frame is invalid: {error}"))?;
+            if let Some(evidence) = frame.evidence {
+                self.last_evidence = Some(evidence);
+            }
+            if frame.eof {
+                return Ok(None);
+            }
+            if let Some(line) = frame.line {
+                return serde_json::to_vec(&line)
+                    .map(Some)
+                    .map_err(|error| format!("code-mode frame cannot be re-encoded: {error}"));
+            }
+            // `pending` only means the cell is quiet — keep waiting and let the
+            // driver's yield deadline decide when to park it.
+            debug_assert!(frame.pending);
+        }
+    }
+
+    async fn terminate(&mut self) {
+        let _ = self
+            .authorized(self.client.delete(format!(
+                "{}/code-mode/session/{}",
+                self.base, self.session_id
+            )))
+            .send()
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use hsm_agent_tools::{Tool, ToolContext, ToolDefinition, ToolExecution, ToolInput, Tools};
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::company_os::code_mode_driver::{CodeModeDriver, DispatchReceipt, DispatchReceipts};
+    use hsm_agent_tools::tool_search::DeferredCatalog;
+
+    #[test]
+    fn base_url_falls_back_to_the_local_executor() {
+        // Only asserts the shape of the default; env-dependent values are the
+        // embedder's to configure.
+        let base = executor_base_url();
+        assert!(
+            base.starts_with("http"),
+            "base url must be absolute: {base}"
+        );
+        assert!(!base.ends_with('/'), "trailing slash must be trimmed");
+    }
+
+    #[test]
+    fn next_frame_variants_decode() {
+        let pending: NextFrame = serde_json::from_str(r#"{"pending":true}"#).unwrap();
+        assert!(pending.pending && !pending.eof && pending.line.is_none());
+        let eof: NextFrame = serde_json::from_str(r#"{"eof":true}"#).unwrap();
+        assert!(eof.eof);
+        let line: NextFrame =
+            serde_json::from_str(r#"{"line":{"type":"done","cell_id":1}}"#).unwrap();
+        assert_eq!(line.line.unwrap()["type"], "done");
+        let evidenced: NextFrame = serde_json::from_str(
+            r#"{"line":{"type":"done","cell_id":1},"evidence":{"executionId":"code-mode:s:1","status":"finished","toolResultCount":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(evidenced.evidence.unwrap().status, "finished");
+    }
+
+    #[test]
+    fn created_session_decodes_the_camel_case_field() {
+        let created: CreatedSession = serde_json::from_str(
+            r#"{"sessionId":"abc","sandbox":{"mechanism":"seatbelt","profile":"code-mode","enforced":true},"evidenceBoundary":"per_cell"}"#,
+        )
+        .unwrap();
+        assert_eq!(created.session_id, "abc");
+        assert!(created.sandbox.enforced);
+        assert_eq!(created.evidence_boundary, "per_cell");
+    }
+
+    struct LiveReadTool(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Tool for LiveReadTool {
+        fn name(&self) -> &str {
+            "read"
+        }
+
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::function("read", "Live code-mode probe", json!({"type":"object"}))
+        }
+
+        async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ToolExecution::text(r#"{"bytes":42}"#)
+        }
+    }
+
+    #[derive(Default)]
+    struct LiveReceipts(Mutex<Vec<DispatchReceipt>>);
+
+    #[async_trait::async_trait]
+    impl DispatchReceipts for LiveReceipts {
+        async fn record(&self, receipt: DispatchReceipt) -> Result<(), String> {
+            self.0.lock().expect("receipt lock").push(receipt);
+            Ok(())
+        }
+    }
+
+    /// Real Rust driver -> control-authorized executor -> mandatory Seatbelt
+    /// host -> nested governed tool -> per-cell evidence boundary.
+    #[tokio::test]
+    #[ignore = "requires HSM_CODE_MODE_LIVE_E2E=1 and a running executor"]
+    async fn live_executor_nested_tool_round_trip_is_sandboxed_and_evidenced() {
+        assert_eq!(
+            std::env::var("HSM_CODE_MODE_LIVE_E2E").as_deref(),
+            Ok("1"),
+            "live probe must be explicitly enabled"
+        );
+        let counter = Arc::new(AtomicUsize::new(0));
+        let receipts = Arc::new(LiveReceipts::default());
+        let tools = Arc::new(
+            Tools::builder()
+                .tool(LiveReadTool(Arc::clone(&counter)))
+                .build()
+                .expect("live tool registry"),
+        );
+        let transport = HttpCodeModeTransport::open(
+            std::env::current_dir()
+                .expect("current directory")
+                .to_str()
+                .expect("utf-8 workspace"),
+        )
+        .await
+        .expect("open live executor session");
+        assert!(transport.sandbox_attestation().enforced);
+        assert_eq!(transport.sandbox_attestation().mechanism, "seatbelt");
+        assert_eq!(transport.evidence_boundary(), "per_cell");
+
+        let session_id = transport.session_id().to_owned();
+        let mut driver = CodeModeDriver::new(
+            transport,
+            |_name: &str, _input: &Value| Ok(()),
+            tools,
+            DeferredCatalog::new(0),
+            session_id,
+            receipts.clone(),
+        );
+        let outcome = driver
+            .exec(r#"const r = await tools.read({path: "probe"}); text(r.bytes);"#)
+            .await;
+        assert!(outcome.success, "{}", outcome.output);
+        assert_eq!(outcome.nested_calls, 1);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert_eq!(receipts.0.lock().expect("receipt lock").len(), 2);
+        let evidence = driver
+            .transport()
+            .last_evidence()
+            .expect("executor returned finished cell evidence");
+        assert_eq!(evidence.status, "finished");
+        assert_eq!(evidence.tool_result_count, 1);
+    }
+}

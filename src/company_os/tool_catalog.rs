@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -11,8 +11,90 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::db_err;
 use super::no_db;
 use super::verify_company;
+
+pub(crate) async fn require_governed_principal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("tool governance", e))?;
+    let result = require_governed_principal_tx(&mut tx, company_id, headers, scope).await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("tool governance", e))?;
+    Ok(result)
+}
+
+pub(crate) async fn require_governed_principal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"principal token required"})),
+            )
+        })?;
+    let Some((token_id, principal)) =
+        super::work_package_governance::verify_principal_token_tx(tx, company_id, token)
+            .await
+            .map_err(|e| db_err("tool governance", e))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid principal token"})),
+        ));
+    };
+    let governance = super::work_package_governance::governance_context_tx(
+        tx, company_id, &principal, scope,
+        Some(&json!({"auth_mode":"principal_token","principal_token_id":token_id,"authenticated_principal":principal})),
+    ).await.map_err(|e| db_err("tool governance", e))?;
+    if super::work_package_governance::delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|e| db_err("tool governance", e))?
+        && governance
+            .pointer("/delegation/mode")
+            .and_then(Value::as_str)
+            != Some("delegated")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":format!("delegation required for {scope}")})),
+        ));
+    }
+    Ok((principal, governance))
+}
+
+pub(crate) async fn record_governed_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,$3,$4,$5,$6,'system')")
+        .bind(company_id).bind(actor).bind(action).bind(subject_type).bind(subject_id)
+        .bind(SqlxJson(super::work_package_governance::with_governance(payload, governance)))
+        .execute(&mut **tx).await.map_err(|e| db_err("tool governance receipt", e))?;
+    Ok(())
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -112,6 +194,54 @@ fn sanitize_tool_key(raw: &str) -> String {
         .to_string()
 }
 
+fn redact_public_value(value: &Value) -> Value {
+    let redacted = super::work_package_governance::redact_value(value);
+    match redacted {
+        Value::String(ref text) => match url::Url::parse(text) {
+            Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+                Value::String("[redacted]".to_string())
+            }
+            _ => redacted,
+        },
+        Value::Array(items) => Value::Array(items.iter().map(redact_public_value).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), redact_public_value(value)))
+                .collect(),
+        ),
+        _ => redacted,
+    }
+}
+
+/// Tool-source credentials must remain available for just-in-time execution,
+/// but source API responses are always safe projections. Callers get the
+/// source shape and non-sensitive configuration without a replayable secret.
+fn public_tool_source_projection(mut source: Value) -> Value {
+    for field in ["source_url", "auth", "config"] {
+        if let Some(value) = source.get(field).cloned() {
+            if let Some(map) = source.as_object_mut() {
+                map.insert(field.to_string(), redact_public_value(&value));
+            }
+        }
+    }
+    source
+}
+
+/// Execution rows are audit artifacts, not a secret store. Projecting them
+/// through the shared redactor is deliberately separate from the live call
+/// arguments so an OpenAPI request can still receive the exact caller input.
+fn public_tool_execution_projection(mut execution: Value) -> Value {
+    for field in ["args", "flow", "result", "error"] {
+        if let Some(value) = execution.get(field).cloned() {
+            if let Some(map) = execution.as_object_mut() {
+                map.insert(field.to_string(), redact_public_value(&value));
+            }
+        }
+    }
+    execution
+}
+
 #[derive(Deserialize)]
 struct CreateToolSourceBody {
     kind: String,
@@ -122,6 +252,112 @@ struct CreateToolSourceBody {
     auth: Option<Value>,
     #[serde(default)]
     config: Option<Value>,
+}
+
+fn contains_inline_credential_value(value: &Value) -> bool {
+    contains_inline_credential(value, true)
+}
+
+fn inline_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+        "private_key",
+        "access_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn schema_contains_inline_credential(value: &Value, property_map: bool) -> bool {
+    match value {
+        Value::String(_) => super::work_package_governance::redact_value(value) != *value,
+        Value::Array(items) => items
+            .iter()
+            .any(|item| schema_contains_inline_credential(item, false)),
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            if property_map {
+                return schema_contains_inline_credential(value, false);
+            }
+            if key == "properties" || key == "patternProperties" || key == "$defs" {
+                return schema_contains_inline_credential(value, true);
+            }
+            inline_sensitive_key(key) || schema_contains_inline_credential(value, false)
+        }),
+        _ => false,
+    }
+}
+
+fn contains_inline_credential(value: &Value, check_keys: bool) -> bool {
+    match value {
+        Value::String(text) => {
+            super::work_package_governance::redact_value(value) != *value
+                || url::Url::parse(text)
+                    .ok()
+                    .is_some_and(|url| !url.username().is_empty() || url.password().is_some())
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|value| contains_inline_credential(value, check_keys)),
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            let sensitive_key = check_keys && inline_sensitive_key(key);
+            sensitive_key
+                || if key == "schema" {
+                    schema_contains_inline_credential(value, false)
+                } else {
+                    contains_inline_credential(value, check_keys)
+                }
+        }),
+        _ => false,
+    }
+}
+
+fn validate_tool_source_secrets(
+    source_url: Option<&str>,
+    auth: Option<&Value>,
+    config: Option<&Value>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if source_url.is_some_and(|raw| {
+        url::Url::parse(raw)
+            .ok()
+            .is_some_and(|url| !url.username().is_empty() || url.password().is_some())
+    }) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "source_url must not contain credentials"
+            })),
+        ));
+    }
+    if let Some(auth) = auth {
+        let allowed = ["credential_provider_key", "account_ref"];
+        if auth.as_object().is_none_or(|object| {
+            object.keys().any(|key| !allowed.contains(&key.as_str()))
+                || object.values().any(contains_inline_credential_value)
+        }) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "auth accepts vault references only (credential_provider_key and optional account_ref)"
+                })),
+            ));
+        }
+    }
+    if config.is_some_and(contains_inline_credential_value) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "inline credential values are forbidden; use a company connector vault reference"
+            })),
+        ));
+    }
+    Ok(())
 }
 
 async fn list_tool_sources(
@@ -148,18 +384,27 @@ async fn list_tool_sources(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({ "sources": rows })))
+    let sources = rows
+        .into_iter()
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .map(public_tool_source_projection)
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "sources": sources })))
 }
 
 async fn create_tool_source(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateToolSourceBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("tool source", e))?;
+    let (actor, governance) =
+        require_governed_principal_tx(&mut tx, company_id, &headers, "company_os:tools").await?;
 
     let kind = body.kind.trim().to_ascii_lowercase();
     if !matches!(
@@ -177,6 +422,28 @@ async fn create_tool_source(
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "name required" })),
         ));
+    }
+    validate_tool_source_secrets(
+        body.source_url.as_deref(),
+        body.auth.as_ref(),
+        body.config.as_ref(),
+    )?;
+    if let Some(auth) = body.auth.as_ref() {
+        if let Some(provider_key) = auth.get("credential_provider_key").and_then(Value::as_str) {
+            let account_ref = auth.get("account_ref").and_then(Value::as_str);
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM connector_accounts WHERE company_id=$1 AND (lower(provider)=lower($2) OR lower(credential_provider_key)=lower($2)) AND ($3::text IS NULL OR account_ref=$3) AND status='active')"
+            ).bind(company_id).bind(provider_key).bind(account_ref).fetch_one(&mut *tx).await
+                .map_err(|e| db_err("tool source vault reference", e))?;
+            if !exists {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "tool source credential vault reference does not exist for this company"
+                    })),
+                ));
+            }
+        }
     }
 
     let row = sqlx::query_as::<_, ToolSourceRow>(
@@ -197,7 +464,7 @@ async fn create_tool_source(
     )
     .bind(SqlxJson(body.auth.unwrap_or_else(|| json!({}))))
     .bind(SqlxJson(body.config.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         let msg = e.to_string();
@@ -212,7 +479,22 @@ async fn create_tool_source(
             Json(json!({ "error": msg })),
         )
     })?;
-    Ok((StatusCode::CREATED, Json(json!({ "source": row }))))
+    let source = serde_json::to_value(row)
+        .map(public_tool_source_projection)
+        .unwrap_or_else(|_| json!({ "error": "could not serialize tool source" }));
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_tool_source_created",
+        "tool_source",
+        source["id"].as_str().unwrap_or("unknown"),
+        json!({"source": source.clone()}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("tool source", e))?;
+    Ok((StatusCode::CREATED, Json(json!({ "source": source }))))
 }
 
 fn extract_tools_from_source(
@@ -281,11 +563,15 @@ fn extract_tools_from_source(
 async fn ingest_tool_source(
     State(st): State<ConsoleState>,
     Path((company_id, source_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("tool catalog", e))?;
+    let (actor, governance) =
+        require_governed_principal_tx(&mut tx, company_id, &headers, "company_os:tools").await?;
     let src = sqlx::query_as::<_, ToolSourceRow>(
         r#"SELECT id, company_id, kind, name, source_url, auth, config, status, last_ingested_at,
                   created_at::text, updated_at::text
@@ -294,7 +580,7 @@ async fn ingest_tool_source(
     )
     .bind(source_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -310,9 +596,12 @@ async fn ingest_tool_source(
     };
 
     let tools = extract_tools_from_source(&src);
+    sqlx::query("UPDATE company_tool_catalog SET active=FALSE, updated_at=NOW() WHERE company_id=$1 AND source_id=$2")
+        .bind(company_id).bind(source_id).execute(&mut *tx).await
+        .map_err(|e| db_err("tool catalog", e))?;
     let mut ingested = 0usize;
     for (tool_key, display_name, description, schema, meta) in tools {
-        sqlx::query(
+        let result = sqlx::query(
             r#"INSERT INTO company_tool_catalog
                (company_id, source_id, tool_key, display_name, description, schema, meta, active)
                VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
@@ -323,7 +612,8 @@ async fn ingest_tool_source(
                  schema = EXCLUDED.schema,
                  meta = EXCLUDED.meta,
                  active = TRUE,
-                 updated_at = NOW()"#,
+                 updated_at = NOW()
+               WHERE company_tool_catalog.source_id = EXCLUDED.source_id"#,
         )
         .bind(company_id)
         .bind(source_id)
@@ -332,7 +622,7 @@ async fn ingest_tool_source(
         .bind(description)
         .bind(SqlxJson(schema))
         .bind(SqlxJson(meta))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -340,14 +630,32 @@ async fn ingest_tool_source(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+        if result.rows_affected() != 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "tool key is owned by another source"
+                })),
+            ));
+        }
         ingested += 1;
     }
 
     sqlx::query("UPDATE company_tool_sources SET last_ingested_at = NOW(), updated_at = NOW() WHERE id = $1")
         .bind(source_id)
-        .execute(pool)
-        .await
-        .ok();
+        .execute(&mut *tx).await.map_err(|e| db_err("tool catalog", e))?;
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_tool_source_ingested",
+        "tool_source",
+        &source_id.to_string(),
+        json!({"ingested":ingested}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("tool catalog", e))?;
 
     Ok(Json(
         json!({ "ok": true, "ingested": ingested, "source_id": source_id }),
@@ -399,21 +707,6 @@ async fn discover_tools(
     verify_company(pool, company_id).await?;
     let q = body.query.trim().to_ascii_lowercase();
     let limit = body.limit.unwrap_or(8).clamp(1, 40) as usize;
-
-    // Lazy bootstrap: if the catalog is empty for this company, auto-seed built-in tools
-    // so the first discover call just works without requiring a manual seed step.
-    let catalog_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM company_tool_catalog WHERE company_id = $1")
-            .bind(company_id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-    if catalog_count == 0 {
-        tracing::info!(company_id = %company_id, "company_tool_catalog empty — auto-seeding built-in tools");
-        if let Err(e) = do_seed_builtin(pool, company_id).await {
-            tracing::warn!(company_id = %company_id, error = %e, "auto-seed failed, continuing with empty catalog");
-        }
-    }
 
     let rows = sqlx::query_as::<_, ToolCatalogRow>(
         r#"SELECT id, company_id, source_id, tool_key, display_name, description, schema, meta, active,
@@ -525,33 +818,43 @@ struct CallBody {
     simulate_pause: Option<String>,
 }
 
-fn has_discover_describe(flow: &Value, tool_key: &str) -> bool {
-    let discovered = flow
-        .get("discovered_tool_keys")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str())
-                .any(|k| sanitize_tool_key(k) == tool_key)
+async fn execute_registered_native_tool(
+    tool_key: &str,
+    args: Value,
+) -> Option<crate::tools::ToolOutput> {
+    let mut registry = crate::tools::ToolRegistry::new();
+    crate::tools::register_all_tools(&mut registry);
+    let exists = registry
+        .get_schemas()
+        .iter()
+        .any(|schema| schema.pointer("/function/name").and_then(Value::as_str) == Some(tool_key));
+    if !exists {
+        return None;
+    }
+    let result = registry
+        .execute(crate::tools::ToolCall {
+            name: tool_key.to_string(),
+            parameters: args,
+            call_id: Uuid::new_v4().to_string(),
+            harness_run: None,
+            idempotency_key: None,
         })
-        .unwrap_or(false);
-    let described = flow
-        .get("described_tool_key")
-        .and_then(|v| v.as_str())
-        .map(|k| sanitize_tool_key(k) == tool_key)
-        .unwrap_or(false);
-    discovered && described
+        .await;
+    Some(result.output)
 }
 
 async fn call_tool(
     State(st): State<ConsoleState>,
     Path((company_id, tool_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
     Json(body): Json<CallBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let (actor, governance) =
+        require_governed_principal(pool, company_id, &headers, "company_os:tools").await?;
     let tk = sanitize_tool_key(&tool_key);
     let row: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT tool_key, meta FROM company_tool_catalog WHERE company_id = $1 AND tool_key = $2 AND active = TRUE",
@@ -573,14 +876,13 @@ async fn call_tool(
         ));
     };
 
-    let flow = body.flow.unwrap_or_else(|| json!({}));
-    if !has_discover_describe(&flow, &tk) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "strict flow required: discover->describe before call" })),
-        ));
-    }
+    let mut flow = body.flow.unwrap_or_else(|| json!({}));
+    flow["governance"] = governance.clone();
+    // `flow` is caller-provided telemetry only. It is never treated as proof
+    // that discover/describe or an approval occurred.
 
+    // Keep this original value for a real outbound OpenAPI call. Persisted
+    // execution history uses the redacted sibling below.
     let args = body.args.unwrap_or_else(|| json!({}));
     let dry_run = body.dry_run.unwrap_or(false);
 
@@ -596,10 +898,34 @@ async fn call_tool(
         .unwrap_or("");
 
     if source_kind == "openapi_http" && !dry_run {
-        return super::openapi_connector::execute_http_tool(
-            pool, company_id, &tk, &meta.0, args, flow,
+        let (openapi_actor, openapi_governance) = require_governed_principal(
+            pool,
+            company_id,
+            &headers,
+            super::work_package_governance::SCOPE_OPENAPI,
         )
-        .await;
+        .await?;
+        if openapi_actor != actor {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"tool and OpenAPI principals differ"})),
+            ));
+        }
+        flow["tool_governance"] = governance.clone();
+        flow["governance"] = openapi_governance;
+        let (status, Json(response)) =
+            super::openapi_connector::execute_http_tool(pool, company_id, &tk, &meta.0, args, flow)
+                .await?;
+        return Ok((status, Json(response)));
+    }
+
+    if body.simulate_pause.is_some() && !cfg!(test) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "caller-simulated pause is test-only"
+            })),
+        ));
     }
 
     // ── Native / local execution path ──────────────────────────────────────
@@ -613,37 +939,153 @@ async fn call_tool(
         "paused_auth"
     } else if pause_kind == "approval" {
         "paused_approval"
+    } else if dry_run {
+        "cancelled"
     } else {
-        "success"
+        "running"
     };
     let resume_token = if status.starts_with("paused_") {
         Some(format!("resume_{}", Uuid::new_v4()))
     } else {
         None
     };
+    let pending_execution_id = Uuid::new_v4();
+    let encrypted_args = if status.starts_with("paused_") {
+        let serialized = serde_json::to_string(&args).map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":format!("tool args are not serializable: {error}")})),
+            )
+        })?;
+        let context =
+            super::workspace_catalog::tool_operand_context(company_id, pending_execution_id);
+        Some(
+            super::workspace_catalog::encrypt_credential_secret_for(&context, &serialized).map_err(|error| {
+                (
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(json!({"error":format!("paused execution requires encrypted operand escrow: {error}")})),
+                )
+            })?,
+        )
+    } else {
+        None
+    };
+    if status == "running" {
+        let running_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow) VALUES($1,$2,'running',$3,$4) RETURNING id",
+        )
+        .bind(company_id).bind(&tk)
+        .bind(SqlxJson(super::work_package_governance::redact_value(&args)))
+        .bind(SqlxJson(super::work_package_governance::redact_value(&flow)))
+        .fetch_one(pool).await.map_err(|e| db_err("native tool intent", e))?;
+        let output = execute_registered_native_tool(&tk, args.clone()).await;
+        let (terminal, result, error) = match output {
+            Some(output) => (
+                if output.success { "success" } else { "error" },
+                super::work_package_governance::redact_value(
+                    &serde_json::to_value(&output).unwrap_or_else(|_| json!({"success":false})),
+                ),
+                output
+                    .error
+                    .as_deref()
+                    .map(super::work_package_governance::redact_secret_text),
+            ),
+            None => (
+                "error",
+                json!({"success":false}),
+                Some("tool source has no executable runtime".to_string()),
+            ),
+        };
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| db_err("native tool terminal", e))?;
+        let exec = sqlx::query_as::<_, ToolExecRow>(
+            r#"UPDATE company_tool_executions SET status=$2,result=$3,error=$4,updated_at=NOW()
+               WHERE id=$1 RETURNING id,company_id,tool_key,status,args,flow,result,error,resume_token,resumed_from,created_at::text,updated_at::text"#,
+        ).bind(running_id).bind(terminal).bind(SqlxJson(result)).bind(error)
+            .fetch_one(&mut *tx).await.map_err(|e| db_err("native tool terminal", e))?;
+        record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "authored_tool_executed",
+            "tool_execution",
+            &running_id.to_string(),
+            json!({"tool_key":tk,"status":terminal}),
+            &governance,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|e| db_err("native tool terminal", e))?;
+        let execution = serde_json::to_value(exec)
+            .map(public_tool_execution_projection)
+            .unwrap_or_else(|_| json!({"error":"could not serialize tool execution"}));
+        if terminal == "error" && execution["error"] == "tool source has no executable runtime" {
+            return Err((
+                StatusCode::NOT_IMPLEMENTED,
+                Json(
+                    json!({"error":"tool source has no executable runtime","execution":execution}),
+                ),
+            ));
+        }
+        return Ok((StatusCode::CREATED, Json(json!({"execution":execution}))));
+    }
+    let native_output = if status == "running" {
+        let Some(output) = execute_registered_native_tool(&tk, args.clone()).await else {
+            return Err((
+                StatusCode::NOT_IMPLEMENTED,
+                Json(json!({
+                    "error": "tool source has no executable runtime"
+                })),
+            ));
+        };
+        Some(output)
+    } else {
+        None
+    };
+    let final_status = native_output
+        .as_ref()
+        .map(|output| if output.success { "success" } else { "error" })
+        .unwrap_or(status);
+    let result = native_output
+        .as_ref()
+        .map(|output| {
+            SqlxJson(super::work_package_governance::redact_value(
+                &serde_json::to_value(output).unwrap_or_else(|_| json!({"success": false})),
+            ))
+        })
+        .or_else(|| dry_run.then(|| SqlxJson(json!({"ok": true, "dry_run": true}))));
+    // Redact the error string too: a native tool's error can echo a secret
+    // pulled from its args. Same guarantee as args/flow/result above.
+    let error = native_output
+        .as_ref()
+        .and_then(|output| output.error.as_deref())
+        .map(super::work_package_governance::redact_secret_text);
+    let mut tx = pool.begin().await.map_err(|e| db_err("tool pause", e))?;
     let exec = sqlx::query_as::<_, ToolExecRow>(
         r#"INSERT INTO company_tool_executions
-           (company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from)
-           VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, NULL)
+           (id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from, encrypted_args)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                      created_at::text, updated_at::text"#,
     )
+    .bind(pending_execution_id)
     .bind(company_id)
     .bind(&tk)
-    .bind(status)
-    .bind(SqlxJson(args))
-    .bind(SqlxJson(flow))
-    .bind(if status == "success" {
-        Some(SqlxJson(json!({
-            "ok": true,
-            "dry_run": dry_run,
-            "message": if dry_run { "dry-run call accepted" } else { "call accepted" }
-        })))
-    } else {
-        None
-    })
-    .bind(resume_token.as_deref())
-    .fetch_one(pool)
+    .bind(final_status)
+    .bind(SqlxJson(super::work_package_governance::redact_value(&args)))
+    .bind(SqlxJson(super::work_package_governance::redact_value(&flow)))
+    .bind(result)
+    .bind(error)
+    .bind(
+        resume_token
+            .as_deref()
+            .map(super::work_package_governance::hash_principal_token),
+    )
+    .bind(encrypted_args)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -652,33 +1094,60 @@ async fn call_tool(
         )
     })?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "execution": exec }))))
+    let mut execution = serde_json::to_value(exec)
+        .map(public_tool_execution_projection)
+        .unwrap_or_else(|_| json!({ "error": "could not serialize tool execution" }));
+    if let Some(token) = resume_token {
+        execution["resume_token"] = Value::String(token);
+    }
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_tool_executed",
+        "tool_execution",
+        execution["id"].as_str().unwrap_or("unknown"),
+        json!({"tool_key":tk,"status":final_status}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("tool pause", e))?;
+    Ok((StatusCode::CREATED, Json(json!({ "execution": execution }))))
 }
 
 #[derive(Deserialize)]
 struct ResumeBody {
     #[serde(default)]
     actor: Option<String>,
+    resume_token: String,
 }
 
 async fn resume_execution(
     State(st): State<ConsoleState>,
     Path((company_id, execution_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<ResumeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     let row = sqlx::query_as::<_, ToolExecRow>(
         r#"SELECT id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                   created_at::text, updated_at::text
            FROM company_tool_executions
-           WHERE id = $1 AND company_id = $2"#,
+           WHERE id = $1 AND company_id = $2
+           FOR UPDATE"#,
     )
     .bind(execution_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -692,50 +1161,242 @@ async fn resume_execution(
             Json(json!({ "error": "execution not found" })),
         ));
     };
-    if row.status != "paused_auth" && row.status != "paused_approval" {
+    let encrypted_args: Option<String> = sqlx::query_scalar(
+        "SELECT encrypted_args FROM company_tool_executions WHERE id=$1 AND company_id=$2",
+    )
+    .bind(execution_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("tool resume operand escrow", e))?;
+    let encrypted_args = encrypted_args.ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"paused execution has no encrypted operand escrow"})),
+        )
+    })?;
+    let lease_expired: bool = if row.status == "running" {
+        sqlx::query_scalar(
+            "SELECT resume_lease_expires_at IS NOT NULL AND resume_lease_expires_at <= NOW() FROM company_tool_executions WHERE id=$1",
+        )
+        .bind(execution_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
+    } else {
+        false
+    };
+    if row.status != "paused_auth" && row.status != "paused_approval" && !lease_expired {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "execution is not paused" })),
         ));
     }
-    let actor = body.actor.unwrap_or_else(|| "operator".to_string());
-    let resumed = sqlx::query_as::<_, ToolExecRow>(
-        r#"INSERT INTO company_tool_executions
-           (company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from)
-           VALUES ($1, $2, 'resumed', $3, $4, NULL, NULL, NULL, $5)
-           RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
-                     created_at::text, updated_at::text"#,
+    let resume_token_hash =
+        super::work_package_governance::hash_principal_token(body.resume_token.trim());
+    if row.resume_token.as_deref() != Some(resume_token_hash.as_str()) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid resume token"})),
+        ));
+    }
+    let principal_token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "principal token required to resume"})),
+            )
+        })?;
+    let Some((token_id, principal)) = super::work_package_governance::verify_principal_token_tx(
+        &mut tx,
+        company_id,
+        principal_token,
     )
-    .bind(company_id)
-    .bind(&row.tool_key)
-    .bind(row.args)
-    .bind(SqlxJson(json!({
-        "resumed_by": actor,
-        "from_execution_id": execution_id,
-        "previous_flow": row.flow.0
-    })))
-    .bind(execution_id)
-    .fetch_one(pool)
     .await
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({"error": e.to_string()})),
+        )
+    })?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid principal token"})),
+        ));
+    };
+    let auth = json!({
+        "auth_mode": "principal_token",
+        "principal_token_id": token_id,
+        "authenticated_principal": principal,
+    });
+    let governance = super::work_package_governance::governance_context_tx(
+        &mut tx,
+        company_id,
+        &principal,
+        "company_os:tools",
+        Some(&auth),
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
         )
     })?;
+    if super::work_package_governance::delegation_enforced_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?
+        && governance
+            .pointer("/delegation/mode")
+            .and_then(Value::as_str)
+            != Some("delegated")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "delegation required for company_os:tools"
+            })),
+        ));
+    }
+    if body
+        .actor
+        .as_deref()
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty())
+        .is_some_and(|actor| actor != principal)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "actor does not match authenticated principal"})),
+        ));
+    }
+    let requires_approval = row.status == "paused_approval"
+        || row.flow.0.get("resume_kind").and_then(Value::as_str) == Some("paused_approval");
+    if requires_approval {
+        let authorized: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(&principal)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+        if !authorized {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "approval resume requires an authenticated owner or admin"
+                })),
+            ));
+        }
+    }
+    let execution_args: Value = serde_json::from_str(
+        &super::workspace_catalog::decrypt_company_secret_stored_for(
+            &super::workspace_catalog::tool_operand_context(company_id, execution_id),
+            &encrypted_args,
+        )
+        .map_err(|error| {
+            (
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({"error":format!("could not decrypt paused operands: {error}")})),
+            )
+        })?,
+    )
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":format!("paused operand escrow is invalid: {error}")})),
+        )
+    })?;
+    let claim_generation: Option<i64> = sqlx::query_scalar(
+        r#"UPDATE company_tool_executions
+           SET status='running', resume_claimed_by=$4,
+               resume_claim_generation=resume_claim_generation+1,
+               flow=jsonb_set(jsonb_set(flow, '{resume_kind}', to_jsonb(status), true),
+                              '{governance}', $5::jsonb, true),
+               resume_lease_expires_at=NOW()+INTERVAL '5 minutes', updated_at=NOW()
+           WHERE id=$1 AND company_id=$2 AND resume_token=$3
+             AND (status IN ('paused_auth','paused_approval')
+                  OR (status='running' AND resume_lease_expires_at <= NOW()))
+           RETURNING resume_claim_generation"#,
+    )
+    .bind(execution_id)
+    .bind(company_id)
+    .bind(&resume_token_hash)
+    .bind(&principal)
+    .bind(SqlxJson(governance.clone()))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+    let Some(claim_generation) = claim_generation else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error": "resume capability is already claimed or consumed"})),
+        ));
+    };
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+
+    let output = execute_registered_native_tool(&row.tool_key, execution_args).await;
+    let (final_status, result, error) = match output {
+        Some(output) => {
+            let status = if output.success { "success" } else { "error" };
+            let result = super::work_package_governance::redact_value(
+                &serde_json::to_value(&output).unwrap_or_else(|_| json!({"success": false})),
+            );
+            let error = output
+                .error
+                .as_deref()
+                .map(super::work_package_governance::redact_secret_text);
+            (status, result, error)
+        }
+        None => (
+            "error",
+            json!({"success": false}),
+            Some("paused tool has no executable runtime".to_string()),
+        ),
+    };
+    let mut terminal_tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("tool resume terminal", e))?;
     let final_row = sqlx::query_as::<_, ToolExecRow>(
         r#"UPDATE company_tool_executions
-           SET status = 'success',
-               result = $3,
-               updated_at = NOW()
-           WHERE id = $1 AND company_id = $2
+           SET status=$3, result=$4, error=$5, resume_token=NULL, encrypted_args=NULL,
+               resume_lease_expires_at=NULL, updated_at=NOW()
+           WHERE id=$1 AND company_id=$2 AND status='running'
+             AND resume_token=$6 AND resume_claimed_by=$7 AND resume_claim_generation=$8
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                      created_at::text, updated_at::text"#,
     )
-    .bind(resumed.id)
+    .bind(execution_id)
     .bind(company_id)
-    .bind(SqlxJson(json!({"ok": true, "message": "execution resumed and completed"})))
-    .fetch_one(pool)
+    .bind(final_status)
+    .bind(SqlxJson(result))
+    .bind(error)
+    .bind(&resume_token_hash)
+    .bind(&principal)
+    .bind(claim_generation)
+    .fetch_optional(&mut *terminal_tx)
     .await
     .map_err(|e| {
         (
@@ -743,7 +1404,31 @@ async fn resume_execution(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({ "execution": final_row })))
+    let Some(final_row) = final_row else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error": "resume lease was lost before terminal persistence"})),
+        ));
+    };
+    let execution = serde_json::to_value(final_row)
+        .map(public_tool_execution_projection)
+        .unwrap_or_else(|_| json!({ "error": "could not serialize tool execution" }));
+    record_governed_receipt_tx(
+        &mut terminal_tx,
+        company_id,
+        &principal,
+        "authored_tool_execution_resumed",
+        "tool_execution",
+        &execution_id.to_string(),
+        json!({"status": final_status}),
+        &governance,
+    )
+    .await?;
+    terminal_tx
+        .commit()
+        .await
+        .map_err(|e| db_err("tool resume terminal", e))?;
+    Ok(Json(json!({ "execution": execution })))
 }
 
 // ---------------------------------------------------------------------------
@@ -758,7 +1443,10 @@ async fn resume_execution(
 /// Creates (or upserts) a `company_tool_sources` row named `"hsm_native"` with
 /// `kind = 'custom'`, then upserts every tool from the registry into `company_tool_catalog`.
 /// Idempotent — safe to call multiple times.
-async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize, String> {
+async fn do_seed_builtin_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<usize, String> {
     // Build an in-process registry to get accurate names/descriptions/schemas.
     let mut registry = crate::tools::ToolRegistry::new();
     crate::tools::register_all_tools(&mut registry);
@@ -768,14 +1456,16 @@ async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize,
     let source_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_tool_sources
                (company_id, kind, name, source_url, auth, config, status)
-               VALUES ($1, 'custom', 'hsm_native', NULL, '{}'::jsonb, '{}'::jsonb, 'active')
+               VALUES ($1, 'custom', 'hsm_native', NULL, '{}'::jsonb, '{"system_owned":true}'::jsonb, 'active')
                ON CONFLICT (company_id, name) DO UPDATE SET
                  status = 'active',
                  updated_at = NOW()
+               WHERE company_tool_sources.kind='custom'
+                 AND company_tool_sources.config->>'system_owned'='true'
                RETURNING id"#,
     )
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -813,18 +1503,18 @@ async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize,
             "ingested_via": "seed_builtin"
         });
 
-        sqlx::query(
+        let write = sqlx::query(
             r#"INSERT INTO company_tool_catalog
                (company_id, source_id, tool_key, display_name, description, schema, meta, active)
                VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
                ON CONFLICT (company_id, tool_key) DO UPDATE SET
-                 source_id    = EXCLUDED.source_id,
                  display_name = EXCLUDED.display_name,
                  description  = EXCLUDED.description,
                  schema       = EXCLUDED.schema,
                  meta         = EXCLUDED.meta,
                  active       = TRUE,
-                 updated_at   = NOW()"#,
+                 updated_at   = NOW()
+               WHERE company_tool_catalog.source_id = EXCLUDED.source_id"#,
         )
         .bind(company_id)
         .bind(source_id)
@@ -833,20 +1523,26 @@ async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize,
         .bind(description.as_deref())
         .bind(SqlxJson(schema))
         .bind(SqlxJson(meta))
-        .execute(pool)
+        .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
+        if write.rows_affected() != 1 {
+            return Err(format!(
+                "built-in tool key {tool_key} is owned by another source"
+            ));
+        }
 
         seeded += 1;
     }
 
     // Stamp last_ingested_at on the source.
-    let _ = sqlx::query(
+    sqlx::query(
         "UPDATE company_tool_sources SET last_ingested_at = NOW(), updated_at = NOW() WHERE id = $1",
     )
     .bind(source_id)
-    .execute(pool)
-    .await;
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
 
     Ok(seeded)
 }
@@ -858,17 +1554,364 @@ async fn do_seed_builtin(pool: &sqlx::PgPool, company_id: Uuid) -> Result<usize,
 async fn seed_builtin_tools(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
 
-    match do_seed_builtin(pool, company_id).await {
-        Ok(n) => Ok(Json(json!({ "ok": true, "seeded": n }))),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )),
+    let mut tx = pool.begin().await.map_err(|e| db_err("seed builtins", e))?;
+    let (actor, governance) = require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_TOOLS,
+    )
+    .await?;
+    let seeded = do_seed_builtin_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e}))))?;
+    record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_builtin_tools_seeded",
+        "tool_source",
+        "hsm_native",
+        json!({"seeded":seeded}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("seed builtins", e))?;
+    Ok(Json(json!({"ok":true,"seeded":seeded})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn governed_headers(pool: &sqlx::PgPool, company_id: Uuid) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'tool-owner','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id")
+            .bind(company_id).fetch_one(pool).await.unwrap();
+        let raw = format!("hsmp_{}_test", Uuid::new_v4());
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'tool-owner',$2,'tool-owner','company_agent',$3)")
+            .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(&raw))
+            .bind(principal_id).execute(pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn executable_tool_route_rejects_missing_principal(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-auth-required','Tool auth required') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let error =
+            require_governed_principal(&pool, company_id, &HeaderMap::new(), "company_os:tools")
+                .await
+                .unwrap_err();
+        assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn tool_source_projection_redacts_auth_and_config_credentials() {
+        let source = json!({
+            "id": Uuid::nil(),
+            "name": "billing",
+            "auth": { "api_key": "sk_live_1234567890abcdef" },
+            "config": {
+                "endpoint": "https://billing.example.test",
+                "legacy_endpoint": "https://operator:secret@billing.example.test",
+                "authorization": "Bearer really-secret-value",
+                "tools": []
+            }
+        });
+
+        let projected = public_tool_source_projection(source);
+
+        assert_eq!(projected["auth"]["api_key"], "[redacted]");
+        assert_eq!(projected["config"]["authorization"], "[redacted]");
+        assert_eq!(projected["config"]["legacy_endpoint"], "[redacted]");
+        assert_eq!(
+            projected["config"]["endpoint"],
+            "https://billing.example.test"
+        );
+    }
+
+    #[test]
+    fn tool_execution_projection_redacts_args_and_results() {
+        let execution = json!({
+            "args": { "customer": "acme", "api_key": "sk_live_1234567890abcdef" },
+            "result": { "authorization": "Bearer really-secret-value", "ok": true }
+        });
+
+        let projected = public_tool_execution_projection(execution);
+
+        assert_eq!(projected["args"]["api_key"], "[redacted]");
+        assert_eq!(projected["result"]["authorization"], "[redacted]");
+        assert_eq!(projected["args"]["customer"], "acme");
+    }
+
+    #[test]
+    fn inline_credential_validation_is_key_aware_but_preserves_schemas() {
+        assert!(contains_inline_credential_value(
+            &json!({"api_key":"short"})
+        ));
+        assert!(!contains_inline_credential_value(&json!({
+            "tools":[{"schema":{"type":"object","properties":{"api_key":{"type":"string"}}}}]
+        })));
+        assert!(contains_inline_credential_value(&json!({
+            "schema":{"api_key":"short-secret"}
+        })));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn creating_a_tool_source_rejects_inline_credentials_and_accepts_vault_reference(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('tool-source-governance', 'Tool Source Governance') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-tool-source-governance"),
+            Some(pool.clone()),
+        );
+
+        let headers = governed_headers(&pool, company_id).await;
+        let rejected = create_tool_source(
+            State(state),
+            Path(company_id),
+            headers.clone(),
+            Json(CreateToolSourceBody {
+                kind: "custom".to_string(),
+                name: "billing".to_string(),
+                source_url: None,
+                auth: Some(json!({ "api_key": "sk_live_1234567890abcdef" })),
+                config: Some(json!({ "region": "ca" })),
+            }),
+        )
+        .await;
+        assert!(matches!(rejected, Err((StatusCode::BAD_REQUEST, _))));
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-tool-source-governance"),
+            Some(pool.clone()),
+        );
+        sqlx::query("INSERT INTO connector_accounts(company_id,provider,account_ref,status) VALUES($1,'billing','primary','active')")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let (_, response) = create_tool_source(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(CreateToolSourceBody {
+                kind: "custom".into(),
+                name: "billing".into(),
+                source_url: None,
+                auth: Some(json!({"credential_provider_key":"billing", "account_ref":"primary"})),
+                config: Some(json!({"region":"ca"})),
+            }),
+        )
+        .await
+        .expect("vault-referenced source created");
+        assert_eq!(
+            response["source"]["auth"]["credential_provider_key"],
+            "billing"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_execution_persists_and_returns_redacted_args(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('tool-execution-governance', 'Tool Execution Governance') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_tool_catalog (company_id, tool_key, display_name) VALUES ($1, 'billing.charge', 'Billing charge')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-tool-execution-governance"),
+            Some(pool.clone()),
+        );
+        let args = json!({ "customer": "acme", "api_key": "sk_live_1234567890abcdef" });
+
+        let headers = governed_headers(&pool, company_id).await;
+        let (_, response) = call_tool(
+            State(state),
+            Path((company_id, "billing.charge".to_string())),
+            headers,
+            Json(CallBody {
+                args: Some(args),
+                flow: Some(json!({
+                    "discovered_tool_keys": ["billing.charge"],
+                    "described_tool_key": "billing.charge"
+                })),
+                dry_run: Some(true),
+                simulate_pause: None,
+            }),
+        )
+        .await
+        .expect("execution created");
+
+        assert_eq!(response["execution"]["args"]["api_key"], "[redacted]");
+        let stored = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            "SELECT args FROM company_tool_executions WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(stored["api_key"], "[redacted]");
+        assert_eq!(stored["customer"], "acme");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn non_dry_native_call_does_not_claim_success_without_execution(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('no-fictitious-tool-success', 'No fictitious tool success') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO company_tool_catalog (company_id, tool_key, display_name, meta) VALUES ($1, 'unwired.invoke', 'Unwired', '{\"source_kind\":\"custom\"}')")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let headers = governed_headers(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/no-fictitious-tool-success"),
+            Some(pool),
+        );
+
+        let result = call_tool(State(state), Path((company_id, "unwired.invoke".into())), headers, Json(CallBody {
+            args: Some(json!({})), flow: Some(json!({
+                "discovered_tool_keys": ["unwired.invoke"], "described_tool_key": "unwired.invoke"
+            })), dry_run: Some(false), simulate_pause: None,
+        })).await;
+
+        assert!(matches!(result, Err((StatusCode::NOT_IMPLEMENTED, _))));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn source_refresh_deactivates_operations_removed_from_source(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('stale-tool-refresh', 'Stale tool refresh') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let source_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_tool_sources (company_id, kind, name, config) VALUES ($1, 'custom', 'refreshable', $2) RETURNING id"
+        ).bind(company_id).bind(SqlxJson(json!({"tools":[{"tool_key":"old.tool"}]})))
+            .fetch_one(&pool).await.unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/stale-tool-refresh"),
+            Some(pool.clone()),
+        );
+        let headers = governed_headers(&pool, company_id).await;
+        let _ = ingest_tool_source(
+            State(state.clone()),
+            Path((company_id, source_id)),
+            headers.clone(),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_tool_sources SET config=$2 WHERE id=$1")
+            .bind(source_id)
+            .bind(SqlxJson(json!({"tools":[{"tool_key":"new.tool"}]})))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let _ = ingest_tool_source(State(state), Path((company_id, source_id)), headers)
+            .await
+            .unwrap();
+
+        let rows = sqlx::query_as::<_, (String, bool)>(
+            "SELECT tool_key, active FROM company_tool_catalog WHERE company_id=$1 ORDER BY tool_key"
+        ).bind(company_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            rows,
+            vec![("new.tool".into(), true), ("old.tool".into(), false)]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn resume_requires_both_principal_and_one_shot_capability(pool: sqlx::PgPool) {
+        let _env = super::super::workspace_catalog::credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('one-shot-resume', 'One shot resume') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let headers = governed_headers(&pool, company_id).await;
+        sqlx::query("INSERT INTO company_tool_catalog (company_id, tool_key, display_name, meta) VALUES ($1, 'uuid', 'UUID', '{\"source_kind\":\"custom\"}')")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let state = ConsoleState::new(std::path::PathBuf::from("/tmp/one-shot-resume"), Some(pool));
+        let (_, paused) = call_tool(
+            State(state.clone()),
+            Path((company_id, "uuid".into())),
+            headers.clone(),
+            Json(CallBody {
+                args: Some(json!({"note":"sk_live_paused_operand_secret_123456789"})),
+                flow: None,
+                dry_run: None,
+                simulate_pause: Some("approval".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let execution_id = Uuid::parse_str(paused["execution"]["id"].as_str().unwrap()).unwrap();
+        let capability = paused["execution"]["resume_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (audit_args, escrow): (SqlxJson<Value>, Option<String>) =
+            sqlx::query_as("SELECT args,encrypted_args FROM company_tool_executions WHERE id=$1")
+                .bind(execution_id)
+                .fetch_one(state.company_db.as_ref().unwrap())
+                .await
+                .unwrap();
+        assert_eq!(audit_args.0["note"], "[redacted]");
+        assert!(escrow
+            .as_deref()
+            .is_some_and(|value| value.starts_with("enc:v2:")));
+        assert!(!escrow.unwrap().contains("paused_operand_secret"));
+
+        let _ = resume_execution(
+            State(state.clone()),
+            Path((company_id, execution_id)),
+            headers.clone(),
+            Json(ResumeBody {
+                actor: Some("tool-owner".into()),
+                resume_token: capability.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let replay = resume_execution(
+            State(state),
+            Path((company_id, execution_id)),
+            headers,
+            Json(ResumeBody {
+                actor: Some("tool-owner".into()),
+                resume_token: capability,
+            }),
+        )
+        .await;
+
+        assert!(
+            replay.is_err(),
+            "consumed resume capability must not replay"
+        );
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 }

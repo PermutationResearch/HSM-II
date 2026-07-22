@@ -1499,7 +1499,19 @@ pub async fn enforce_agent_monthly_budget(
     .bind(&agent_name)
     .fetch_one(pool)
     .await
-    .unwrap_or(0.0);
+    .map_err(|error| {
+        tracing::error!(
+            target: "hsm_company_budget",
+            %company_id,
+            agent_ref = %agent_name,
+            %error,
+            "agent hard-stop budget usage query failed"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "budget usage unavailable; execution blocked" })),
+        )
+    })?;
     let spend_cents = (spend_usd * 100.0).round() as i64;
     let usage = spend_cents as f64 / budget as f64;
     if usage >= 1.0 {

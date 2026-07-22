@@ -7,20 +7,33 @@
 //!
 //! Enable with `HSM_COMPANY_OS_DATABASE_URL=postgres://...`. Migrations in `migrations/` run on startup.
 
+pub mod agent_channel;
 pub mod agent_definitions;
+pub mod agent_file_leases;
 mod agent_runs;
 mod agent_runtime;
+pub mod agent_transport_adapter;
 mod agents;
 pub mod asupersync_region;
+pub mod bead_correlation;
+pub(crate) mod bead_outbox;
 mod blob_artifacts;
 pub mod board;
 mod bundle;
 mod business_data;
 pub mod canonical_promotion;
+pub mod code_mode_driver;
+pub mod code_mode_receipts;
+pub mod code_mode_transport;
 pub mod coding_primitives;
+pub mod coding_worker_adapter;
+pub mod coding_worker_runtime;
 pub mod colgrep_bridge;
 mod company_memory;
-mod company_memory_hybrid;
+// Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
+// `reciprocal_rank_fusion_weighted` rather than reimplementing it
+// (bead `hsm-memory-retrieval-benchmark-1lq`).
+pub(crate) mod company_memory_hybrid;
 mod company_ralph;
 mod connectors;
 pub mod context_map_peek;
@@ -31,8 +44,12 @@ pub mod credential_service;
 mod customer_intake;
 pub mod cxo_insights;
 pub mod daemon_auth;
+pub mod daemon_scheduler;
 mod db_intelligence;
 pub mod dead_star;
+pub mod dialogue_api;
+pub mod dialogue_migration;
+pub mod dialogue_store;
 pub mod document_parse;
 pub mod dynamic_workflow;
 mod env_flags;
@@ -41,9 +58,16 @@ mod eval_packs;
 pub mod execution_controller;
 pub mod execution_log;
 mod executor_bridge;
+pub mod extension_host;
+pub mod extension_host_dispatch;
+pub mod extension_trust;
 pub mod external_adapter;
 mod flat_intake;
+pub(crate) mod flywheel_context;
+pub(crate) mod flywheel_selector;
 mod gepa_service;
+pub mod goal_graph;
+pub mod governed_diff_review;
 mod hitl_scheduler;
 mod http_api;
 mod http_goals;
@@ -61,6 +85,7 @@ pub mod memory_jsonld;
 mod memory_retrieval;
 mod memory_summaries;
 pub mod model_gateway;
+pub mod model_governance;
 pub mod models_api;
 pub mod native_api;
 pub mod onboarding_contracts;
@@ -73,8 +98,13 @@ mod pdf_text;
 pub mod production_readiness;
 mod promotion_gates;
 mod promotion_registry;
+pub mod provider_recovery;
 mod python_ffi;
+pub mod region_promotion_gate;
+pub mod region_runtime;
+pub mod replanner;
 pub mod reputation;
+pub mod review_annotation_store;
 mod rlm_repl;
 mod rlm_tools_bridge;
 pub mod run_execution_events;
@@ -95,8 +125,11 @@ mod snapshot_service;
 mod spend;
 mod store_promotion;
 mod structured_runtime;
+pub(crate) mod task_admission;
 pub mod tenant;
 mod tool_catalog;
+pub mod tool_cycle_journal;
+pub mod tool_cycle_resume;
 pub mod trace2skill_bridge;
 pub mod trace_router;
 mod trace_skill_promotion;
@@ -104,11 +137,21 @@ pub mod trace_store;
 mod traces;
 mod trigger_delivery;
 mod typed_combinator_controller;
+pub mod validation_broker;
+pub mod vcs_backend;
+pub mod vcs_broker;
+mod vcs_rewind;
+pub mod vcs_workspace_ledger;
+mod work_package_api;
+pub mod work_package_governance;
+pub mod work_packages;
+pub mod worker_kill_switch;
 pub mod worker_lane;
 pub mod workflow_contract;
 mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;
+pub mod workspace_hashline;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -147,7 +190,7 @@ use crate::personal::ops_config::{
     BudgetScope, Ticket,
 };
 use crate::personal::EnhancedPersonalAgent;
-use crate::tools::company_os_tools::CompanyToolScopeGuard;
+use crate::tools::company_os_tools::with_company_tool_scope;
 
 /// Max size for `companies.context_markdown` (POST/PATCH body).
 const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
@@ -225,6 +268,8 @@ pub fn start_paperclip_reconcile_worker(_state: ConsoleState) {
     // No-op for now; explicit sync endpoints remain the source of truth.
 }
 
+pub use daemon_scheduler::start_daemon_scheduler;
+pub use execution_controller::start_execution_controller_supervisor;
 pub(super) use http_api::{build_llm_vision_alignment_addon, derive_issue_key_prefix};
 pub use http_api::{router, start_automation_worker, start_oauth_refresh_worker};
 pub(super) use http_goals::compute_goal_ancestry_tx;

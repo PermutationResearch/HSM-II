@@ -297,9 +297,48 @@ async fn record_sync_run(
     tx.commit()
         .await
         .map_err(|e| db_err("business_data.record_sync.commit", e))?;
+
+    // Canonical data just changed: refresh quality checks and analytics
+    // signals in the same request so the intelligence lanes never depend on an
+    // operator clicking "run". Fail-soft — a refresh error is reported in the
+    // response but never fails the sync that already committed.
+    let auto_refresh = if matches!(status.as_str(), "succeeded" | "partial") {
+        let quality = match compute_quality_checks(pool, company_id).await {
+            Ok(checks) => json!({ "status": "ok", "checks": checks.len() }),
+            Err(e) => {
+                tracing::warn!(
+                    target: "hsm_business_data",
+                    %company_id,
+                    error = %e,
+                    "post-sync quality refresh failed"
+                );
+                json!({ "status": "failed", "error": e.to_string() })
+            }
+        };
+        let analytics = match compute_analytics_signals(pool, company_id).await {
+            Ok(signals) => json!({ "status": "ok", "signals": signals.len() }),
+            Err(e) => {
+                tracing::warn!(
+                    target: "hsm_business_data",
+                    %company_id,
+                    error = %e,
+                    "post-sync analytics refresh failed"
+                );
+                json!({ "status": "failed", "error": e.to_string() })
+            }
+        };
+        json!({ "quality": quality, "analytics": analytics })
+    } else {
+        json!({ "skipped": format!("sync status {status}") })
+    };
+
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "sync_run": sync_run, "ingested_counts": entity_counts })),
+        Json(json!({
+            "sync_run": sync_run,
+            "ingested_counts": entity_counts,
+            "auto_refresh": auto_refresh
+        })),
     ))
 }
 
@@ -359,17 +398,13 @@ async fn upsert_business_definition(
     Ok(Json(json!({ "definition": definition })))
 }
 
-async fn run_quality_checks(
-    State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
-    };
-    verify_company(pool, company_id).await?;
-    let metrics = load_quality_metrics(pool, company_id)
-        .await
-        .map_err(|e| db_err("business_data.quality.metrics", e))?;
+/// Compute and persist the deterministic quality checks. Shared by the manual
+/// `/quality/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
+async fn compute_quality_checks(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Vec<QualityCheck>, sqlx::Error> {
+    let metrics = load_quality_metrics(pool, company_id).await?;
     let checks = vec![
         quality_check(
             "customers",
@@ -438,17 +473,12 @@ async fn run_quality_checks(
     ];
 
     for check in &checks {
-        upsert_quality_check(pool, company_id, check)
-            .await
-            .map_err(|e| db_err("business_data.quality.upsert", e))?;
+        upsert_quality_check(pool, company_id, check).await?;
     }
-    let summary = fetch_business_data_summary(pool, company_id)
-        .await
-        .map_err(|e| db_err("business_data.quality.summary", e))?;
-    Ok(Json(json!({ "checks": checks, "summary": summary })))
+    Ok(checks)
 }
 
-async fn run_analytics_signals(
+async fn run_quality_checks(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -456,12 +486,23 @@ async fn run_analytics_signals(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let metrics = load_quality_metrics(pool, company_id)
+    let checks = compute_quality_checks(pool, company_id)
         .await
-        .map_err(|e| db_err("business_data.analytics.metrics", e))?;
-    let order_revenue = load_order_revenue(pool, company_id)
+        .map_err(|e| db_err("business_data.quality.run", e))?;
+    let summary = fetch_business_data_summary(pool, company_id)
         .await
-        .map_err(|e| db_err("business_data.analytics.revenue", e))?;
+        .map_err(|e| db_err("business_data.quality.summary", e))?;
+    Ok(Json(json!({ "checks": checks, "summary": summary })))
+}
+
+/// Compute and persist the analytics signals. Shared by the manual
+/// `/analytics/run` endpoint and the post-sync auto-refresh in `record_sync_run`.
+async fn compute_analytics_signals(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Vec<AnalyticsSignal>, sqlx::Error> {
+    let metrics = load_quality_metrics(pool, company_id).await?;
+    let order_revenue = load_order_revenue(pool, company_id).await?;
     let signals = vec![
         analytics_signal(
             "forecast",
@@ -506,10 +547,22 @@ async fn run_analytics_signals(
         ),
     ];
     for signal in &signals {
-        insert_analytics_signal(pool, company_id, signal)
-            .await
-            .map_err(|e| db_err("business_data.analytics.insert", e))?;
+        insert_analytics_signal(pool, company_id, signal).await?;
     }
+    Ok(signals)
+}
+
+async fn run_analytics_signals(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let signals = compute_analytics_signals(pool, company_id)
+        .await
+        .map_err(|e| db_err("business_data.analytics.run", e))?;
     let summary = fetch_business_data_summary(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.analytics.summary", e))?;
@@ -616,7 +669,7 @@ pub async fn scenario_data_snapshot(
         r#"
         SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb)
         FROM (
-            SELECT entity_kind, check_key, title, severity, status, result, last_run_at
+            SELECT entity_kind, check_key, title, severity, status, result, last_run_at, updated_at
             FROM company_data_quality_checks
             WHERE company_id = $1
             ORDER BY updated_at DESC
@@ -1470,4 +1523,119 @@ fn merge_counts(existing: Value, ingested: Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod sync_auto_refresh_tests {
+    use super::*;
+    use axum::extract::{Path, State};
+    use axum::http::StatusCode;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn successful_sync_refreshes_quality_and_analytics_automatically(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('sync-auto-refresh', 'Sync Auto Refresh') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-sync-auto-refresh-test"),
+            Some(pool.clone()),
+        );
+
+        let (status, Json(resp)) = record_sync_run(
+            State(state),
+            Path(company_id),
+            Json(SyncRunBody {
+                source_id: None,
+                source_kind: Some("crm".to_string()),
+                source_name: None,
+                status: Some("succeeded".to_string()),
+                entity_counts: None,
+                sample_payload: None,
+                records: None,
+                actor: None,
+                error: None,
+            }),
+        )
+        .await
+        .expect("sync run accepted");
+
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            resp["auto_refresh"]["quality"]["status"],
+            json!("ok"),
+            "quality checks must refresh in the same request as the sync"
+        );
+        assert_eq!(resp["auto_refresh"]["analytics"]["status"], json!("ok"));
+
+        let quality_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_data_quality_checks WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("quality rows");
+        assert_eq!(
+            quality_rows, 4,
+            "all four deterministic checks persist without a manual run"
+        );
+        let signal_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_analytics_signals WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("signal rows");
+        assert!(
+            signal_rows >= 3,
+            "analytics signals persist without a manual run"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn failed_sync_skips_the_auto_refresh(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('sync-failed-skip', 'Sync Failed Skip') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-sync-failed-skip-test"),
+            Some(pool.clone()),
+        );
+
+        let (_, Json(resp)) = record_sync_run(
+            State(state),
+            Path(company_id),
+            Json(SyncRunBody {
+                source_id: None,
+                source_kind: Some("crm".to_string()),
+                source_name: None,
+                status: Some("failed".to_string()),
+                entity_counts: None,
+                sample_payload: None,
+                records: None,
+                actor: None,
+                error: Some("connector down".to_string()),
+            }),
+        )
+        .await
+        .expect("failed sync still records");
+
+        assert!(
+            resp["auto_refresh"]["skipped"].is_string(),
+            "a failed sync must not refresh intelligence lanes from bad data"
+        );
+        let quality_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_data_quality_checks WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("quality rows");
+        assert_eq!(quality_rows, 0);
+    }
 }

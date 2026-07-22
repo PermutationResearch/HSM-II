@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::future::Future;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -197,6 +198,22 @@ static ACTIVITY: OnceLock<RwLock<RuntimeActivityState>> = OnceLock::new();
 static EVENTS: OnceLock<broadcast::Sender<CompletionEvent>> = OnceLock::new();
 static CALLBACK_URL: OnceLock<Option<String>> = OnceLock::new();
 
+tokio::task_local! {
+    static COMPLETION_TASK_KEY: String;
+}
+
+/// Run one owned dispatch future under an exact completion-event correlation key.
+///
+/// The scope follows awaited work but intentionally does not leak into independently
+/// spawned tasks. Events from such detached work remain unscoped and consumers must
+/// drop them instead of guessing ownership.
+pub async fn with_completion_task_key<F>(task_key: String, future: F) -> F::Output
+where
+    F: Future,
+{
+    COMPLETION_TASK_KEY.scope(task_key, future).await
+}
+
 fn activity_state() -> &'static RwLock<RuntimeActivityState> {
     ACTIVITY.get_or_init(|| RwLock::new(RuntimeActivityState::default()))
 }
@@ -272,7 +289,10 @@ pub fn subscribe_completions() -> broadcast::Receiver<CompletionEvent> {
     event_sender().subscribe()
 }
 
-pub fn publish_completion(event: CompletionEvent) {
+pub fn publish_completion(mut event: CompletionEvent) {
+    if event.task_key.is_none() {
+        event.task_key = COMPLETION_TASK_KEY.try_with(Clone::clone).ok();
+    }
     let _ = event_sender().send(event.clone());
     if let Some(url) = callback_url() {
         let url = url.to_string();
@@ -295,4 +315,85 @@ fn completion_callback_client() -> Result<reqwest::Client, reqwest::Error> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(COMPLETION_CALLBACK_TIMEOUT_SECS))
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn completion_scope_correlates_concurrent_dispatches_without_attributing_unscoped_events()
+    {
+        let mut events = subscribe_completions();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+
+        let publish_scoped =
+            |task_key: &'static str,
+             call_id: &'static str,
+             barrier: std::sync::Arc<tokio::sync::Barrier>| {
+                tokio::spawn(with_completion_task_key(task_key.to_string(), async move {
+                    barrier.wait().await;
+                    publish_completion(CompletionEvent::tool_start(
+                        "bash",
+                        call_id,
+                        "starting".to_string(),
+                    ));
+                }))
+            };
+        let a = publish_scoped("run-a:generation-a", "call-a", barrier.clone());
+        let b = publish_scoped("run-b:generation-b", "call-b", barrier.clone());
+        barrier.wait().await;
+        publish_completion(CompletionEvent::tool_start(
+            "bash",
+            "call-unscoped",
+            "starting".to_string(),
+        ));
+        a.await.expect("dispatch A publisher must join");
+        b.await.expect("dispatch B publisher must join");
+
+        let observed = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut observed = HashMap::new();
+            while observed.len() < 3 {
+                let event = events.recv().await.expect("completion sender remains open");
+                let Some(call_id) = event.call_id else {
+                    continue;
+                };
+                if matches!(call_id.as_str(), "call-a" | "call-b" | "call-unscoped") {
+                    observed.insert(call_id, event.task_key);
+                }
+            }
+            observed
+        })
+        .await
+        .expect("target completion event deadline");
+
+        assert_eq!(
+            observed.get("call-a"),
+            Some(&Some("run-a:generation-a".to_string()))
+        );
+        assert_eq!(
+            observed.get("call-b"),
+            Some(&Some("run-b:generation-b".to_string()))
+        );
+        assert_eq!(observed.get("call-unscoped"), Some(&None));
+    }
+
+    #[tokio::test]
+    async fn completion_scope_never_overwrites_an_explicit_event_key() {
+        let mut events = subscribe_completions();
+        with_completion_task_key("ambient-run:generation".to_string(), async {
+            let mut event =
+                CompletionEvent::tool_start("bash", "explicit-key", "starting".to_string());
+            event.task_key = Some("explicit-owner".to_string());
+            publish_completion(event);
+        })
+        .await;
+
+        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("completion event deadline")
+            .expect("completion sender remains open");
+        assert_eq!(event.task_key.as_deref(), Some("explicit-owner"));
+    }
 }

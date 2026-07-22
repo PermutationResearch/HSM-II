@@ -32,6 +32,14 @@ use tokio::time::timeout;
 
 const MAX_TOOL_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MCP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WASM_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_WASM_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_WASM_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WASM_TABLE_ELEMENTS: usize = 10_000;
+const MAX_WASM_INSTANCES: usize = 4;
+const MAX_WASM_TABLES: usize = 4;
+const MAX_WASM_MEMORIES: usize = 2;
+const MAX_WASM_FUEL: u64 = 10_000_000;
 
 /// Tool execution context
 #[derive(Clone, Debug)]
@@ -823,10 +831,38 @@ impl ToolExecutor {
     ) -> Result<String, ToolError> {
         let module_path = self.resolve_existing_workspace_path(module_path)?;
 
-        let engine = wasmtime::Engine::default();
-        let module = wasmtime::Module::from_file(&engine, &module_path)
+        // One process-wide engine. Per-call engines each spawn a macOS
+        // mach-ports trap-handler thread, and those threads abort the whole
+        // process when they race (observed as silent SIGABRT under parallel
+        // test runs); POSIX signal traps have no handler thread to race.
+        static WASM_ENGINE: std::sync::OnceLock<Result<wasmtime::Engine, String>> =
+            std::sync::OnceLock::new();
+        let engine = WASM_ENGINE.get_or_init(|| {
+            let mut config = wasmtime::Config::new();
+            config.macos_use_mach_ports(false);
+            config.consume_fuel(true);
+            config.epoch_interruption(true);
+            wasmtime::Engine::new(&config).map_err(|error| error.to_string())
+        });
+        let engine = engine.as_ref().map_err(|error| {
+            ToolError::IoError(format!("Cannot initialize bounded wasm engine: {error}"))
+        })?;
+        let module = wasmtime::Module::from_file(engine, &module_path)
             .map_err(|e| ToolError::IoError(format!("Cannot load wasm module: {}", e)))?;
-        let mut store = wasmtime::Store::new(&engine, ());
+        let limits = wasmtime::StoreLimitsBuilder::new()
+            .memory_size(MAX_WASM_MEMORY_BYTES)
+            .table_elements(MAX_WASM_TABLE_ELEMENTS)
+            .instances(MAX_WASM_INSTANCES)
+            .tables(MAX_WASM_TABLES)
+            .memories(MAX_WASM_MEMORIES)
+            .build();
+        let mut store = wasmtime::Store::new(engine, limits);
+        store.limiter(|limits| limits);
+        store
+            .set_fuel(MAX_WASM_FUEL)
+            .map_err(|e| ToolError::IoError(format!("Cannot set wasm fuel: {e}")))?;
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
         let instance = wasmtime::Instance::new(&mut store, &module, &[])
             .map_err(|e| ToolError::IoError(format!("Cannot instantiate wasm module: {}", e)))?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| {
@@ -847,26 +883,78 @@ impl ToolExecutor {
         let request = json!({
             "tool": tool_name,
             "arguments": args,
-            "cwd": self.context.cwd,
-            "timeout_ms": self.context.timeout_ms,
-            "env": self.injected_env_vars(),
             "capabilities": capabilities.iter().map(wasm_capability_label).collect::<Vec<_>>(),
         })
         .to_string();
+        if request.len() > MAX_WASM_REQUEST_BYTES {
+            return Err(ToolError::InvalidArguments(format!(
+                "wasm request exceeds {MAX_WASM_REQUEST_BYTES} bytes"
+            )));
+        }
 
         let request_len = i32::try_from(request.len())
             .map_err(|_| ToolError::InvalidArguments("wasm request too large".to_string()))?;
         let request_ptr = alloc
             .call(&mut store, request_len)
             .map_err(|e| ToolError::IoError(format!("wasm alloc failed: {}", e)))?;
+        let request_ptr = usize::try_from(request_ptr).map_err(|_| {
+            ToolError::ValidationError("wasm alloc returned a negative pointer".to_string())
+        })?;
+        let request_end = request_ptr.checked_add(request.len()).ok_or_else(|| {
+            ToolError::ValidationError("wasm request pointer overflow".to_string())
+        })?;
+        if request_end > memory.data_size(&store) {
+            return Err(ToolError::ValidationError(
+                "wasm alloc returned an out-of-bounds request pointer".to_string(),
+            ));
+        }
         memory
-            .write(&mut store, request_ptr as usize, request.as_bytes())
+            .write(&mut store, request_ptr, request.as_bytes())
             .map_err(|e| ToolError::IoError(format!("wasm memory write failed: {}", e)))?;
 
-        let packed = run
-            .call(&mut store, (request_ptr, request_len))
+        let request_ptr_i32 = i32::try_from(request_ptr).map_err(|_| {
+            ToolError::ValidationError("wasm request pointer exceeds i32".to_string())
+        })?;
+        let deadline = Duration::from_millis(self.context.timeout_ms.max(1));
+        let mut execution = tokio::task::spawn_blocking(move || {
+            let result = run.call(&mut store, (request_ptr_i32, request_len));
+            (store, memory, result)
+        });
+        let (store, memory, execution_result) = match timeout(deadline, &mut execution).await {
+            Ok(joined) => joined
+                .map_err(|error| ToolError::IoError(format!("wasm worker failed: {error}")))?,
+            Err(_) => {
+                engine.increment_epoch();
+                let (_, _, interrupted_result) = timeout(Duration::from_secs(1), &mut execution)
+                    .await
+                    .map_err(|_| {
+                        ToolError::IoError(
+                            "wasm epoch interruption did not stop execution".to_string(),
+                        )
+                    })?
+                    .map_err(|error| {
+                        ToolError::IoError(format!("wasm worker failed after deadline: {error}"))
+                    })?;
+                drop(interrupted_result);
+                return Err(ToolError::Timeout);
+            }
+        };
+        let packed = execution_result
             .map_err(|e| ToolError::IoError(format!("wasm execution failed: {}", e)))?;
         let (response_ptr, response_len) = unpack_wasm_ptr_len(packed)?;
+        if response_len > MAX_WASM_RESPONSE_BYTES {
+            return Err(ToolError::ValidationError(format!(
+                "wasm response exceeds {MAX_WASM_RESPONSE_BYTES} bytes"
+            )));
+        }
+        let response_end = response_ptr.checked_add(response_len).ok_or_else(|| {
+            ToolError::ValidationError("wasm response pointer overflow".to_string())
+        })?;
+        if response_end > memory.data_size(&store) {
+            return Err(ToolError::ValidationError(
+                "wasm returned an out-of-bounds response pointer".to_string(),
+            ));
+        }
         let mut bytes = vec![0u8; response_len];
         memory
             .read(&store, response_ptr, &mut bytes)
@@ -898,22 +986,6 @@ impl ToolExecutor {
                 host
             )))
         }
-    }
-
-    fn injected_env_vars(&self) -> std::collections::HashMap<String, String> {
-        self.context
-            .execution_policy
-            .secret_boundary
-            .injected_env_keys
-            .iter()
-            .filter_map(|key| {
-                self.context
-                    .env_vars
-                    .get(key)
-                    .cloned()
-                    .map(|value| (key.clone(), value))
-            })
-            .collect()
     }
 
     fn sanitize_output(&self, output: &str) -> Result<(String, bool, Vec<String>), ToolError> {
@@ -2261,6 +2333,133 @@ mod tests {
         assert_eq!(output, "wasm ok");
         let _ = std::fs::remove_file(&wasm_path);
         let _ = std::fs::remove_dir(&workspace);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wasm_runtime_denies_ambient_context_and_enforces_deadline_store_and_pointer_limits() {
+        let _env = approval_env_lock().lock().await;
+        let _appr = approval_allow_keys(&[
+            "tool:wasm_echo@wasm-bounds",
+            "tool:wasm_loop@wasm-bounds",
+            "tool:wasm_memory@wasm-bounds",
+            "tool:wasm_oversized@wasm-bounds",
+        ]);
+        let workspace = tempfile::tempdir().expect("workspace");
+        let fixtures = [
+            (
+                "echo.wasm",
+                r#"(module
+                    (memory (export "memory") 1)
+                    (global $heap (mut i32) (i32.const 1024))
+                    (func (export "alloc") (param $len i32) (result i32)
+                      global.get $heap)
+                    (func (export "run") (param $ptr i32) (param $len i32) (result i64)
+                      local.get $len
+                      i64.extend_i32_u
+                      i64.const 32
+                      i64.shl
+                      local.get $ptr
+                      i64.extend_i32_u
+                      i64.or))"#,
+            ),
+            (
+                "loop.wasm",
+                r#"(module
+                    (memory (export "memory") 1)
+                    (func (export "alloc") (param i32) (result i32) i32.const 0)
+                    (func (export "run") (param i32 i32) (result i64)
+                      (loop $forever br $forever)
+                      i64.const 0))"#,
+            ),
+            (
+                "memory.wasm",
+                r#"(module
+                    (memory (export "memory") 300)
+                    (func (export "alloc") (param i32) (result i32) i32.const 0)
+                    (func (export "run") (param i32 i32) (result i64) i64.const 0))"#,
+            ),
+            (
+                "oversized.wasm",
+                r#"(module
+                    (memory (export "memory") 5)
+                    (func (export "alloc") (param i32) (result i32) i32.const 0)
+                    (func (export "run") (param i32 i32) (result i64)
+                      i64.const 262145
+                      i64.const 32
+                      i64.shl))"#,
+            ),
+        ];
+        for (name, wat) in fixtures {
+            std::fs::write(workspace.path().join(name), wat::parse_str(wat).unwrap()).unwrap();
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register_wasm_plugin_provider(
+            "wasm-bounds",
+            "echo.wasm",
+            vec!["echo".into()],
+            Vec::new(),
+        );
+        for tool in ["wasm_echo", "wasm_loop", "wasm_memory", "wasm_oversized"] {
+            registry
+                .register_external_tool(tool_schema(tool), "wasm-bounds")
+                .unwrap();
+        }
+        let mut provider = registry.provider_for("wasm_echo").unwrap().clone();
+        let mut context = ToolContext {
+            cwd: workspace.path().to_path_buf(),
+            timeout_ms: 25,
+            ..ToolContext::default()
+        };
+        context.env_vars.insert(
+            "HSM_AMBIENT_SECRET".into(),
+            "WASM_ENV_MUST_NOT_ENTER_GUEST".into(),
+        );
+        context
+            .execution_policy
+            .secret_boundary
+            .injected_env_keys
+            .push("HSM_AMBIENT_SECRET".into());
+        let executor = ToolExecutor::with_context(context);
+
+        let echoed = executor
+            .execute_with_provider(Some(&provider), "wasm_echo", &json!({"prompt": "safe"}))
+            .await
+            .unwrap();
+        assert!(echoed.contains("safe"));
+        assert!(!echoed.contains("WASM_ENV_MUST_NOT_ENTER_GUEST"));
+        assert!(!echoed.contains(&workspace.path().to_string_lossy().to_string()));
+        assert!(!echoed.contains("cwd"));
+        assert!(!echoed.contains("env"));
+
+        let set_module = |provider: &mut ToolProviderMetadata, module: &str| {
+            let Some(ToolProviderRuntime::Wasm { module_path, .. }) = provider.runtime.as_mut()
+            else {
+                panic!("wasm provider")
+            };
+            *module_path = module.to_string();
+        };
+        set_module(&mut provider, "loop.wasm");
+        let started = std::time::Instant::now();
+        let looped = executor
+            .execute_with_provider(Some(&provider), "wasm_loop", &json!({}))
+            .await;
+        assert!(looped.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        set_module(&mut provider, "memory.wasm");
+        let memory = executor
+            .execute_with_provider(Some(&provider), "wasm_memory", &json!({}))
+            .await;
+        assert!(matches!(memory, Err(ToolError::IoError(_))));
+
+        set_module(&mut provider, "oversized.wasm");
+        let oversized = executor
+            .execute_with_provider(Some(&provider), "wasm_oversized", &json!({}))
+            .await;
+        assert!(
+            matches!(oversized, Err(ToolError::ValidationError(message)) if message.contains("response exceeds"))
+        );
     }
 
     fn tool_schema(name: &str) -> ToolSchema {

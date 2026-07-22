@@ -1,0 +1,22 @@
+: hand-authored openai-compatible chat.completion.chunk transcript (Task 15 VCR fixture)
+: contains multibyte UTF-8, a separated reasoning channel, a fragmented tool call, and final-chunk usage
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"reasoning_content":"plan: greet, then call the weather tool"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"content":"Grüß"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"content":" dich, "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"content":"世界 🌍"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture_0","type":"function","function":{"name":"lookup_weather","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Mont"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"réal\",\"unit\":\"celsius\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture-001","object":"chat.completion.chunk","model":"gpt-fixture-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":42,"completion_tokens":17,"total_tokens":59}}
+
+data: [DONE]

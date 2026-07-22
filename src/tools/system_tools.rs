@@ -459,6 +459,9 @@ impl Tool for ListDirectoryTool {
             match glob::glob(&full_pattern) {
                 Ok(paths) => {
                     for entry in paths.flatten() {
+                        if crate::tools::security::deny_untrusted_workspace_path(&entry).is_err() {
+                            continue;
+                        }
                         if entry.file_name().is_some() {
                             entries.push(format!(
                                 "{} {}",
@@ -487,6 +490,11 @@ impl Tool for ListDirectoryTool {
                     let mut items: Vec<DirItem> = Vec::new();
 
                     while let Ok(Some(entry)) = entries.next_entry().await {
+                        if crate::tools::security::deny_untrusted_workspace_path(&entry.path())
+                            .is_err()
+                        {
+                            continue;
+                        }
                         let name = entry.file_name().to_string_lossy().to_string();
 
                         // Filter by pattern

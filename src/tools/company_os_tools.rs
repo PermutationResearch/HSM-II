@@ -3,11 +3,12 @@
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::process::Command;
 
 use super::{Tool, ToolOutput};
 use crate::company_os::dynamic_workflow::{dynamic_workflow_pattern, dynamic_workflow_steps};
@@ -21,37 +22,31 @@ use crate::tools::web_search::WebSearchTool;
 
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// Process-wide scope for execute-worker (survives tokio task hops; one active worker per process is typical).
-fn company_tool_scope_store() -> &'static Mutex<Option<(String, String)>> {
-    static STORE: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(None))
+tokio::task_local! {
+    static COMPANY_TOOL_SCOPE: (String, String);
 }
 
-/// Bind IDs for the current worker turn so tools work when the model omits `company_id` / `task_id`.
-pub fn set_company_tool_scope(company_id: impl Into<String>, task_id: impl Into<String>) {
-    if let Ok(mut g) = company_tool_scope_store().lock() {
-        *g = Some((company_id.into(), task_id.into()));
-    }
-}
-
-pub fn clear_company_tool_scope() {
-    if let Ok(mut g) = company_tool_scope_store().lock() {
-        *g = None;
-    }
+/// Bind default Company OS IDs to one async worker turn without mutating
+/// process-global state or leaking across concurrent tasks.
+pub async fn with_company_tool_scope<F>(
+    company_id: impl Into<String>,
+    task_id: impl Into<String>,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    COMPANY_TOOL_SCOPE
+        .scope((company_id.into(), task_id.into()), future)
+        .await
 }
 
 fn scope_company_id() -> Option<String> {
-    company_tool_scope_store()
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|(cid, _)| cid.clone()))
+    COMPANY_TOOL_SCOPE.try_with(|(cid, _)| cid.clone()).ok()
 }
 
 fn scope_task_id() -> Option<String> {
-    company_tool_scope_store()
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|(_, tid)| tid.clone()))
+    COMPANY_TOOL_SCOPE.try_with(|(_, tid)| tid.clone()).ok()
 }
 
 fn param_str_empty(params: &Value, key: &str) -> bool {
@@ -95,42 +90,6 @@ pub fn prepare_company_tool_params(tool_name: &str, params: Value) -> Value {
     }
 }
 
-/// RAII guard — scope + `HSM_COMPANY_ID` / `HSM_COMPANY_TASK_ID` for the whole worker turn.
-pub struct CompanyToolScopeGuard {
-    prev_company: Option<String>,
-    prev_task: Option<String>,
-}
-
-impl CompanyToolScopeGuard {
-    pub fn enter(company_id: impl Into<String>, task_id: impl Into<String>) -> Self {
-        let company_id = company_id.into();
-        let task_id = task_id.into();
-        set_company_tool_scope(company_id.clone(), task_id.clone());
-        let prev_company = std::env::var("HSM_COMPANY_ID").ok();
-        let prev_task = std::env::var("HSM_COMPANY_TASK_ID").ok();
-        std::env::set_var("HSM_COMPANY_ID", &company_id);
-        std::env::set_var("HSM_COMPANY_TASK_ID", &task_id);
-        Self {
-            prev_company,
-            prev_task,
-        }
-    }
-}
-
-impl Drop for CompanyToolScopeGuard {
-    fn drop(&mut self) {
-        clear_company_tool_scope();
-        match self.prev_company.take() {
-            Some(v) => std::env::set_var("HSM_COMPANY_ID", v),
-            None => std::env::remove_var("HSM_COMPANY_ID"),
-        }
-        match self.prev_task.take() {
-            Some(v) => std::env::set_var("HSM_COMPANY_TASK_ID", v),
-            None => std::env::remove_var("HSM_COMPANY_TASK_ID"),
-        }
-    }
-}
-
 const TOOL_REQUIRES_HUMAN: &str = "company_task_requires_human";
 const TOOL_WEB_SEARCH: &str = "company_web_search";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
@@ -139,11 +98,13 @@ const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
 const TOOL_MEMORY_INGEST_WEB: &str = "company_memory_ingest_web";
 const TOOL_MEMORY_LIST_ARTIFACTS: &str = "company_memory_list_artifacts";
 const TOOL_PERSONA_SIDECAR_STATUS: &str = "company_persona_sidecar_status";
+const TOOL_BEADS_INSIGHT: &str = "company_beads_insight";
 const TOOL_WORKSPACE_COLGREP: &str = "workspace_colgrep";
 const TOOL_RUN_FEEDBACK: &str = "company_run_feedback_append";
 const TOOL_PROMOTE_FEEDBACK: &str = "company_promote_feedback_to_task";
 const TOOL_CATALOG_DISCOVER: &str = "company_tool_discover";
 const TOOL_INTEGRATION_DISCOVER: &str = "company_integration_discover";
+const TOOL_INTEGRATION_IMPORT: &str = "company_integration_import";
 const TOOL_CATALOG_DESCRIBE: &str = "company_tool_describe";
 const TOOL_CATALOG_CALL: &str = "company_tool_call";
 const TOOL_BASELAYER_SESSION: &str = "baselayer_browser_session";
@@ -152,7 +113,11 @@ const TOOL_SNAPSHOT_SESSION_RUN: &str = "company_snapshot_session_run";
 const TOOL_WORKSPACE_SESSION_RUN: &str = "company_workspace_session_run";
 const TOOL_DYNAMIC_WORKFLOW_RUN: &str = "company_dynamic_workflow_run";
 const TOOL_SCENARIO_RUN: &str = "company_scenario_run";
+const TOOL_WIDEBAND_SEARCH: &str = "company_wideband_search";
+const TOOL_OCR_EXTRACT: &str = "company_ocr_extract";
 const TOOL_BROWSER_SNAPSHOT_CAPTURE: &str = "company_browser_snapshot_capture";
+
+const MAX_EXTERNAL_ADAPTER_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) fn company_api_base() -> String {
     std::env::var("HSM_COMPANY_API_BASE")
@@ -170,6 +135,47 @@ fn company_console_base() -> String {
         .unwrap_or_else(|_| "http://127.0.0.1:3050".to_string())
         .trim_end_matches('/')
         .to_string()
+}
+
+fn nonempty_env_value(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn resolve_company_console_auth(
+    env: impl Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    let operator = ["OPERATOR_SECRET", "HSM_OPERATOR_SECRET"]
+        .into_iter()
+        .find_map(|key| nonempty_env_value(env(key)));
+    let principal = resolve_company_principal(&env);
+    (operator, principal)
+}
+
+fn resolve_company_principal(env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["HSM_COMPANY_PRINCIPAL_TOKEN", "HSM_PRINCIPAL_TOKEN"]
+        .into_iter()
+        .find_map(|key| nonempty_env_value(env(key)))
+}
+
+fn apply_company_console_auth_values(
+    mut req: reqwest::RequestBuilder,
+    operator: Option<&str>,
+    principal: Option<&str>,
+) -> reqwest::RequestBuilder {
+    if let Some(token) = operator {
+        req = req.bearer_auth(token);
+    }
+    if let Some(token) = principal {
+        req = req.header("x-hsm-principal-token", token);
+    }
+    req
+}
+
+fn apply_company_console_auth(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let (operator, principal) = resolve_company_console_auth(|key| std::env::var(key).ok());
+    apply_company_console_auth_values(req, operator.as_deref(), principal.as_deref())
 }
 
 fn resolve_actor(params: &Value) -> String {
@@ -217,14 +223,34 @@ fn resolve_company_agent_id_param(params: &Value) -> Option<String> {
         .or_else(|| std::env::var("HSM_COMPANY_AGENT_ID").ok())
 }
 
-fn apply_company_bearer(mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    if let Ok(token) = std::env::var("HSM_COMPANY_API_BEARER") {
-        let t = token.trim();
-        if !t.is_empty() {
-            req = req.bearer_auth(t);
-        }
+fn resolve_company_bearer(env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    [
+        "HSM_COMPANY_API_BEARER_TOKEN",
+        "HSM_COMPANY_API_TOKEN",
+        "HSM_COMPANY_API_BEARER",
+    ]
+    .into_iter()
+    .find_map(|key| nonempty_env_value(env(key)))
+}
+
+fn apply_company_api_auth_values(
+    mut req: reqwest::RequestBuilder,
+    bearer: Option<&str>,
+    principal: Option<&str>,
+) -> reqwest::RequestBuilder {
+    if let Some(token) = bearer {
+        req = req.bearer_auth(token);
+    }
+    if let Some(token) = principal {
+        req = req.header("x-hsm-principal-token", token);
     }
     req
+}
+
+fn apply_company_bearer(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
+    let principal = resolve_company_principal(|key| std::env::var(key).ok());
+    apply_company_api_auth_values(req, bearer.as_deref(), principal.as_deref())
 }
 
 fn company_client() -> Client {
@@ -435,6 +461,317 @@ fn env_first(keys: &[&str]) -> Option<String> {
         .filter_map(|key| std::env::var(key).ok())
         .map(|s| s.trim().to_string())
         .find(|s| !s.is_empty())
+}
+
+/// Run a `br` CLI subcommand and parse its stdout as JSON.
+async fn run_br_json(bin: &str, args: &[&str], cwd: &PathBuf) -> Result<Value, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
+    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .map_err(|_| format!("{bin} {} timed out after 20s", args.join(" ")))?
+        .map_err(|e| format!("{bin} {} failed: {e}", args.join(" ")))?;
+    if !output.status.success() {
+        let stderr: String = String::from_utf8_lossy(&output.stderr)
+            .chars()
+            .take(400)
+            .collect();
+        return Err(format!(
+            "{bin} {} exited with {}: {stderr}",
+            args.join(" "),
+            output.status
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("{bin} {} returned non-JSON output: {e}", args.join(" ")))
+}
+
+/// Extract dependency target ids from `br dep list <id> --json` output.
+/// Lenient: accepts arrays of id strings, arrays of issue objects, or an
+/// object wrapping either under `dependencies`.
+fn parse_br_dep_targets(value: &Value) -> Vec<String> {
+    let arr = value
+        .as_array()
+        .or_else(|| value.get("dependencies").and_then(|v| v.as_array()));
+    let Some(arr) = arr else {
+        return vec![];
+    };
+    arr.iter()
+        .filter_map(|item| {
+            item.as_str().map(str::to_string).or_else(|| {
+                // Observed br shape: {"issue_id": ..., "depends_on_id": ...}; keep
+                // generic fallbacks after it for older/newer CLI variants.
+                ["depends_on_id", "depends_on", "target", "to", "id"]
+                    .iter()
+                    .find_map(|key| item.get(key).and_then(|v| v.as_str()).map(str::to_string))
+            })
+        })
+        .filter(|s| !s.trim().is_empty())
+        .collect()
+}
+
+fn dependency_lookup_issue_ids(issues: &[Value], limit: usize) -> Vec<String> {
+    issues
+        .iter()
+        .filter(|issue| {
+            issue
+                .get("dependency_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                > 0
+        })
+        .filter_map(|issue| issue.get("id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .take(limit)
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod beads_dependency_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn dependency_lookup_budget_counts_attempts_not_successful_results() {
+        let issues = (0..40)
+            .map(|i| json!({ "id": format!("hsm-{i}"), "dependency_count": 1 }))
+            .collect::<Vec<_>>();
+
+        let selected = dependency_lookup_issue_ids(&issues, 25);
+
+        assert_eq!(selected.len(), 25);
+        assert_eq!(selected.first().map(String::as_str), Some("hsm-0"));
+        assert_eq!(selected.last().map(String::as_str), Some("hsm-24"));
+    }
+}
+
+pub struct CompanyBeadsInsightTool;
+
+impl CompanyBeadsInsightTool {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for CompanyBeadsInsightTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyBeadsInsightTool {
+    fn name(&self) -> &str {
+        TOOL_BEADS_INSIGHT
+    }
+
+    fn description(&self) -> &str {
+        "Read-only dependency-aware triage over the real beads ledger (.beads via the br CLI): \
+         stats, ready vs blocked work, critical path, bottlenecks, graph insight, and an \
+         optional per-bead agent brief. Use it before choosing the next bead of work. \
+         Requires the br binary on PATH (or HSM_BR_BIN); it never mutates the ledger."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "bead_id": {
+                    "type": "string",
+                    "description": "Optional bead id to include a focused agent brief for."
+                },
+                "max_triage": {
+                    "type": "integer",
+                    "description": "Max triage recommendations to return (default 10, max 50)."
+                }
+            }
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let repo_root = resolve_repo_root();
+        let beads_dir = repo_root.join(".beads");
+        let br_bin = env_first(&["HSM_BR_BIN"]).unwrap_or_else(|| "br".to_string());
+        let unavailable = |reason: String| {
+            let payload = json!({
+                "schema": "company_os.beads_insight.v1",
+                "generated_at": chrono::Utc::now().to_rfc3339(),
+                "available": false,
+                "unavailable_reason": reason,
+                "install_hint": "install beads_rust `br` (or set HSM_BR_BIN) and run `br init`; see bead hsm-2pe",
+                "source": { "bin": br_bin.clone(), "beads_dir": beads_dir.display().to_string() },
+            });
+            ToolOutput::success(payload.to_string()).with_metadata(json!({
+                "schema": "company_os.beads_insight_tool.v1",
+                "available": false,
+                "read_only": true,
+            }))
+        };
+
+        if !beads_dir.exists() {
+            return unavailable(format!(
+                "beads workspace not found at {}",
+                beads_dir.display()
+            ));
+        }
+
+        let issues_json = match run_br_json(&br_bin, &["list", "--json"], &repo_root).await {
+            Ok(value) => value,
+            Err(reason) => return unavailable(reason),
+        };
+
+        // Only issues that declare dependencies get a per-issue dep lookup,
+        // bounded so a large ledger cannot fan out into unbounded subprocesses.
+        let mut deps_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut dep_lookup_errors: Vec<String> = Vec::new();
+        if let Some(issues) = issues_json.get("issues").and_then(|v| v.as_array()) {
+            let lookup_ids = dependency_lookup_issue_ids(issues, 25);
+            let total_candidates = dependency_lookup_issue_ids(issues, usize::MAX).len();
+            if total_candidates > lookup_ids.len() {
+                dep_lookup_errors.push(format!(
+                    "dependency lookups capped at 25 attempts ({} candidates omitted)",
+                    total_candidates - lookup_ids.len()
+                ));
+            }
+            for id in lookup_ids {
+                match run_br_json(&br_bin, &["dep", "list", id.as_str(), "--json"], &repo_root)
+                    .await
+                {
+                    Ok(dep_json) => {
+                        let targets = parse_br_dep_targets(&dep_json);
+                        if !targets.is_empty() {
+                            deps_by_id.insert(id, targets);
+                        }
+                    }
+                    Err(reason) => dep_lookup_errors.push(reason),
+                }
+            }
+        }
+
+        let ledger = Arc::new(crate::harness::BeadsLedger::new());
+        let loaded = ledger.hydrate_from_br_issues(&issues_json, &deps_by_id);
+        let viewer = crate::harness::BeadsViewer::new(ledger.clone());
+
+        let max_triage = params
+            .get("max_triage")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(10)
+            .clamp(1, 50) as usize;
+        let triage: Vec<_> = viewer.triage().into_iter().take(max_triage).collect();
+        let next_action = viewer.next_action();
+        let mut analysis = viewer.analyze_dependencies();
+        analysis.critical_path.truncate(50);
+        analysis.bottlenecks.truncate(10);
+        analysis.parallelizable.truncate(5);
+        let agent_brief = params
+            .get("bead_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|bead_id| viewer.agent_brief(bead_id));
+
+        let stats = ledger.stats();
+        let ready_count = ledger.ready_work().len();
+        let payload = json!({
+            "schema": "company_os.beads_insight.v1",
+            "generated_at": chrono::Utc::now().to_rfc3339(),
+            "available": true,
+            "source": {
+                "bin": br_bin,
+                "beads_dir": beads_dir.display().to_string(),
+                "commands": ["br list --json", "br dep list <id> --json"],
+            },
+            "hydrated_beads": loaded,
+            "stats": serde_json::to_value(&stats).unwrap_or(Value::Null),
+            "ready_count": ready_count,
+            "triage": serde_json::to_value(&triage).unwrap_or(Value::Null),
+            "next_action": serde_json::to_value(&next_action).unwrap_or(Value::Null),
+            "graph_insight": serde_json::to_value(viewer.graph_insight()).unwrap_or(Value::Null),
+            "dependency_analysis": serde_json::to_value(&analysis).unwrap_or(Value::Null),
+            "agent_brief": serde_json::to_value(&agent_brief).unwrap_or(Value::Null),
+            "dep_lookup_errors": dep_lookup_errors,
+        });
+        ToolOutput::success(payload.to_string()).with_metadata(json!({
+            "schema": "company_os.beads_insight_tool.v1",
+            "available": true,
+            "read_only": true,
+            "hydrated_beads": loaded,
+            "ready_count": ready_count,
+        }))
+    }
+}
+
+fn string_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn bool_param(params: &Value, key: &str, default: bool) -> bool {
+    params.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+fn bounded_u64_param(params: &Value, key: &str, default: u64, min: u64, max: u64) -> u64 {
+    params
+        .get(key)
+        .and_then(|v| v.as_u64())
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+fn truncate_text(input: &str, max_chars: usize) -> String {
+    if input.chars().count() <= max_chars {
+        return input.to_string();
+    }
+    let mut out = input.chars().take(max_chars).collect::<String>();
+    out.push_str("...");
+    out
+}
+
+async fn run_external_adapter_command(
+    tool_name: &str,
+    bin: &str,
+    args: &[String],
+    timeout_secs: u64,
+    max_output_bytes: usize,
+) -> Result<(i32, String, String), String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("{tool_name}: failed to spawn `{bin}`: {e}"))?;
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+        .map_err(|_| format!("{tool_name}: `{bin}` timed out after {timeout_secs}s"))?
+        .map_err(|e| format!("{tool_name}: `{bin}` failed: {e}"))?;
+    if output.stdout.len() > max_output_bytes {
+        return Err(format!(
+            "{tool_name}: stdout exceeded {} bytes; lower max/results or request a narrower extraction",
+            max_output_bytes
+        ));
+    }
+    if output.stderr.len() > max_output_bytes {
+        return Err(format!(
+            "{tool_name}: stderr exceeded {} bytes; check adapter logs directly",
+            max_output_bytes
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    Ok((output.status.code().unwrap_or(-1), stdout, stderr))
 }
 
 fn baselayer_api_base(params: &Value) -> Result<String, String> {
@@ -930,6 +1267,104 @@ impl Tool for CompanyIntegrationDiscoverTool {
             Err(e) => {
                 ToolOutput::error(format!("company_integration_discover request failed: {e}"))
             }
+        }
+    }
+}
+
+pub struct CompanyIntegrationImportTool {
+    client: Client,
+}
+
+impl CompanyIntegrationImportTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyIntegrationImportTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyIntegrationImportTool {
+    fn name(&self) -> &str {
+        TOOL_INTEGRATION_IMPORT
+    }
+
+    fn description(&self) -> &str {
+        "Import a reviewed integration-discovery document: creates a secret-free connector-account \
+         draft (needs_credentials), tool-catalog candidates, and a real health-check bead via \
+         /api/integrations-discovery/import. Mutating: requires reviewed=true and never accepts \
+         secrets. Run company_integration_discover first and review its output. Production calls \
+         use OPERATOR_SECRET (or HSM_OPERATOR_SECRET) for the Console boundary and \
+         HSM_COMPANY_PRINCIPAL_TOKEN (or HSM_PRINCIPAL_TOKEN) for governed company writes."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "providerKey":{"type":"string","description":"providerKey from a reviewed company_integration_discover result."},
+                "reviewed":{"type":"boolean","description":"Must be true: confirms an operator/agent reviewed the discovery document."},
+                "company_id":{"type":"string","description":"Company UUID for the connector-account draft (or set HSM_COMPANY_ID). Omit to skip connector-account creation."},
+                "actor":{"type":"string","description":"Actor recorded on the health-check bead (default company-os)."},
+                "dryRun":{"type":"boolean","description":"Build the import plan and receipts without creating anything."}
+            },
+            "required":["providerKey","reviewed"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let Some(provider_key) =
+            string_param(&params, "providerKey").or_else(|| string_param(&params, "provider_key"))
+        else {
+            return ToolOutput::error("company_integration_import: providerKey is required");
+        };
+        if params.get("reviewed").and_then(|v| v.as_bool()) != Some(true) {
+            return ToolOutput::error(
+                "company_integration_import: reviewed=true is required — review the \
+                 company_integration_discover document first",
+            );
+        }
+        let company_id = string_param(&params, "company_id")
+            .map(str::to_string)
+            .or_else(|| resolve_company_id_param(&params));
+        let body = json!({
+            "providerKey": provider_key,
+            "reviewed": true,
+            "companyId": company_id,
+            "actor": string_param(&params, "actor").unwrap_or("company-os"),
+            "dryRun": params.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false),
+        });
+        let base = company_console_base();
+        let req = apply_company_console_auth(
+            self.client
+                .post(format!("{base}/api/integrations-discovery/import"))
+                .header("Content-Type", "application/json")
+                .json(&body),
+        );
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if !status.is_success() {
+                    return ToolOutput::error(format!(
+                        "company_integration_import failed HTTP {}: {}",
+                        status.as_u16(),
+                        text.chars().take(600).collect::<String>()
+                    ))
+                    .with_metadata(json!({ "body": text }));
+                }
+                ToolOutput::success("integration import complete")
+                    .with_metadata(json!({ "body": text }))
+            }
+            Err(e) => ToolOutput::error(format!("company_integration_import request failed: {e}")),
         }
     }
 }
@@ -2882,6 +3317,7 @@ impl Tool for CompanyUpdateTaskTool {
                 result: summary.clone(),
                 error: Some(format!("company_update_task partial: {summary}")),
                 metadata: Some(meta),
+                data: None,
             }
         } else {
             ToolOutput::success(format!("company_update_task ok: {summary}")).with_metadata(meta)
@@ -3769,6 +4205,7 @@ impl Tool for CompanySnapshotSessionRunTool {
                     success: out.success,
                     result: out.result,
                     error: out.error,
+                    data: out.data,
                     metadata: Some(json!({
                         "action": action,
                         "query": query,
@@ -4133,6 +4570,574 @@ impl Tool for CompanyScenarioRunTool {
             }
             Err(e) => ToolOutput::error(format!("company_scenario_run request failed: {e}")),
         }
+    }
+}
+
+fn adapter_csv_param(params: &Value, key: &str) -> Option<String> {
+    let raw = if let Some(items) = params.get(key).and_then(|v| v.as_array()) {
+        items
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",")
+    } else {
+        string_param(params, key).unwrap_or("").to_string()
+    };
+    let cleaned = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '_' | '-' | '.'))
+        .collect::<String>();
+    if cleaned.trim_matches(',').is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn external_adapter_max_output_bytes(params: &Value) -> usize {
+    bounded_u64_param(
+        params,
+        "max_output_bytes",
+        MAX_EXTERNAL_ADAPTER_OUTPUT_BYTES as u64,
+        8 * 1024,
+        MAX_EXTERNAL_ADAPTER_OUTPUT_BYTES as u64,
+    ) as usize
+}
+
+// ── company_wideband_search ─────────────────────────────────────────────────
+/// Multi-provider research adapter over the Wideband robot CLI.
+pub struct CompanyWidebandSearchTool {
+    memory_append: CompanyMemoryAppendTool,
+}
+
+impl CompanyWidebandSearchTool {
+    pub fn new() -> Self {
+        Self {
+            memory_append: CompanyMemoryAppendTool::new(),
+        }
+    }
+}
+
+impl Default for CompanyWidebandSearchTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyWidebandSearchTool {
+    fn name(&self) -> &str {
+        TOOL_WIDEBAND_SEARCH
+    }
+
+    fn description(&self) -> &str {
+        "Run Wideband as a Company OS external research adapter. Use when high-recall web research, competitor/news/funding scans, claim verification, source provenance, provider overlap, and cost-per-unique-source receipts matter. Keep company-private details out of q; use company_web_search/SearXNG for cheap local/default search."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string", "description": "Company UUID for optional memory receipts." },
+                "task_id": { "type": "string", "description": "Current task/bead UUID for optional memory receipts." },
+                "q": { "type": "string", "description": "Sanitized external research query." },
+                "mode": { "type": "string", "enum": ["scan", "research"], "description": "scan is fast source discovery; research asks providers for richer retrieval where supported." },
+                "max": { "type": "integer", "description": "Per-provider hit count, default 8, max 25." },
+                "budget": { "type": "number", "description": "Hard per-sweep USD cap passed to Wideband." },
+                "providers": { "type": ["string", "array"], "description": "Optional provider allowlist, comma string or array." },
+                "hours": { "type": "integer", "description": "Freshness window in hours." },
+                "session": { "type": "string", "description": "Research session id; suppresses sources already seen by Wideband." },
+                "fresh": { "type": "boolean", "description": "Bypass Wideband TTL cache." },
+                "full": { "type": "boolean", "description": "Request full Wideband output instead of token-light fields." },
+                "ingest_to_memory": { "type": "boolean", "description": "Persist the deduped source receipt to Company Memory when company/task scope is available." },
+                "timeout_secs": { "type": "integer", "description": "Adapter timeout, default 25, max 180." },
+                "max_output_bytes": { "type": "integer", "description": "Maximum stdout/stderr bytes accepted from Wideband." }
+            },
+            "required": ["q"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let Some(query) = string_param(&p, "q").or_else(|| string_param(&p, "query")) else {
+            return ToolOutput::error("company_wideband_search: q/query is required");
+        };
+        if query.chars().count() > 2_000 {
+            return ToolOutput::error("company_wideband_search: query exceeds 2000 characters");
+        }
+        let mode = string_param(&p, "mode").unwrap_or("scan");
+        if !matches!(mode, "scan" | "research") {
+            return ToolOutput::error("company_wideband_search: mode must be scan or research");
+        }
+        let bin = env_first(&["HSM_WIDEBAND_BIN", "WIDEBAND_BIN"])
+            .unwrap_or_else(|| "wideband".to_string());
+        let max = bounded_u64_param(&p, "max", 8, 1, 25);
+        let timeout_secs = bounded_u64_param(&p, "timeout_secs", 25, 3, 180);
+        let max_output_bytes = external_adapter_max_output_bytes(&p);
+        let mut args = vec![
+            mode.to_string(),
+            query.to_string(),
+            "--max".to_string(),
+            max.to_string(),
+            "--json".to_string(),
+        ];
+        if bool_param(&p, "full", false) {
+            args.push("--full".to_string());
+        } else {
+            args.push("--fields".to_string());
+            args.push("id,url,title,snippet,providers,score".to_string());
+        }
+        if let Some(providers) = adapter_csv_param(&p, "providers") {
+            args.push("--providers".to_string());
+            args.push(providers);
+        }
+        if let Some(budget) = p.get("budget").and_then(|v| v.as_f64()) {
+            if !budget.is_finite() || budget < 0.0 || budget > 25.0 {
+                return ToolOutput::error("company_wideband_search: budget must be 0..25 USD");
+            }
+            args.push("--budget".to_string());
+            args.push(format!("{budget:.4}"));
+        }
+        if let Some(hours) = p.get("hours").and_then(|v| v.as_u64()) {
+            args.push("--hours".to_string());
+            args.push(hours.clamp(1, 24 * 90).to_string());
+        }
+        if let Some(session) = string_param(&p, "session") {
+            if session.chars().count() > 120 {
+                return ToolOutput::error(
+                    "company_wideband_search: session exceeds 120 characters",
+                );
+            }
+            args.push("--session".to_string());
+            args.push(session.to_string());
+        }
+        if bool_param(&p, "fresh", false) {
+            args.push("--fresh".to_string());
+        }
+
+        let (code, stdout, stderr) = match run_external_adapter_command(
+            TOOL_WIDEBAND_SEARCH,
+            &bin,
+            &args,
+            timeout_secs,
+            max_output_bytes,
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "{e}. Install with `npm install -g wideband` or set HSM_WIDEBAND_BIN."
+                ))
+            }
+        };
+        if code != 0 {
+            return ToolOutput::error(format!(
+                "company_wideband_search: `{}` exited {}: {}{}",
+                bin,
+                code,
+                truncate_text(&stderr, 1200),
+                if stdout.trim().is_empty() {
+                    "".to_string()
+                } else {
+                    format!(" stdout={}", truncate_text(&stdout, 1200))
+                }
+            ));
+        }
+        let parsed = serde_json::from_str::<Value>(&stdout).ok();
+        let mut persisted = Value::Null;
+        if bool_param(&p, "ingest_to_memory", false) {
+            let append_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                "scope": "shared",
+                "title": format!("Wideband research: {}", truncate_text(query, 120)),
+                "body": truncate_text(&stdout, 20_000),
+                "tags": ["artifact:wideband_research", "ctx:external_research", format!("wideband_mode:{mode}")],
+                "source": "company_wideband_search",
+                "kind": "research"
+            });
+            let out = self.memory_append.execute(append_params).await;
+            persisted = json!({
+                "ok": out.success,
+                "error": out.error,
+                "metadata": out.metadata
+            });
+        }
+        ToolOutput::success(stdout.trim().to_string()).with_metadata(json!({
+            "schema": "company_os.external_research.wideband.v1",
+            "adapter": "wideband",
+            "binary": bin,
+            "mode": mode,
+            "max": max,
+            "policy": {
+                "effect": "network_request",
+                "privacy": "caller_must_sanitize_company_private_context",
+                "default_lane": "use_searxng/company_web_search unless high recall/provenance/cost telemetry is needed"
+            },
+            "parsed": parsed.unwrap_or(Value::Null),
+            "stderr": truncate_text(&stderr, 2000),
+            "persisted": persisted
+        }))
+    }
+}
+
+fn path_under_allowed_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+}
+
+fn allow_external_adapter_paths(params: &Value) -> bool {
+    bool_param(params, "allow_external_path", false)
+        || std::env::var("HSM_COMPANY_OS_ALLOW_EXTERNAL_FILE_PATHS")
+            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+            .unwrap_or(false)
+}
+
+fn adapter_allowed_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(root) = resolve_repo_root().canonicalize() {
+        roots.push(root);
+    }
+    if let Ok(tmp) = std::env::temp_dir().canonicalize() {
+        roots.push(tmp);
+    }
+    roots.push(PathBuf::from("/private/tmp"));
+    roots
+}
+
+fn resolve_adapter_input_file(params: &Value) -> Result<PathBuf, String> {
+    let raw = string_param(params, "file_path")
+        .or_else(|| string_param(params, "path"))
+        .ok_or_else(|| "company_ocr_extract: file_path is required".to_string())?;
+    if raw.chars().count() > 2_000 {
+        return Err("company_ocr_extract: file_path exceeds 2000 characters".to_string());
+    }
+    let path = PathBuf::from(raw);
+    if !path.exists() {
+        return Err(format!("company_ocr_extract: file does not exist: {raw}"));
+    }
+    if path.is_dir() {
+        return Err(format!(
+            "company_ocr_extract: file_path is a directory: {raw}"
+        ));
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("company_ocr_extract: canonicalize input failed: {e}"))?;
+    if !allow_external_adapter_paths(params)
+        && !path_under_allowed_roots(&canonical, &adapter_allowed_roots())
+    {
+        return Err(format!(
+            "company_ocr_extract: refused path outside repo/temp roots: {} (set allow_external_path=true only for trusted local files)",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+fn resolve_adapter_output_file(params: &Value) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = string_param(params, "output_path") else {
+        return Ok(None);
+    };
+    if raw.chars().count() > 2_000 {
+        return Err("company_ocr_extract: output_path exceeds 2000 characters".to_string());
+    }
+    let path = PathBuf::from(raw);
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    if !parent.exists() {
+        return Err(format!(
+            "company_ocr_extract: output parent does not exist: {}",
+            parent.display()
+        ));
+    }
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|e| format!("company_ocr_extract: canonicalize output parent failed: {e}"))?;
+    if !allow_external_adapter_paths(params)
+        && !path_under_allowed_roots(&canonical_parent, &adapter_allowed_roots())
+    {
+        return Err(format!(
+            "company_ocr_extract: refused output path outside repo/temp roots: {}",
+            canonical_parent.display()
+        ));
+    }
+    Ok(Some(path))
+}
+
+// ── company_ocr_extract ──────────────────────────────────────────────────────
+/// Local Franken OCR adapter over the `focr` robot CLI.
+pub struct CompanyOcrExtractTool {
+    memory_append: CompanyMemoryAppendTool,
+    create_task: CompanyCreateTaskTool,
+}
+
+impl CompanyOcrExtractTool {
+    pub fn new() -> Self {
+        Self {
+            memory_append: CompanyMemoryAppendTool::new(),
+            create_task: CompanyCreateTaskTool::new(),
+        }
+    }
+}
+
+impl Default for CompanyOcrExtractTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyOcrExtractTool {
+    fn name(&self) -> &str {
+        TOOL_OCR_EXTRACT
+    }
+
+    fn description(&self) -> &str {
+        "Run Franken OCR (`focr`) as a local Company OS document-intelligence adapter. Use for PDFs, scans, screenshots, invoices, receipts, contracts, charts, forms, sheet music, and image/VQA extraction when local/offline processing and page/box provenance matter. Runs a bounded external binary path and is sandbox-preferred for untrusted files."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string", "description": "Company UUID for optional memory/task receipts." },
+                "task_id": { "type": "string", "description": "Current task/bead UUID for optional memory/task receipts." },
+                "file_path": { "type": "string", "description": "Local image/PDF/document path under repo or temp roots by default." },
+                "task": { "type": "string", "enum": ["ocr", "tables", "formula", "chart-data", "describe", "music"], "description": "Franken OCR task. ocr is default document OCR." },
+                "output": { "type": "string", "enum": ["markdown", "json", "ndjson"], "description": "stdout format. json uses --json; ndjson uses --robot." },
+                "model": { "type": "string", "description": "Optional focr model artifact/name, e.g. got-ocr2.int8.focrq or smolvlm2.int8.focrq." },
+                "question": { "type": "string", "description": "Optional VQA prompt for describe mode." },
+                "pages": { "type": "string", "description": "PDF pages/ranges, e.g. 3,5-9." },
+                "split_spreads": { "type": "boolean", "description": "Pass --split-spreads for two-page scans." },
+                "extract_figures": { "type": "boolean", "description": "Pass --extract-figures. Requires output_path so focr can place adjacent figure files." },
+                "output_path": { "type": "string", "description": "Optional output file under repo/temp roots; required when extract_figures=true." },
+                "ingest_to_memory": { "type": "boolean", "description": "Persist extracted OCR content to Company Memory." },
+                "create_tasks": { "type": "boolean", "description": "Create one explicit review task for the OCR extraction. Default false." },
+                "review_agent": { "type": "string", "description": "Optional agent persona to assign the OCR review task." },
+                "priority": { "type": "integer", "description": "Review task priority 0-100 when create_tasks=true." },
+                "allow_external_path": { "type": "boolean", "description": "Allow trusted local paths outside repo/temp roots." },
+                "timeout_secs": { "type": "integer", "description": "Adapter timeout, default 120, max 900." },
+                "max_output_bytes": { "type": "integer", "description": "Maximum stdout/stderr/output file bytes accepted from focr." }
+            },
+            "required": ["file_path"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut p = params;
+        inject_company_tool_defaults(&mut p);
+        let input = match resolve_adapter_input_file(&p) {
+            Ok(path) => path,
+            Err(e) => return ToolOutput::error(e),
+        };
+        let output_path = match resolve_adapter_output_file(&p) {
+            Ok(path) => path,
+            Err(e) => return ToolOutput::error(e),
+        };
+        if bool_param(&p, "extract_figures", false) && output_path.is_none() {
+            return ToolOutput::error(
+                "company_ocr_extract: extract_figures requires output_path so figure artifacts have a safe destination",
+            );
+        }
+        let task = string_param(&p, "task").unwrap_or("ocr");
+        if !matches!(
+            task,
+            "ocr" | "tables" | "formula" | "chart-data" | "describe" | "music"
+        ) {
+            return ToolOutput::error(
+                "company_ocr_extract: task must be ocr|tables|formula|chart-data|describe|music",
+            );
+        }
+        let output = string_param(&p, "output").unwrap_or("markdown");
+        if !matches!(output, "markdown" | "json" | "ndjson") {
+            return ToolOutput::error("company_ocr_extract: output must be markdown|json|ndjson");
+        }
+        let bin = env_first(&["HSM_FOCR_BIN", "FOCR_BIN"]).unwrap_or_else(|| "focr".to_string());
+        let timeout_secs = bounded_u64_param(&p, "timeout_secs", 120, 5, 900);
+        let max_output_bytes = external_adapter_max_output_bytes(&p);
+        let mut args = vec!["ocr".to_string()];
+        if let Some(model) = string_param(&p, "model") {
+            if model.chars().count() > 512 {
+                return ToolOutput::error("company_ocr_extract: model exceeds 512 characters");
+            }
+            args.push("--model".to_string());
+            args.push(model.to_string());
+        }
+        if task != "ocr" {
+            args.push("--task".to_string());
+            args.push(task.to_string());
+        }
+        if output == "json" {
+            args.push("--json".to_string());
+        } else if output == "ndjson" {
+            args.push("--robot".to_string());
+        }
+        if let Some(question) = string_param(&p, "question") {
+            if question.chars().count() > 1_000 {
+                return ToolOutput::error("company_ocr_extract: question exceeds 1000 characters");
+            }
+            args.push("--question".to_string());
+            args.push(question.to_string());
+        }
+        if let Some(pages) = string_param(&p, "pages") {
+            if pages
+                .chars()
+                .any(|c| !c.is_ascii_digit() && c != ',' && c != '-')
+            {
+                return ToolOutput::error(
+                    "company_ocr_extract: pages must contain digits, commas, and ranges only",
+                );
+            }
+            args.push("--pages".to_string());
+            args.push(pages.to_string());
+        }
+        if bool_param(&p, "split_spreads", false) {
+            args.push("--split-spreads".to_string());
+        }
+        if bool_param(&p, "extract_figures", false) {
+            args.push("--extract-figures".to_string());
+        }
+        if let Some(path) = &output_path {
+            args.push("-o".to_string());
+            args.push(path.display().to_string());
+        }
+        args.push(input.display().to_string());
+
+        let (code, stdout, stderr) = match run_external_adapter_command(
+            TOOL_OCR_EXTRACT,
+            &bin,
+            &args,
+            timeout_secs,
+            max_output_bytes,
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(e) => {
+                return ToolOutput::error(format!(
+                    "{e}. Install with the franken_ocr installer, run `focr pull`, or set HSM_FOCR_BIN."
+                ))
+            }
+        };
+        if code != 0 {
+            return ToolOutput::error(format!(
+                "company_ocr_extract: `{}` exited {}: {}{}",
+                bin,
+                code,
+                truncate_text(&stderr, 1200),
+                if stdout.trim().is_empty() {
+                    "".to_string()
+                } else {
+                    format!(" stdout={}", truncate_text(&stdout, 1200))
+                }
+            ));
+        }
+        let mut result_text = stdout;
+        if result_text.trim().is_empty() {
+            if let Some(path) = &output_path {
+                match std::fs::metadata(path) {
+                    Ok(meta) if meta.len() <= max_output_bytes as u64 => {
+                        result_text = std::fs::read_to_string(path).unwrap_or_default();
+                    }
+                    Ok(meta) => {
+                        return ToolOutput::error(format!(
+                            "company_ocr_extract: output file exceeds {} bytes: {}",
+                            max_output_bytes,
+                            meta.len()
+                        ))
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        let parsed = if output == "json" {
+            serde_json::from_str::<Value>(&result_text).ok()
+        } else {
+            None
+        };
+        let mut persisted = Value::Null;
+        if bool_param(&p, "ingest_to_memory", false) {
+            let title = input
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|name| format!("OCR extract: {name}"))
+                .unwrap_or_else(|| "OCR extract".to_string());
+            let append_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                "scope": "shared",
+                "title": title,
+                "body": truncate_text(&result_text, 30_000),
+                "tags": ["artifact:ocr_extract", "ctx:document_intelligence", format!("ocr_task:{task}"), format!("ocr_output:{output}")],
+                "source": "company_ocr_extract",
+                "kind": "document"
+            });
+            let out = self.memory_append.execute(append_params).await;
+            persisted = json!({
+                "ok": out.success,
+                "error": out.error,
+                "metadata": out.metadata
+            });
+        }
+        let mut created_task = Value::Null;
+        if bool_param(&p, "create_tasks", false) {
+            let due_at = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+            let review_agent = string_param(&p, "review_agent");
+            let priority = p
+                .get("priority")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(45)
+                .clamp(0, 100);
+            let task_params = json!({
+                "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                "title": format!(
+                    "Review OCR extraction from {}",
+                    input.file_name().and_then(|n| n.to_str()).unwrap_or("document")
+                ),
+                "specification": format!(
+                    "Review the Company OS OCR extraction, validate document facts, and create downstream work if invoices/orders/contracts/charts expose action items.\n\nSource: {}\nTask: {}\nOutput: {}\n\nExcerpt:\n{}",
+                    input.display(),
+                    task,
+                    output,
+                    truncate_text(&result_text, 4000)
+                ),
+                "checked_out_by": review_agent.unwrap_or(""),
+                "owner_persona": review_agent.unwrap_or(""),
+                "due_at": due_at,
+                "priority": priority,
+                "source": "company_ocr_extract",
+                "source_ref": input.display().to_string(),
+                "tags": ["ocr", "document_intelligence", "review_required"]
+            });
+            let out = self.create_task.execute(task_params).await;
+            created_task = json!({
+                "ok": out.success,
+                "result": out.result,
+                "error": out.error,
+                "metadata": out.metadata
+            });
+        }
+        ToolOutput::success(result_text.trim().to_string()).with_metadata(json!({
+            "schema": "company_os.document_intelligence.franken_ocr.v1",
+            "adapter": "franken_ocr",
+            "binary": bin,
+            "input_file": input,
+            "output_path": output_path,
+            "task": task,
+            "output": output,
+            "policy": {
+                "effect": "code_execution",
+                "sandbox_preferred": true,
+                "privacy": "local/offline after focr pull; untrusted documents should run in the sandbox provider lane"
+            },
+            "parsed": parsed.unwrap_or(Value::Null),
+            "stderr": truncate_text(&stderr, 2000),
+            "persisted": persisted,
+            "created_task": created_task
+        }))
     }
 }
 
@@ -4504,6 +5509,16 @@ impl CompanyToolsBatchTool {
         };
         ins(Arc::new(CompanyToolDiscoverTool::new()));
         ins(Arc::new(CompanyIntegrationDiscoverTool::new()));
+        ins(Arc::new(CompanyIntegrationImportTool::new()));
+        ins(Arc::new(CompanyBeadsInsightTool::new()));
+        ins(Arc::new(super::CompanyDaemonValidateTool::new()));
+        ins(Arc::new(super::CompanyDaemonInstallTool::new()));
+        ins(Arc::new(super::CompanyDaemonWakeTool::new()));
+        ins(Arc::new(super::CompanyWorkflowCompileTool::new()));
+        ins(Arc::new(super::CompanyWorkflowDoctorTool::new()));
+        ins(Arc::new(super::CompanyWorkflowTriggerTool::new()));
+        ins(Arc::new(super::CompanyHaloTraceReportTool::new()));
+        ins(Arc::new(super::CompanyContextCanvasBranchTool::new()));
         ins(Arc::new(CompanyToolDescribeTool::new()));
         ins(Arc::new(CompanyToolCallTool::new()));
         ins(Arc::new(CompanyWebSearchTool::new()));
@@ -4519,8 +5534,15 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyWorkspaceSessionRunTool::new()));
         ins(Arc::new(CompanyDynamicWorkflowRunTool::new()));
         ins(Arc::new(CompanyScenarioRunTool::new()));
+        ins(Arc::new(CompanyWidebandSearchTool::new()));
+        ins(Arc::new(CompanyOcrExtractTool::new()));
         ins(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
         ins(Arc::new(CompanyListTasksTool::new()));
+        ins(Arc::new(CompanyAgentMailInboxTool::new()));
+        ins(Arc::new(CompanyAgentMailReadTool::new()));
+        ins(Arc::new(CompanyAgentMailSendTool::new()));
+        ins(Arc::new(CompanyAgentMailAckTool::new()));
+        ins(Arc::new(CompanyAgentMailOverdueTool::new()));
         ins(Arc::new(CompanyCreateTaskTool::new()));
         ins(Arc::new(CompanyUpdateTaskTool::new()));
         ins(Arc::new(CompanyTaskRequiresHumanTool::new()));
@@ -4547,9 +5569,9 @@ impl super::Tool for CompanyToolsBatchTool {
          of sequential individual calls. Use when you already know all inputs and the results \
          are not interdependent. All calls run concurrently by default (mode=parallel). \
          Set mode=sequential to run in order and stop on the first error. \
-         Supported tools: company_tool_discover, company_integration_discover, company_tool_describe, company_tool_call, \
-         company_web_search, company_web_extract, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
-         company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_create_task, \
+         Supported tools: company_tool_discover, company_integration_discover, company_integration_import, company_beads_insight, company_tool_describe, company_tool_call, \
+         company_web_search, company_wideband_search, company_web_extract, company_ocr_extract, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
+         company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_agent_mail_inbox, company_agent_mail_read, company_agent_mail_send, company_agent_mail_ack, company_agent_mail_overdue, company_create_task, \
          company_update_task, company_task_requires_human, company_run_feedback_append, \
          company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
     }
@@ -4718,6 +5740,317 @@ impl super::Tool for CompanyToolsBatchTool {
     }
 }
 
+// ── durable agent coordination mail ──────────────────────────────────────────
+
+async fn agent_mail_response(tool: &str, req: reqwest::RequestBuilder) -> ToolOutput {
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                .await
+                .unwrap_or_default();
+            if status.is_success() {
+                ToolOutput::success(text)
+            } else {
+                ToolOutput::error(format!("{tool} HTTP {}: {}", status.as_u16(), text))
+            }
+        }
+        Err(error) => ToolOutput::error(format!("{tool} request failed: {error}")),
+    }
+}
+
+fn authenticated_agent_mail_request(
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::RequestBuilder, ToolOutput> {
+    let principal = resolve_company_principal(|key| std::env::var(key).ok()).ok_or_else(|| {
+        ToolOutput::error(
+            "agent mail requires HSM_COMPANY_PRINCIPAL_TOKEN or HSM_PRINCIPAL_TOKEN; anonymous identity fallback is forbidden",
+        )
+    })?;
+    let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
+    Ok(apply_company_api_auth_values(
+        req,
+        bearer.as_deref(),
+        Some(&principal),
+    ))
+}
+
+macro_rules! agent_mail_tool {
+    ($name:ident, $tool_name:literal, $description:literal) => {
+        pub struct $name {
+            client: Client,
+        }
+
+        impl $name {
+            pub fn new() -> Self {
+                Self {
+                    client: company_client(),
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl $name {
+            fn company_id(params: &Value) -> Result<String, ToolOutput> {
+                resolve_company_id_param(params).ok_or_else(|| {
+                    ToolOutput::error(concat!(
+                        $tool_name,
+                        ": company_id required (param or HSM_COMPANY_ID)"
+                    ))
+                })
+            }
+        }
+    };
+}
+
+agent_mail_tool!(
+    CompanyAgentMailInboxTool,
+    "company_agent_mail_inbox",
+    "List coordination channels visible to the authenticated Company OS principal. Direct and named channels are membership-filtered; task threads and broadcasts remain tenant advisory projections."
+);
+agent_mail_tool!(
+    CompanyAgentMailReadTool,
+    "company_agent_mail_read",
+    "Read ordered messages from one coordination channel as the authenticated Company OS principal. Membership is enforced by the server."
+);
+agent_mail_tool!(
+    CompanyAgentMailSendTool,
+    "company_agent_mail_send",
+    "Send an idempotent, receipt-backed coordination message as the authenticated Company OS principal. Sender identity is never accepted as a tool argument."
+);
+agent_mail_tool!(
+    CompanyAgentMailAckTool,
+    "company_agent_mail_ack",
+    "Acknowledge one coordination message as the authenticated Company OS principal. The acknowledgement is idempotent and receipt-backed."
+);
+agent_mail_tool!(
+    CompanyAgentMailOverdueTool,
+    "company_agent_mail_overdue",
+    "List messages awaiting acknowledgement by the authenticated Company OS principal. Principal identity is never accepted as a tool argument."
+);
+
+#[async_trait::async_trait]
+impl Tool for CompanyAgentMailInboxTool {
+    fn name(&self) -> &str {
+        "company_agent_mail_inbox"
+    }
+    fn description(&self) -> &str {
+        "List coordination channels visible to the authenticated Company OS principal. Direct and named channels are membership-filtered; task threads and broadcasts remain tenant advisory projections."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object","properties":{"company_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":[]})
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(100)
+            .clamp(1, 200);
+        let url = format!(
+            "{}/api/company/companies/{company_id}/agent-channels",
+            company_api_base()
+        );
+        let req =
+            match authenticated_agent_mail_request(self.client.get(url).query(&[("limit", limit)]))
+            {
+                Ok(req) => req,
+                Err(error) => return error,
+            };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyAgentMailReadTool {
+    fn name(&self) -> &str {
+        "company_agent_mail_read"
+    }
+    fn description(&self) -> &str {
+        "Read ordered messages from one coordination channel as the authenticated Company OS principal. Membership is enforced by the server."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"after_seq":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}},"required":["channel_id"]})
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(channel_id) = params
+            .get("channel_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_read: channel_id required");
+        };
+        let after_seq = params
+            .get("after_seq")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(100)
+            .clamp(1, 500);
+        let url = format!(
+            "{}/api/company/companies/{company_id}/agent-channels/{channel_id}/messages",
+            company_api_base()
+        );
+        let req = match authenticated_agent_mail_request(
+            self.client
+                .get(url)
+                .query(&[("after_seq", after_seq), ("limit", limit)]),
+        ) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyAgentMailSendTool {
+    fn name(&self) -> &str {
+        "company_agent_mail_send"
+    }
+    fn description(&self) -> &str {
+        "Send an idempotent, receipt-backed coordination message as the authenticated Company OS principal. Sender identity is never accepted as a tool argument."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"idempotency_key":{"type":"string"},"body":{"type":"string"},"attachment_refs":{"type":"array","items":{}},"scope":{"type":"object"}},"required":["channel_id","idempotency_key","body"]})
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(channel_id) = params
+            .get("channel_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_send: channel_id required");
+        };
+        let Some(key) = params
+            .get("idempotency_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_send: idempotency_key required");
+        };
+        let Some(body) = params
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_send: body required");
+        };
+        let url = format!(
+            "{}/api/company/companies/{company_id}/agent-channels/{channel_id}/messages",
+            company_api_base()
+        );
+        let payload = json!({"idempotency_key":key,"body":body,"attachment_refs":params.get("attachment_refs").cloned().unwrap_or_else(|| json!([])),"scope":params.get("scope").cloned().unwrap_or_else(|| json!({}))});
+        let req = match authenticated_agent_mail_request(self.client.post(url).json(&payload)) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyAgentMailAckTool {
+    fn name(&self) -> &str {
+        "company_agent_mail_ack"
+    }
+    fn description(&self) -> &str {
+        "Acknowledge one coordination message as the authenticated Company OS principal. The acknowledgement is idempotent and receipt-backed."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object","properties":{"company_id":{"type":"string"},"message_id":{"type":"string"}},"required":["message_id"]})
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(message_id) = params
+            .get("message_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_ack: message_id required");
+        };
+        let url = format!(
+            "{}/api/company/companies/{company_id}/agent-channel-messages/{message_id}/ack",
+            company_api_base()
+        );
+        let req = match authenticated_agent_mail_request(self.client.post(url).json(&json!({}))) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyAgentMailOverdueTool {
+    fn name(&self) -> &str {
+        "company_agent_mail_overdue"
+    }
+    fn description(&self) -> &str {
+        "List messages awaiting acknowledgement by the authenticated Company OS principal. Principal identity is never accepted as a tool argument."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"older_than_secs":{"type":"integer","minimum":0}},"required":["channel_id"]})
+    }
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let company_id = match Self::company_id(&params) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(channel_id) = params
+            .get("channel_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return ToolOutput::error("company_agent_mail_overdue: channel_id required");
+        };
+        let older = params
+            .get("older_than_secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        let url = format!(
+            "{}/api/company/companies/{company_id}/agent-channels/{channel_id}/overdue",
+            company_api_base()
+        );
+        let req = match authenticated_agent_mail_request(
+            self.client.get(url).query(&[("older_than_secs", older)]),
+        ) {
+            Ok(req) => req,
+            Err(error) => return error,
+        };
+        agent_mail_response(self.name(), req).await
+    }
+}
+
 // ── company_list_tasks ────────────────────────────────────────────────────────
 
 const TOOL_LIST_TASKS: &str = "company_list_tasks";
@@ -4876,17 +6209,95 @@ mod company_tool_scope_tests {
     }
 
     #[test]
-    fn inject_company_tool_defaults_from_scope() {
-        let _guard = CompanyToolScopeGuard::enter(
+    fn agent_mail_schemas_never_accept_identity_claims() {
+        let tools: Vec<Box<dyn Tool>> = vec![
+            Box::new(CompanyAgentMailInboxTool::new()),
+            Box::new(CompanyAgentMailReadTool::new()),
+            Box::new(CompanyAgentMailSendTool::new()),
+            Box::new(CompanyAgentMailAckTool::new()),
+            Box::new(CompanyAgentMailOverdueTool::new()),
+        ];
+        for tool in tools {
+            let schema = tool.parameters_schema();
+            let properties = schema["properties"].as_object().expect("properties");
+            assert!(
+                !properties.contains_key("actor"),
+                "{} accepts actor",
+                tool.name()
+            );
+            assert!(
+                !properties.contains_key("sender"),
+                "{} accepts sender",
+                tool.name()
+            );
+            assert!(
+                !properties.contains_key("principal"),
+                "{} accepts principal",
+                tool.name()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_mail_refuses_anonymous_runtime_identity() {
+        let _guard = env_lock().lock().expect("env lock");
+        let prior_company = std::env::var("HSM_COMPANY_ID").ok();
+        let prior_primary = std::env::var("HSM_COMPANY_PRINCIPAL_TOKEN").ok();
+        let prior_alias = std::env::var("HSM_PRINCIPAL_TOKEN").ok();
+        std::env::set_var("HSM_COMPANY_ID", uuid::Uuid::nil().to_string());
+        std::env::remove_var("HSM_COMPANY_PRINCIPAL_TOKEN");
+        std::env::remove_var("HSM_PRINCIPAL_TOKEN");
+
+        let output = CompanyAgentMailInboxTool::new().execute(json!({})).await;
+        assert!(!output.success);
+        assert!(output
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("anonymous identity fallback is forbidden"));
+
+        for (key, value) in [
+            ("HSM_COMPANY_ID", prior_company),
+            ("HSM_COMPANY_PRINCIPAL_TOKEN", prior_primary),
+            ("HSM_PRINCIPAL_TOKEN", prior_alias),
+        ] {
+            if let Some(value) = value {
+                std::env::set_var(key, value);
+            } else {
+                std::env::remove_var(key);
+            }
+        }
+    }
+
+    #[test]
+    fn company_tool_scope_never_mutates_process_globals() {
+        let source = include_str!("company_os_tools.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod company_tool_scope_tests")
+            .next()
+            .expect("company tool production source");
+        assert!(production.contains("tokio::task_local!"));
+        assert!(!production.contains("company_tool_scope_store"));
+        assert!(!production.contains("std::env::set_var(\"HSM_COMPANY_ID\""));
+        assert!(!production.contains("std::env::set_var(\"HSM_COMPANY_TASK_ID\""));
+    }
+
+    #[tokio::test]
+    async fn inject_company_tool_defaults_from_scope() {
+        let params = with_company_tool_scope(
             "11111111-1111-1111-1111-111111111111",
             "22222222-2222-2222-2222-222222222222",
-        );
-        let mut params = json!({
-            "title": "Investigate build failure",
-            "priority": 80,
-            "due_at": "2026-05-22T17:00:00Z"
-        });
-        inject_company_tool_defaults(&mut params);
+            async {
+                let mut params = json!({
+                    "title": "Investigate build failure",
+                    "priority": 80,
+                    "due_at": "2026-05-22T17:00:00Z"
+                });
+                inject_company_tool_defaults(&mut params);
+                params
+            },
+        )
+        .await;
         assert_eq!(
             params.get("company_id").and_then(|v| v.as_str()),
             Some("11111111-1111-1111-1111-111111111111")
@@ -4894,6 +6305,107 @@ mod company_tool_scope_tests {
         assert_eq!(
             params.get("task_id").and_then(|v| v.as_str()),
             Some("22222222-2222-2222-2222-222222222222")
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_company_tool_scopes_do_not_cross_contaminate() {
+        async fn scoped_params(company_id: &'static str, task_id: &'static str) -> Value {
+            with_company_tool_scope(company_id, task_id, async move {
+                tokio::task::yield_now().await;
+                let mut params = json!({});
+                inject_company_tool_defaults(&mut params);
+                params
+            })
+            .await
+        }
+
+        let first = tokio::spawn(scoped_params("company-a", "task-a"));
+        let second = tokio::spawn(scoped_params("company-b", "task-b"));
+        let (first, second) = tokio::join!(first, second);
+        let first = first.expect("first scope joins");
+        let second = second.expect("second scope joins");
+        assert_eq!(first["company_id"], "company-a");
+        assert_eq!(first["task_id"], "task-a");
+        assert_eq!(second["company_id"], "company-b");
+        assert_eq!(second["task_id"], "task-b");
+    }
+
+    #[test]
+    fn integration_import_auth_uses_operator_and_governance_credentials() {
+        let (operator, principal) = resolve_company_console_auth(|key| match key {
+            "OPERATOR_SECRET" => Some("operator-secret".to_string()),
+            "HSM_OPERATOR_SECRET" => Some("operator-fallback".to_string()),
+            "HSM_COMPANY_PRINCIPAL_TOKEN" => Some("principal-token".to_string()),
+            "HSM_PRINCIPAL_TOKEN" => Some("principal-fallback".to_string()),
+            _ => None,
+        });
+        assert_eq!(operator.as_deref(), Some("operator-secret"));
+        assert_eq!(principal.as_deref(), Some("principal-token"));
+
+        let request = apply_company_console_auth_values(
+            company_client().post("http://127.0.0.1:3050/api/integrations-discovery/import"),
+            operator.as_deref(),
+            principal.as_deref(),
+        )
+        .build()
+        .expect("build authenticated import request");
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer operator-secret")
+        );
+        assert_eq!(
+            request
+                .headers()
+                .get("x-hsm-principal-token")
+                .and_then(|value| value.to_str().ok()),
+            Some("principal-token")
+        );
+    }
+
+    #[test]
+    fn company_http_tools_prefer_the_canonical_server_bearer() {
+        let token = resolve_company_bearer(|key| match key {
+            "HSM_COMPANY_API_BEARER_TOKEN" => Some("canonical-bearer".to_string()),
+            "HSM_COMPANY_API_TOKEN" => Some("fallback-bearer".to_string()),
+            "HSM_COMPANY_API_BEARER" => Some("legacy-bearer".to_string()),
+            _ => None,
+        });
+        assert_eq!(token.as_deref(), Some("canonical-bearer"));
+
+        let legacy_only = resolve_company_bearer(|key| {
+            (key == "HSM_COMPANY_API_BEARER").then(|| "legacy-bearer".to_string())
+        });
+        assert_eq!(legacy_only.as_deref(), Some("legacy-bearer"));
+
+        let principal = resolve_company_principal(|key| match key {
+            "HSM_COMPANY_PRINCIPAL_TOKEN" => Some("principal-token".to_string()),
+            "HSM_PRINCIPAL_TOKEN" => Some("principal-fallback".to_string()),
+            _ => None,
+        });
+        let request = apply_company_api_auth_values(
+            company_client().post("http://127.0.0.1:3847/api/company/companies/example/tasks"),
+            token.as_deref(),
+            principal.as_deref(),
+        )
+        .build()
+        .expect("build authenticated Company OS request");
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer canonical-bearer")
+        );
+        assert_eq!(
+            request
+                .headers()
+                .get("x-hsm-principal-token")
+                .and_then(|value| value.to_str().ok()),
+            Some("principal-token")
         );
     }
 

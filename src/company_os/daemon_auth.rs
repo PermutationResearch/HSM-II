@@ -60,7 +60,14 @@ async fn company_daemon_token(pool: &sqlx::PgPool, company_id: Uuid) -> Option<S
     .await
     .ok()
     .flatten();
-    row.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    row.and_then(|stored| {
+        let context =
+            super::workspace_catalog::company_credential_context(company_id, "daemon_token");
+        super::workspace_catalog::decrypt_company_secret_stored_for(&context, &stored)
+            .ok()
+            .map(|plain| plain.trim().to_string())
+    })
+    .filter(|s| !s.is_empty())
 }
 
 fn token_matches(presented: &str, expected: &str) -> bool {
@@ -107,4 +114,45 @@ pub async fn verify_daemon_bearer(
         StatusCode::UNAUTHORIZED,
         Json(json!({ "error": "invalid daemon bearer token" })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn database_daemon_token_decrypts_the_company_bound_envelope(pool: sqlx::PgPool) {
+        let _env = super::super::workspace_catalog::credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('daemon-encrypted-token','Daemon encrypted token') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let context =
+            super::super::workspace_catalog::company_credential_context(company_id, "daemon_token");
+        let envelope = super::super::workspace_catalog::encrypt_credential_secret_for(
+            &context,
+            "daemon-secret",
+        )
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_credentials(company_id,provider_key,label,secret_value,status) VALUES($1,'daemon_token','Daemon',$2,'connected')",
+        )
+        .bind(company_id)
+        .bind(envelope)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            company_daemon_token(&pool, company_id).await.as_deref(),
+            Some("daemon-secret")
+        );
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
 }

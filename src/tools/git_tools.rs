@@ -239,6 +239,11 @@ impl Tool for GitDiffTool {
         }
 
         if let Some(commit) = params.get("commit").and_then(|v| v.as_str()) {
+            if commit.starts_with('-') {
+                return ToolOutput::error(
+                    "Git diff rejected: commit revision must not begin with '-'",
+                );
+            }
             args.push(commit.to_string());
         }
 
@@ -457,10 +462,20 @@ impl Tool for GitPushTool {
             .get("remote")
             .and_then(|v| v.as_str())
             .unwrap_or("origin");
+        if remote.starts_with('-') {
+            return ToolOutput::error(
+                "Git push rejected: remote must not begin with '-'".to_string(),
+            );
+        }
 
         let mut args = vec!["push".to_string(), remote.to_string()];
 
         if let Some(branch) = params.get("branch").and_then(|v| v.as_str()) {
+            if branch.starts_with('-') {
+                return ToolOutput::error(
+                    "Git push rejected: branch must not begin with '-'".to_string(),
+                );
+            }
             args.push(branch.to_string());
         }
 
@@ -526,10 +541,20 @@ impl Tool for GitPullTool {
             .get("remote")
             .and_then(|v| v.as_str())
             .unwrap_or("origin");
+        if remote.starts_with('-') {
+            return ToolOutput::error(
+                "Git pull rejected: remote must not begin with '-'".to_string(),
+            );
+        }
 
         let mut args = vec!["pull".to_string(), remote.to_string()];
 
         if let Some(branch) = params.get("branch").and_then(|v| v.as_str()) {
+            if branch.starts_with('-') {
+                return ToolOutput::error(
+                    "Git pull rejected: branch must not begin with '-'".to_string(),
+                );
+            }
             args.push(branch.to_string());
         }
 
@@ -767,5 +792,156 @@ impl Tool for GitCloneTool {
 impl Default for GitCloneTool {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn init_test_repository(path: &std::path::Path) {
+        let output = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(path)
+            .output()
+            .expect("git init must start");
+        assert!(output.status.success(), "git init failed: {output:?}");
+    }
+
+    fn run_test_git(path: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .output()
+            .expect("git command must start");
+        assert!(output.status.success(), "git {args:?} failed: {output:?}");
+    }
+
+    #[tokio::test]
+    async fn git_push_rejects_option_like_branch_before_execution() {
+        let repository = tempfile::tempdir().expect("git push repository");
+        let output = GitPushTool::new()
+            .execute(json!({
+                "working_dir": repository.path(),
+                "remote": "origin",
+                "branch": "--mirror"
+            }))
+            .await;
+
+        assert!(!output.success, "option-like branch must fail: {output:?}");
+        assert_eq!(
+            output.error.as_deref(),
+            Some("Git push rejected: branch must not begin with '-'")
+        );
+    }
+
+    #[tokio::test]
+    async fn git_push_rejects_option_like_remote_before_execution() {
+        let repository = tempfile::tempdir().expect("git push repository");
+        let output = GitPushTool::new()
+            .execute(json!({
+                "working_dir": repository.path(),
+                "remote": "--mirror"
+            }))
+            .await;
+
+        assert!(!output.success, "option-like remote must fail: {output:?}");
+        assert_eq!(
+            output.error.as_deref(),
+            Some("Git push rejected: remote must not begin with '-'")
+        );
+    }
+
+    #[tokio::test]
+    async fn git_pull_rejects_option_like_remote_and_branch_before_execution() {
+        let repository = tempfile::tempdir().expect("git pull repository");
+        for (remote, branch, expected) in [
+            (
+                "--rebase",
+                None,
+                "Git pull rejected: remote must not begin with '-'",
+            ),
+            (
+                "origin",
+                Some("--rebase"),
+                "Git pull rejected: branch must not begin with '-'",
+            ),
+        ] {
+            let output = GitPullTool::new()
+                .execute(json!({
+                    "working_dir": repository.path(),
+                    "remote": remote,
+                    "branch": branch
+                }))
+                .await;
+
+            assert!(
+                !output.success,
+                "option-like argument must fail: {output:?}"
+            );
+            assert_eq!(output.error.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn git_diff_rejects_option_like_commit_without_creating_output_file() {
+        let root = tempfile::tempdir().expect("git diff test root");
+        let repository = root.path().join("repository");
+        std::fs::create_dir(&repository).expect("repository directory");
+        init_test_repository(&repository);
+        let outside = root.path().join("outside.patch");
+
+        let output = GitDiffTool::new()
+            .execute(json!({
+                "working_dir": repository,
+                "commit": format!("--output={}", outside.display())
+            }))
+            .await;
+
+        assert!(
+            !output.success,
+            "option-like revision must be rejected: {output:?}"
+        );
+        assert_eq!(
+            output.error.as_deref(),
+            Some("Git diff rejected: commit revision must not begin with '-'")
+        );
+        assert!(!outside.exists(), "untrusted revision created {outside:?}");
+    }
+
+    #[tokio::test]
+    async fn git_diff_accepts_revision_and_keeps_option_like_file_as_pathspec() {
+        let repository = tempfile::tempdir().expect("git diff repository");
+        init_test_repository(repository.path());
+        let option_like_file = repository.path().join("--stat");
+        std::fs::write(&option_like_file, "before\n").expect("initial file");
+        run_test_git(repository.path(), &["add", "--", "--stat"]);
+        run_test_git(
+            repository.path(),
+            &[
+                "-c",
+                "user.name=HSM Test",
+                "-c",
+                "user.email=hsm@example.test",
+                "commit",
+                "--quiet",
+                "-m",
+                "initial",
+            ],
+        );
+        std::fs::write(&option_like_file, "after\n").expect("modified file");
+
+        let output = GitDiffTool::new()
+            .execute(json!({
+                "working_dir": repository.path(),
+                "commit": "HEAD",
+                "file": "--stat"
+            }))
+            .await;
+
+        assert!(output.success, "valid revision must work: {output:?}");
+        assert!(output.result.contains("diff --git a/--stat b/--stat"));
+        assert!(output.result.contains("+after"));
     }
 }

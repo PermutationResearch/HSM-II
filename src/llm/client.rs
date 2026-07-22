@@ -27,6 +27,37 @@ const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 struct LlmHttpError {
     status: u16,
     body: String,
+    /// Parsed `Retry-After` response header, when the provider sent one.
+    retry_after_ms: Option<u64>,
+}
+
+/// Provider-requested minimum wait from a `Retry-After` header, accepting the
+/// delta-seconds and HTTP-date forms. Capping is the caller's policy.
+fn retry_after_ms_from_headers(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs.is_finite() && secs >= 0.0 {
+            return Some((secs * 1000.0) as u64);
+        }
+        return None;
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    let delta_ms = when.timestamp_millis() - chrono::Utc::now().timestamp_millis();
+    Some(delta_ms.max(0) as u64)
+}
+
+/// Ceiling for honoring provider `Retry-After` hints so a hostile or
+/// misconfigured header cannot stall the retry loop.
+const RETRY_AFTER_CAP_MS: u64 = 60_000;
+
+/// Next retry delay: exponential backoff floored by the provider's
+/// (capped) `Retry-After` hint.
+fn effective_retry_delay(backoff_ms: u64, retry_after_ms: Option<u64>) -> u64 {
+    backoff_ms.max(retry_after_ms.unwrap_or(0).min(RETRY_AFTER_CAP_MS))
 }
 
 impl std::fmt::Display for LlmHttpError {
@@ -1026,10 +1057,12 @@ impl LlmClient {
         base_url: &str,
     ) -> Result<LlmResponse> {
         let mut last_error = None;
+        let mut retry_after_hint: Option<u64> = None;
 
         for attempt in 0..=self.retry_config.max_retries {
             if attempt > 0 {
-                let delay = self.calculate_backoff(attempt);
+                let delay =
+                    effective_retry_delay(self.calculate_backoff(attempt), retry_after_hint.take());
                 warn!(
                     provider = %provider_label,
                     attempt = attempt,
@@ -1064,6 +1097,8 @@ impl LlmClient {
                             );
                             return Err(e);
                         }
+                        // Honor the provider's Retry-After on retryable errors.
+                        retry_after_hint = http.retry_after_ms;
                     }
                     last_error = Some(e);
                 }
@@ -1311,12 +1346,14 @@ impl LlmClient {
         let status = response.status();
 
         if !status.is_success() {
+            let retry_after_ms = retry_after_ms_from_headers(response.headers());
             let error_text = read_response_text_limited(response)
                 .await
                 .unwrap_or_default();
             return Err(anyhow::Error::new(LlmHttpError {
                 status: status.as_u16(),
                 body: error_text,
+                retry_after_ms,
             }));
         }
 
@@ -1651,6 +1688,7 @@ mod tests {
         let e = anyhow::Error::new(LlmHttpError {
             status: 429,
             body: "{\"error\":\"quota\"}".to_string(),
+            retry_after_ms: None,
         });
         let he = root_http_err(&e).expect("root http");
         assert!(he.is_client_error());
@@ -1662,10 +1700,38 @@ mod tests {
         let inner = anyhow::Error::new(LlmHttpError {
             status: 429,
             body: "{}".into(),
+            retry_after_ms: None,
         });
         let e: anyhow::Error = inner.context("outer wrap");
         let he = root_http_err(&e).expect("nested");
         assert!(he.is_client_error());
         assert_eq!(he.status, 429);
+    }
+
+    #[test]
+    fn retry_after_header_parses_seconds_and_rejects_garbage() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "2".parse().unwrap());
+        assert_eq!(retry_after_ms_from_headers(&headers), Some(2000));
+        headers.insert(reqwest::header::RETRY_AFTER, "1.5".parse().unwrap());
+        assert_eq!(retry_after_ms_from_headers(&headers), Some(1500));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "not-a-duration".parse().unwrap(),
+        );
+        assert_eq!(retry_after_ms_from_headers(&headers), None);
+        headers.remove(reqwest::header::RETRY_AFTER);
+        assert_eq!(retry_after_ms_from_headers(&headers), None);
+    }
+
+    #[test]
+    fn retry_after_floors_backoff_and_is_capped() {
+        assert_eq!(effective_retry_delay(1000, Some(2500)), 2500);
+        assert_eq!(effective_retry_delay(4000, Some(2500)), 4000);
+        assert_eq!(
+            effective_retry_delay(1000, Some(600_000)),
+            RETRY_AFTER_CAP_MS
+        );
+        assert_eq!(effective_retry_delay(1000, None), 1000);
     }
 }

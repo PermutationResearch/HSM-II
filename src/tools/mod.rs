@@ -45,8 +45,10 @@
 //! - Memory for experience recording
 //! - Council for complex decisions
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 pub mod bash_policy;
 pub mod coding_primitives_tools;
@@ -64,12 +66,17 @@ pub mod tool_permissions;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;
+pub mod company_validation_tools;
 pub mod company_web_extract;
+pub mod company_work_package_tools;
 pub mod firecrawl_tool;
 pub mod web_ingest;
+pub mod web_run;
 pub mod web_search;
 
 // New comprehensive tool modules
+pub mod agent_channel_tool;
+pub mod agent_tools_facade;
 pub mod api_tools;
 pub mod apple_container_tool;
 pub mod browser_tools;
@@ -85,7 +92,16 @@ pub use coding_primitives_tools::{
     CompanyUriResolveTool, DapBridgeRequestTool, EditPreviewCreateTool, EditResolveApplyTool,
     LspBridgeRequestTool, MemoryCheckpointActionTool, WorktreeSwarmPlanTool,
 };
+pub use company_validation_tools::{
+    CompanyValidationClaimTool, CompanyValidationClaimsListTool, CompanyValidationCompleteTool,
+    CompanyValidationFailTool, CompanyValidationHeartbeatTool,
+};
 pub use company_web_extract::CompanyWebExtractTool;
+pub use company_work_package_tools::{
+    CompanyContextCanvasBranchTool, CompanyDaemonInstallTool, CompanyDaemonValidateTool,
+    CompanyDaemonWakeTool, CompanyHaloTraceReportTool, CompanyWorkflowCompileTool,
+    CompanyWorkflowDoctorTool, CompanyWorkflowTriggerTool,
+};
 pub use file_tools::{EditTool, ReadTool, WriteTool};
 pub use firecrawl_tool::FirecrawlScrapeTool;
 pub use integrated_executor::IntegratedToolExecutor;
@@ -161,18 +177,24 @@ pub use batch_tools::{ExecuteToolsBatchTool, EXECUTE_TOOLS_BATCH};
 pub mod finalize_tool;
 pub use finalize_tool::FinalizeResponseTool;
 
+/// Goal-graph tools: plans become ledger state (ATG decomposition lane).
+pub mod company_goal_tools;
+pub use company_goal_tools::CompanyPlanMaterializeTool;
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_os_tools;
 pub use company_os_tools::{
-    BaseLayerBrowserSessionTool, CompanyAgentRunFeedbackTool, CompanyBrowserSnapshotCaptureTool,
+    BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
+    CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
+    CompanyAgentRunFeedbackTool, CompanyBeadsInsightTool, CompanyBrowserSnapshotCaptureTool,
     CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
-    CompanyListTasksTool, CompanyMemoryAppendTool, CompanyMemoryIngestFileTool,
-    CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool, CompanyMemorySearchTool,
-    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
-    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySnapshotSessionRunTool,
-    CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
-    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool, CompanyWebSearchTool,
-    CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
+    CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
+    CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
+    CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyPersonaSidecarStatusTool,
+    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool, CompanyScenarioRunTool,
+    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
+    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
+    CompanyWebSearchTool, CompanyWidebandSearchTool, CompanyWorkspaceSessionRunTool,
+    WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -196,8 +218,474 @@ pub trait Tool: Send + Sync {
     /// JSON schema for tool parameters
     fn parameters_schema(&self) -> Value;
 
+    /// Canonical runtime policy metadata for this tool.
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations::for_tool(self.name(), &self.parameters_schema())
+    }
+
+    /// Canonical, schema-rich description of this tool. Existing tools receive a
+    /// backward-compatible descriptor without needing to change their implementation.
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor::new(
+            self.name(),
+            "1",
+            self.description(),
+            canonical_tool_input_schema(self.name(), self.parameters_schema()),
+        )
+        .with_annotations(self.annotations())
+    }
+
     /// Execute the tool with given parameters
     async fn execute(&self, params: Value) -> ToolOutput;
+}
+
+fn canonical_tool_input_schema(tool_name: &str, mut schema: Value) -> Value {
+    if tool_name.eq_ignore_ascii_case("archive_create") {
+        if let Some(files) = schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .and_then(|properties| properties.get_mut("files"))
+            .and_then(Value::as_object_mut)
+        {
+            files.remove("type");
+            files.insert(
+                "oneOf".into(),
+                serde_json::json!([
+                    {"type": "string", "minLength": 1},
+                    {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string", "minLength": 1}
+                    }
+                ]),
+            );
+        }
+    }
+    schema
+}
+
+/// Governance and execution annotations projected with a tool descriptor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAnnotations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+}
+
+impl ToolAnnotations {
+    /// Derive the policy metadata used by both descriptor projection and live
+    /// registry enforcement. Unknown names fail closed as unclassified mutations.
+    pub fn for_tool(tool_name: &str, params_or_schema: &Value) -> Self {
+        let is_schema = params_or_schema.get("type").and_then(Value::as_str) == Some("object")
+            && params_or_schema
+                .get("properties")
+                .is_some_and(Value::is_object);
+        let effect = canonical_tool_effect(tool_name, params_or_schema);
+        let (safety, mut approval) = match effect {
+            "read_only" => ("safe", "none"),
+            "network_request" => ("external_read", "none"),
+            "external_mutation" | "notification" => ("external_mutation", "runtime_policy"),
+            "file_modification" | "database_mutation" => ("mutating", "runtime_policy"),
+            "code_execution" => ("privileged", "runtime_policy"),
+            _ => ("restricted", "denied"),
+        };
+        if tool_name.eq_ignore_ascii_case("env")
+            && (is_schema || params_or_schema.get("set").is_some_and(Value::is_object))
+        {
+            approval = "required";
+        }
+        Self {
+            safety: Some(safety.into()),
+            effect: Some(effect.into()),
+            permissions: canonical_tool_permissions(tool_name, effect)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            approval: Some(approval.into()),
+        }
+    }
+}
+
+fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static str {
+    let name = tool_name.to_ascii_lowercase();
+    let is_schema = params_or_schema.get("type").and_then(Value::as_str) == Some("object")
+        && params_or_schema
+            .get("properties")
+            .is_some_and(Value::is_object);
+    match name.as_str() {
+        "read"
+        | "read_file"
+        | "file_view"
+        | "file_info"
+        | "list_directory"
+        | "ls"
+        | "grep"
+        | "find"
+        | "search_files"
+        | "git_status"
+        | "git_log"
+        | "git_diff"
+        | "calculator"
+        | "convert"
+        | "random"
+        | "json_parse"
+        | "json_validate"
+        | "base64"
+        | "url"
+        | "markdown"
+        | "csv_parse"
+        | "csv_generate"
+        | "text_replace"
+        | "text_split"
+        | "text_join"
+        | "text_case"
+        | "text_truncate"
+        | "word_count"
+        | "text_diff"
+        | "regex_extract"
+        | "template"
+        | "hash"
+        | "uuid"
+        | "datetime"
+        | "system_info"
+        | "disk_usage"
+        | "process_list"
+        | "rlm_trajectory"
+        | "predict"
+        | "read_eml"
+        | "maildir_list"
+        | "maildir_read"
+        | "skills_list"
+        | "skill_md_read"
+        | "skill_resource_read"
+        | "read_operations"
+        | "list_tickets"
+        | "finalize_response"
+        | "worktree_swarm_plan"
+        | "edit_preview_create"
+        | "check_feature_flag"
+        | "get_flag_stats"
+        | "company_uri_resolve"
+        | "company_beads_insight"
+        | "company_persona_sidecar_status"
+        | "company_daemon_validate"
+        | "company_workflow_compile"
+        | "company_workflow_doctor"
+        | "company_memory_search"
+        | "company_memory_list_artifacts"
+        | "company_list_tasks"
+        | "company_agent_mail_inbox"
+        | "company_agent_mail_read"
+        | "company_agent_mail_overdue"
+        | "company_tool_discover"
+        | "company_tool_describe"
+        | "company_schema_catalog"
+        | "company_schema_search"
+        | "company_schema_describe"
+        | "company_sql_query"
+        | "company_schema_evolution"
+        | "company_validation_claims_list" => "read_only",
+        "env" => {
+            if is_schema || params_or_schema.get("set").is_some_and(Value::is_object) {
+                "file_modification"
+            } else {
+                "read_only"
+            }
+        }
+        "company_agent_mail_send" | "company_agent_mail_ack" => "database_mutation",
+        "write" | "write_file" | "edit" | "edit_file" | "archive_create" | "archive_extract"
+        | "git_add" | "git_commit" | "git_checkout" | "git_merge" | "git_reset" | "git_stash"
+        | "git_branch" | "git_clone" | "git_pull" | "edit_resolve_apply" => "file_modification",
+        "bash"
+        | "exec"
+        | "rlm_process"
+        | "execute_tools_batch"
+        | "dap_bridge_request"
+        | "lsp_bridge_request"
+        | "company_sandbox_exec"
+        | "workspace_colgrep"
+        | "company_ocr_extract" => "code_execution",
+        "http" | "fetch" | "curl" | "http_request" => {
+            if is_schema {
+                return "external_mutation";
+            }
+            let method = params_or_schema
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_ascii_uppercase();
+            if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+                "network_request"
+            } else {
+                "external_mutation"
+            }
+        }
+        "webhook_send" | "git_push" | "browser_use_run" | "browser_click" | "browser_type" => {
+            "external_mutation"
+        }
+        "web_search"
+        | "firecrawl_scrape"
+        | "company_web_search"
+        | "company_web_extract"
+        | "company_integration_discover"
+        | "company_wideband_search"
+        | "browser_navigate"
+        | "browser_screenshot"
+        | "browser_get_text"
+        | "browser_wait"
+        | "browser_close" => "network_request",
+        "company_create_task"
+        | "company_update_task"
+        | "company_memory_append"
+        | "company_run_feedback_append"
+        | "company_promote_feedback_to_task"
+        | "company_task_requires_human"
+        | "company_memory_ingest_file"
+        | "company_memory_ingest_web"
+        | "company_scenario_run"
+        | "company_integration_import"
+        | "company_daemon_install"
+        | "company_daemon_wake"
+        | "company_workflow_trigger"
+        | "company_halo_trace_report"
+        | "company_context_canvas_branch"
+        | "company_plan_materialize"
+        | "company_tool_call"
+        | "company_tools_batch"
+        | "baselayer_browser_session"
+        | "company_retrieval_program_run"
+        | "company_snapshot_session_run"
+        | "company_workspace_session_run"
+        | "company_dynamic_workflow_run"
+        | "company_browser_snapshot_capture"
+        | "create_feature_flag"
+        | "update_flag_rollout"
+        | "emergency_rollback"
+        | "memory_checkpoint_action"
+        | "company_validation_claim"
+        | "company_validation_heartbeat"
+        | "company_validation_complete"
+        | "company_validation_fail" => "database_mutation",
+        _ => "unclassified_mutation",
+    }
+}
+
+fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str> {
+    let name = tool_name.to_ascii_lowercase();
+    match effect {
+        "network_request" => vec!["network:read"],
+        "external_mutation" | "notification" => match name.as_str() {
+            "git_push" => vec!["filesystem:read", "subprocess:execute", "network:write"],
+            _ => vec!["network:write"],
+        },
+        "code_execution" => vec!["subprocess:execute"],
+        "file_modification" => match name.as_str() {
+            "git_clone" | "git_pull" => vec!["filesystem:write", "network:write"],
+            _ => vec!["filesystem:write"],
+        },
+        "database_mutation" => vec!["database:write"],
+        "read_only" => match name.as_str() {
+            "read"
+            | "read_file"
+            | "file_view"
+            | "file_info"
+            | "list_directory"
+            | "ls"
+            | "grep"
+            | "find"
+            | "search_files"
+            | "git_status"
+            | "git_log"
+            | "git_diff"
+            | "read_eml"
+            | "maildir_list"
+            | "maildir_read"
+            | "skill_md_read"
+            | "skill_resource_read"
+            | "worktree_swarm_plan"
+            | "edit_preview_create" => {
+                vec!["filesystem:read"]
+            }
+            "company_beads_insight"
+            | "company_persona_sidecar_status"
+            | "company_daemon_validate"
+            | "company_workflow_compile"
+            | "company_workflow_doctor"
+            | "company_memory_search"
+            | "company_memory_list_artifacts"
+            | "company_list_tasks"
+            | "company_agent_mail_inbox"
+            | "company_agent_mail_read"
+            | "company_agent_mail_overdue"
+            | "company_tool_discover"
+            | "company_tool_describe"
+            | "company_schema_catalog"
+            | "company_schema_search"
+            | "company_schema_describe"
+            | "company_sql_query"
+            | "company_schema_evolution" => vec!["database:read"],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// One canonical definition from which registry, MCP, OpenAPI, CLI, and skill
+/// projections can be generated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDescriptor {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub output_schema: Option<Value>,
+    pub annotations: ToolAnnotations,
+    pub examples: Vec<Value>,
+    pub instructions: Option<String>,
+    pub suggested_actions: Vec<String>,
+}
+
+impl ToolDescriptor {
+    pub fn new(
+        name: impl Into<String>,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            description: description.into(),
+            input_schema,
+            output_schema: None,
+            annotations: ToolAnnotations::default(),
+            examples: Vec::new(),
+            instructions: None,
+            suggested_actions: Vec::new(),
+        }
+    }
+
+    pub fn with_output_schema(mut self, schema: Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = annotations;
+        self
+    }
+
+    pub fn with_examples(mut self, examples: Vec<Value>) -> Self {
+        self.examples = examples;
+        self
+    }
+
+    pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
+
+    pub fn with_suggested_actions(mut self, actions: Vec<String>) -> Self {
+        self.suggested_actions = actions;
+        self
+    }
+
+    pub fn descriptor_hash(&self) -> String {
+        let hash_input = serde_json::json!({
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "input_schema": self.input_schema,
+            "output_schema": self.output_schema,
+            "annotations": self.annotations,
+            "examples": self.examples,
+            "instructions": self.instructions,
+            "suggested_actions": self.suggested_actions,
+        });
+        let canonical = canonicalize_json(&hash_input);
+        let bytes = serde_json::to_vec(&canonical).expect("tool descriptor is JSON serializable");
+        format!("{:x}", Sha256::digest(bytes))
+    }
+}
+
+impl Serialize for ToolDescriptor {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("ToolDescriptor", 10)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("version", &self.version)?;
+        state.serialize_field("description", &self.description)?;
+        state.serialize_field("input_schema", &self.input_schema)?;
+        state.serialize_field("output_schema", &self.output_schema)?;
+        state.serialize_field("annotations", &self.annotations)?;
+        state.serialize_field("examples", &self.examples)?;
+        state.serialize_field("instructions", &self.instructions)?;
+        state.serialize_field("suggested_actions", &self.suggested_actions)?;
+        state.serialize_field("descriptor_hash", &self.descriptor_hash())?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolDescriptor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct WireDescriptor {
+            name: String,
+            version: String,
+            description: String,
+            input_schema: Value,
+            #[serde(default)]
+            output_schema: Option<Value>,
+            #[serde(default)]
+            annotations: ToolAnnotations,
+            #[serde(default)]
+            examples: Vec<Value>,
+            #[serde(default)]
+            instructions: Option<String>,
+            #[serde(default)]
+            suggested_actions: Vec<String>,
+            #[serde(default, rename = "descriptor_hash")]
+            _supplied_hash: Option<String>,
+        }
+        let wire = WireDescriptor::deserialize(deserializer)?;
+        Ok(Self {
+            name: wire.name,
+            version: wire.version,
+            description: wire.description,
+            input_schema: wire.input_schema,
+            output_schema: wire.output_schema,
+            annotations: wire.annotations,
+            examples: wire.examples,
+            instructions: wire.instructions,
+            suggested_actions: wire.suggested_actions,
+        })
+    }
+}
+
+fn canonicalize_json(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<_> = object.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), canonicalize_json(&object[key])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
+        other => other.clone(),
+    }
 }
 
 /// Output from a tool execution
@@ -205,6 +693,8 @@ pub trait Tool: Send + Sync {
 pub struct ToolOutput {
     pub success: bool,
     pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
     pub error: Option<String>,
     pub metadata: Option<Value>,
 }
@@ -214,6 +704,7 @@ impl ToolOutput {
         Self {
             success: true,
             result: result.into(),
+            data: None,
             error: None,
             metadata: None,
         }
@@ -223,6 +714,7 @@ impl ToolOutput {
         Self {
             success: false,
             result: String::new(),
+            data: None,
             error: Some(error.into()),
             metadata: None,
         }
@@ -230,6 +722,11 @@ impl ToolOutput {
 
     pub fn with_metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
         self
     }
 
@@ -343,6 +840,327 @@ pub fn object_schema(properties: Vec<(&str, &str, bool)>) -> Value {
     })
 }
 
+#[cfg(test)]
+mod descriptor_tests {
+    use super::*;
+    use serde_json::json;
+
+    struct LegacyTool;
+
+    #[async_trait::async_trait]
+    impl Tool for LegacyTool {
+        fn name(&self) -> &str {
+            "legacy"
+        }
+
+        fn description(&self) -> &str {
+            "legacy tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"value": {"type": "string"}}})
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            ToolOutput::success("ok")
+        }
+    }
+
+    #[test]
+    fn legacy_tool_gets_a_stable_default_descriptor() {
+        let first = LegacyTool.descriptor();
+        let second = LegacyTool.descriptor();
+
+        assert_eq!(first.name, "legacy");
+        assert_eq!(first.version, "1");
+        assert_eq!(first.description, "legacy tool");
+        assert_eq!(first.input_schema, LegacyTool.parameters_schema());
+        assert_eq!(first.output_schema, None);
+        assert_eq!(first.descriptor_hash(), second.descriptor_hash());
+        assert_eq!(first.descriptor_hash().len(), 64);
+    }
+
+    #[test]
+    fn archive_create_descriptor_accepts_string_or_string_array_sources() {
+        let descriptor = ArchiveCreateTool::new().descriptor();
+        let files = &descriptor.input_schema["properties"]["files"];
+        let alternatives = files["oneOf"]
+            .as_array()
+            .expect("archive_create.files must advertise both supported representations");
+
+        assert!(alternatives.iter().any(|schema| schema["type"] == "string"));
+        assert!(alternatives
+            .iter()
+            .any(|schema| { schema["type"] == "array" && schema["items"]["type"] == "string" }));
+    }
+
+    #[test]
+    fn descriptor_hash_is_independent_of_json_object_key_order() {
+        let left = ToolDescriptor::new(
+            "ordered",
+            "1",
+            "hash test",
+            json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "number"}}}),
+        );
+        let right = ToolDescriptor::new(
+            "ordered",
+            "1",
+            "hash test",
+            json!({"properties": {"b": {"type": "number"}, "a": {"type": "string"}}, "type": "object"}),
+        );
+
+        assert_eq!(left.descriptor_hash(), right.descriptor_hash());
+    }
+
+    #[test]
+    fn tool_output_can_carry_structured_data_without_losing_text() {
+        let output = ToolOutput::success("human readable")
+            .with_data(json!({"customer_id": 42}))
+            .with_metadata(json!({"source": "test"}));
+
+        assert!(output.success);
+        assert_eq!(output.result, "human readable");
+        assert_eq!(output.data, Some(json!({"customer_id": 42})));
+        assert_eq!(output.metadata, Some(json!({"source": "test"})));
+    }
+
+    #[test]
+    fn production_tool_descriptor_has_canonical_runtime_policy_annotations() {
+        let bash = BashTool::new().descriptor();
+        assert_eq!(bash.annotations.effect.as_deref(), Some("code_execution"));
+        assert_eq!(bash.annotations.approval.as_deref(), Some("runtime_policy"));
+        assert!(bash
+            .annotations
+            .permissions
+            .contains(&"subprocess:execute".into()));
+
+        let read = ReadTool::new().descriptor();
+        assert_eq!(read.annotations.effect.as_deref(), Some("read_only"));
+        assert_eq!(read.annotations.approval.as_deref(), Some("none"));
+
+        let plan = CompanyPlanMaterializeTool::new().descriptor();
+        assert_eq!(
+            plan.annotations.effect.as_deref(),
+            Some("database_mutation"),
+            "materializing a goal and task DAG must pass mutation policy"
+        );
+        assert_eq!(plan.annotations.approval.as_deref(), Some("runtime_policy"));
+    }
+
+    #[test]
+    fn company_os_annotations_distinguish_real_mutations_from_reads() {
+        for name in [
+            "company_create_task",
+            "company_update_task",
+            "company_memory_append",
+            "company_run_feedback_append",
+            "company_promote_feedback_to_task",
+            "company_task_requires_human",
+            "company_dynamic_workflow_run",
+            "company_snapshot_session_run",
+            "company_agent_mail_send",
+            "company_agent_mail_ack",
+        ] {
+            assert_eq!(
+                ToolAnnotations::for_tool(name, &json!({}))
+                    .effect
+                    .as_deref(),
+                Some("database_mutation"),
+                "{name} must use mutation controls"
+            );
+        }
+
+        for name in [
+            "company_memory_search",
+            "company_memory_list_artifacts",
+            "company_list_tasks",
+            "company_agent_mail_inbox",
+            "company_agent_mail_read",
+            "company_agent_mail_overdue",
+            "company_persona_sidecar_status",
+            "company_tool_discover",
+            "company_tool_describe",
+            "company_schema_search",
+            "company_sql_query",
+            "skills_list",
+            "skill_md_read",
+            "skill_resource_read",
+            "read_operations",
+            "list_tickets",
+        ] {
+            assert_eq!(
+                ToolAnnotations::for_tool(name, &json!({}))
+                    .effect
+                    .as_deref(),
+                Some("read_only"),
+                "{name} must retain read-only concurrency and retry policy"
+            );
+        }
+
+        assert_eq!(
+            ToolAnnotations::for_tool("company_future_unknown_action", &json!({}))
+                .effect
+                .as_deref(),
+            Some("unclassified_mutation")
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("company_future_email_action", &json!({}))
+                .effect
+                .as_deref(),
+            Some("unclassified_mutation")
+        );
+    }
+
+    #[test]
+    fn annotations_distinguish_external_reads_from_external_side_effects() {
+        assert_eq!(
+            ToolAnnotations::for_tool("http_request", &json!({"method": "GET"}))
+                .effect
+                .as_deref(),
+            Some("network_request")
+        );
+        for (name, params) in [
+            ("http_request", json!({"method": "POST"})),
+            ("http_request", json!({"method": "DELETE"})),
+            ("webhook_send", json!({})),
+            ("git_push", json!({})),
+            ("browser_click", json!({})),
+            ("browser_type", json!({})),
+        ] {
+            assert_eq!(
+                ToolAnnotations::for_tool(name, &params).effect.as_deref(),
+                Some("external_mutation"),
+                "{name} {params} must use mutation controls"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_annotations_are_parameter_sensitive_and_require_approval_for_set() {
+        for params in [json!({"get": "PATH"}), json!({"list": true})] {
+            let annotations = ToolAnnotations::for_tool("env", &params);
+            assert_eq!(annotations.effect.as_deref(), Some("read_only"));
+            assert_eq!(annotations.approval.as_deref(), Some("none"));
+        }
+
+        let set = ToolAnnotations::for_tool(
+            "env",
+            &json!({"set": {"HSM_REGISTRY_TEST_SECRET": "sensitive"}}),
+        );
+        assert_eq!(set.effect.as_deref(), Some("file_modification"));
+        assert_eq!(set.approval.as_deref(), Some("required"));
+        assert_eq!(set.permissions, vec!["filesystem:write"]);
+    }
+
+    #[test]
+    fn parameter_sensitive_static_descriptors_conservatively_expose_authority() {
+        let http = ToolAnnotations::for_tool(
+            "http_request",
+            &json!({
+                "type": "object",
+                "properties": {"method": {"type": "string"}}
+            }),
+        );
+        assert_eq!(http.effect.as_deref(), Some("external_mutation"));
+        assert_eq!(http.approval.as_deref(), Some("runtime_policy"));
+        assert!(http.permissions.contains(&"network:write".into()));
+
+        let env = ToolAnnotations::for_tool(
+            "env",
+            &json!({
+                "type": "object",
+                "properties": {"get": {"type": "string"}, "set": {"type": "object"}}
+            }),
+        );
+        assert_eq!(env.effect.as_deref(), Some("file_modification"));
+        assert_eq!(env.approval.as_deref(), Some("required"));
+        assert!(env.permissions.contains(&"filesystem:write".into()));
+    }
+
+    #[test]
+    fn default_annotations_grant_only_the_minimum_declared_capability() {
+        assert_eq!(
+            ToolAnnotations::for_tool("read", &json!({})).permissions,
+            vec!["filesystem:read"]
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("company_list_tasks", &json!({})).permissions,
+            vec!["database:read"]
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("http_request", &json!({"method": "GET"})).permissions,
+            vec!["network:read"]
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("http_request", &json!({"method": "POST"})).permissions,
+            vec!["network:write"]
+        );
+        assert_eq!(
+            ToolAnnotations::for_tool("git_push", &json!({})).permissions,
+            vec!["filesystem:read", "subprocess:execute", "network:write"]
+        );
+        assert!(ToolAnnotations::for_tool("calculator", &json!({}))
+            .permissions
+            .is_empty());
+    }
+
+    #[test]
+    fn every_registered_production_tool_has_an_explicit_effect() {
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        register_all_tools(&mut registry);
+        let mut unclassified: Vec<String> = registry
+            .get_schemas()
+            .into_iter()
+            .filter(|schema| schema["function"]["annotations"]["effect"] == "unclassified_mutation")
+            .filter_map(|schema| schema["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        unclassified.sort();
+
+        assert!(
+            unclassified.is_empty(),
+            "registered tools missing explicit effects: {unclassified:?}"
+        );
+    }
+
+    #[test]
+    fn descriptor_hash_accessor_tracks_public_field_mutation() {
+        let mut descriptor = LegacyTool.descriptor();
+        let before = descriptor.descriptor_hash();
+        descriptor.description = "changed description".into();
+
+        assert_ne!(descriptor.descriptor_hash(), before);
+    }
+
+    #[test]
+    fn descriptor_deserialization_does_not_trust_a_supplied_hash() {
+        let descriptor = LegacyTool.descriptor();
+        let mut encoded = serde_json::to_value(&descriptor).expect("serialize descriptor");
+        encoded["descriptor_hash"] = json!("forged");
+
+        let decoded: ToolDescriptor =
+            serde_json::from_value(encoded).expect("deserialize descriptor");
+        assert_ne!(decoded.descriptor_hash(), "forged");
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap()["descriptor_hash"],
+            decoded.descriptor_hash()
+        );
+    }
+
+    #[test]
+    fn legacy_tool_output_json_deserializes_without_structured_data() {
+        let output: ToolOutput = serde_json::from_value(json!({
+            "success": true,
+            "result": "legacy",
+            "error": null,
+            "metadata": null
+        }))
+        .expect("legacy output remains compatible");
+
+        assert_eq!(output.data, None);
+        assert!(serde_json::to_value(output).unwrap().get("data").is_none());
+    }
+}
+
 /// Register all 60+ tools in a registry
 pub fn register_all_tools(registry: &mut ToolRegistry) {
     use std::sync::Arc;
@@ -400,6 +1218,22 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyTaskRequiresHumanTool::new()));
     registry.register(Arc::new(CompanyToolDiscoverTool::new()));
     registry.register(Arc::new(CompanyIntegrationDiscoverTool::new()));
+    registry.register(Arc::new(CompanyIntegrationImportTool::new()));
+    registry.register(Arc::new(CompanyBeadsInsightTool::new()));
+    registry.register(Arc::new(CompanyDaemonValidateTool::new()));
+    registry.register(Arc::new(CompanyDaemonInstallTool::new()));
+    registry.register(Arc::new(CompanyDaemonWakeTool::new()));
+    registry.register(Arc::new(CompanyWorkflowCompileTool::new()));
+    registry.register(Arc::new(CompanyWorkflowDoctorTool::new()));
+    registry.register(Arc::new(CompanyWorkflowTriggerTool::new()));
+    registry.register(Arc::new(CompanyHaloTraceReportTool::new()));
+    registry.register(Arc::new(CompanyContextCanvasBranchTool::new()));
+    registry.register(Arc::new(CompanyPlanMaterializeTool::new()));
+    registry.register(Arc::new(CompanyValidationClaimTool::new()));
+    registry.register(Arc::new(CompanyValidationHeartbeatTool::new()));
+    registry.register(Arc::new(CompanyValidationCompleteTool::new()));
+    registry.register(Arc::new(CompanyValidationFailTool::new()));
+    registry.register(Arc::new(CompanyValidationClaimsListTool::new()));
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));
@@ -429,6 +1263,8 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyWorkspaceSessionRunTool::new()));
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
     registry.register(Arc::new(CompanyScenarioRunTool::new()));
+    registry.register(Arc::new(CompanyWidebandSearchTool::new()));
+    registry.register(Arc::new(CompanyOcrExtractTool::new()));
     registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
@@ -436,6 +1272,11 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyCreateTaskTool::new()));
     registry.register(Arc::new(CompanyUpdateTaskTool::new()));
     registry.register(Arc::new(CompanyListTasksTool::new()));
+    registry.register(Arc::new(CompanyAgentMailInboxTool::new()));
+    registry.register(Arc::new(CompanyAgentMailReadTool::new()));
+    registry.register(Arc::new(CompanyAgentMailSendTool::new()));
+    registry.register(Arc::new(CompanyAgentMailAckTool::new()));
+    registry.register(Arc::new(CompanyAgentMailOverdueTool::new()));
     registry.register(Arc::new(WebhookSendTool::new()));
     registry.register(Arc::new(JsonParseTool::new()));
     registry.register(Arc::new(JsonValidateTool::new()));

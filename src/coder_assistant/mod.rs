@@ -23,7 +23,7 @@ pub use schemas::{
     ToolParameter, ToolProviderKind, ToolProviderMetadata, ToolProviderRuntime, ToolRegistry,
     ToolSchema, WasmCapability,
 };
-pub use session::{Session, SessionEvent, SessionManager};
+pub use session::{DialogueSidecarState, Session, SessionEvent, SessionManager};
 pub use streaming::{StreamEvent, StreamingHandler, ThinkingBlock};
 pub use tools::{
     CoderTool, ExfiltrationPolicy, NetworkBoundary, SandboxMode, SecretBoundary, ToolContext,

@@ -131,8 +131,21 @@ async fn get_trace(
 
     let header = trace_store::load_trace_header(pool, trace_id)
         .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?
         .unwrap_or(Value::Null);
-    let steps = trace_store::load_trace_steps(pool, trace_id).await;
+    let steps = trace_store::load_trace_steps(pool, trace_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?;
 
     Ok(Json(json!({
         "trace": header,

@@ -95,6 +95,18 @@ pub fn apply_minimal_env_tokio(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Sealed variant for security-critical children (e.g. the VCS broker's
+/// sandboxed Git/`jj`): ALWAYS clears the environment and applies the minimal
+/// allowlist, ignoring `HSM_SUBPROCESS_INHERIT_FULL_ENV`. A fail-closed child
+/// must never inherit the parent's secrets (DB URL, API keys) regardless of
+/// global configuration.
+pub fn apply_sealed_env_tokio(cmd: &mut tokio::process::Command) {
+    cmd.env_clear();
+    for (k, v) in minimal_env_pairs() {
+        cmd.env(k, v);
+    }
+}
+
 /// One-time warning when falling back to host `bash` without Docker isolation.
 pub fn warn_host_bash_unsafe_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();

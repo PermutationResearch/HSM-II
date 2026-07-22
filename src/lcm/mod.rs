@@ -11,8 +11,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub mod agent_context_gate;
 pub mod operators;
 pub mod recall_tools;
+pub mod semantic_quality;
 pub mod storage;
 
 pub use operators::{AgenticMap, LlmMap};
@@ -56,6 +58,11 @@ pub enum NodeType {
         summary_text: String,
         /// Estimated token cost of rendering this pointer in the context.
         tokens: usize,
+        /// Admission receipt from the semantic-quality gate: loss report,
+        /// summary source IDs, and the rollback pointer to the pre-compaction
+        /// leaf. `None` only for pointers persisted before the gate existed.
+        #[serde(default)]
+        admission: Option<semantic_quality::CompactionAdmission>,
     },
 }
 
@@ -448,10 +455,45 @@ impl LcmContext {
         if to_summarize.is_empty() {
             return CompactionResult::NotEnoughMessages;
         }
+        let kept_turns = self.active_window.len() - to_summarize.len();
+        let pre_compaction_leaf = self.active_window.last().cloned().unwrap_or_default();
+
+        // ── Semantic-quality gate: inventory the evidence that must survive ──
+        let source_turns: Vec<(String, String)> = to_summarize
+            .iter()
+            .filter_map(|id| self.dag.nodes.get(id))
+            .map(|node| match &node.node_type {
+                NodeType::Message { role, content, .. } => (role.clone(), content.clone()),
+                NodeType::Summary { summary_text, .. } => ("summary".into(), summary_text.clone()),
+                NodeType::CompactionPointer { summary_text, .. } => {
+                    ("compaction_pointer".into(), summary_text.clone())
+                }
+                NodeType::LargeFile {
+                    path,
+                    exploration_summary,
+                    ..
+                } => ("file".into(), format!("{path}\n{exploration_summary}")),
+            })
+            .collect();
+        let markers = semantic_quality::inventory_markers(
+            source_turns.iter().map(|(r, c)| (r.as_str(), c.as_str())),
+        );
 
         // Create summary text from the messages being archived
-        let summary_text = self.create_summary(&to_summarize).await;
+        let summary_text = self.create_summary(&to_summarize, &markers).await;
         let summary_tokens = Self::estimate_tokens(&summary_text);
+
+        let proposal = semantic_quality::CompactionProposal {
+            summary: summary_text.clone(),
+            source_ids: to_summarize.clone(),
+            preserved_recent_turns: kept_turns,
+            pre_compaction_leaf: pre_compaction_leaf.clone(),
+        };
+        let admission = semantic_quality::admit_compaction(&markers, &proposal);
+        if !admission.admitted {
+            // Fail closed: nothing was created or mutated.
+            return CompactionResult::Refused { admission };
+        }
 
         let ts = Utc::now().timestamp_millis();
         let dag_len = self.dag.nodes.len();
@@ -472,16 +514,6 @@ impl LcmContext {
             in_active_context: false, // NOT in active window — pointer node is
             depth: 1,
         };
-
-        // Update parent nodes to point to this summary
-        for parent_id in &to_summarize {
-            if let Some(parent) = self.dag.nodes.get_mut(parent_id) {
-                parent.children.push(summary_id.clone());
-                parent.in_active_context = false;
-            }
-        }
-
-        self.dag.nodes.insert(summary_id.clone(), summary_node);
 
         // ── Compaction pointer (injected into active window) ──────────────────
         // Tells the agent exactly what was archived and how to retrieve it.
@@ -511,6 +543,7 @@ impl LcmContext {
                 archived_node_ids: to_summarize.clone(),
                 summary_text: pointer_text,
                 tokens: pointer_tokens,
+                admission: Some(admission.clone()),
             },
             created_at: Utc::now(),
             parents: vec![summary_id.clone()],
@@ -518,6 +551,32 @@ impl LcmContext {
             in_active_context: true,
             depth: 1,
         };
+
+        // ── Persist before mutating: storage failure must leave the window
+        // intact (fail closed). Orphaned saved nodes are harmless — they are
+        // not referenced by the DAG manifest until save_dag succeeds.
+        if let Err(e) = self.storage.save_node(&summary_id, &summary_node).await {
+            return CompactionResult::Failed {
+                error: e.to_string(),
+            };
+        }
+        if let Err(e) = self.storage.save_node(&pointer_id, &pointer_node).await {
+            return CompactionResult::Failed {
+                error: e.to_string(),
+            };
+        }
+
+        let dag_snapshot = self.dag.clone();
+        let window_snapshot = self.active_window.clone();
+
+        // Update parent nodes to point to this summary
+        for parent_id in &to_summarize {
+            if let Some(parent) = self.dag.nodes.get_mut(parent_id) {
+                parent.children.push(summary_id.clone());
+                parent.in_active_context = false;
+            }
+        }
+        self.dag.nodes.insert(summary_id.clone(), summary_node);
         self.dag.nodes.insert(pointer_id.clone(), pointer_node);
 
         // Adjust total token count
@@ -541,16 +600,15 @@ impl LcmContext {
             .collect();
         self.active_window.insert(0, pointer_id.clone());
 
-        // Persist both new nodes
-        self.storage
-            .save_node(&summary_id, &self.dag.nodes[&summary_id])
-            .await
-            .ok();
-        self.storage
-            .save_node(&pointer_id, &self.dag.nodes[&pointer_id])
-            .await
-            .ok();
-        self.storage.save_dag(&self.dag).await.ok();
+        if let Err(e) = self.storage.save_dag(&self.dag).await {
+            // Restore the pre-compaction view; the failed manifest write must
+            // not expose a compacted window that storage cannot reload.
+            self.dag = dag_snapshot;
+            self.active_window = window_snapshot;
+            return CompactionResult::Failed {
+                error: e.to_string(),
+            };
+        }
 
         // Condense if we have multiple summaries at the same depth
         self.condense_summaries().await;
@@ -559,11 +617,20 @@ impl LcmContext {
             summarized_count: to_summarize.len(),
             summary_id: pointer_id, // caller gets the pointer id (what's in the window)
             saved_tokens: active_tokens.saturating_sub(pointer_tokens),
+            admission,
         }
     }
 
-    /// Create a summary text from a collection of nodes
-    async fn create_summary(&self, node_ids: &[NodeId]) -> String {
+    /// Create a summary text from a collection of nodes.
+    ///
+    /// Inventoried marker evidence is appended verbatim so the semantic-quality
+    /// gate can verify preservation; the gate remains the authority — a summary
+    /// that still loses critical evidence is refused.
+    async fn create_summary(
+        &self,
+        node_ids: &[NodeId],
+        markers: &[semantic_quality::Marker],
+    ) -> String {
         let mut text = String::new();
         text.push_str("[Summary of previous conversation]\n");
 
@@ -586,11 +653,21 @@ impl LcmContext {
             }
         }
 
+        if !markers.is_empty() {
+            text.push_str("[Preserved evidence]\n");
+            for marker in markers {
+                text.push_str(&format!("- {}\n", marker.evidence));
+            }
+        }
+
         text.push_str("[End summary]");
         text
     }
 
-    /// Condense multiple summaries into higher-order summaries
+    /// Condense multiple summaries into higher-order summaries.
+    ///
+    /// Condensation is an optimization, so it fails closed by skipping: a
+    /// refused admission or storage error leaves the source summaries in place.
     async fn condense_summaries(&mut self) {
         // Find summaries at the same depth that can be condensed
         let summaries_at_depth: Vec<(u32, Vec<NodeId>)> = self.find_summaries_by_depth();
@@ -601,12 +678,45 @@ impl LcmContext {
             }
 
             if summary_ids.len() >= 3 {
-                // Create condensed summary
-                let condensed_text = format!(
-                    "[Condensed summary of {} prior summaries]",
+                // Inventory the source summaries and build an
+                // evidence-preserving condensed summary.
+                let source_texts: Vec<String> = summary_ids
+                    .iter()
+                    .filter_map(|id| self.dag.nodes.get(id))
+                    .filter_map(|node| match &node.node_type {
+                        NodeType::Summary { summary_text, .. } => Some(summary_text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let markers = semantic_quality::inventory_markers(
+                    source_texts.iter().map(|text| ("summary", text.as_str())),
+                );
+
+                let mut condensed_text = format!(
+                    "[Condensed summary of {} prior summaries]\n",
                     summary_ids.len()
                 );
+                for marker in &markers {
+                    condensed_text.push_str(&format!("- {}\n", marker.evidence));
+                }
                 let condensed_tokens = Self::estimate_tokens(&condensed_text);
+
+                // Gate the condensation like any other compaction.
+                let message_turns_in_window = self
+                    .active_window
+                    .iter()
+                    .filter_map(|id| self.dag.nodes.get(id))
+                    .filter(|n| matches!(n.node_type, NodeType::Message { .. }))
+                    .count();
+                let proposal = semantic_quality::CompactionProposal {
+                    summary: condensed_text.clone(),
+                    source_ids: summary_ids.clone(),
+                    preserved_recent_turns: message_turns_in_window,
+                    pre_compaction_leaf: self.active_window.last().cloned().unwrap_or_default(),
+                };
+                if !semantic_quality::admit_compaction(&markers, &proposal).admitted {
+                    continue;
+                }
 
                 let condensed_id = format!("cond_{}_{}", Utc::now().timestamp_millis(), depth);
                 let condensed_node = DagNode {
@@ -624,6 +734,19 @@ impl LcmContext {
                     depth: depth + 1,
                 };
 
+                // Persist before mutating; a failed save skips this condensation.
+                if self
+                    .storage
+                    .save_node(&condensed_id, &condensed_node)
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
+
+                let dag_snapshot = self.dag.clone();
+                let window_snapshot = self.active_window.clone();
+
                 for sid in &summary_ids {
                     if let Some(node) = self.dag.nodes.get_mut(sid) {
                         node.children.push(condensed_id.clone());
@@ -637,10 +760,10 @@ impl LcmContext {
                 self.active_window.retain(|id| !summary_ids.contains(id));
                 self.active_window.insert(0, condensed_id.clone());
 
-                self.storage
-                    .save_node(&condensed_id, &self.dag.nodes[&condensed_id])
-                    .await
-                    .ok();
+                if self.storage.save_dag(&self.dag).await.is_err() {
+                    self.dag = dag_snapshot;
+                    self.active_window = window_snapshot;
+                }
             }
         }
     }
@@ -865,6 +988,16 @@ pub enum CompactionResult {
         summarized_count: usize,
         summary_id: NodeId,
         saved_tokens: usize,
+        /// Admission receipt: verdict, loss report, source IDs, rollback leaf.
+        admission: semantic_quality::CompactionAdmission,
+    },
+    /// The semantic-quality gate refused the summary; the window is untouched.
+    Refused {
+        admission: semantic_quality::CompactionAdmission,
+    },
+    /// Persistence failed; the pre-compaction window and DAG were kept (fail closed).
+    Failed {
+        error: String,
     },
     NotEnoughMessages,
 }
@@ -872,10 +1005,227 @@ pub enum CompactionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lcm::storage::MemoryStorage;
 
     #[test]
     fn test_token_estimation() {
         assert_eq!(LcmContext::estimate_tokens("hello world"), 2); // 11 chars / 4 = 2
         assert_eq!(LcmContext::estimate_tokens(""), 0);
+    }
+
+    async fn ctx_with_keep(keep: usize) -> LcmContext {
+        let mut ctx = LcmContext::new(Box::new(MemoryStorage::new()))
+            .await
+            .unwrap();
+        ctx.config.keep_recent_count = keep;
+        ctx
+    }
+
+    /// Fails every save; loads succeed (empty).
+    struct FailingStorage;
+
+    #[async_trait::async_trait]
+    impl LcmStorage for FailingStorage {
+        async fn save_node(&self, _: &NodeId, _: &DagNode) -> anyhow::Result<()> {
+            anyhow::bail!("save_node unavailable")
+        }
+        async fn load_node(&self, _: &NodeId) -> anyhow::Result<Option<DagNode>> {
+            Ok(None)
+        }
+        async fn save_dag(&self, _: &ContextDag) -> anyhow::Result<()> {
+            anyhow::bail!("save_dag unavailable")
+        }
+        async fn load_dag(&self) -> anyhow::Result<Option<ContextDag>> {
+            Ok(None)
+        }
+        async fn search(&self, _: &str) -> anyhow::Result<Vec<(NodeId, DagNode)>> {
+            Ok(Vec::new())
+        }
+        async fn delete_older_than(&self, _: u32) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    /// Node saves succeed, but the DAG manifest save fails — exercises the
+    /// post-mutation rollback path.
+    struct DagSaveFailsStorage {
+        inner: MemoryStorage,
+    }
+
+    #[async_trait::async_trait]
+    impl LcmStorage for DagSaveFailsStorage {
+        async fn save_node(&self, id: &NodeId, node: &DagNode) -> anyhow::Result<()> {
+            self.inner.save_node(id, node).await
+        }
+        async fn load_node(&self, id: &NodeId) -> anyhow::Result<Option<DagNode>> {
+            self.inner.load_node(id).await
+        }
+        async fn save_dag(&self, _: &ContextDag) -> anyhow::Result<()> {
+            anyhow::bail!("save_dag unavailable")
+        }
+        async fn load_dag(&self) -> anyhow::Result<Option<ContextDag>> {
+            self.inner.load_dag().await
+        }
+        async fn search(&self, pattern: &str) -> anyhow::Result<Vec<(NodeId, DagNode)>> {
+            self.inner.search(pattern).await
+        }
+        async fn delete_older_than(&self, days: u32) -> anyhow::Result<usize> {
+            self.inner.delete_older_than(days).await
+        }
+    }
+
+    async fn seed_marked_conversation(ctx: &mut LcmContext) {
+        ctx.add_message("user", "Objective: ship the validation broker")
+            .await
+            .unwrap();
+        ctx.add_message(
+            "assistant",
+            "Decision: chose claim generations. Touched src/company_os/validation_broker.rs",
+        )
+        .await
+        .unwrap();
+        ctx.add_message("user", "keep going").await.unwrap();
+        ctx.add_message("assistant", "done for now").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_admits_with_receipt_sources_and_rollback() {
+        let mut ctx = ctx_with_keep(2).await;
+        seed_marked_conversation(&mut ctx).await;
+        let expected_rollback = ctx.active_window.last().cloned().unwrap();
+        let archived: Vec<NodeId> = ctx.active_window.iter().take(2).cloned().collect();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Compacted {
+                admission,
+                summary_id,
+                ..
+            } => {
+                assert!(admission.admitted);
+                assert_eq!(admission.source_ids, archived);
+                assert_eq!(admission.rollback_leaf, expected_rollback);
+                // The pointer node carries the receipt durably.
+                match &ctx.dag.nodes[&summary_id].node_type {
+                    NodeType::CompactionPointer {
+                        admission: Some(receipt),
+                        ..
+                    } => {
+                        assert!(receipt.admitted);
+                        assert_eq!(receipt.rollback_leaf, expected_rollback);
+                    }
+                    other => panic!("expected pointer with admission receipt, got {other:?}"),
+                }
+                // Archived originals stay recallable (lossless property).
+                for id in &archived {
+                    assert!(ctx.dag.nodes.contains_key(id));
+                }
+            }
+            other => panic!("expected Compacted, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_preserves_critical_evidence_beyond_naive_truncation() {
+        let mut ctx = ctx_with_keep(2).await;
+        let padding = "x".repeat(300);
+        ctx.add_message(
+            "assistant",
+            &format!("{padding}\nDecision: chose postgres claim fencing"),
+        )
+        .await
+        .unwrap();
+        ctx.add_message("user", "see src/lcm/mod.rs:420")
+            .await
+            .unwrap();
+        ctx.add_message("user", "recent one").await.unwrap();
+        ctx.add_message("assistant", "recent two").await.unwrap();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Compacted { admission, .. } => {
+                assert_eq!(admission.report.verdict, semantic_quality::Verdict::Pass);
+                assert!(admission.report.losses.is_empty());
+            }
+            other => panic!("expected Compacted, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_refuses_window_with_no_markers() {
+        let mut ctx = ctx_with_keep(2).await;
+        for _ in 0..4 {
+            ctx.add_message("user", "hello there").await.unwrap();
+        }
+        let window_before = ctx.active_window.clone();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Refused { admission } => {
+                assert!(!admission.admitted);
+                assert_eq!(
+                    admission.report.verdict,
+                    semantic_quality::Verdict::NotApplicable
+                );
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(
+            ctx.active_window, window_before,
+            "refusal must not mutate the window"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_refuses_thin_recent_preservation() {
+        let mut ctx = ctx_with_keep(1).await;
+        ctx.add_message("user", "Decision: keep the claims path")
+            .await
+            .unwrap();
+        ctx.add_message("user", "see src/a.rs").await.unwrap();
+        ctx.add_message("user", "tail").await.unwrap();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Refused { admission } => {
+                let reason = admission.refusal_reason.expect("refusal reason");
+                assert!(reason.contains("recent"), "unexpected reason: {reason}");
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn node_save_failure_fails_closed_without_mutation() {
+        let mut ctx = ctx_with_keep(2).await;
+        seed_marked_conversation(&mut ctx).await;
+        ctx.storage = Box::new(FailingStorage);
+        let window_before = ctx.active_window.clone();
+        let node_count_before = ctx.dag.nodes.len();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Failed { error } => {
+                assert!(error.contains("save_node"), "unexpected error: {error}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(ctx.active_window, window_before);
+        assert_eq!(ctx.dag.nodes.len(), node_count_before);
+    }
+
+    #[tokio::test]
+    async fn dag_save_failure_restores_window_and_dag() {
+        let mut ctx = ctx_with_keep(2).await;
+        seed_marked_conversation(&mut ctx).await;
+        ctx.storage = Box::new(DagSaveFailsStorage {
+            inner: MemoryStorage::new(),
+        });
+        let window_before = ctx.active_window.clone();
+        let node_count_before = ctx.dag.nodes.len();
+
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Failed { error } => {
+                assert!(error.contains("save_dag"), "unexpected error: {error}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(ctx.active_window, window_before);
+        assert_eq!(ctx.dag.nodes.len(), node_count_before);
     }
 }

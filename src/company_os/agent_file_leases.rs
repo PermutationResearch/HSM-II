@@ -1,0 +1,970 @@
+//! Company-scoped per-agent file ownership leases (bead
+//! `hsm-agent-file-leases-vnz`).
+//!
+//! Leases are authoritative Postgres records, not advisory Git hooks.
+//! Concurrency is settled transactionally: every mutation serializes on a
+//! per-(company, path) advisory lock, then checks the active set, so two
+//! racing exclusive acquisitions cannot both win — one gets the lease, the
+//! other gets a `conflict` receipt.
+//!
+//! Semantics, explicit:
+//! - Conflict identity is `lower(path)` — case-insensitive on purpose, for
+//!   Git checkouts on case-insensitive filesystems. Paths are stored as
+//!   validated (`hsm_hashline::validate_path`, fail-closed, no fix-up).
+//! - `exclusive` conflicts with any active exclusive or shared lease;
+//!   `shared` conflicts with exclusive only; `advisory` never blocks and is
+//!   never blocked (it exists to make intent visible and receipted).
+//! - The `fence` is a successor-safe token: release/renew require the exact
+//!   fence, so a stale owner cannot release or extend a successor's lease.
+//! - Every exclusive acquisition bumps the per-(company, path) `generation`;
+//!   hashline snapshots taken under an older lease fail `GenerationDrift`
+//!   even if file content matches (the ABA case).
+//! - Expiry is lazy: an active row past `expires_at` is treated as inactive
+//!   by every check, and the next mutation on that path receipts the expiry.
+//! - RENAME evasion is closed here: a rename mutates two paths, so
+//!   [`acquire_rename`] takes EXCLUSIVE leases on both sides atomically or
+//!   neither, and its two advisory locks are taken in sorted `path_key`
+//!   order so opposing concurrent renames queue instead of deadlocking.
+//! - SYMLINK evasion is NOT resolvable at this layer (leases are normalized
+//!   path strings); the workspace boundary that reads and publishes bytes
+//!   (`workspace_hashline`) resolves real paths under the governed root with
+//!   containment before consulting leases.
+//!
+//! Not yet registered on a live agent tool surface: the
+//! `hsm-native-vcs-git-jj-m0z` gate that blocked this has CLOSED, so
+//! promotion is now a scheduled step rather than a blocked one.
+
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Duration, Utc};
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseMode {
+    Exclusive,
+    Shared,
+    Advisory,
+}
+
+impl LeaseMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Exclusive => "exclusive",
+            Self::Shared => "shared",
+            Self::Advisory => "advisory",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "exclusive" => Ok(Self::Exclusive),
+            "shared" => Ok(Self::Shared),
+            "advisory" => Ok(Self::Advisory),
+            other => Err(anyhow!("unknown lease mode {other:?}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Lease {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub agent_id: String,
+    pub path: String,
+    pub mode: LeaseMode,
+    pub fence: String,
+    pub generation: i64,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Outcome of an acquisition attempt. A conflict is a normal, receipted
+/// outcome — not an error.
+#[derive(Clone, Debug)]
+pub enum AcquireOutcome {
+    Acquired(Lease),
+    Conflict {
+        holder_agent_id: String,
+        holder_mode: LeaseMode,
+        holder_expires_at: DateTime<Utc>,
+    },
+}
+
+pub struct AcquireRequest<'a> {
+    pub company_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub agent_id: &'a str,
+    pub path: &'a str,
+    pub mode: LeaseMode,
+    pub ttl_seconds: i64,
+}
+
+fn path_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+/// Serialize all lease mutations for one (company, path) inside the current
+/// transaction. hashtextextended is stable within a Postgres major version,
+/// which is all an intra-cluster advisory lock needs.
+async fn lock_path(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    key: &str,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 42))")
+        .bind(format!("{company_id}:{key}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    lease_id: Option<Uuid>,
+    path: &str,
+    agent_id: &str,
+    event: &str,
+    detail: serde_json::Value,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO company_os_agent_file_lease_events
+             (company_id, lease_id, path, agent_id, event, detail)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(company_id)
+    .bind(lease_id)
+    .bind(path)
+    .bind(agent_id)
+    .bind(event)
+    .bind(&detail)
+    .execute(&mut **tx)
+    .await?;
+    // Project every transition into the canonical company-wide governance
+    // store (same table other Company OS surfaces receipt into), so lease
+    // activity is visible in the governance timeline, not only the dedicated
+    // lease-events table. A conflict is a warning; everything else is info.
+    let severity = if event == "conflict" {
+        "warning"
+    } else {
+        "info"
+    };
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity)
+         VALUES ($1, $2, $3, 'agent_file_lease', $4, $5, $6)",
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .bind(format!("file_lease_{event}"))
+    .bind(path)
+    .bind(sqlx::types::Json(detail))
+    .bind(severity)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Marks active-but-expired leases on this path as released and receipts
+/// each expiry. Runs under the path lock.
+async fn reap_expired(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    key: &str,
+) -> Result<()> {
+    let expired: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "UPDATE company_os_agent_file_leases
+         SET released_at = now()
+         WHERE company_id = $1 AND path_key = $2
+           AND released_at IS NULL AND expires_at <= now()
+         RETURNING id, agent_id, path",
+    )
+    .bind(company_id)
+    .bind(key)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, agent_id, path) in expired {
+        receipt(
+            tx,
+            company_id,
+            Some(id),
+            &path,
+            &agent_id,
+            "expire",
+            json!({ "reason": "ttl elapsed" }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Attempts to acquire a lease. Fail-closed path validation, transactional
+/// conflict check, generation bump on exclusive, receipts for both outcomes.
+pub async fn acquire(pool: &PgPool, request: AcquireRequest<'_>) -> Result<AcquireOutcome> {
+    hsm_hashline::validate_path(request.path).map_err(|error| anyhow!("{error}"))?;
+    if request.agent_id.trim().is_empty() || request.agent_id.len() > 256 {
+        return Err(anyhow!("agent_id must be 1..=256 non-blank bytes"));
+    }
+    if request.ttl_seconds < 1 || request.ttl_seconds > 24 * 3600 {
+        return Err(anyhow!("lease ttl must be within 1s..=24h"));
+    }
+    let key = path_key(request.path);
+    let mut tx = pool.begin().await?;
+    lock_path(&mut tx, request.company_id, &key).await?;
+    reap_expired(&mut tx, request.company_id, &key).await?;
+
+    // Active holders that the requested mode conflicts with.
+    let blocking: Option<(String, String, DateTime<Utc>)> = match request.mode {
+        LeaseMode::Advisory => None,
+        LeaseMode::Exclusive => {
+            sqlx::query_as(
+                "SELECT agent_id, mode, expires_at FROM company_os_agent_file_leases
+             WHERE company_id = $1 AND path_key = $2 AND released_at IS NULL
+               AND mode IN ('exclusive', 'shared')
+             ORDER BY acquired_at LIMIT 1",
+            )
+            .bind(request.company_id)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        LeaseMode::Shared => {
+            sqlx::query_as(
+                "SELECT agent_id, mode, expires_at FROM company_os_agent_file_leases
+             WHERE company_id = $1 AND path_key = $2 AND released_at IS NULL
+               AND mode = 'exclusive'
+             ORDER BY acquired_at LIMIT 1",
+            )
+            .bind(request.company_id)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+    };
+    if let Some((holder_agent_id, holder_mode, holder_expires_at)) = blocking {
+        receipt(
+            &mut tx,
+            request.company_id,
+            None,
+            request.path,
+            request.agent_id,
+            "conflict",
+            json!({
+                "requested_mode": request.mode.as_str(),
+                "holder_agent_id": holder_agent_id,
+                "holder_mode": holder_mode,
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(AcquireOutcome::Conflict {
+            holder_agent_id,
+            holder_mode: LeaseMode::parse(&holder_mode)?,
+            holder_expires_at,
+        });
+    }
+
+    // Generation: exclusive acquisitions advance it; others observe it.
+    let generation: i64 = if request.mode == LeaseMode::Exclusive {
+        sqlx::query_scalar(
+            "INSERT INTO company_os_agent_file_lease_paths (company_id, path_key, generation)
+             VALUES ($1, $2, 1)
+             ON CONFLICT (company_id, path_key)
+             DO UPDATE SET generation = company_os_agent_file_lease_paths.generation + 1
+             RETURNING generation",
+        )
+        .bind(request.company_id)
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "INSERT INTO company_os_agent_file_lease_paths (company_id, path_key, generation)
+             VALUES ($1, $2, 0)
+             ON CONFLICT (company_id, path_key)
+             DO UPDATE SET generation = company_os_agent_file_lease_paths.generation
+             RETURNING generation",
+        )
+        .bind(request.company_id)
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    let fence = Uuid::new_v4().to_string();
+    let expires_at = Utc::now() + Duration::seconds(request.ttl_seconds);
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_os_agent_file_leases
+             (company_id, task_id, run_id, agent_id, path, path_key, mode,
+              fence, generation, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id",
+    )
+    .bind(request.company_id)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id)
+    .bind(request.path)
+    .bind(&key)
+    .bind(request.mode.as_str())
+    .bind(&fence)
+    .bind(generation)
+    .bind(expires_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    receipt(
+        &mut tx,
+        request.company_id,
+        Some(id),
+        request.path,
+        request.agent_id,
+        "acquire",
+        json!({ "mode": request.mode.as_str(), "generation": generation }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(AcquireOutcome::Acquired(Lease {
+        id,
+        company_id: request.company_id,
+        agent_id: request.agent_id.to_owned(),
+        path: request.path.to_owned(),
+        mode: request.mode,
+        fence,
+        generation,
+        expires_at,
+    }))
+}
+
+/// Atomically acquires EXCLUSIVE leases on both sides of a rename.
+///
+/// A rename mutates two paths, so holding only one of them would let an agent
+/// rename around someone else's lease — the "rename pairs evade conflicts"
+/// hazard. This takes both or neither, in one transaction.
+///
+/// Deadlock safety: the two per-path advisory locks are taken in sorted
+/// `path_key` order, so two agents renaming in opposite directions
+/// (`a -> b` and `b -> a`) queue on the same first lock instead of deadlocking.
+///
+/// Returns [`AcquireOutcome::Conflict`] naming the blocking holder if EITHER
+/// side is held; nothing is acquired in that case.
+pub async fn acquire_rename(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_id: &str,
+    from_path: &str,
+    to_path: &str,
+    ttl_seconds: i64,
+) -> Result<AcquireOutcome> {
+    hsm_hashline::validate_path(from_path).map_err(|error| anyhow!("{error}"))?;
+    hsm_hashline::validate_path(to_path).map_err(|error| anyhow!("{error}"))?;
+    if agent_id.trim().is_empty() || agent_id.len() > 256 {
+        return Err(anyhow!("agent_id must be 1..=256 non-blank bytes"));
+    }
+    if !(1..=24 * 3600).contains(&ttl_seconds) {
+        return Err(anyhow!("lease ttl must be within 1s..=24h"));
+    }
+    let from_key = path_key(from_path);
+    let to_key = path_key(to_path);
+    if from_key == to_key {
+        return Err(anyhow!(
+            "rename source and destination resolve to the same path"
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    // Deterministic lock order — the deadlock guard.
+    let mut ordered = [(&from_key, from_path), (&to_key, to_path)];
+    ordered.sort_by(|left, right| left.0.cmp(right.0));
+    for (key, _) in &ordered {
+        lock_path(&mut tx, company_id, key).await?;
+    }
+    for (key, _) in &ordered {
+        reap_expired(&mut tx, company_id, key).await?;
+    }
+
+    // Either side being held by anyone blocks the whole rename.
+    for (key, path) in &ordered {
+        let blocking: Option<(String, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT agent_id, mode, expires_at FROM company_os_agent_file_leases
+             WHERE company_id = $1 AND path_key = $2 AND released_at IS NULL
+               AND mode IN ('exclusive', 'shared')
+             ORDER BY acquired_at LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(*key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((holder_agent_id, holder_mode, holder_expires_at)) = blocking {
+            receipt(
+                &mut tx,
+                company_id,
+                None,
+                path,
+                agent_id,
+                "conflict",
+                json!({
+                    "operation": "rename",
+                    "from": from_path,
+                    "to": to_path,
+                    "blocked_on": path,
+                    "holder_agent_id": holder_agent_id,
+                    "holder_mode": holder_mode,
+                }),
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(AcquireOutcome::Conflict {
+                holder_agent_id,
+                holder_mode: LeaseMode::parse(&holder_mode)?,
+                holder_expires_at,
+            });
+        }
+    }
+
+    // Both sides free: take exclusive on each, bumping both generations.
+    let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
+    let mut acquired: Vec<Lease> = Vec::with_capacity(2);
+    for (key, path) in &ordered {
+        let generation: i64 = sqlx::query_scalar(
+            "INSERT INTO company_os_agent_file_lease_paths (company_id, path_key, generation)
+             VALUES ($1, $2, 1)
+             ON CONFLICT (company_id, path_key)
+             DO UPDATE SET generation = company_os_agent_file_lease_paths.generation + 1
+             RETURNING generation",
+        )
+        .bind(company_id)
+        .bind(*key)
+        .fetch_one(&mut *tx)
+        .await?;
+        let fence = Uuid::new_v4().to_string();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_os_agent_file_leases
+                 (company_id, agent_id, path, path_key, mode, fence, generation, expires_at)
+             VALUES ($1, $2, $3, $4, 'exclusive', $5, $6, $7)
+             RETURNING id",
+        )
+        .bind(company_id)
+        .bind(agent_id)
+        .bind(*path)
+        .bind(*key)
+        .bind(&fence)
+        .bind(generation)
+        .bind(expires_at)
+        .fetch_one(&mut *tx)
+        .await?;
+        receipt(
+            &mut tx,
+            company_id,
+            Some(id),
+            path,
+            agent_id,
+            "acquire",
+            json!({
+                "mode": "exclusive",
+                "generation": generation,
+                "operation": "rename",
+                "from": from_path,
+                "to": to_path,
+            }),
+        )
+        .await?;
+        acquired.push(Lease {
+            id,
+            company_id,
+            agent_id: agent_id.to_owned(),
+            path: (*path).to_owned(),
+            mode: LeaseMode::Exclusive,
+            fence,
+            generation,
+            expires_at,
+        });
+    }
+    tx.commit().await?;
+    // Report the source-side lease as the primary handle; the destination
+    // lease is discoverable via `active_lease` and released independently.
+    let source = acquired
+        .into_iter()
+        .find(|lease| path_key(&lease.path) == from_key)
+        .ok_or_else(|| anyhow!("rename source lease missing after acquisition"))?;
+    Ok(AcquireOutcome::Acquired(source))
+}
+
+/// Extends an unexpired lease. Requires the exact fence: a stale owner
+/// cannot renew a successor's lease.
+pub async fn renew(
+    pool: &PgPool,
+    company_id: Uuid,
+    fence: &str,
+    ttl_seconds: i64,
+) -> Result<Lease> {
+    if !(1..=24 * 3600).contains(&ttl_seconds) {
+        return Err(anyhow!("lease ttl must be within 1s..=24h"));
+    }
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, agent_id, path, path_key, mode, generation
+         FROM company_os_agent_file_leases
+         WHERE company_id = $1 AND fence = $2
+           AND released_at IS NULL AND expires_at > now()
+         FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, agent_id, path, key, mode, generation)) = row else {
+        return Err(anyhow!(
+            "renew refused: no active unexpired lease under this fence"
+        ));
+    };
+    lock_path(&mut tx, company_id, &key).await?;
+    let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
+    sqlx::query(
+        "UPDATE company_os_agent_file_leases
+         SET renewed_at = now(), expires_at = $1 WHERE id = $2",
+    )
+    .bind(expires_at)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    receipt(
+        &mut tx,
+        company_id,
+        Some(id),
+        &path,
+        &agent_id,
+        "renew",
+        json!({ "ttl_seconds": ttl_seconds }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Lease {
+        id,
+        company_id,
+        agent_id,
+        path,
+        mode: LeaseMode::parse(&mode)?,
+        fence: fence.to_owned(),
+        generation,
+        expires_at,
+    })
+}
+
+/// Releases a lease. Fence-checked: releasing with a stale fence is refused
+/// and receipted, and cannot touch a successor's lease.
+pub async fn release(pool: &PgPool, company_id: Uuid, fence: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, agent_id, path FROM company_os_agent_file_leases
+         WHERE company_id = $1 AND fence = $2 AND released_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, agent_id, path)) = row else {
+        return Err(anyhow!(
+            "release refused: no active lease under this fence (stale fence cannot release a successor)"
+        ));
+    };
+    sqlx::query("UPDATE company_os_agent_file_leases SET released_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    receipt(
+        &mut tx,
+        company_id,
+        Some(id),
+        &path,
+        &agent_id,
+        "release",
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The caller's active, unexpired lease on `path`, if any.
+pub async fn active_lease(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_id: &str,
+    path: &str,
+) -> Result<Option<Lease>> {
+    let key = path_key(path);
+    let row: Option<(Uuid, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, mode, fence, generation, expires_at
+         FROM company_os_agent_file_leases
+         WHERE company_id = $1 AND path_key = $2 AND agent_id = $3
+           AND released_at IS NULL AND expires_at > now()
+         ORDER BY acquired_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(&key)
+    .bind(agent_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id, mode, fence, generation, expires_at)| Lease {
+        id,
+        company_id,
+        agent_id: agent_id.to_owned(),
+        path: path.to_owned(),
+        mode: LeaseMode::parse(&mode).unwrap_or(LeaseMode::Advisory),
+        fence,
+        generation,
+        expires_at,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Lease Co', '/tmp/agent-file-lease', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("lease-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    fn request<'a>(
+        company_id: Uuid,
+        agent: &'a str,
+        path: &'a str,
+        mode: LeaseMode,
+    ) -> AcquireRequest<'a> {
+        AcquireRequest {
+            company_id,
+            task_id: None,
+            run_id: None,
+            agent_id: agent,
+            path,
+            mode,
+            ttl_seconds: 600,
+        }
+    }
+
+    async fn events(pool: &PgPool, company_id: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT event FROM company_os_agent_file_lease_events
+             WHERE company_id = $1 ORDER BY id",
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_exclusive_acquisition_has_exactly_one_winner(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let pool = pool.clone();
+            handles.push(tokio::spawn(async move {
+                let agent = format!("agent-{index}");
+                let outcome = acquire(
+                    &pool,
+                    AcquireRequest {
+                        company_id,
+                        task_id: None,
+                        run_id: None,
+                        agent_id: &agent,
+                        path: "src/lib.rs",
+                        mode: LeaseMode::Exclusive,
+                        ttl_seconds: 600,
+                    },
+                )
+                .await
+                .unwrap();
+                matches!(outcome, AcquireOutcome::Acquired(_))
+            }));
+        }
+        let mut winners = 0;
+        for handle in handles {
+            if handle.await.unwrap() {
+                winners += 1;
+            }
+        }
+        assert_eq!(winners, 1, "exactly one exclusive holder must win");
+        // Every loser produced a conflict receipt.
+        let log = events(&pool, company_id).await;
+        assert_eq!(log.iter().filter(|e| *e == "acquire").count(), 1);
+        assert_eq!(log.iter().filter(|e| *e == "conflict").count(), 7);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn conflict_matrix_and_case_insensitive_identity(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let AcquireOutcome::Acquired(shared) = acquire(
+            &pool,
+            request(company_id, "a1", "Src/File.rs", LeaseMode::Shared),
+        )
+        .await
+        .unwrap() else {
+            panic!("shared should acquire")
+        };
+        // Second shared coexists.
+        assert!(matches!(
+            acquire(
+                &pool,
+                request(company_id, "a2", "src/file.rs", LeaseMode::Shared)
+            )
+            .await
+            .unwrap(),
+            AcquireOutcome::Acquired(_)
+        ));
+        // Exclusive conflicts with shared — including via case difference.
+        assert!(matches!(
+            acquire(
+                &pool,
+                request(company_id, "a3", "SRC/FILE.RS", LeaseMode::Exclusive)
+            )
+            .await
+            .unwrap(),
+            AcquireOutcome::Conflict { .. }
+        ));
+        // Advisory always proceeds.
+        assert!(matches!(
+            acquire(
+                &pool,
+                request(company_id, "a4", "src/file.rs", LeaseMode::Advisory)
+            )
+            .await
+            .unwrap(),
+            AcquireOutcome::Acquired(_)
+        ));
+        release(&pool, company_id, &shared.fence).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stale_fence_cannot_release_or_renew_a_successor(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let AcquireOutcome::Acquired(first) = acquire(
+            &pool,
+            request(company_id, "a1", "f.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        release(&pool, company_id, &first.fence).await.unwrap();
+        let AcquireOutcome::Acquired(second) = acquire(
+            &pool,
+            request(company_id, "a2", "f.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        // The first (stale) fence can neither release nor renew.
+        assert!(release(&pool, company_id, &first.fence).await.is_err());
+        assert!(renew(&pool, company_id, &first.fence, 60).await.is_err());
+        // Generation advanced across succession.
+        assert!(second.generation > first.generation);
+        // The successor's fence still works.
+        renew(&pool, company_id, &second.fence, 60).await.unwrap();
+        release(&pool, company_id, &second.fence).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn expired_leases_are_reaped_with_receipts(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let AcquireOutcome::Acquired(lease) = acquire(
+            &pool,
+            request(company_id, "a1", "f.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        // Force expiry.
+        sqlx::query(
+            "UPDATE company_os_agent_file_leases SET expires_at = now() - interval '1 second'
+             WHERE id = $1",
+        )
+        .bind(lease.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Next acquisition on the path reaps and succeeds.
+        assert!(matches!(
+            acquire(
+                &pool,
+                request(company_id, "a2", "f.rs", LeaseMode::Exclusive)
+            )
+            .await
+            .unwrap(),
+            AcquireOutcome::Acquired(_)
+        ));
+        let log = events(&pool, company_id).await;
+        assert!(log.contains(&"expire".to_owned()));
+        // Expired fence is dead.
+        assert!(renew(&pool, company_id, &lease.fence, 60).await.is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rename_cannot_evade_a_lease_on_either_side(pool: PgPool) {
+        let company_id = company(&pool).await;
+        // A holds the rename SOURCE — B's rename must be refused.
+        let AcquireOutcome::Acquired(held) = acquire(
+            &pool,
+            request(company_id, "a1", "src/foo.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap() else {
+            panic!("setup lease")
+        };
+        let blocked = acquire_rename(&pool, company_id, "b1", "src/foo.rs", "src/bar.rs", 600)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&blocked, AcquireOutcome::Conflict { holder_agent_id, .. } if holder_agent_id == "a1"),
+            "rename over a held source must conflict: {blocked:?}"
+        );
+        // Nothing was acquired on the destination either (all-or-nothing).
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_none());
+        release(&pool, company_id, &held.fence).await.unwrap();
+
+        // Now A holds the DESTINATION instead — still refused.
+        let AcquireOutcome::Acquired(dest) = acquire(
+            &pool,
+            request(company_id, "a1", "src/bar.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap() else {
+            panic!("setup dest lease")
+        };
+        let blocked = acquire_rename(&pool, company_id, "b1", "src/foo.rs", "src/bar.rs", 600)
+            .await
+            .unwrap();
+        assert!(matches!(blocked, AcquireOutcome::Conflict { .. }));
+        assert!(active_lease(&pool, company_id, "b1", "src/foo.rs")
+            .await
+            .unwrap()
+            .is_none());
+        release(&pool, company_id, &dest.fence).await.unwrap();
+
+        // Both sides free: the rename takes BOTH.
+        let AcquireOutcome::Acquired(source) =
+            acquire_rename(&pool, company_id, "b1", "src/foo.rs", "src/bar.rs", 600)
+                .await
+                .unwrap()
+        else {
+            panic!("rename should acquire")
+        };
+        assert_eq!(source.path, "src/foo.rs");
+        assert!(active_lease(&pool, company_id, "b1", "src/bar.rs")
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn opposing_concurrent_renames_do_not_deadlock(pool: PgPool) {
+        let company_id = company(&pool).await;
+        // a->b and b->a race. Sorted lock ordering means they queue on the
+        // same first lock rather than each holding one and waiting.
+        let left = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                acquire_rename(&pool, company_id, "agent-left", "x/a.rs", "x/b.rs", 600).await
+            })
+        };
+        let right = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                acquire_rename(&pool, company_id, "agent-right", "x/b.rs", "x/a.rs", 600).await
+            })
+        };
+        // Both must RESOLVE (no deadlock/timeout); exactly one may acquire.
+        let left = left.await.unwrap().unwrap();
+        let right = right.await.unwrap().unwrap();
+        let acquired = [&left, &right]
+            .iter()
+            .filter(|outcome| matches!(outcome, AcquireOutcome::Acquired(_)))
+            .count();
+        assert_eq!(
+            acquired, 1,
+            "exactly one opposing rename may win; got {acquired}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rename_validates_paths_and_rejects_self_rename(pool: PgPool) {
+        let company_id = company(&pool).await;
+        assert!(
+            acquire_rename(&pool, company_id, "a1", "a.rs", "a.rs", 600)
+                .await
+                .is_err(),
+            "self-rename must be refused"
+        );
+        // Case-only rename collides under the case-insensitive path key.
+        assert!(acquire_rename(&pool, company_id, "a1", "a.rs", "A.rs", 600)
+            .await
+            .is_err());
+        assert!(
+            acquire_rename(&pool, company_id, "a1", "../escape.rs", "b.rs", 600)
+                .await
+                .is_err()
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn transitions_project_into_the_canonical_governance_store(pool: PgPool) {
+        let company_id = company(&pool).await;
+        // Acquire (info) then a blocked exclusive (warning) on the same path.
+        acquire(
+            &pool,
+            request(company_id, "a1", "f.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap();
+        acquire(
+            &pool,
+            request(company_id, "a2", "f.rs", LeaseMode::Exclusive),
+        )
+        .await
+        .unwrap();
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT action, subject_type, severity FROM governance_events
+             WHERE company_id = $1 AND subject_type = 'agent_file_lease'
+             ORDER BY id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_acquire" && severity == "info"));
+        assert!(rows
+            .iter()
+            .any(|(action, _, severity)| action == "file_lease_conflict" && severity == "warning"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn invalid_paths_are_refused_fail_closed(pool: PgPool) {
+        let company_id = company(&pool).await;
+        for bad in ["../escape.rs", "/abs.rs", "a\\b.rs", ""] {
+            assert!(
+                acquire(&pool, request(company_id, "a1", bad, LeaseMode::Advisory))
+                    .await
+                    .is_err(),
+                "accepted: {bad:?}"
+            );
+        }
+        assert!(events(&pool, company_id).await.is_empty());
+    }
+}

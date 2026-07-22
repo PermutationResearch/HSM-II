@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{PgPool, Postgres, Transaction};
+#[cfg(test)]
+use sqlx::PgPool;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -21,12 +23,207 @@ use super::agents;
 use super::flat_intake::{
     append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
 };
-use super::http_api::{emit_task_event, enforce_runtime_budget_stop, register_idempotency};
+use super::http_api::{emit_task_event, enforce_runtime_budget_stop};
 use super::http_goals::compute_goal_ancestry;
 use super::http_governance::normalize_decision;
 use super::no_db;
 use super::reputation::{query_reputation, record_reputation_event};
 use super::separate_verifier;
+use super::work_package_governance::{
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_text, redact_value,
+    resolve_principal_tx, with_governance,
+};
+
+const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
+type ApiError = (StatusCode, Json<Value>);
+
+fn task_db_err(error: sqlx::Error) -> ApiError {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": error.to_string()})),
+    )
+}
+
+async fn task_company_id_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+) -> Result<Uuid, ApiError> {
+    // Task mutations commonly read-modify-write JSON or other row fields. Take
+    // the exclusive lock at the first lookup so concurrent writers serialize
+    // without a later SHARE -> UPDATE lock upgrade deadlock.
+    sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1 FOR UPDATE")
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(task_db_err)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"task not found"})),
+            )
+        })
+}
+
+async fn task_company_id_unlocked_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(task_db_err)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"task not found"})),
+            )
+        })
+}
+
+async fn task_mutation_guard_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    default_actor: &str,
+) -> Result<(String, Value), ApiError> {
+    let (actor, auth) =
+        resolve_principal_tx(tx, company_id, headers, claimed_actor, default_actor).await?;
+    let governance =
+        governance_context_tx(tx, company_id, &actor, TASK_MUTATION_SCOPE, auth.as_ref())
+            .await
+            .map_err(task_db_err)?;
+    let unscoped = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(task_db_err)?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"delegation required","scope":TASK_MUTATION_SCOPE})),
+        ));
+    }
+    Ok((actor, governance))
+}
+
+/// A task can always be escalated into the human queue by a governed worker,
+/// but only an authenticated active owner/admin may release that gate or make
+/// a direct authoritative state decision. A display name of "admin" is never
+/// sufficient: the principal token and current Company OS role both bind the
+/// decision to a human/operator identity.
+async fn require_human_task_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) -> Result<(), ApiError> {
+    if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated owner/admin principal token required for task authority"}),
+            ),
+        ));
+    }
+    let is_owner_or_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(task_db_err)?;
+    if !is_owner_or_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"active owner/admin role required for task authority"})),
+        ));
+    }
+    Ok(())
+}
+
+async fn task_mutation_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: &str,
+    payload: Value,
+    governance: &Value,
+) -> Result<(), ApiError> {
+    let origin = if matches!(
+        governance.get("auth_mode").and_then(Value::as_str),
+        Some("principal_token" | "internal_system")
+    ) {
+        "system"
+    } else {
+        "external"
+    };
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,$3,$4,$5,$6,'info',$7)"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(SqlxJson(with_governance(payload, governance)))
+    .bind(origin)
+    .execute(&mut **tx)
+    .await
+    .map_err(task_db_err)?;
+    Ok(())
+}
+
+async fn register_task_idempotency_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+    payload: &Value,
+) -> Result<(), ApiError> {
+    let Some(key) = headers
+        .get("Idempotency-Key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    let request_hash = format!(
+        "{:x}",
+        Sha256::digest(redact_value(payload).to_string().as_bytes())
+    );
+    let inserted = sqlx::query_scalar::<_, bool>(
+        r#"INSERT INTO request_idempotency (company_id,scope,idempotency_key,request_hash)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (company_id,scope,idempotency_key) DO NOTHING
+           RETURNING true"#,
+    )
+    .bind(company_id)
+    .bind(scope)
+    .bind(key)
+    .bind(request_hash)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(task_db_err)?
+    .unwrap_or(false);
+    if !inserted {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"duplicate idempotency key","scope":scope})),
+        ));
+    }
+    Ok(())
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -85,7 +282,10 @@ pub fn router() -> Router<ConsoleState> {
             post(post_task_requires_human),
         )
         .route("/api/company/tasks/:task_id/checkout", post(checkout_task))
-        .route("/api/company/tasks/:task_id/release", post(release_task))
+        .route(
+            "/api/company/tasks/:task_id/release",
+            post(release_task_http),
+        )
         .route(
             "/api/company/tasks/:task_id/stigmergic-note",
             post(post_task_stigmergic_note),
@@ -154,7 +354,7 @@ pub(crate) struct TaskRunSnapRow {
 }
 
 async fn upsert_run_snapshot_running(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
 ) -> Result<(), sqlx::Error> {
@@ -170,13 +370,16 @@ async fn upsert_run_snapshot_running(
     )
     .bind(task_id)
     .bind(company_id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
 /// On checkout release: mark a still-`running` snapshot as success without clobbering `error` / `idle`.
-async fn finalize_run_snapshot_on_release(pool: &PgPool, task_id: Uuid) -> Result<(), sqlx::Error> {
+async fn finalize_run_snapshot_on_release(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"UPDATE task_run_snapshots
            SET run_status = CASE WHEN run_status = 'running' THEN 'success' ELSE run_status END,
@@ -188,7 +391,7 @@ async fn finalize_run_snapshot_on_release(pool: &PgPool, task_id: Uuid) -> Resul
            WHERE task_id = $1"#,
     )
     .bind(task_id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -208,29 +411,28 @@ struct PostStigmergicNoteBody {
 async fn post_task_stigmergic_note(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PostStigmergicNoteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let text = body.text.trim();
+    let text = redact_secret_text(body.text.trim());
     if text.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "text required" })),
         ));
     }
-    let actor = body.actor.trim();
-    let actor = if actor.is_empty() {
-        "operator".to_string()
-    } else {
-        actor.to_string()
-    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
 
     let row =
         sqlx::query_as::<_, (SqlxJson<Value>,)>("SELECT context_notes FROM tasks WHERE id = $1")
             .bind(task_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| {
                 (
@@ -252,21 +454,21 @@ async fn post_task_stigmergic_note(
     let mut note_obj = serde_json::Map::new();
     note_obj.insert("at".into(), json!(chrono::Utc::now().to_rfc3339()));
     note_obj.insert("actor".into(), json!(actor));
-    note_obj.insert("text".into(), json!(text));
+    note_obj.insert("text".into(), json!(text.clone()));
     if let Some(m) = body.meta {
-        note_obj.insert("meta".into(), m);
+        note_obj.insert("meta".into(), redact_value(&m));
     }
     arr.push(Value::Object(note_obj));
     if arr.len() > MAX_STIGMERGIC_NOTES {
         let drop = arr.len() - MAX_STIGMERGIC_NOTES;
         arr = arr.split_off(drop);
     }
-    let new_notes = Value::Array(arr);
+    let new_notes = redact_value(&Value::Array(arr));
 
     sqlx::query("UPDATE tasks SET context_notes = $2, updated_at = NOW() WHERE id = $1")
         .bind(task_id)
         .bind(SqlxJson(new_notes.clone()))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -275,23 +477,27 @@ async fn post_task_stigmergic_note(
             )
         })?;
 
-    // Emit task event for the note — need company_id
-    if let Ok(Some(cid)) =
-        sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM tasks WHERE id = $1")
-            .bind(task_id)
-            .fetch_optional(pool)
-            .await
-    {
-        emit_task_event(
-            pool,
-            task_id,
-            cid,
-            "stigmergic_note",
-            &actor,
-            json!({ "note": text }),
-        )
-        .await;
-    }
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_stigmergic_note_added",
+        "task",
+        &task_id.to_string(),
+        json!({"note":text}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
+    emit_task_event(
+        pool,
+        task_id,
+        company_id,
+        "stigmergic_note",
+        &actor,
+        json!({ "note": text }),
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "context_notes": new_notes })))
 }
@@ -331,17 +537,22 @@ struct PostHarnessOverlayBody {
 async fn post_task_harness_overlay(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PostHarnessOverlayBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "continual_harness").await?;
     let row = sqlx::query_as::<_, (SqlxJson<Value>, Uuid)>(
         "SELECT context_notes, company_id FROM tasks WHERE id = $1",
     )
     .bind(task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -390,14 +601,14 @@ async fn post_task_harness_overlay(
             }
         });
     } else if let Some(ap) = body.apply {
-        let text = ap.text.trim();
+        let text = redact_text(ap.text.trim());
         if text.is_empty() {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "apply.text required" })),
             ));
         }
-        let mut meta = ap.meta.unwrap_or_else(|| json!({}));
+        let mut meta = redact_value(&ap.meta.unwrap_or_else(|| json!({})));
         if !meta.is_object() {
             meta = json!({
                 "artifact_kind": "harness_overlay",
@@ -438,12 +649,12 @@ async fn post_task_harness_overlay(
         ));
     }
 
-    let new_notes = Value::Array(arr.clone());
+    let new_notes = redact_value(&Value::Array(arr.clone()));
 
     sqlx::query("UPDATE tasks SET context_notes = $2, updated_at = NOW() WHERE id = $1")
         .bind(task_id)
         .bind(SqlxJson(new_notes.clone()))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -457,26 +668,25 @@ async fn post_task_harness_overlay(
     } else {
         "harness_overlay_applied"
     };
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'continual_harness', $2, 'task', $3, $4, 'info')"#,
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        action,
+        "task",
+        &task_id.to_string(),
+        json!({"clear":body.clear,"overlay_filter":body.overlay_id}),
+        &governance,
     )
-    .bind(company_id)
-    .bind(action)
-    .bind(task_id.to_string())
-    .bind(SqlxJson(json!({
-        "clear": body.clear,
-        "overlay_filter": body.overlay_id,
-    })))
-    .execute(pool)
-    .await;
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
 
     emit_task_event(
         pool,
         task_id,
         company_id,
         action,
-        "continual_harness",
+        &actor,
         json!({ "context_notes_len": arr.len() }),
     )
     .await;
@@ -541,7 +751,7 @@ async fn list_tasks(
             Some(v)
         })
         .collect();
-    Ok(Json(json!({ "tasks": tasks })))
+    Ok(Json(redact_value(&json!({ "tasks": tasks }))))
 }
 
 #[derive(Deserialize)]
@@ -610,6 +820,12 @@ struct CreateTaskBody {
     project_id: Option<Uuid>,
     #[serde(default)]
     owner_persona: Option<String>,
+    /// Identity claim for governance attribution. When a principal token is
+    /// presented this must equal the authenticated principal (or "operator").
+    /// Distinct from `owner_persona`, which only *assigns* the task and may name
+    /// any persona.
+    #[serde(default)]
+    actor: Option<String>,
     /// Pre-assign to a specific agent persona slug. Validated against company_agents roster.
     #[serde(default)]
     checked_out_by: Option<String>,
@@ -634,7 +850,7 @@ pub(crate) fn workspace_attachment_paths_json(paths: Option<Vec<String>>) -> Val
         .into_iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(Value::String)
+        .map(|s| Value::String(redact_text(&s)))
         .collect();
     Value::Array(arr)
 }
@@ -716,12 +932,13 @@ pub(crate) fn normalize_capability_refs(raw: Option<Vec<Value>>) -> Result<Value
 async fn create_task(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateTaskBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let title = body.title.trim().to_string();
+    let title = redact_text(body.title.trim());
     if title.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -790,6 +1007,67 @@ async fn create_task(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // Identity claim is a dedicated field, decoupled from `owner_persona` (a
+    // task assignment, not an identity assertion). This lets an authenticated
+    // principal create a task owned by a different persona.
+    let claimed_actor = body.actor.as_deref().unwrap_or("");
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor, "operator").await?;
+    register_task_idempotency_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "task_create",
+        &json!({"title":title,"primary_goal_id":body.primary_goal_id,"project_id":body.project_id,"parent_task_id":body.parent_task_id}),
+    )
+    .await?;
+    for (field, reference) in [
+        ("parent_task_id", body.parent_task_id),
+        ("blocked_by_task_id", body.blocked_by_task_id),
+    ] {
+        if let Some(reference) = reference {
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND company_id=$2)",
+            )
+            .bind(reference)
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":e.to_string()})),
+                )
+            })?;
+            if !valid {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":format!("{field} not in company")})),
+                ));
+            }
+        }
+    }
+    if let Some(rule_id) = body.spawned_by_rule_id {
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM task_spawn_rules WHERE id=$1 AND company_id=$2)",
+        )
+        .bind(rule_id)
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?;
+        if !valid {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"spawned_by_rule_id not in company"})),
+            ));
+        }
+    }
     let display_n = next_task_display_number_tx(&mut tx, company_id)
         .await
         .map_err(|e| {
@@ -801,38 +1079,64 @@ async fn create_task(
     let ws_json = workspace_attachment_paths_json(body.workspace_attachment_paths.clone());
     let flat_intake = flat_intake_artifacts(
         TaskEnvelopeInput {
-            source: body.source.clone(),
-            source_ref: body.source_ref.clone(),
-            intent: body.intent.clone().or_else(|| Some(title.clone())),
+            source: body.source.as_deref().map(redact_text),
+            source_ref: body.source_ref.as_deref().map(redact_text),
+            intent: body
+                .intent
+                .as_deref()
+                .map(redact_text)
+                .or_else(|| Some(title.clone())),
             priority: body.priority,
             project_hint: body
                 .project_hint
-                .clone()
+                .as_deref()
+                .map(redact_text)
                 .or_else(|| project_uuid.map(|id| id.to_string())),
-            customer_hint: body.customer_hint.clone(),
+            customer_hint: body.customer_hint.as_deref().map(redact_text),
             evidence_refs: body
                 .evidence_refs
                 .clone()
-                .unwrap_or_else(|| body.workspace_attachment_paths.clone().unwrap_or_default()),
-            dedupe_keys: body.dedupe_keys.clone().unwrap_or_default(),
-            tags: body.tags.clone().unwrap_or_default(),
+                .unwrap_or_else(|| body.workspace_attachment_paths.clone().unwrap_or_default())
+                .into_iter()
+                .map(|v| redact_text(&v))
+                .collect(),
+            dedupe_keys: body
+                .dedupe_keys
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| redact_text(&v))
+                .collect(),
+            tags: body
+                .tags
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| redact_text(&v))
+                .collect(),
         },
         &[],
     );
-    let flat_refs = append_flat_bead_capability_refs(body.capability_refs.clone(), &flat_intake);
+    let redacted_capability_refs = body.capability_refs.clone().map(|items| {
+        items
+            .into_iter()
+            .map(|item| redact_value(&item))
+            .collect::<Vec<_>>()
+    });
+    let flat_refs = append_flat_bead_capability_refs(redacted_capability_refs, &flat_intake);
     let caps_json = normalize_capability_refs(Some(flat_refs))
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     let priority_val = body.priority.unwrap_or(0).clamp(-1000, 1000);
 
     // Validate checked_out_by against the agent roster
     let checked_out_by_val = if let Some(ref slug) = body.checked_out_by {
-        let slug = slug.trim();
+        let slug = redact_text(slug.trim());
         if !slug.is_empty() {
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active')",
             )
             .bind(company_id)
-            .bind(slug)
+            .bind(&slug)
             .fetch_one(&mut *tx)
             .await
             .unwrap_or(false);
@@ -845,7 +1149,7 @@ async fn create_task(
                     "creating task assigned to unrecognized agent persona"
                 );
             }
-            Some(slug.to_string())
+            Some(slug)
         } else {
             None
         }
@@ -867,10 +1171,10 @@ async fn create_task(
     .bind(project_uuid)
     .bind(SqlxJson(ancestry_json))
     .bind(&title)
-    .bind(&body.specification)
+    .bind(body.specification.as_deref().map(redact_text))
     .bind(SqlxJson(ws_json))
     .bind(SqlxJson(caps_json))
-    .bind(&body.owner_persona)
+    .bind(body.owner_persona.as_deref().map(redact_text))
     .bind(&checked_out_by_val)
     .bind(body.parent_task_id)
     .bind(body.spawned_by_rule_id)
@@ -886,6 +1190,29 @@ async fn create_task(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    // Part of the same transaction as the task insert: if the receipt fails we
+    // must roll the task back too, not silently ship a 201 for a task that the
+    // aborted transaction will discard at commit.
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_created",
+        "task",
+        &row.id.to_string(),
+        json!({
+            "title": &row.title,
+            "owner_persona": &row.owner_persona,
+            "primary_goal_id": row.primary_goal_id,
+            "parent_task_id": row.parent_task_id,
+            "display_number": row.display_number,
+            "capability_refs": &row.capability_refs.0,
+            "flat_intake": flat_intake.clone(),
+        }),
+        &governance,
+    )
+    .await?;
+
     tx.commit().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -893,37 +1220,12 @@ async fn create_task(
         )
     })?;
 
-    let actor = row
-        .owner_persona
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("company_os");
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'task_created', 'task', $3, $4, 'info')"#,
-    )
-    .bind(company_id)
-    .bind(actor)
-    .bind(row.id.to_string())
-    .bind(SqlxJson(json!({
-        "title": row.title,
-        "owner_persona": row.owner_persona,
-        "primary_goal_id": row.primary_goal_id,
-        "parent_task_id": row.parent_task_id,
-        "display_number": row.display_number,
-        "capability_refs": row.capability_refs.0,
-        "flat_intake": flat_intake.clone(),
-    })))
-    .execute(pool)
-    .await;
-
     emit_task_event(
         pool,
         row.id,
         company_id,
         "created",
-        actor,
+        &actor,
         json!({ "title": row.title, "owner_persona": row.owner_persona }),
     )
     .await;
@@ -963,11 +1265,18 @@ struct TaskSlaRow {
 async fn patch_task_sla(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PatchTaskSlaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let sla_policy = body.sla_policy.as_deref().map(redact_text);
+    let status_reason = body.status_reason.as_deref().map(redact_text);
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
     let row = sqlx::query_as::<_, TaskSlaRow>(
         r#"UPDATE tasks SET
             due_at = COALESCE($2, due_at),
@@ -981,11 +1290,11 @@ async fn patch_task_sla(
     )
     .bind(task_id)
     .bind(body.due_at)
-    .bind(body.sla_policy.as_ref())
+    .bind(sla_policy.as_ref())
     .bind(body.escalate_after)
-    .bind(body.status_reason.as_ref())
+    .bind(status_reason.as_ref())
     .bind(body.priority)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1000,7 +1309,9 @@ async fn patch_task_sla(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    Ok(Json(json!({ "task": task })))
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":body.priority}), &governance).await?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok(Json(redact_value(&json!({ "task": task }))))
 }
 
 #[derive(Deserialize, Default)]
@@ -1011,11 +1322,14 @@ struct PatchTaskContextBody {
     workspace_attachment_paths: Option<Vec<String>>,
     #[serde(default)]
     capability_refs: Option<Vec<Value>>,
+    #[serde(default)]
+    actor: Option<String>,
 }
 
 async fn patch_task_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PatchTaskContextBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1037,13 +1351,39 @@ async fn patch_task_context(
         .as_ref()
         .map(|p| SqlxJson(workspace_attachment_paths_json(Some(p.clone()))));
     let caps_bind: Option<SqlxJson<Value>> = if let Some(ref c) = body.capability_refs {
+        let redacted = c.iter().map(redact_value).collect::<Vec<_>>();
         Some(SqlxJson(
-            normalize_capability_refs(Some(c.clone()))
+            normalize_capability_refs(Some(redacted))
                 .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?,
         ))
     } else {
         None
     };
+    let company_id = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"task not found"})),
+            )
+        })?;
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    let claimed = body.actor.as_deref().unwrap_or("operator");
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             specification = COALESCE($2, specification),
@@ -1055,10 +1395,10 @@ async fn patch_task_context(
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(task_id)
-    .bind(body.specification.as_deref())
+    .bind(body.specification.as_deref().map(redact_text))
     .bind(ws_bind)
     .bind(caps_bind)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1072,18 +1412,28 @@ async fn patch_task_context(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    if body.capability_refs.is_some() {
-        let _ = sqlx::query(
-            r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-               VALUES ($1, 'task_context_patch', 'task_capability_refs_updated', 'task', $2, $3, 'info')"#,
+    task_mutation_receipt_tx(
+        &mut tx,
+        task.company_id,
+        &actor,
+        "task_context_updated",
+        "task",
+        &task_id.to_string(),
+        json!({
+            "specification":&task.specification,
+            "workspace_attachment_paths":&task.workspace_attachment_paths,
+            "capability_refs":&task.capability_refs.0,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
         )
-        .bind(task.company_id)
-        .bind(task_id.to_string())
-        .bind(SqlxJson(json!({ "capability_refs": task.capability_refs.0 })))
-        .execute(pool)
-        .await;
-    }
-    Ok(Json(json!({ "task": task })))
+    })?;
+    Ok(Json(redact_value(&json!({ "task": task }))))
 }
 
 #[derive(Deserialize, Default)]
@@ -1253,20 +1603,91 @@ async fn post_task_decision(
     let next_state = match decision {
         "blocked" => "blocked",
         "admin_required" => "waiting_admin",
-        _ => "in_progress",
+        _ => "open",
     };
-    let reason = body.reason.trim();
+    let reason = redact_text(body.reason.trim());
     let status_reason = if reason.is_empty() {
         format!("policy:{decision}")
     } else {
         format!("policy:{decision}:{reason}")
     };
 
+    let company_id = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"task not found"})),
+            )
+        })?;
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "admin").await?;
+    require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    if let Some(k) = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let payload = json!({
+            "task_id": task_id,
+            "decision_mode": decision,
+            "reason": &reason,
+        });
+        let mut hasher = Sha256::new();
+        hasher.update(payload.to_string().as_bytes());
+        let request_hash = format!("{:x}", hasher.finalize());
+        let ok = sqlx::query_scalar::<_, bool>(
+            r#"INSERT INTO request_idempotency (company_id,scope,idempotency_key,request_hash)
+               VALUES ($1,'task_decision',$2,$3)
+               ON CONFLICT (company_id,scope,idempotency_key) DO NOTHING
+               RETURNING true"#,
+        )
+        .bind(company_id)
+        .bind(k)
+        .bind(request_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?
+        .is_some();
+        if !ok {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"duplicate idempotency key"})),
+            ));
+        }
+    }
+
+    if decision == "auto" {
+        sqlx::query("SAVEPOINT task_decision_auto_release")
+            .execute(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    }
     let task = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             state = $2,
             status_reason = $3,
-            requires_human = CASE WHEN $2 = 'in_progress' THEN FALSE ELSE requires_human END,
+            requires_human = CASE WHEN $2 = 'open' THEN FALSE ELSE requires_human END,
             updated_at = NOW()
            WHERE id = $1
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
@@ -1275,7 +1696,7 @@ async fn post_task_decision(
     .bind(task_id)
     .bind(next_state)
     .bind(status_reason.clone())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1289,57 +1710,71 @@ async fn post_task_decision(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    if let Some(k) = headers
-        .get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-    {
-        let payload = json!({
-            "task_id": task_id,
-            "decision_mode": decision,
-            "reason": reason,
-        });
-        let ok = register_idempotency(pool, task.company_id, "task_decision", k, &payload)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
-                )
-            })?;
-        if !ok {
+    // `auto` releases a human decision back to the queue; it does not start
+    // work. Only the checkout boundary can move an admitted task in progress.
+    // Re-use the exact locked admission predicate after the controlled update
+    // so an unfinished predecessor/running execution rolls back the release.
+    if decision == "auto" {
+        let admission = super::task_admission::check_checkout_admission_tx(
+            &mut tx, company_id, task_id, &actor,
+        )
+        .await
+        .map_err(task_db_err)?;
+        if let Err(refusal) = admission {
+            // Keep the rejection receipt but discard the speculative release:
+            // a failed readiness check must not leave a task looking runnable.
+            sqlx::query("ROLLBACK TO SAVEPOINT task_decision_auto_release")
+                .execute(&mut *tx)
+                .await
+                .map_err(task_db_err)?;
+            sqlx::query("RELEASE SAVEPOINT task_decision_auto_release")
+                .execute(&mut *tx)
+                .await
+                .map_err(task_db_err)?;
+            task_mutation_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "task_admission_refused",
+                "task",
+                &task_id.to_string(),
+                json!({
+                    "schema":"company_os.task_admission_refusal.v1",
+                    "requested_agent":actor,
+                    "reason":refusal.code(),
+                    "entry_point":"human_decision_release",
+                }),
+                &governance,
+            )
+            .await?;
+            tx.commit().await.map_err(task_db_err)?;
             return Err((
                 StatusCode::CONFLICT,
-                Json(json!({"error":"duplicate idempotency key"})),
+                Json(json!({"error":"task admission refused","reason":refusal.code()})),
             ));
         }
+        sqlx::query("RELEASE SAVEPOINT task_decision_auto_release")
+            .execute(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
     }
-
-    let actor = if body.actor.trim().is_empty() {
-        "admin"
-    } else {
-        body.actor.trim()
-    };
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
-           VALUES ($1, $2, 'task_policy_decision', 'task', $3, $4, $5, $6)"#,
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_policy_decision",
+        "task",
+        &task_id.to_string(),
+        json!({"decision_mode":decision,"reason":reason}),
+        &governance,
     )
-    .bind(task.company_id)
-    .bind(actor)
-    .bind(task_id.to_string())
-    .bind(SqlxJson(
-        json!({ "decision_mode": decision, "reason": reason }),
-    ))
-    .bind(decision)
-    .bind(if decision == "blocked" {
-        "warn"
-    } else {
-        "info"
-    })
-    .execute(pool)
-    .await;
+    .await?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
 
     Ok(Json(json!({
         "task": task,
@@ -1360,18 +1795,25 @@ struct PostRequiresHumanBody {
 async fn post_task_requires_human(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PostRequiresHumanBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let mut reason = body.reason.trim().to_string();
+    let (company_id, pre_actor) = {
+        let mut pre_tx = pool.begin().await.map_err(task_db_err)?;
+        let company_id = task_company_id_tx(&mut pre_tx, task_id).await?;
+        let (actor, _) =
+            task_mutation_guard_tx(&mut pre_tx, company_id, &headers, &body.actor, "agent").await?;
+        pre_tx.commit().await.map_err(task_db_err)?;
+        (company_id, actor)
+    };
+    let mut reason = redact_text(body.reason.trim());
     let mut requires_human = body.requires_human;
     let reputation_query = format!(
         "task_requires_human:{} actor:{} reason:{}",
-        task_id,
-        body.actor.trim(),
-        reason
+        task_id, pre_actor, reason
     );
     let reputation_score = query_reputation(&reputation_query).await;
     if reputation_score.low_reputation {
@@ -1390,6 +1832,27 @@ async fn post_task_requires_human(
             reason.push_str(&rep_reason);
         }
     }
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let current_company_id = task_company_id_tx(&mut tx, task_id).await?;
+    if current_company_id != company_id {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"task company changed during authorization"})),
+        ));
+    }
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "agent").await?;
+    if !requires_human {
+        require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    }
+    register_task_idempotency_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "task_requires_human",
+        &json!({"task_id":task_id,"requires_human":body.requires_human,"reason":reason}),
+    )
+    .await?;
     let task = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             requires_human = $2,
@@ -1405,7 +1868,7 @@ async fn post_task_requires_human(
     .bind(task_id)
     .bind(requires_human)
     .bind(reason.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1419,12 +1882,14 @@ async fn post_task_requires_human(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_requires_human", "task", &task_id.to_string(), json!({"requires_human":requires_human,"reason":reason.clone(),"reputation_score":reputation_score.clone()}), &governance).await?;
+    tx.commit().await.map_err(task_db_err)?;
     record_reputation_event(
         Some(pool),
         Some(task.company_id),
         Some(task.id),
         None,
-        Some(body.actor.trim()).filter(|s| !s.is_empty()),
+        Some(&actor),
         "approval",
         &task.id.to_string(),
         if requires_human { "approval" } else { "query" },
@@ -1437,33 +1902,13 @@ async fn post_task_requires_human(
         }),
     )
     .await;
-    let actor = if body.actor.trim().is_empty() {
-        "agent"
-    } else {
-        body.actor.trim()
-    };
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'task_requires_human', 'task', $3, $4, 'info')"#,
-    )
-    .bind(task.company_id)
-    .bind(actor)
-    .bind(task_id.to_string())
-    .bind(SqlxJson(json!({
-        "requires_human": requires_human,
-        "reason": reason,
-        "reputation_score": reputation_score.clone(),
-    })))
-    .execute(pool)
-    .await;
-
     // Emit task event
     emit_task_event(
         pool,
         task_id,
         task.company_id,
         "requires_human",
-        actor,
+        &actor,
         json!({
             "requires_human": requires_human,
             "reason": reason.clone(),
@@ -1531,12 +1976,13 @@ fn default_ttl() -> i64 {
 async fn checkout_task(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CheckoutBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let agent = body.agent_ref.trim().to_string();
+    let agent = redact_text(body.agent_ref.trim());
     if agent.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1560,6 +2006,48 @@ async fn checkout_task(
         ));
     };
     enforce_runtime_budget_stop(pool, company_id, &agent).await?;
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &agent, "agent").await?;
+    let admission =
+        super::task_admission::check_checkout_admission_tx(&mut tx, company_id, task_id, &agent)
+            .await
+            .map_err(task_db_err)?;
+    let admission_kind = match admission {
+        Ok(kind) => kind,
+        Err(refusal) => {
+            let reason = refusal.code();
+            task_mutation_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "task_admission_refused",
+                "task",
+                &task_id.to_string(),
+                json!({
+                    "schema": "company_os.task_admission_refusal.v1",
+                    "requested_agent": agent,
+                    "reason": reason,
+                    "entry_point": "manual_checkout",
+                }),
+                &governance,
+            )
+            .await?;
+            tx.commit().await.map_err(task_db_err)?;
+            let status = if refusal == super::task_admission::TaskAdmissionRefusal::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            };
+            return Err((
+                status,
+                Json(json!({
+                    "error": "task admission refused",
+                    "reason": reason,
+                })),
+            ));
+        }
+    };
     let ttl_sec = body.ttl_sec.clamp(60, 86_400);
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
@@ -1567,19 +2055,15 @@ async fn checkout_task(
             checked_out_until = NOW() + ($2::bigint * INTERVAL '1 second'),
             state = CASE WHEN state = 'open' THEN 'in_progress' ELSE state END,
             updated_at = NOW()
-           WHERE id = $3
-             AND (
-               checked_out_by IS NULL
-               OR checked_out_until < NOW()
-               OR lower(trim(checked_out_by)) = lower($1)
-             )
+           WHERE id = $3 AND company_id = $4
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(&agent)
     .bind(ttl_sec)
     .bind(task_id)
-    .fetch_optional(pool)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1632,19 +2116,23 @@ async fn checkout_task(
         "matched_agent_name": agent_run_profile.matched_agent_name,
         "adapter_type": agent_run_profile.adapter_type,
         "system_context_addon_bytes": agent_run_profile.system_context_addon_bytes,
+        "admission_kind": admission_kind.as_str(),
     });
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'task_checkout_agent_profile', 'task', $3, $4, 'info')"#,
+    upsert_run_snapshot_running(&mut tx, t.company_id, task_id)
+        .await
+        .map_err(task_db_err)?;
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_checkout_agent_profile",
+        "task",
+        &task_id.to_string(),
+        gov_payload,
+        &governance,
     )
-    .bind(t.company_id)
-    .bind(&agent)
-    .bind(task_id.to_string())
-    .bind(SqlxJson(gov_payload))
-    .execute(pool)
-    .await;
-
-    let _ = upsert_run_snapshot_running(pool, t.company_id, task_id).await;
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
 
     Ok(Json(json!({
         "task": t,
@@ -1662,16 +2150,20 @@ pub(crate) struct ReleaseBody {
 async fn delete_task(
     State(st): State<ConsoleState>,
     Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
     let deleted = sqlx::query_scalar::<_, bool>(
         "DELETE FROM tasks WHERE id = $1 AND company_id = $2 RETURNING TRUE",
     )
     .bind(task_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1685,6 +2177,18 @@ async fn delete_task(
             Json(json!({ "error": "task not found" })),
         ));
     }
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_deleted",
+        "task",
+        &task_id.to_string(),
+        json!({"deleted":true}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -1707,6 +2211,7 @@ struct PatchTaskBlockerBody {
 async fn patch_task_state(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PatchTaskStateBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -1728,6 +2233,19 @@ async fn patch_task_state(
             Json(json!({ "error": format!("state must be one of: {}", allowed.join(", ")) })),
         ));
     }
+    if state == "in_progress" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(
+                json!({"error":"direct in_progress transition is forbidden; use the canonical checkout endpoint"}),
+            ),
+        ));
+    }
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
+    require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET state = $2, updated_at = NOW()
            WHERE id = $1
@@ -1738,7 +2256,7 @@ async fn patch_task_state(
     )
     .bind(task_id)
     .bind(&state)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1752,18 +2270,24 @@ async fn patch_task_state(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    let actor_str = body.actor.trim();
-    let actor_str = if actor_str.is_empty() {
-        "operator"
-    } else {
-        actor_str
-    };
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_state_changed",
+        "task",
+        &task_id.to_string(),
+        json!({"to":state}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
     emit_task_event(
         pool,
         task_id,
         t.company_id,
         "state_change",
-        actor_str,
+        &actor,
         json!({ "to": state }),
     )
     .await;
@@ -1774,11 +2298,81 @@ async fn patch_task_state(
 async fn patch_task_blocker(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PatchTaskBlockerBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    // Acquire the company graph lock before any task-row lock. Concurrent
+    // opposite-edge requests begin from different rows, so taking row locks
+    // first can deadlock while each waits on the other's graph traversal.
+    let company_id = task_company_id_unlocked_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
+    // The cycle check and edge update must be one company-wide serializable
+    // decision. Per-task row locks alone cannot protect concurrent A->B/B->A
+    // updates because they begin from different task rows.
+    let key = company_advisory_lock_key(company_id);
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+    if let Some(blocker_id) = body.blocked_by_task_id {
+        if blocker_id == task_id {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"task cannot block itself"})),
+            ));
+        }
+        let valid: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND company_id=$2)")
+                .bind(blocker_id)
+                .bind(company_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":e.to_string()})),
+                    )
+                })?;
+        if !valid {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"blocked_by_task_id not in company"})),
+            ));
+        }
+        let creates_cycle: bool = sqlx::query_scalar(
+            r#"WITH RECURSIVE blockers(id, blocked_by_task_id) AS (
+                 SELECT id, blocked_by_task_id FROM tasks WHERE id=$1 AND company_id=$2
+                 UNION ALL
+                 SELECT t.id, t.blocked_by_task_id FROM tasks t
+                 JOIN blockers b ON t.id=b.blocked_by_task_id
+                 WHERE t.company_id=$2
+               )
+               SELECT EXISTS(SELECT 1 FROM blockers WHERE id=$3)"#,
+        )
+        .bind(blocker_id)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?;
+        if creates_cycle {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"blocker would create a dependency cycle"})),
+            ));
+        }
+    }
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET blocked_by_task_id = $2, updated_at = NOW()
            WHERE id = $1
@@ -1789,7 +2383,7 @@ async fn patch_task_blocker(
     )
     .bind(task_id)
     .bind(body.blocked_by_task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1803,31 +2397,115 @@ async fn patch_task_blocker(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    let actor_str = body.actor.trim();
-    let actor_str = if actor_str.is_empty() {
-        "operator"
-    } else {
-        actor_str
-    };
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_blocker_updated",
+        "task",
+        &task_id.to_string(),
+        json!({"blocked_by_task_id":body.blocked_by_task_id}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
     emit_task_event(
         pool,
         task_id,
         t.company_id,
         "blocker_update",
-        actor_str,
+        &actor,
         json!({ "blocked_by_task_id": body.blocked_by_task_id }),
     )
     .await;
     Ok(Json(json!({ "task": t })))
 }
 
+async fn release_task_http(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<ReleaseBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    release_task_impl(st, task_id, Some(headers), body).await
+}
+
+#[cfg(test)]
 pub(crate) async fn release_task(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
     Json(body): Json<ReleaseBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    release_task_impl(st, task_id, None, body).await
+}
+
+pub(crate) async fn record_dispatch_checkout_release_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    via: &str,
+) -> Result<(), sqlx::Error> {
+    let governance = governance_context_tx(
+        tx,
+        company_id,
+        actor,
+        TASK_MUTATION_SCOPE,
+        Some(&json!({ "auth_mode": "internal_system" })),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES ($1,$2,'release_checkout','task',$3,$4,'info','system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(task_id.to_string())
+    .bind(SqlxJson(with_governance(
+        json!({
+            "via": via,
+            "run_id": run_id,
+            "dispatch_generation": dispatch_generation,
+        }),
+        &governance,
+    )))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn release_task_impl(
+    st: ConsoleState,
+    task_id: Uuid,
+    headers: Option<HeaderMap>,
+    body: ReleaseBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) = if let Some(headers) = headers.as_ref() {
+        task_mutation_guard_tx(&mut tx, company_id, headers, &body.actor, "console").await?
+    } else {
+        let actor = if body.actor.trim().is_empty() {
+            "console".to_string()
+        } else {
+            redact_text(body.actor.trim())
+        };
+        let governance = governance_context_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            TASK_MUTATION_SCOPE,
+            Some(&json!({"auth_mode":"internal_system"})),
+        )
+        .await
+        .map_err(task_db_err)?;
+        (actor, governance)
     };
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
@@ -1839,7 +2517,7 @@ pub(crate) async fn release_task(
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text"#,
     )
     .bind(task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1853,23 +2531,21 @@ pub(crate) async fn release_task(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    let actor = if body.actor.trim().is_empty() {
-        "console"
-    } else {
-        body.actor.trim()
-    };
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload)
-           VALUES ($1, $2, 'release_checkout', 'task', $3, $4)"#,
+    finalize_run_snapshot_on_release(&mut tx, task_id)
+        .await
+        .map_err(task_db_err)?;
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "release_checkout",
+        "task",
+        &task_id.to_string(),
+        json!({"via":"release_task"}),
+        &governance,
     )
-    .bind(t.company_id)
-      .bind(actor)
-      .bind(task_id.to_string())
-      .bind(SqlxJson(json!({ "via": "release_task" })))
-      .execute(pool)
-      .await;
-
-    let _ = finalize_run_snapshot_on_release(pool, task_id).await;
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
 
     Ok(Json(json!({ "task": t })))
 }
@@ -1938,18 +2614,19 @@ async fn list_spawn_rules(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({ "rules": rows })))
+    Ok(Json(redact_value(&json!({ "rules": rows }))))
 }
 
 async fn create_spawn_rule(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateSpawnRuleBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let persona = body.subagent_persona.trim().to_string();
+    let persona = redact_text(body.subagent_persona.trim());
     if persona.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1962,6 +2639,9 @@ async fn create_spawn_rule(
             Json(json!({ "error": "max_subtasks must be 1..20" })),
         ));
     }
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
     let row = sqlx::query_as::<_, SpawnRuleRow>(
         r#"INSERT INTO task_spawn_rules
            (company_id, trigger_state, title_pattern, owner_persona, max_subtasks, subagent_persona, handoff_contract, review_contract, active)
@@ -1971,13 +2651,13 @@ async fn create_spawn_rule(
     )
     .bind(company_id)
     .bind(body.trigger_state.trim().to_ascii_lowercase())
-    .bind(body.title_pattern.as_ref())
-    .bind(body.owner_persona.as_ref())
+    .bind(body.title_pattern.as_deref().map(redact_text))
+    .bind(body.owner_persona.as_deref().map(redact_text))
     .bind(body.max_subtasks)
-    .bind(persona)
-    .bind(SqlxJson(body.handoff_contract))
-    .bind(SqlxJson(body.review_contract))
-    .fetch_one(pool)
+    .bind(&persona)
+    .bind(SqlxJson(redact_value(&body.handoff_contract)))
+    .bind(SqlxJson(redact_value(&body.review_contract)))
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1985,7 +2665,12 @@ async fn create_spawn_rule(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok((StatusCode::CREATED, Json(json!({ "rule": row }))))
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_spawn_rule_created", "task_spawn_rule", &row.id.to_string(), json!({"trigger_state":&row.trigger_state,"max_subtasks":row.max_subtasks,"subagent_persona":&row.subagent_persona}), &governance).await?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(redact_value(&json!({ "rule": row }))),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2003,22 +2688,6 @@ async fn spawn_subagent_tasks(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let parent = sqlx::query_as::<_, TaskRow>(
-        r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state, owner_persona,
-                  parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
-           FROM tasks WHERE id = $1 AND company_id = $2"#,
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
-    let Some(parent) = parent else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "task not found" })),
-        ));
-    };
     let mut kbytes = [0u8; 8];
     kbytes.copy_from_slice(&task_id.as_bytes()[..8]);
     let lock_key = i64::from_be_bytes(kbytes);
@@ -2028,6 +2697,24 @@ async fn spawn_subagent_tasks(
             Json(json!({"error": e.to_string()})),
         )
     })?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "spawn_engine").await?;
+    let parent = sqlx::query_as::<_, TaskRow>(
+        r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state, owner_persona,
+                  parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text
+           FROM tasks WHERE id = $1 AND company_id = $2 FOR SHARE"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    let Some(parent) = parent else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
     let got_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
         .bind(lock_key)
         .fetch_one(&mut *tx)
@@ -2050,20 +2737,23 @@ async fn spawn_subagent_tasks(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
-        let ok = register_idempotency(
-            pool,
-            company_id,
-            "spawn_subagents",
-            k,
-            &json!({ "task_id": task_id }),
+        let request_hash = format!(
+            "{:x}",
+            Sha256::digest(json!({"task_id":task_id}).to_string().as_bytes())
+        );
+        let ok = sqlx::query_scalar::<_, bool>(
+            r#"INSERT INTO request_idempotency (company_id,scope,idempotency_key,request_hash)
+               VALUES ($1,'spawn_subagents',$2,$3)
+               ON CONFLICT (company_id,scope,idempotency_key) DO NOTHING
+               RETURNING true"#,
         )
+        .bind(company_id)
+        .bind(k)
+        .bind(request_hash)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-        })?;
+        .map_err(task_db_err)?
+        .unwrap_or(false);
         if !ok {
             return Err((
                 StatusCode::CONFLICT,
@@ -2142,27 +2832,21 @@ async fn spawn_subagent_tasks(
             created.push(row);
         }
     }
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-    })?;
-    let actor = if body.actor.trim().is_empty() {
-        "spawn_engine"
-    } else {
-        body.actor.trim()
-    };
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1,$2,'task_spawn_subagents','task',$3,$4,'info')"#,
+    task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_spawn_subagents",
+        "task",
+        &task_id.to_string(),
+        json!({
+            "spawned_count": created.len(),
+            "spawned_task_ids": created.iter().map(|task| task.id).collect::<Vec<_>>(),
+        }),
+        &governance,
     )
-    .bind(company_id)
-    .bind(actor)
-    .bind(task_id.to_string())
-    .bind(SqlxJson(json!({ "spawned_count": created.len() })))
-    .execute(pool)
-    .await;
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
 
     Ok(Json(json!({ "spawned": created, "count": created.len() })))
 }
@@ -2214,12 +2898,13 @@ async fn list_task_handoffs(
     .fetch_all(pool)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
-    Ok(Json(json!({ "handoffs": rows })))
+    Ok(Json(redact_value(&json!({ "handoffs": rows }))))
 }
 
 async fn post_task_handoff(
     State(st): State<ConsoleState>,
     Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<PostTaskHandoffBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2231,6 +2916,60 @@ async fn post_task_handoff(
             Json(json!({"error": "from_agent and to_agent required"})),
         ));
     }
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    register_task_idempotency_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "task_handoff_create",
+        &json!({"task_id":task_id,"from_agent":body.from_agent,"to_agent":body.to_agent,"handoff_contract":body.handoff_contract,"review_contract":body.review_contract,"notes":body.notes}),
+    )
+    .await?;
+    if governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token")
+        && actor != body.from_agent.trim()
+    {
+        let privileged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+        if !privileged {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(
+                    json!({"error":"only the handoff sender or an authenticated owner/admin may create a handoff"}),
+                ),
+            ));
+        }
+    }
+    let task_in_company: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND company_id=$2)")
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":e.to_string()})),
+                )
+            })?;
+    if !task_in_company {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"task not in company"})),
+        ));
+    }
+    let from_agent = redact_text(body.from_agent.trim());
+    let to_agent = redact_text(body.to_agent.trim());
+    let handoff_contract = redact_value(&body.handoff_contract);
+    let review_contract = redact_value(&body.review_contract);
+    let notes = redact_text(body.notes.trim());
     let row = sqlx::query_as::<_, TaskHandoffRow>(
         r#"INSERT INTO task_handoffs
            (company_id, task_id, from_agent, to_agent, handoff_contract, review_contract, status, notes)
@@ -2240,15 +2979,20 @@ async fn post_task_handoff(
     )
     .bind(company_id)
     .bind(task_id)
-    .bind(body.from_agent.trim())
-    .bind(body.to_agent.trim())
-    .bind(SqlxJson(body.handoff_contract))
-    .bind(SqlxJson(body.review_contract))
-    .bind(body.notes.trim())
-    .fetch_one(pool)
+    .bind(&from_agent)
+    .bind(&to_agent)
+    .bind(SqlxJson(handoff_contract.clone()))
+    .bind(SqlxJson(review_contract.clone()))
+    .bind(&notes)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
-    Ok((StatusCode::CREATED, Json(json!({ "handoff": row }))))
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_handoff_created", "task_handoff", &row.id.to_string(), json!({"task_id":task_id,"from_agent":from_agent,"to_agent":to_agent,"handoff_contract":handoff_contract,"review_contract":review_contract,"notes":notes}), &governance).await?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(redact_value(&json!({ "handoff": row }))),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2318,18 +3062,18 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     v == 0
 }
 
-async fn audit_security_action(
-    pool: &PgPool,
+async fn audit_security_action_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     actor: &str,
     action: &str,
     subject_type: &str,
     subject_id: &str,
     payload: Value,
-) {
-    let _ = sqlx::query(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, $3, $4, $5, $6, 'high')"#,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, $4, $5, $6, 'high', 'system')"#,
     )
     .bind(company_id)
     .bind(actor)
@@ -2337,12 +3081,13 @@ async fn audit_security_action(
     .bind(subject_type)
     .bind(subject_id)
     .bind(SqlxJson(payload))
-    .execute(pool)
-    .await;
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn apply_handoff_review(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     handoff_id: Uuid,
     expected_company_id: Option<Uuid>,
     decision: &str,
@@ -2370,7 +3115,7 @@ async fn apply_handoff_review(
     )
     .bind(handoff_id)
     .bind(expected_company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| {
         (
@@ -2398,9 +3143,9 @@ async fn apply_handoff_review(
     .bind(handoff_id)
     .bind(next)
     .bind(reviewer.trim())
-    .bind(notes.trim())
+    .bind(redact_text(notes.trim()))
     .bind(expected_company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
     let Some(h) = row else {
@@ -2415,6 +3160,7 @@ async fn apply_handoff_review(
 async fn issue_handoff_action_token(
     State(st): State<ConsoleState>,
     Path(handoff_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<IssueHandoffActionTokenBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -2432,10 +3178,16 @@ async fn issue_handoff_action_token(
             Json(json!({"error":"HSM_APPROVAL_ACTION_SECRET is not configured"})),
         )
     })?;
-    let exists: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT id, company_id FROM task_handoffs WHERE id = $1")
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    let exists: Option<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT id, company_id, to_agent FROM task_handoffs WHERE id = $1 AND status='pending_review' FOR UPDATE")
             .bind(handoff_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| {
                 (
@@ -2443,17 +3195,39 @@ async fn issue_handoff_action_token(
                     Json(json!({"error": e.to_string()})),
                 )
             })?;
-    let Some((_hid, company_id)) = exists else {
+    let Some((_hid, company_id, to_agent)) = exists else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error":"handoff not found"})),
         ));
     };
+    let (reviewer, governance) = task_mutation_guard_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        body.reviewer.trim(),
+        "operator",
+    )
+    .await?;
+    if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({"error":"authenticated principal token required to issue a handoff action"}),
+            ),
+        ));
+    }
+    if reviewer != to_agent {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"only the authenticated handoff recipient may review"})),
+        ));
+    }
     let mins = body.expires_minutes.unwrap_or(30).clamp(1, 240);
     let payload = HandoffActionTokenPayload {
         handoff_id,
         company_id,
-        reviewer: body.reviewer.trim().to_string(),
+        reviewer,
         exp: (Utc::now() + chrono::Duration::minutes(mins)).timestamp(),
         nonce: Uuid::new_v4().to_string(),
     };
@@ -2462,6 +3236,32 @@ async fn issue_handoff_action_token(
     let reject_signature = sign_handoff_action(&secret, &payload, "reject")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))))?;
 
+    audit_security_action_tx(
+        &mut tx,
+        company_id,
+        &payload.reviewer,
+        "handoff_action_token_issued",
+        "task_handoff",
+        &handoff_id.to_string(),
+        with_governance(
+            json!({"nonce":&payload.nonce,"expires_at":payload.exp}),
+            &governance,
+        ),
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     Ok(Json(json!({
         "payload": payload,
         "actions": [
@@ -2506,6 +3306,39 @@ async fn verify_handoff_action_token(
             Json(json!({"error":"invalid action signature"})),
         ));
     }
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    let capability_auth = json!({
+        "auth_mode":"handoff_action_token",
+        "capability_nonce":body.payload.nonce,
+    });
+    let governance = governance_context_tx(
+        &mut tx,
+        body.payload.company_id,
+        &body.payload.reviewer,
+        TASK_MUTATION_SCOPE,
+        Some(&capability_auth),
+    )
+    .await
+    .map_err(task_db_err)?;
+    let unscoped = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(&mut tx, body.payload.company_id)
+        .await
+        .map_err(task_db_err)?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"delegation required","scope":TASK_MUTATION_SCOPE})),
+        ));
+    }
     let claimed: Option<bool> = sqlx::query_scalar(
         r#"INSERT INTO handoff_action_nonces (nonce, handoff_id, company_id, used_at)
            VALUES ($1, $2, $3, NOW())
@@ -2515,7 +3348,7 @@ async fn verify_handoff_action_token(
     .bind(body.payload.nonce.trim())
     .bind(body.payload.handoff_id)
     .bind(body.payload.company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -2530,7 +3363,7 @@ async fn verify_handoff_action_token(
         ));
     }
     let row = apply_handoff_review(
-        pool,
+        &mut tx,
         body.payload.handoff_id,
         Some(body.payload.company_id),
         &decision,
@@ -2538,54 +3371,1300 @@ async fn verify_handoff_action_token(
         &body.notes,
     )
     .await?;
-    audit_security_action(
-        pool,
+    audit_security_action_tx(
+        &mut tx,
         row.company_id,
         &body.payload.reviewer,
         "handoff_review_verified",
         "task_handoff",
         &row.id.to_string(),
-        json!({
-            "decision": decision,
-            "verified": true,
-            "task_id": row.task_id,
-        }),
+        with_governance(
+            json!({
+                "decision": decision,
+                "verified": true,
+                "task_id": row.task_id,
+            }),
+            &governance,
+        ),
     )
-    .await;
-    Ok(Json(json!({ "handoff": row, "verified": true })))
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    Ok(Json(redact_value(
+        &json!({ "handoff": row, "verified": true }),
+    )))
 }
 
 async fn review_task_handoff(
     State(st): State<ConsoleState>,
     Path(handoff_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ReviewTaskHandoffBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    let authority: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT company_id, to_agent FROM task_handoffs WHERE id=$1 AND status='pending_review' FOR UPDATE",
+    )
+    .bind(handoff_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+    let Some((company_id, to_agent)) = authority else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"handoff not found or not pending review"})),
+        ));
+    };
+    let (reviewer, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.reviewer, "operator").await?;
+    if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"authenticated principal token required to review a handoff"})),
+        ));
+    }
+    if reviewer != to_agent {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"only the authenticated handoff recipient may review"})),
+        ));
+    }
     let decision = body.decision.trim().to_ascii_lowercase();
     let h = apply_handoff_review(
-        pool,
+        &mut tx,
         handoff_id,
-        None,
+        Some(company_id),
         &decision,
-        &body.reviewer,
+        &reviewer,
         &body.notes,
     )
     .await?;
-    audit_security_action(
-        pool,
+    audit_security_action_tx(
+        &mut tx,
         h.company_id,
-        body.reviewer.trim(),
+        &reviewer,
         "handoff_review",
         "task_handoff",
         &h.id.to_string(),
-        json!({
-            "decision": decision,
-            "verified": false,
-            "task_id": h.task_id,
-        }),
+        with_governance(
+            redact_value(&json!({
+                "decision": decision,
+                "verified": false,
+                "task_id": h.task_id,
+            })),
+            &governance,
+        ),
     )
-    .await;
-    Ok(Json(json!({ "handoff": h })))
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    Ok(Json(redact_value(&json!({ "handoff": h }))))
+}
+
+#[cfg(test)]
+mod governance_adoption_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+
+    async fn test_company_and_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let task_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tasks (company_id, title, display_number) VALUES ($1, 'test task', 1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, task_id)
+    }
+
+    async fn owner_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        principal_headers(pool, company_id, name, "owner").await
+    }
+
+    async fn principal_headers(
+        pool: &PgPool,
+        company_id: Uuid,
+        name: &str,
+        role: &str,
+    ) -> HeaderMap {
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,$2,$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(role)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = format!("hsm-task-owner-{name}-{}", Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(super::super::work_package_governance::hash_principal_token(&token))
+        .bind(owner_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn task_mutations_require_principal_token_when_policy_requires_it(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-mutation-auth").await;
+        sqlx::query(
+            r#"UPDATE companies
+               SET metadata = jsonb_set(
+                   metadata,
+                   '{work_package_policy}',
+                   COALESCE(metadata->'work_package_policy', '{}'::jsonb)
+                       || jsonb_build_object('require_principal_token', true),
+                   true
+               )
+               WHERE id = $1"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-mutation-auth"),
+            Some(pool),
+        );
+
+        let cases = [
+            (
+                "sla",
+                Method::PATCH,
+                format!("/api/company/tasks/{task_id}/sla"),
+                json!({}),
+            ),
+            (
+                "requires-human",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/requires-human"),
+                json!({"requires_human": true, "actor": "attacker"}),
+            ),
+            (
+                "checkout",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/checkout"),
+                json!({"agent_ref": "attacker"}),
+            ),
+            (
+                "release",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/release"),
+                json!({"actor": "attacker"}),
+            ),
+            (
+                "state",
+                Method::PATCH,
+                format!("/api/company/tasks/{task_id}/state"),
+                json!({"state": "done", "actor": "attacker"}),
+            ),
+            (
+                "blocker",
+                Method::PATCH,
+                format!("/api/company/tasks/{task_id}/blocker"),
+                json!({"actor": "attacker"}),
+            ),
+            (
+                "stigmergic-note",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/stigmergic-note"),
+                json!({"text": "attacker note", "actor": "attacker"}),
+            ),
+            (
+                "harness-overlay",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/harness-overlay"),
+                json!({"clear": true}),
+            ),
+            (
+                "spawn-rule",
+                Method::POST,
+                format!("/api/company/companies/{company_id}/spawn-rules"),
+                json!({"subagent_persona": "attacker"}),
+            ),
+            (
+                "handoff",
+                Method::POST,
+                format!("/api/company/companies/{company_id}/tasks/{task_id}/handoffs"),
+                json!({"from_agent": "attacker", "to_agent": "victim"}),
+            ),
+            (
+                "decision",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/decision"),
+                json!({"decision_mode": "auto", "actor": "attacker"}),
+            ),
+            (
+                "delete",
+                Method::DELETE,
+                format!("/api/company/companies/{company_id}/tasks/{task_id}"),
+                Value::Null,
+            ),
+        ];
+
+        let mut failures = Vec::new();
+        for (name, method, uri, body) in cases {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri.as_str())
+                .header("content-type", "application/json")
+                .body(if body.is_null() {
+                    Body::empty()
+                } else {
+                    Body::from(body.to_string())
+                })
+                .unwrap();
+            let status = router()
+                .with_state(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status();
+            if status != StatusCode::UNAUTHORIZED {
+                failures.push(format!("{name}: expected 401, got {status}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        let principal_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO agent_bindings (company_id,label,runtime_kind) VALUES ($1,'task-admin','test') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(state.company_db.as_ref().unwrap())
+        .await
+        .unwrap();
+        let token = "hsmp_task_mutation_authenticated_test_token";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'task-admin',$2,'test','agent_binding',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(principal_id)
+        .execute(state.company_db.as_ref().unwrap())
+        .await
+        .unwrap();
+        let request = Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/api/company/tasks/{task_id}/sla"))
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                token,
+            )
+            .body(Body::from(json!({"priority": 7}).to_string()))
+            .unwrap();
+        let status = router()
+            .with_state(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::OK);
+        let origin = sqlx::query_scalar::<_, String>(
+            "SELECT origin FROM governance_events WHERE company_id=$1 AND action='task_sla_updated' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(state.company_db.as_ref().unwrap())
+        .await
+        .unwrap();
+        assert_eq!(origin, "system");
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/company/companies/{company_id}/tasks/{task_id}/handoffs"
+            ))
+            .header("content-type", "application/json")
+            .header(
+                super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                token,
+            )
+            .body(Body::from(
+                json!({"from_agent":"someone-else","to_agent":"target"}).to_string(),
+            ))
+            .unwrap();
+        let status = router()
+            .with_state(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let _ = release_task(
+            State(state.clone()),
+            Path(task_id),
+            Json(ReleaseBody {
+                actor: "worker-runtime".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let internal_origin = sqlx::query_scalar::<_, String>(
+            "SELECT origin FROM governance_events WHERE company_id=$1 AND action='release_checkout' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(state.company_db.as_ref().unwrap())
+        .await
+        .unwrap();
+        assert_eq!(internal_origin, "system");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn task_create_context_and_spawn_require_tasks_delegation(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-delegation-scope").await;
+        sqlx::query("UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_build_object('enforce_delegation',true),true) WHERE id=$1")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let mut policy_tx = pool.begin().await.unwrap();
+        assert!(delegation_enforced_tx(&mut policy_tx, company_id)
+            .await
+            .unwrap());
+        policy_tx.rollback().await.unwrap();
+        let owner_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let worker_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'worker','worker') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsmp_task_delegation_worker_test_token";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'worker',$2,'owner','company_agent',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(token))
+            .bind(worker_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO task_spawn_rules (company_id,trigger_state,max_subtasks,subagent_persona) VALUES ($1,'open',1,'worker')")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-delegation-scope"),
+            Some(pool.clone()),
+        );
+        let cases = [
+            (
+                Method::POST,
+                format!("/api/company/companies/{company_id}/tasks"),
+                json!({"title":"delegated create"}),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/company/tasks/{task_id}/context"),
+                json!({"specification":"delegated context","actor":"worker"}),
+            ),
+            (
+                Method::POST,
+                format!("/api/company/companies/{company_id}/tasks/{task_id}/spawn-subagents"),
+                json!({"actor":"worker"}),
+            ),
+        ];
+        for (method, uri, body) in &cases {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(uri.as_str())
+                .header("content-type", "application/json")
+                .header(
+                    super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    token,
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let status = router()
+                .with_state(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, StatusCode::FORBIDDEN, "unscoped {uri}");
+        }
+        sqlx::query("INSERT INTO company_delegations (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES ($1,'owner','worker',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id).bind(TASK_MUTATION_SCOPE).bind(owner_id).bind(worker_id).execute(&pool).await.unwrap();
+        for (method, uri, mut body) in cases {
+            if uri.ends_with("/tasks") {
+                body["actor"] = json!("worker");
+                body["checked_out_by"] = json!("sk_live_task_assignment_secret_123456789");
+            }
+            let request = Request::builder()
+                .method(method)
+                .uri(uri.as_str())
+                .header("content-type", "application/json")
+                .header(
+                    super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    token,
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let status = router()
+                .with_state(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status();
+            assert!(status.is_success(), "delegated {uri}: {status}");
+        }
+        let leaked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND checked_out_by LIKE '%sk_live_task_assignment_secret%')")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert!(!leaked);
+        let stored_assignment = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT checked_out_by FROM tasks WHERE company_id=$1 AND title='delegated create'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_assignment.as_deref(), Some("[redacted]"));
+        let governed_receipts = sqlx::query_scalar::<_, i64>(
+            r#"SELECT count(*) FROM governance_events
+               WHERE company_id=$1
+                 AND action IN ('task_created','task_context_updated','task_spawn_subagents')
+                 AND payload#>>'{governance,scope}'=$2
+                 AND payload#>>'{governance,delegation,mode}'='delegated'
+                 AND origin='system'"#,
+        )
+        .bind(company_id)
+        .bind(TASK_MUTATION_SCOPE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(governed_receipts, 3);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn keyed_task_create_handoff_and_requires_human_do_not_repeat_mutations(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-retry-idempotency").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-retry-idempotency"),
+            Some(pool.clone()),
+        );
+        let cases = [
+            (
+                "create",
+                Method::POST,
+                format!("/api/company/companies/{company_id}/tasks"),
+                json!({"title":"one keyed task"}),
+            ),
+            (
+                "handoff",
+                Method::POST,
+                format!("/api/company/companies/{company_id}/tasks/{task_id}/handoffs"),
+                json!({"from_agent":"sender","to_agent":"recipient"}),
+            ),
+            (
+                "requires-human",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/requires-human"),
+                json!({"requires_human":true,"reason":"keyed"}),
+            ),
+        ];
+        for (name, method, uri, body) in cases {
+            for expected in [StatusCode::CREATED, StatusCode::CONFLICT] {
+                let request = Request::builder()
+                    .method(method.clone())
+                    .uri(uri.as_str())
+                    .header("content-type", "application/json")
+                    .header("Idempotency-Key", format!("{name}-key"))
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let status = router()
+                    .with_state(state.clone())
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status();
+                let expected =
+                    if matches!(name, "create" | "handoff") && expected == StatusCode::CREATED {
+                        StatusCode::CREATED
+                    } else if expected == StatusCode::CREATED {
+                        StatusCode::OK
+                    } else {
+                        expected
+                    };
+                assert_eq!(status, expected, "{name}");
+            }
+        }
+        let created: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM tasks WHERE company_id=$1 AND title='one keyed task'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let handoffs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_handoffs WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let reason: Option<String> =
+            sqlx::query_scalar("SELECT status_reason FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(created, 1);
+        assert_eq!(handoffs, 1);
+        assert_eq!(
+            reason
+                .unwrap_or_default()
+                .matches("human_queue:keyed")
+                .count(),
+            1
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn checkout_snapshot_failure_rolls_back_checkout(pool: PgPool) {
+        let (_, task_id) = test_company_and_task(&pool, "checkout-snapshot-atomic").await;
+        sqlx::query("DROP TABLE task_run_snapshots")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-checkout-snapshot-atomic"),
+            Some(pool.clone()),
+        );
+        let result = checkout_task(
+            State(state),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(CheckoutBody {
+                agent_ref: "worker".into(),
+                ttl_sec: 3600,
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::INTERNAL_SERVER_ERROR);
+        let checkout: Option<String> =
+            sqlx::query_scalar("SELECT checked_out_by FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(checkout.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn checkout_refuses_unfinished_dependency_and_records_reason(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "checkout-dependency-gate").await;
+        let predecessor: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Required predecessor','open',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(predecessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-checkout-dependency-gate"),
+            Some(pool.clone()),
+        );
+        let refused = checkout_task(
+            State(state.clone()),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(CheckoutBody {
+                agent_ref: "worker".into(),
+                ttl_sec: 3600,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["reason"], "dependency_blocked");
+        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(task_state, "open");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='task_admission_refused' AND payload->>'reason'='dependency_blocked'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+
+        sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
+            .bind(predecessor)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let admitted = checkout_task(
+            State(state),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(CheckoutBody {
+                agent_ref: "worker".into(),
+                ttl_sec: 3600,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admitted.0["task"]["state"], "in_progress");
+        assert_eq!(
+            admitted.0["agent_run_profile"]["resolved"],
+            serde_json::Value::Bool(false)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn task_creation_redacts_input_and_stamps_governance_context(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('task-governance', 'Task Governance') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-governance"),
+            Some(pool.clone()),
+        );
+        // A real credential shape (known prefix): scrubbed from functional fields
+        // and receipts by deterministic redaction. Legitimate high-entropy
+        // identifiers (addresses, hashes) are intentionally preserved — see the
+        // redact_text unit tests in work_package_governance.
+        let secret = "sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+        let created = create_task(
+            State(state),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(CreateTaskBody {
+                title: format!("Investigate {secret}"),
+                specification: Some(format!("Trace the failing integration with {secret}.")),
+                workspace_attachment_paths: None,
+                capability_refs: None,
+                source: Some("operator".into()),
+                source_ref: None,
+                intent: None,
+                project_hint: None,
+                customer_hint: None,
+                evidence_refs: None,
+                dedupe_keys: None,
+                tags: None,
+                primary_goal_id: None,
+                project_id: None,
+                owner_persona: Some("operator".into()),
+                actor: None,
+                checked_out_by: None,
+                parent_task_id: None,
+                spawned_by_rule_id: None,
+                blocked_by_task_id: None,
+                due_at: None,
+                priority: None,
+            }),
+        )
+        .await
+        .expect("task created")
+        .1;
+        assert!(!created["task"]["title"].as_str().unwrap().contains(secret));
+        let payload = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='task_created' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .0;
+        assert!(!payload.to_string().contains(secret));
+        assert_eq!(
+            payload["governance"]["identity"]["actor_kind"],
+            json!("unverified")
+        );
+        assert!(payload["governance"]["auth_mode"].is_string());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-idempotency").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-idempotency"),
+            Some(pool.clone()),
+        );
+        let mut headers = owner_headers(&pool, company_id, "operator").await;
+        headers.insert("Idempotency-Key", "same-decision".parse().unwrap());
+
+        let _ = post_task_decision(
+            State(state.clone()),
+            headers.clone(),
+            Path(task_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "auto".into(),
+                actor: "operator".into(),
+                reason: "first".into(),
+            }),
+        )
+        .await
+        .expect("first decision succeeds");
+
+        let duplicate = post_task_decision(
+            State(state),
+            headers,
+            Path(task_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "blocked".into(),
+                actor: "operator".into(),
+                reason: "must not apply".into(),
+            }),
+        )
+        .await;
+        assert_eq!(duplicate.unwrap_err().0, StatusCode::CONFLICT);
+        let stored: (String, Option<String>) =
+            sqlx::query_as("SELECT state, status_reason FROM tasks WHERE id=$1 AND company_id=$2")
+                .bind(task_id)
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.0, "open");
+        assert_eq!(stored.1.as_deref(), Some("policy:auto:first"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn human_decision_cannot_release_a_dependency_blocked_task(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "decision-dependency-gate").await;
+        let predecessor: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'unfinished','open',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(predecessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE tasks SET state='waiting_admin',requires_human=true WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let headers = owner_headers(&pool, company_id, "owner").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-decision-dependency-gate"),
+            Some(pool.clone()),
+        );
+        let denied = post_task_decision(
+            State(state),
+            headers,
+            Path(task_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "auto".into(),
+                actor: "owner".into(),
+                reason: "release".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.0, StatusCode::CONFLICT);
+        assert_eq!(denied.1 .0["reason"], "dependency_blocked");
+        let state_and_gate: (String, bool) =
+            sqlx::query_as("SELECT state,requires_human FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state_and_gate, ("waiting_admin".to_string(), true));
+        let refusals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='task_admission_refused' AND payload->>'reason'='dependency_blocked'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refusals, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn direct_in_progress_and_unauthenticated_human_release_are_refused(pool: PgPool) {
+        let (_, task_id) = test_company_and_task(&pool, "task-transition-authority").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-transition-authority"),
+            Some(pool.clone()),
+        );
+        let direct = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(PatchTaskStateBody {
+                state: "in_progress".into(),
+                actor: "operator".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(direct.0, StatusCode::CONFLICT);
+        sqlx::query("UPDATE tasks SET requires_human=true,state='waiting_admin' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let release = post_task_requires_human(
+            State(state),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(PostRequiresHumanBody {
+                requires_human: false,
+                actor: "forged-owner".into(),
+                reason: "release".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(release.0, StatusCode::UNAUTHORIZED);
+        let still_gated: bool = sqlx::query_scalar("SELECT requires_human FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(still_gated);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn direct_authoritative_state_requires_an_authenticated_owner_or_admin(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-direct-state-role").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-direct-state-role"),
+            Some(pool.clone()),
+        );
+        let worker_headers = principal_headers(&pool, company_id, "worker", "worker").await;
+        let denied = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            worker_headers,
+            Json(PatchTaskStateBody {
+                state: "done".into(),
+                actor: "worker".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        let owner_headers = owner_headers(&pool, company_id, "owner").await;
+        let closed = patch_task_state(
+            State(state),
+            Path(task_id),
+            owner_headers,
+            Json(PatchTaskStateBody {
+                state: "done".into(),
+                actor: "owner".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(closed.0["task"]["state"], "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn task_creation_rejects_cross_company_parent(pool: PgPool) {
+        let (company_id, _) = test_company_and_task(&pool, "task-parent-local").await;
+        let (_, foreign_task_id) = test_company_and_task(&pool, "task-parent-foreign").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-parent-scope"),
+            Some(pool),
+        );
+        let result = create_task(
+            State(state),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(CreateTaskBody {
+                title: "child".into(),
+                specification: None,
+                workspace_attachment_paths: None,
+                capability_refs: None,
+                source: None,
+                source_ref: None,
+                intent: None,
+                project_hint: None,
+                customer_hint: None,
+                evidence_refs: None,
+                dedupe_keys: None,
+                tags: None,
+                primary_goal_id: None,
+                project_id: None,
+                owner_persona: None,
+                actor: None,
+                checked_out_by: None,
+                parent_task_id: Some(foreign_task_id),
+                spawned_by_rule_id: None,
+                blocked_by_task_id: None,
+                due_at: None,
+                priority: None,
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn free_text_reviewer_cannot_review_handoff(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "handoff-auth").await;
+        let handoff_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO task_handoffs
+               (company_id, task_id, from_agent, to_agent, handoff_contract, review_contract)
+               VALUES ($1,$2,'worker-a','worker-b','{}','{}') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-handoff-auth"),
+            Some(pool),
+        );
+        let result = review_task_handoff(
+            State(state),
+            Path(handoff_id),
+            HeaderMap::new(),
+            Json(ReviewTaskHandoffBody {
+                decision: "accept".into(),
+                reviewer: "made-up-reviewer".into(),
+                notes: String::new(),
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn authenticated_non_recipient_cannot_review_handoff(pool: PgPool) {
+        let (company_id, task_id) =
+            test_company_and_task(&pool, "handoff-recipient-authority").await;
+        let principal_id = sqlx::query_scalar::<_, Uuid>("INSERT INTO agent_bindings (company_id,label,runtime_kind) VALUES ($1,'stranger','test') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsm_principal_handoff_stranger_test";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'stranger',$2,'test','agent_binding',$3)")
+            .bind(company_id)
+            .bind(super::super::work_package_governance::hash_principal_token(token))
+            .bind(principal_id)
+            .execute(&pool).await.unwrap();
+        let handoff_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO task_handoffs (company_id,task_id,from_agent,to_agent) VALUES ($1,$2,'worker-a','worker-b') RETURNING id",
+        ).bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-handoff-recipient-authority"),
+            Some(pool),
+        );
+        let result = review_task_handoff(
+            State(state),
+            Path(handoff_id),
+            headers,
+            Json(ReviewTaskHandoffBody {
+                decision: "accept".into(),
+                reviewer: "stranger".into(),
+                notes: String::new(),
+            }),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn handoff_review_obeys_tasks_delegation_policy(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "handoff-review-delegation").await;
+        sqlx::query("UPDATE companies SET metadata=jsonb_set(metadata,'{work_package_policy}',COALESCE(metadata->'work_package_policy','{}'::jsonb) || jsonb_build_object('enforce_delegation',true),true) WHERE id=$1")
+            .bind(company_id).execute(&pool).await.unwrap();
+        let owner_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'owner','owner') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let recipient_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents (company_id,name,role) VALUES ($1,'recipient','worker') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsmp_handoff_review_delegation_token";
+        sqlx::query("INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'recipient',$2,'owner','company_agent',$3)")
+            .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(token)).bind(recipient_id).execute(&pool).await.unwrap();
+        let handoff_id: Uuid = sqlx::query_scalar("INSERT INTO task_handoffs (company_id,task_id,from_agent,to_agent) VALUES ($1,$2,'sender','recipient') RETURNING id")
+            .bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-handoff-review-delegation"),
+            Some(pool.clone()),
+        );
+        let review = || ReviewTaskHandoffBody {
+            decision: "accept".into(),
+            reviewer: "recipient".into(),
+            notes: String::new(),
+        };
+        let denied = review_task_handoff(
+            State(state.clone()),
+            Path(handoff_id),
+            headers.clone(),
+            Json(review()),
+        )
+        .await;
+        assert_eq!(denied.unwrap_err().0, StatusCode::FORBIDDEN);
+        sqlx::query("INSERT INTO company_delegations (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id) VALUES ($1,'owner','recipient',$2,now()+interval '1 hour','company_agent',$3,'company_agent',$4)")
+            .bind(company_id).bind(TASK_MUTATION_SCOPE).bind(owner_id).bind(recipient_id).execute(&pool).await.unwrap();
+        let _ = review_task_handoff(State(state), Path(handoff_id), headers, Json(review()))
+            .await
+            .unwrap();
+        let payload: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events WHERE company_id=$1 AND action='handoff_review'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(payload.0["governance"]["scope"], TASK_MUTATION_SCOPE);
+        assert_eq!(payload.0["governance"]["delegation"]["mode"], "delegated");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn spawn_rule_redacts_contracts_before_storage_and_projection(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('spawn-redaction','Spawn Redaction') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-spawn-redaction"),
+            Some(pool.clone()),
+        );
+        let secret = "sk_live_spawn_rule_secret_123456789";
+        let created = create_spawn_rule(
+            State(state.clone()),
+            Path(company_id),
+            HeaderMap::new(),
+            Json(CreateSpawnRuleBody {
+                trigger_state: "open".into(),
+                title_pattern: Some(format!("launch {secret}")),
+                owner_persona: Some("operator".into()),
+                max_subtasks: 2,
+                subagent_persona: "worker".into(),
+                handoff_contract: json!({"api_key":secret}),
+                review_contract: json!({"evidence":format!("Bearer {secret}")}),
+            }),
+        )
+        .await
+        .expect("spawn rule created")
+        .1
+         .0;
+        assert!(!created.to_string().contains(secret));
+        let stored: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('handoff',handoff_contract,'review',review_contract,'title',title_pattern) FROM task_spawn_rules WHERE company_id=$1",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert!(!stored.0.to_string().contains(secret));
+        let listed = list_spawn_rules(State(state), Path(company_id))
+            .await
+            .unwrap()
+            .0;
+        assert!(!listed.to_string().contains(secret));
+    }
+
+    async fn install_slow_task_update_trigger(pool: &PgPool) {
+        sqlx::query(
+            r#"CREATE OR REPLACE FUNCTION test_slow_task_update() RETURNS trigger AS $$
+               BEGIN
+                 PERFORM pg_sleep(0.2);
+                 RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql"#,
+        )
+        .execute(pool)
+        .await
+        .expect("install slow task update function");
+        sqlx::query(
+            r#"CREATE TRIGGER test_slow_task_update_trigger
+               BEFORE UPDATE ON tasks
+               FOR EACH ROW EXECUTE FUNCTION test_slow_task_update()"#,
+        )
+        .execute(pool)
+        .await
+        .expect("install slow task update trigger");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_stigmergic_notes_preserve_both_accepted_writes(pool: PgPool) {
+        let (_, task_id) = test_company_and_task(&pool, "task-note-concurrency").await;
+        install_slow_task_update_trigger(&pool).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-note-concurrency"),
+            Some(pool.clone()),
+        );
+        let first = post_task_stigmergic_note(
+            State(state.clone()),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(PostStigmergicNoteBody {
+                text: "first concurrent note".into(),
+                actor: "operator".into(),
+                meta: None,
+            }),
+        );
+        let second = post_task_stigmergic_note(
+            State(state),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(PostStigmergicNoteBody {
+                text: "second concurrent note".into(),
+                actor: "operator".into(),
+                meta: None,
+            }),
+        );
+        let (first, second) = tokio::join!(first, second);
+        let _ = first.expect("first note accepted");
+        let _ = second.expect("second note accepted");
+
+        let notes: SqlxJson<Value> =
+            sqlx::query_scalar("SELECT context_notes FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored notes");
+        let rendered = notes.0.to_string();
+        assert!(rendered.contains("first concurrent note"), "{rendered}");
+        assert!(rendered.contains("second concurrent note"), "{rendered}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_blocker_updates_cannot_jointly_create_a_cycle(pool: PgPool) {
+        let (company_id, task_a) = test_company_and_task(&pool, "task-blocker-concurrency").await;
+        let task_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'task b',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        install_slow_task_update_trigger(&pool).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-blocker-concurrency"),
+            Some(pool.clone()),
+        );
+        let a_on_b = patch_task_blocker(
+            State(state.clone()),
+            Path(task_a),
+            HeaderMap::new(),
+            Json(PatchTaskBlockerBody {
+                blocked_by_task_id: Some(task_b),
+                actor: "operator".into(),
+            }),
+        );
+        let b_on_a = patch_task_blocker(
+            State(state),
+            Path(task_b),
+            HeaderMap::new(),
+            Json(PatchTaskBlockerBody {
+                blocked_by_task_id: Some(task_a),
+                actor: "operator".into(),
+            }),
+        );
+        let (a_result, b_result) = tokio::join!(a_on_b, b_on_a);
+        let successes = usize::from(a_result.is_ok()) + usize::from(b_result.is_ok());
+        assert_eq!(successes, 1, "exactly one edge may commit");
+        let rejected = a_result.err().or_else(|| b_result.err()).unwrap();
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
+
+        let creates_cycle: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM tasks a JOIN tasks b ON a.blocked_by_task_id=b.id
+                 WHERE a.id=$1 AND b.blocked_by_task_id=a.id
+               )"#,
+        )
+        .bind(task_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!creates_cycle);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stigmergic_event_never_persists_an_unknown_prefix_secret(pool: PgPool) {
+        let (_, task_id) = test_company_and_task(&pool, "task-note-event-redaction").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-note-event-redaction"),
+            Some(pool.clone()),
+        );
+        let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
+        let _ = post_task_stigmergic_note(
+            State(state),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(PostStigmergicNoteBody {
+                text: format!("credential observed: {secret}"),
+                actor: "operator".into(),
+                meta: None,
+            }),
+        )
+        .await
+        .expect("note accepted");
+
+        let payload: SqlxJson<Value> = sqlx::query_scalar(
+            "SELECT payload FROM task_events WHERE task_id=$1 AND event_type='stigmergic_note' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("stigmergic task event");
+        assert!(
+            !payload.0.to_string().contains(secret),
+            "secret leaked: {}",
+            payload.0
+        );
+    }
 }

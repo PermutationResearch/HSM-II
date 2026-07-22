@@ -64,7 +64,10 @@ impl AppleContainerProvider {
                 "selected": false,
             }));
         }
+        self.execute_admitted(req).await
+    }
 
+    async fn execute_admitted(&self, req: SandboxExecRequest) -> ToolOutput {
         let temp = match tempfile::Builder::new()
             .prefix("hsm-apple-container-")
             .tempdir()
@@ -76,7 +79,6 @@ impl AppleContainerProvider {
         let mount_arg = format!("type=bind,source={},target=/workspace", workspace.display());
 
         let mut cmd = Command::new(&self.container_bin);
-        cmd.kill_on_drop(true);
         cmd.arg("run")
             .arg("--rm")
             .arg("--workdir")
@@ -105,49 +107,40 @@ impl AppleContainerProvider {
 
         let started_at = chrono::Utc::now();
         let timeout = std::time::Duration::from_millis(req.timeout_ms);
-        let output = match tokio::time::timeout(timeout, cmd.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(e)) => {
-                return ToolOutput::error(format!("failed to execute Apple Container command: {e}"))
-                    .with_metadata(json!({
+        let (stdout, stderr, exit_code) =
+            match crate::harness::run_owned_command(cmd, timeout, req.max_output_bytes).await {
+                Ok(output) => output,
+                Err(error) => {
+                    let message = match error {
+                        crate::harness::OwnedProcessError::TimedOut => format!(
+                            "Apple Container sandbox timed out after {} ms",
+                            req.timeout_ms
+                        ),
+                        crate::harness::OwnedProcessError::Cancelled => {
+                            "Apple Container sandbox cancelled".to_string()
+                        }
+                        other => format!("Apple Container sandbox execution failed: {other}"),
+                    };
+                    return ToolOutput::error(message).with_metadata(json!({
                         "sandbox_provider": "apple_container",
                         "image": req.image,
                         "task_id": req.task_id,
                         "agent_id": req.agent_id,
+                        "timeout_ms": req.timeout_ms,
                         "workspace": workspace,
-                    }))
-            }
-            Err(_) => {
-                return ToolOutput::error(format!(
-                    "Apple Container sandbox timed out after {} ms",
-                    req.timeout_ms
-                ))
-                .with_metadata(json!({
-                    "sandbox_provider": "apple_container",
-                    "image": req.image,
-                    "task_id": req.task_id,
-                    "agent_id": req.agent_id,
-                    "timeout_ms": req.timeout_ms,
-                    "workspace": workspace,
-                }))
-            }
-        };
+                        "process_tree_owned": true,
+                    }));
+                }
+            };
 
-        let stdout = bounded_utf8(&output.stdout, req.max_output_bytes);
-        let remaining = req.max_output_bytes.saturating_sub(stdout.len());
-        let stderr = bounded_utf8(&output.stderr, remaining);
-        let exit_code = output.status.code().unwrap_or(-1);
-        let truncated = output.stdout.len() + output.stderr.len() > req.max_output_bytes;
-        let mut result = String::new();
-        if !stdout.is_empty() {
-            result.push_str(&stdout);
-        }
+        let truncated = stdout.len().saturating_add(stderr.len()) >= req.max_output_bytes;
+        let mut result = stdout;
         if !stderr.is_empty() {
             if !result.is_empty() {
                 result.push_str("\n\nstderr:\n");
             }
             result.push_str(&stderr);
-        }
+        };
 
         ToolOutput::success(result).with_metadata(json!({
             "sandbox_provider": "apple_container",
@@ -160,6 +153,7 @@ impl AppleContainerProvider {
             "timeout_ms": req.timeout_ms,
             "max_output_bytes": req.max_output_bytes,
             "output_truncated": truncated,
+            "process_tree_owned": true,
             "workspace": workspace,
             "started_at": started_at.to_rfc3339(),
             "finished_at": chrono::Utc::now().to_rfc3339(),
@@ -347,14 +341,6 @@ fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
     })
 }
 
-fn bounded_utf8(bytes: &[u8], max: usize) -> String {
-    let mut out = String::from_utf8_lossy(&bytes[..bytes.len().min(max)]).to_string();
-    if bytes.len() > max {
-        out.push_str("\n[output truncated]");
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +366,48 @@ mod tests {
         assert_eq!(req.timeout_ms, MAX_TIMEOUT_MS);
         assert_eq!(req.max_output_bytes, MAX_OUTPUT_BYTES);
         assert!(!req.network);
+    }
+
+    #[tokio::test]
+    async fn admitted_provider_uses_owned_process_supervisor_and_bounded_metadata() {
+        let provider = AppleContainerProvider {
+            container_bin: "/bin/echo".to_string(),
+        };
+        let req = parse_request(json!({
+            "image": "fixture:latest",
+            "argv": ["probe"],
+            "timeout_ms": 1_000,
+            "max_output_bytes": 1_024,
+            "network": false,
+            "read_only": true
+        }))
+        .unwrap();
+
+        let output = provider.execute_admitted(req).await;
+
+        assert!(output.success, "{:?}", output.error);
+        assert_eq!(
+            output
+                .metadata
+                .as_ref()
+                .and_then(|value| value.get("process_tree_owned")),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            output
+                .metadata
+                .as_ref()
+                .and_then(|value| value.get("network")),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            output
+                .metadata
+                .as_ref()
+                .and_then(|value| value.get("read_only")),
+            Some(&json!(true))
+        );
+        assert!(output.result.contains("--network none --no-dns"));
+        assert!(output.result.contains("--read-only"));
     }
 }

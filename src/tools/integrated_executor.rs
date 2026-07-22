@@ -201,14 +201,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_basic_execution() {
-        // Disable Docker bash so the test uses host bash directly (Docker unavailable in CI).
-        std::env::set_var("HSM_DOCKER_BASH", "0");
         let agent_id: AgentId = 1;
         let mut executor = IntegratedToolExecutor::new(agent_id);
 
         let call = ToolCall {
-            name: "bash".to_string(),
-            parameters: serde_json::json!({"command": "echo hello"}),
+            name: "json_parse".to_string(),
+            parameters: serde_json::json!({
+                "json": {"message": "hello"},
+                "path": "message"
+            }),
             call_id: "test-1".to_string(),
             harness_run: None,
             idempotency_key: None,
@@ -217,6 +218,7 @@ mod tests {
         let result = executor
             .execute(call, "test-task", DataSensitivity::Internal)
             .await;
-        assert!(result.output.success);
+        assert!(result.output.success, "tool output: {:?}", result.output);
+        assert_eq!(result.output.result, "Extracted: \"hello\"");
     }
 }

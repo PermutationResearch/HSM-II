@@ -52,6 +52,11 @@ pub struct AppendRunEventBody {
     pub payload: Option<Value>,
 }
 
+#[derive(sqlx::FromRow)]
+struct RunTaskBinding {
+    task_id: Option<Uuid>,
+}
+
 #[derive(sqlx::FromRow, Serialize)]
 pub struct RunExecutionEventRow {
     pub id: Uuid,
@@ -74,12 +79,36 @@ pub async fn next_run_seq_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
 ) -> Result<i64, sqlx::Error> {
-    let max: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(event_seq) FROM run_execution_events WHERE run_id = $1")
-            .bind(run_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    Ok(max.unwrap_or(0) + 1)
+    sqlx::query_scalar(
+        r#"UPDATE agent_runs
+           SET next_event_seq = next_event_seq + 1
+           WHERE id = $1
+           RETURNING next_event_seq"#,
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn next_run_seq_for_parent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"UPDATE agent_runs
+           SET next_event_seq = next_event_seq + 1
+           WHERE id = $1
+             AND company_id = $2
+             AND task_id IS NOT DISTINCT FROM $3
+           RETURNING next_event_seq"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 pub async fn append(
@@ -90,7 +119,20 @@ pub async fn append(
     body: &AppendRunEventBody,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let seq = next_run_seq_tx(&mut tx, run_id).await?;
+    let row = append_tx(&mut tx, run_id, company_id, task_id, body).await?;
+    tx.commit().await?;
+    record_reputation_after_commit(pool, run_id, company_id, task_id, body).await;
+    Ok(row)
+}
+
+pub async fn append_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) -> Result<RunExecutionEventRow, sqlx::Error> {
+    let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
     let payload =
         normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
     let row = sqlx::query_as::<_, RunExecutionEventRow>(
@@ -115,9 +157,18 @@ pub async fn append(
     .bind(body.error_code.as_deref())
     .bind(body.fallback_reason.as_deref())
     .bind(SqlxJson(payload))
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn record_reputation_after_commit(
+    pool: &PgPool,
+    run_id: Uuid,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    body: &AppendRunEventBody,
+) {
     if let Some(event_kind) = reputation_event_kind(&body.event_type) {
         crate::company_os::reputation::record_reputation_event(
             Some(pool),
@@ -140,7 +191,6 @@ pub async fn append(
         )
         .await;
     }
-    Ok(row)
 }
 
 fn reputation_event_kind(event_type: &str) -> Option<&'static str> {
@@ -279,6 +329,20 @@ pub fn router() -> Router<ConsoleState> {
     )
 }
 
+async fn lookup_run_task_binding(
+    pool: &PgPool,
+    run_id: Uuid,
+    company_id: Uuid,
+) -> Result<Option<RunTaskBinding>, sqlx::Error> {
+    sqlx::query_as::<_, RunTaskBinding>(
+        "SELECT task_id FROM agent_runs WHERE id = $1 AND company_id = $2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+}
+
 async fn append_run_event(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
@@ -287,20 +351,29 @@ async fn append_run_event(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let task_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id = $1 AND company_id = $2")
-            .bind(run_id)
-            .bind(company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(internal)?;
-    if task_id.is_none() {
+    let Some(binding) = lookup_run_task_binding(pool, run_id, company_id)
+        .await
+        .map_err(internal)?
+    else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "run not found" })),
         ));
+    };
+    if let Some(phase) = body.phase.as_deref() {
+        super::vcs_rewind::checkpoint_run_phase_boundary(pool, company_id, run_id, phase)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "phase-boundary VCS rewind checkpoint failed",
+                        "detail": error,
+                    })),
+                )
+            })?;
     }
-    let row = append(pool, run_id, company_id, task_id, &body)
+    let row = append(pool, run_id, company_id, binding.task_id, &body)
         .await
         .map_err(internal)?;
     Ok(Json(row_to_json(&row)))
@@ -350,7 +423,52 @@ fn internal(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use tokio::sync::Barrier;
+
+    async fn seed_run(pool: &PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
+        )
+        .bind(slug)
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Run task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed task");
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed run");
+        (company_id, task_id, run_id)
+    }
+
+    fn test_body(writer: usize) -> AppendRunEventBody {
+        AppendRunEventBody {
+            event_type: "proof_event".to_string(),
+            phase: Some("test".to_string()),
+            lane: Some("test".to_string()),
+            backend: None,
+            model: None,
+            tool_name: None,
+            duration_ms: None,
+            error_code: None,
+            fallback_reason: None,
+            payload: Some(json!({ "writer": writer })),
+        }
+    }
 
     #[test]
     fn row_to_json_includes_action_event_schema() {
@@ -410,5 +528,327 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("compact_timeline")
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_run_event_sequence_is_unique_and_gap_free(pool: PgPool) {
+        const WRITERS: usize = 24;
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-concurrent").await;
+        let barrier = Arc::new(Barrier::new(WRITERS));
+        let mut handles = Vec::with_capacity(WRITERS);
+
+        for writer in 0..WRITERS {
+            let pool = pool.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                append(&pool, run_id, company_id, Some(task_id), &test_body(writer)).await
+            }));
+        }
+
+        let mut committed = Vec::with_capacity(WRITERS);
+        for handle in handles {
+            committed.push(handle.await.expect("writer task must not panic"));
+        }
+        let failures: Vec<String> = committed
+            .iter()
+            .filter_map(|result| result.as_ref().err().map(ToString::to_string))
+            .collect();
+        assert!(
+            failures.is_empty(),
+            "every concurrent append must commit: {failures:?}"
+        );
+
+        let sequences: Vec<i64> = sqlx::query_scalar(
+            "SELECT event_seq FROM run_execution_events WHERE run_id=$1 ORDER BY event_seq ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&pool)
+        .await
+        .expect("load committed run sequences");
+        assert_eq!(
+            sequences,
+            (1..=WRITERS as i64).collect::<Vec<_>>(),
+            "committed run events must be unique, monotonic, and gap-free"
+        );
+        let parent_counter: i64 = sqlx::query_scalar(
+            "SELECT next_event_seq FROM agent_runs WHERE id=$1 AND company_id=$2 AND task_id=$3",
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run parent counter must exist");
+        assert_eq!(parent_counter, WRITERS as i64);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn old_run_event_writer_advances_parent_before_new_append(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-old-writer").await;
+
+        let old_writer_seq: i64 = sqlx::query_scalar(
+            r#"INSERT INTO run_execution_events(
+                   run_id,company_id,task_id,event_seq,event_type,payload
+               )
+               SELECT $1,$2,$3,COALESCE(MAX(event_seq),0)+1,
+                      'legacy_writer','{}'::jsonb
+               FROM run_execution_events
+               WHERE run_id=$1
+               RETURNING event_seq"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("old writer inserts directly from child maximum");
+        assert_eq!(old_writer_seq, 1);
+        let counter_after_old_write: i64 =
+            sqlx::query_scalar("SELECT next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            counter_after_old_write, old_writer_seq,
+            "compatibility trigger must advance the stable parent"
+        );
+
+        let new_writer = append(&pool, run_id, company_id, Some(task_id), &test_body(1))
+            .await
+            .expect("new writer must not wedge after an old writer");
+        assert_eq!(new_writer.event_seq, 2);
+        let sequences: Vec<i64> = sqlx::query_scalar(
+            "SELECT event_seq FROM run_execution_events WHERE run_id=$1 ORDER BY event_seq",
+        )
+        .bind(run_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sequences, vec![1, 2]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn nullable_run_task_binding_distinguishes_present_run_from_missing_run(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('run-seq-unbound','Unbound') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,NULL,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed unbound run");
+
+        let present = lookup_run_task_binding(&pool, run_id, company_id)
+            .await
+            .expect("lookup present run")
+            .expect("run row must be present");
+        assert_eq!(present.task_id, None, "task binding itself is nullable");
+        let missing = lookup_run_task_binding(&pool, Uuid::new_v4(), company_id)
+            .await
+            .expect("lookup absent run");
+        assert!(
+            missing.is_none(),
+            "absent run remains a distinct outer None"
+        );
+
+        let event = append(&pool, run_id, company_id, present.task_id, &test_body(2))
+            .await
+            .expect("present unbound run accepts a run event");
+        assert_eq!(event.run_id, run_id);
+        let stored_task_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT task_id FROM run_execution_events WHERE id=$1")
+                .bind(event.id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored event task binding remains null");
+        assert_eq!(stored_task_id, None);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_event_sequence_rejects_wrong_tenant_without_consuming_sequence(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-owner").await;
+        let other_company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('run-seq-other','Other') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed other company");
+
+        let result = append(
+            &pool,
+            run_id,
+            other_company_id,
+            Some(task_id),
+            &test_body(0),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "wrong-tenant append must propagate an error"
+        );
+
+        let event_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM run_execution_events WHERE run_id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let parent_counter: i64 = sqlx::query_scalar(
+            "SELECT next_event_seq FROM agent_runs WHERE id=$1 AND company_id=$2 AND task_id=$3",
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run parent counter must exist");
+        assert_eq!(event_count, 0);
+        assert_eq!(parent_counter, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn caller_owned_transaction_rolls_back_event_and_parent_sequence(pool: PgPool) {
+        let (company_id, task_id, run_id) =
+            seed_run(&pool, "run-seq-caller-transaction-rollback").await;
+        let mut tx = pool.begin().await.expect("begin caller transaction");
+
+        let event = append_tx(&mut tx, run_id, company_id, Some(task_id), &test_body(7))
+            .await
+            .expect("append inside caller transaction");
+        assert_eq!(event.event_seq, 1);
+        tx.rollback().await.expect("roll back caller transaction");
+
+        let event_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM run_execution_events WHERE run_id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count committed events");
+        let parent_counter: i64 =
+            sqlx::query_scalar("SELECT next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load parent sequence");
+
+        assert_eq!(event_count, 0, "receipt must share the caller transaction");
+        assert_eq!(
+            parent_counter, 0,
+            "rolled-back receipt must not consume a sequence"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mixed_version_run_writers_use_parent_first_order_and_retry_unique_race(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "run-seq-mixed-lock-order").await;
+        let trigger_type: i16 = sqlx::query_scalar(
+            r#"SELECT tgtype
+               FROM pg_trigger
+               WHERE tgrelid='run_execution_events'::regclass
+                 AND tgname='run_execution_events_sync_parent_sequence_trg'
+                 AND NOT tgisinternal"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("load compatibility trigger type");
+        assert_eq!(
+            trigger_type, 7,
+            "compatibility trigger must be BEFORE INSERT FOR EACH ROW"
+        );
+
+        let mut new_writer = pool.begin().await.expect("begin new writer");
+        let reserved =
+            next_run_seq_for_parent_tx(&mut new_writer, run_id, company_id, Some(task_id))
+                .await
+                .expect("reserve parent sequence");
+        assert_eq!(reserved, 1);
+
+        let legacy_pool = pool.clone();
+        let legacy_attempt = tokio::spawn(async move {
+            sqlx::query_scalar::<_, i64>(
+                r#"INSERT INTO run_execution_events(
+                       run_id,company_id,task_id,event_seq,event_type,payload
+                   )
+                   SELECT $1,$2,$3,COALESCE(MAX(event_seq),0)+1,
+                          'legacy_racing_writer','{}'::jsonb
+                   FROM run_execution_events
+                   WHERE run_id=$1
+                   RETURNING event_seq"#,
+            )
+            .bind(run_id)
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&legacy_pool)
+            .await
+        });
+        let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let waiter_count: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM pg_stat_activity
+                   WHERE datname=current_database()
+                     AND wait_event_type='Lock'
+                     AND query LIKE '%legacy_racing_writer%'"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("inspect legacy writer lock wait");
+            if waiter_count > 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < wait_deadline,
+                "legacy writer must wait on the parent before inserting its child"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO run_execution_events(
+                   run_id,company_id,task_id,event_seq,event_type,payload
+               ) VALUES($1,$2,$3,$4,'new_writer','{}'::jsonb)"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(reserved)
+        .execute(&mut *new_writer)
+        .await
+        .expect("new writer inserts reserved child");
+        new_writer.commit().await.expect("commit new writer");
+
+        let legacy_error = legacy_attempt
+            .await
+            .expect("legacy writer task must not panic")
+            .expect_err("stale legacy sequence retries instead of deadlocking");
+        let legacy_code = match legacy_error {
+            sqlx::Error::Database(error) => error.code().map(|code| code.into_owned()),
+            other => panic!("expected database uniqueness error, got {other}"),
+        };
+        assert_eq!(legacy_code.as_deref(), Some("23505"));
+
+        let retried_seq: i64 = sqlx::query_scalar(
+            r#"INSERT INTO run_execution_events(
+                   run_id,company_id,task_id,event_seq,event_type,payload
+               )
+               SELECT $1,$2,$3,COALESCE(MAX(event_seq),0)+1,
+                      'legacy_retry','{}'::jsonb
+               FROM run_execution_events
+               WHERE run_id=$1
+               RETURNING event_seq"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("legacy retry commits after parent-first race");
+        assert_eq!(retried_seq, 2);
     }
 }

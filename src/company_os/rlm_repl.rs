@@ -2,6 +2,7 @@
 //! sandbox runs it with host-injected `tools.call()` (Company OS bridge), results stay in
 //! session variables instead of a ReAct tool-use chat loop.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -13,6 +14,49 @@ use super::execution_log;
 use super::{post_task_run_telemetry, PostRunTelemetryBody};
 use axum::extract::{Path, State};
 use axum::Json;
+
+const RLM_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
+       SET status=$5, summary=$6, finished_at=now()
+       WHERE id=$1
+         AND task_id=$2
+         AND company_id=$3
+         AND external_system='hsm'
+         AND status='running'
+         AND meta->>'dispatch_generation'=$4
+         AND worker_lease_generation=$4::uuid
+         AND worker_lease_expires_at > NOW()
+       RETURNING id"#;
+
+const RLM_TERMINAL_RUN_LOCK_SQL: &str = r#"SELECT status, summary, finished_at IS NOT NULL
+       FROM agent_runs
+       WHERE id=$1
+         AND task_id=$2
+         AND company_id=$3
+         AND external_system='hsm'
+         AND meta->>'dispatch_generation'=$4
+         AND worker_lease_generation=$4::uuid
+         AND (status <> 'running' OR worker_lease_expires_at > NOW())
+       FOR UPDATE"#;
+
+const RLM_TASK_SETTLEMENT_SQL: &str = r#"WITH target AS (
+       SELECT id, COALESCE($5 AND checked_out_by=$4, FALSE) AS release_checkout
+       FROM tasks
+       WHERE id=$1 AND company_id=$2 AND state='in_progress'
+       FOR UPDATE
+   )
+   UPDATE tasks AS task
+   SET state=$3,
+       checked_out_by=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_by END,
+       checked_out_until=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_until END,
+       updated_at=now()
+   FROM target
+   WHERE task.id=target.id
+   RETURNING target.release_checkout"#;
+const RLM_STEP_RECEIPT_FAILED_CODE: &str = "rlm_step_receipt_failed";
+const RLM_EXECUTION_FAILED_CODE: &str = "rlm_execution_failed";
+#[cfg(test)]
+const RLM_EXECUTION_WAITING_CODE: &str = "rlm_execution_waiting";
+const RLM_PROJECTION_FAILED_CODE: &str = "rlm_terminal_projection_failed";
 
 fn executor_base_url() -> String {
     std::env::var("HSM_EXECUTOR_URL")
@@ -31,10 +75,40 @@ fn console_base_url() -> String {
         .to_string()
 }
 
+fn resolve_company_bearer(
+    canonical: Option<&str>,
+    api_token: Option<&str>,
+    legacy: Option<&str>,
+) -> Option<String> {
+    [canonical, api_token, legacy]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn company_bearer() -> Option<String> {
-    std::env::var("HSM_COMPANY_API_BEARER")
+    let canonical = std::env::var("HSM_COMPANY_API_BEARER_TOKEN").ok();
+    let api_token = std::env::var("HSM_COMPANY_API_TOKEN").ok();
+    let legacy = std::env::var("HSM_COMPANY_API_BEARER").ok();
+    resolve_company_bearer(
+        canonical.as_deref(),
+        api_token.as_deref(),
+        legacy.as_deref(),
+    )
+}
+
+fn executor_source_admin_token() -> Option<String> {
+    std::env::var("HSM_EXECUTOR_SOURCE_ADMIN_TOKEN")
         .ok()
-        .or_else(|| std::env::var("HSM_COMPANY_API_BEARER_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn executor_control_token() -> Option<String> {
+    std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
+        .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -81,6 +155,8 @@ pub fn resolve_execute_worker_backend(
         return match b.as_str() {
             "rlm_repl" | "rlm" | "repl" => "rlm_repl",
             "react" | "hermes" | "native_hermes" | "native" => "native_hermes",
+            // External sandboxed coding worker (typed NDJSON protocol, bead 5dq).
+            "coding_worker" | "coding" | "external_coder" => "coding_worker",
             // smol_code runs in Company Console (Python → rlm-tools), not in this handler.
             "smol_code" | "smol" | "code_agent" => "native_hermes",
             _ => "rlm_repl",
@@ -97,6 +173,9 @@ pub fn resolve_execute_worker_backend(
         if t == "rlm_repl" || t == "rlm" {
             return "rlm_repl";
         }
+        if t == "coding_worker" || t == "coding" {
+            return "coding_worker";
+        }
     }
     "native_hermes"
 }
@@ -108,18 +187,230 @@ pub struct RlmWorkerRun {
     pub agent_reply: Option<String>,
 }
 
+async fn admit_rlm_step_receipt<F, Fut, E>(
+    step: usize,
+    run_status: &mut String,
+    log_append: &mut String,
+    persist: F,
+) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), E>>,
+    E: std::fmt::Display,
+{
+    match persist().await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                step,
+                error = %error,
+                "RLM required step receipt persistence failed"
+            );
+            *run_status = "error".to_string();
+            log_append.push_str(RLM_STEP_RECEIPT_FAILED_CODE);
+            log_append.push('\n');
+            false
+        }
+    }
+}
+
+fn classify_rlm_terminal(
+    observed_terminal_done: bool,
+    successful_tool_results: i32,
+    waiting: bool,
+) -> &'static str {
+    if waiting {
+        "waiting"
+    } else if observed_terminal_done && successful_tool_results > 0 {
+        "success"
+    } else {
+        "error"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle_rlm_worker_run(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    backend: &str,
+    outcome: &RlmWorkerRun,
+) -> Result<(), sqlx::Error> {
+    let summary = outcome
+        .agent_reply
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_string)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "(no reply)".to_string());
+    let summary = if summary.chars().count() > RLM_REPLY_MAX_CHARS {
+        truncate(&summary, RLM_REPLY_MAX_CHARS)
+    } else {
+        summary
+    };
+    let waiting = outcome.run_status == "waiting";
+    let status = match outcome.run_status.as_str() {
+        "success" => "success",
+        "waiting" => "waiting",
+        _ => "error",
+    };
+    let mut tx = pool.begin().await?;
+    let existing: Option<(String, Option<String>, bool)> =
+        sqlx::query_as(RLM_TERMINAL_RUN_LOCK_SQL)
+            .bind(run_id)
+            .bind(task_id)
+            .bind(company_id)
+            .bind(dispatch_generation.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((existing_status, existing_summary, finished)) = existing else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    let event_type = if waiting {
+        "execution_waiting"
+    } else {
+        "execution_complete"
+    };
+    let task_state = match status {
+        "success" => "done",
+        "waiting" => "blocked",
+        _ => "open",
+    };
+    if existing_status != "running" {
+        let exact_replay = finished
+            && existing_status == status
+            && existing_summary == Some(summary.clone())
+            && rlm_terminal_replay_matches_tx(
+                &mut tx,
+                task_id,
+                company_id,
+                run_id,
+                dispatch_generation,
+                actor,
+                backend,
+                event_type,
+                status,
+                task_state,
+            )
+            .await?;
+        if exact_replay {
+            return tx.commit().await;
+        }
+        return Err(sqlx::Error::RowNotFound);
+    }
+    execution_log::append_tx(
+        &mut tx,
+        task_id,
+        company_id,
+        event_type,
+        actor,
+        json!({
+            "backend": backend,
+            "run_id": run_id,
+            "dispatch_generation": dispatch_generation,
+            "status": status,
+        }),
+    )
+    .await?;
+    let updated: Option<Uuid> = sqlx::query_scalar(RLM_TERMINAL_UPDATE_SQL)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(company_id)
+        .bind(dispatch_generation.to_string())
+        .bind(status)
+        .bind(&summary)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if updated != Some(run_id) {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let released_checkout = sqlx::query_scalar::<_, bool>(RLM_TASK_SETTLEMENT_SQL)
+        .bind(task_id)
+        .bind(company_id)
+        .bind(task_state)
+        .bind(actor)
+        .bind(!waiting)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(released_checkout) = released_checkout else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    if released_checkout {
+        super::http_tasks::record_dispatch_checkout_release_tx(
+            &mut tx,
+            task_id,
+            company_id,
+            run_id,
+            dispatch_generation,
+            actor,
+            "rlm_terminal_settlement",
+        )
+        .await?;
+    }
+    tx.commit().await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rlm_terminal_replay_matches_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+    actor: &str,
+    backend: &str,
+    event_type: &str,
+    status: &str,
+    expected_task_state: &str,
+) -> Result<bool, sqlx::Error> {
+    let task_state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if task_state.as_deref() != Some(expected_task_state) {
+        return Ok(false);
+    }
+    let receipts: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM task_events
+           WHERE task_id=$1 AND company_id=$2 AND event_type=$3 AND actor=$4
+             AND payload->>'run_id'=$5
+             AND payload->>'dispatch_generation'=$6
+             AND payload->>'backend'=$7
+             AND payload->>'status'=$8"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .bind(event_type)
+    .bind(actor)
+    .bind(run_id.to_string())
+    .bind(dispatch_generation.to_string())
+    .bind(backend)
+    .bind(status)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(receipts == 1)
+}
+
 pub async fn run_execute_worker_rlm(
     _st: &ConsoleState,
     pool: &PgPool,
     task_id: Uuid,
     company_id: Uuid,
     run_id: Uuid,
+    dispatch_generation: Uuid,
     actor: &str,
     prompt_for_actor: &str,
     workspace_root: Option<String>,
     worker_lane: super::worker_lane::WorkerLane,
 ) -> RlmWorkerRun {
     let max_steps = super::worker_lane::rlm_max_steps(worker_lane);
+    let execution_id = format!("rlm-{task_id}-{run_id}");
 
     if !executor_reachable().await {
         return RlmWorkerRun {
@@ -128,15 +419,6 @@ pub async fn run_execute_worker_rlm(
             log_append: "rlm_repl: executor not reachable (start services/executor or set HSM_EXECUTOR_URL)\n".to_string(),
             agent_reply: None,
         };
-    }
-
-    let mut prelude_log = String::new();
-    if let Err(e) = register_company_os_executor_source(company_id, task_id).await {
-        // Do not hard-fail the worker turn on source registration issues.
-        // Simple execution-only prompts can still succeed without dynamic tool source updates.
-        prelude_log.push_str(&format!(
-            "rlm_repl: failed to register executor source (continuing): {e}\n"
-        ));
     }
 
     let (_gw_guard, _) = match super::model_gateway::enter_company_llm_scope(
@@ -152,10 +434,15 @@ pub async fn run_execute_worker_rlm(
     {
         Ok(v) => v,
         Err(e) => {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                error = %e,
+                "RLM LLM gateway admission failed"
+            );
             return RlmWorkerRun {
                 run_status: "error".to_string(),
                 tool_calls: 0,
-                log_append: format!("rlm_repl: LLM gateway blocked: {e}\n"),
+                log_append: "rlm_gateway_blocked\n".to_string(),
                 agent_reply: None,
             };
         }
@@ -164,23 +451,76 @@ pub async fn run_execute_worker_rlm(
     let client = match LlmClient::new() {
         Ok(c) => c,
         Err(e) => {
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                error = %e,
+                "RLM client initialization failed"
+            );
             return RlmWorkerRun {
                 run_status: "error".to_string(),
                 tool_calls: 0,
-                log_append: format!("rlm_repl: LlmClient init failed: {e}\n"),
+                log_append: "rlm_client_init_failed\n".to_string(),
                 agent_reply: None,
             };
         }
     };
 
+    let Some(bridge_workspace) = workspace_root.as_deref().map(std::path::Path::new) else {
+        tracing::error!(target: "hsm_worker_receipts", "RLM workspace root is unavailable");
+        return RlmWorkerRun {
+            run_status: "error".to_string(),
+            tool_calls: 0,
+            log_append: "rlm_workspace_unavailable\n".to_string(),
+            agent_reply: None,
+        };
+    };
+    let bridge_capability = match super::rlm_tools_bridge::register_rlm_bridge_capability(
+        company_id,
+        task_id,
+        bridge_workspace,
+        worker_lane,
+    ) {
+        Ok(token) => token,
+        Err(error) => {
+            tracing::error!(target: "hsm_worker_receipts", %error, "RLM workspace scope registration failed");
+            return RlmWorkerRun {
+                run_status: "error".to_string(),
+                tool_calls: 0,
+                log_append: "rlm_workspace_unavailable\n".to_string(),
+                agent_reply: None,
+            };
+        }
+    };
+    if let Err(error) = register_company_os_executor_source(
+        &execution_id,
+        company_id,
+        task_id,
+        bridge_capability.token(),
+    )
+    .await
+    {
+        tracing::error!(
+            target: "hsm_worker_receipts",
+            execution_id,
+            error = %error,
+            "RLM execution-scoped source registration failed"
+        );
+        return RlmWorkerRun {
+            run_status: "error".to_string(),
+            tool_calls: 0,
+            log_append: "rlm_executor_registration_failed\n".to_string(),
+            agent_reply: None,
+        };
+    }
+
     let system = rlm_actor_system_prompt();
     let mut transcript = String::new();
     let mut tool_calls: i32 = 0;
     let mut successful_tool_results: i32 = 0;
-    let mut log_append = prelude_log;
+    let mut log_append = String::new();
     let mut final_reply: Option<String> = None;
-    let mut run_status = "success".to_string();
-    let execution_id = format!("rlm-{task_id}-{run_id}");
+    let mut run_status = "error".to_string();
+    let mut observed_terminal_done = false;
 
     for step in 0..max_steps {
         let user_prompt = if step == 0 {
@@ -188,130 +528,133 @@ pub async fn run_execute_worker_rlm(
                 "{prompt_for_actor}\n\n---\nBegin. Emit EXACTLY one ```typescript``` block for step 1. \
                  Use tools.call(name, params) for Company OS / workspace tools. \
                  Store outputs in variables; do not narrate tool JSON in prose. \
-                 When finishing in this step, the LAST line MUST be console.log('DONE:', summary)."
+                 When finishing in this step, the LAST line MUST be await tools.done(summary);"
             )
         } else {
             format!(
                 "REPL output from step {step}:\n```\n{transcript}\n```\n\n\
                  Emit EXACTLY one ```typescript``` block — no prose outside the fence. \
                  If the task is complete, the LAST line inside the block MUST be \
-                 console.log('DONE:', '<complete operator-facing answer>'); otherwise continue with tools.call(...)."
+                 await tools.done('<complete operator-facing answer>'); otherwise continue with tools.call(...)."
             )
         };
 
         let llm_out = match complete_worker_turn(&client, system, &user_prompt).await {
             Ok(t) => t,
             Err(e) => {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    step,
+                    error = %e,
+                    "RLM LLM turn failed"
+                );
                 run_status = "error".to_string();
-                log_append.push_str(&format!("rlm_repl LLM error step={step}: {e}\n"));
+                log_append.push_str("rlm_llm_request_failed\n");
                 break;
             }
         };
 
-        let code = extract_typescript_block(&llm_out);
-        if worker_lane == super::worker_lane::WorkerLane::Lite {
-            let blocked = [
-                "tools.call('bash",
-                "tools.call(\"bash",
-                "company_update_task",
-            ];
-            if blocked.iter().any(|b| code.contains(b)) {
-                log_append.push_str(&format!(
-                    "rlm_repl step={step}: lite lane blocked mutating tool in generated code\n"
-                ));
-                run_status = "error".to_string();
-                final_reply = Some(
-                    "worker_lite forbids mutating tools; re-issue as execute (worker_full)."
-                        .to_string(),
-                );
-                break;
-            }
-        }
+        let Some(code) = extract_typescript_block(&llm_out) else {
+            log_append.push_str(&format!(
+                "rlm_repl step={step}: expected exactly one fenced TypeScript block\n"
+            ));
+            final_reply = Some(
+                "Worker response violated the executor code contract. Re-run with exactly one \
+                 fenced ```typescript``` block and no surrounding prose."
+                    .to_string(),
+            );
+            break;
+        };
         if code.trim().is_empty() {
             log_append.push_str(&format!(
                 "rlm_repl step={step}: no code block (model returned prose)\n"
             ));
-            // Never surface raw chain-of-thought as the answer — only an explicit DONE:
-            // summary embedded in prose, or a short instructional fallback.
-            final_reply = Some(extract_done_summary(&llm_out).unwrap_or_else(|| {
+            final_reply = Some(
                 "Worker returned prose with no TypeScript snippet. Re-run with a concrete \
                  instruction; emit one ```typescript``` block whose last line is \
-                 console.log('DONE:', '<operator-facing answer>')."
-                    .to_string()
-            }));
+                 await tools.done('<operator-facing answer>');"
+                    .to_string(),
+            );
             break;
         }
 
         match run_executor_snippet(&code, &execution_id, workspace_root.as_deref()).await {
             Ok(exec) => {
-                let generated_tool_calls = count_tool_calls_in_code(&code);
-                let output_tool_calls = count_tool_calls_in_output(exec.output.as_deref());
-                let observed_successes = count_successful_tool_results(exec.output.as_deref());
-                let observed_failures = count_failed_tool_results(exec.output.as_deref());
-                let step_tool_calls = generated_tool_calls.max(output_tool_calls);
+                let (observed_successes, observed_failures) = structured_tool_result_counts(&exec);
+                let step_tool_calls = observed_successes.saturating_add(observed_failures);
                 tool_calls += step_tool_calls;
-                // Credit tool evidence only from explicit tools.* in generated code or
-                // tool lifecycle lines in executor output — not bare executor status=success.
-                // A tools.call that returns `isError: true` does NOT throw, so the snippet
-                // still exits 0; only optimistically credit generated calls when no tool
-                // error was observed, otherwise fall back to confirmed successes.
-                if generated_tool_calls > 0 && exec.status == "success" && observed_failures == 0 {
-                    successful_tool_results += generated_tool_calls.max(observed_successes);
-                } else {
-                    successful_tool_results += observed_successes;
+                successful_tool_results += observed_successes;
+                let step_payload =
+                    rlm_step_receipt_payload(step, &exec, run_id, dispatch_generation);
+                if !admit_rlm_step_receipt(step, &mut run_status, &mut log_append, || async {
+                    execution_log::append_for_running_dispatch(
+                        pool,
+                        run_id,
+                        task_id,
+                        company_id,
+                        dispatch_generation,
+                        "rlm_repl_step",
+                        actor,
+                        step_payload,
+                    )
+                    .await
+                    .map(|_| ())
+                })
+                .await
+                {
+                    final_reply = Some(
+                        "RLM REPL stopped because a required execution receipt could not be persisted."
+                            .to_string(),
+                    );
+                    break;
                 }
-                execution_log::append_fire_and_forget(
-                    pool,
-                    task_id,
-                    company_id,
-                    "rlm_repl_step",
-                    actor,
-                    json!({
-                        "step": step,
-                        "status": exec.status,
-                        "executionId": exec.execution_id,
-                    }),
-                )
-                .await;
                 transcript = format!(
                     "status={} exit={:?}\n{}\n",
                     exec.status,
                     exec.exit_code,
                     exec.output.as_deref().unwrap_or("")
                 );
-                log_append.push_str(&format!(
-                    "rlm step {}: {}\n",
-                    step + 1,
-                    truncate(&transcript, 800)
+                log_append.push_str(&rlm_executor_step_log(
+                    step,
+                    &exec.status,
+                    observed_successes,
+                    observed_failures,
+                    exec.output.as_deref(),
                 ));
-                let output_done = exec.output.as_deref().is_some_and(|o| o.contains("DONE:"));
-                if output_done {
+                if let Some(terminal_summary) = structured_terminal_summary(&exec) {
                     if successful_tool_results <= 0 {
-                        // Prevent optimistic "DONE" with no successful observable tool activity.
+                        // Prevent optimistic terminalization with no successful host tool activity.
                         run_status = "error".to_string();
                         log_append.push_str(&format!(
-                            "rlm_repl step={step}: DONE marker without successful tool evidence\n"
+                            "rlm_repl step={step}: structured terminal without successful tool evidence\n"
                         ));
                         final_reply = Some(
-                            "RLM REPL rejected completion: no successful tool results observed before DONE."
+                            "RLM REPL rejected completion: no successful host tool results observed before terminalization."
                                 .to_string(),
                         );
                         break;
                     }
                     // DONE + tool evidence is a successful completion even if an
                     // earlier step errored and the model recovered.
-                    run_status = "success".to_string();
-                    log_append.push_str(&format!("rlm_repl step={step}: terminal DONE marker\n"));
-                    let raw = exec.output.unwrap_or_default();
-                    final_reply = Some(finalize_rlm_reply_output(&raw));
+                    observed_terminal_done = true;
+                    run_status = classify_rlm_terminal(
+                        observed_terminal_done,
+                        successful_tool_results,
+                        false,
+                    )
+                    .to_string();
+                    log_append
+                        .push_str(&format!("rlm_repl step={step}: structured host terminal\n"));
+                    final_reply = Some(terminal_summary.to_string());
                     break;
                 }
                 if exec.status == "waiting_for_interaction" {
-                    run_status = "waiting".to_string();
-                    final_reply = Some(format!(
-                        "Waiting for operator input (executor elicitation). executionId={}",
-                        exec.execution_id
-                    ));
+                    run_status = "error".to_string();
+                    log_append.push_str("rlm_interaction_without_durable_resume_owner\n");
+                    final_reply = Some(
+                        "RLM interaction was rejected because durable same-run resume is not yet enabled."
+                            .to_string(),
+                    );
                     break;
                 }
                 if exec.status == "error" {
@@ -319,31 +662,47 @@ pub async fn run_execute_worker_rlm(
                 }
             }
             Err(e) => {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    step,
+                    error = %e,
+                    "RLM executor request failed"
+                );
                 run_status = "error".to_string();
-                log_append.push_str(&format!("rlm_repl executor error step={step}: {e}\n"));
+                log_append.push_str("rlm_executor_request_failed\n");
                 break;
             }
         }
     }
 
     if final_reply.is_none() {
-        if let Some(done) = extract_done_summary(&transcript) {
-            final_reply = Some(done);
-        } else {
-            let body = finalize_rlm_reply_output(&transcript);
-            final_reply = Some(format!(
-                "RLM REPL finished after {max_steps} steps without a DONE marker.\n{body}"
-            ));
-        }
+        final_reply = Some(rlm_nonterminal_reply(max_steps, Some(&transcript)));
     }
 
-    if run_status == "success" && successful_tool_results <= 0 {
-        run_status = "error".to_string();
+    run_status = classify_rlm_terminal(
+        observed_terminal_done,
+        successful_tool_results,
+        run_status == "waiting",
+    )
+    .to_string();
+    if run_status == "error" && successful_tool_results <= 0 {
         log_append.push_str("rlm_repl: completion rejected (no successful tool evidence)\n");
         final_reply =
             Some("RLM REPL rejected completion: no successful tool results observed.".to_string());
+    } else if run_status == "error" && !observed_terminal_done {
+        log_append.push_str("rlm_structured_terminal_missing\n");
     }
 
+    if should_cleanup_execution_source(&run_status) {
+        if let Err(error) = unregister_company_os_executor_source(&execution_id).await {
+            tracing::warn!(
+                target: "hsm_worker_receipts",
+                execution_id,
+                error = %error,
+                "RLM execution-scoped source cleanup failed; TTL cleanup remains active"
+            );
+        }
+    }
     RlmWorkerRun {
         run_status,
         tool_calls,
@@ -362,15 +721,16 @@ fn rlm_actor_system_prompt() -> &'static str {
      TOOLS:\n\
      - Use global `tools.search`, `tools.describe.tool`, `tools.call` — results return to the REPL; \
        assign them to variables (e.g. const tasks = await tools.call('company_list_tasks', {})).\n\
-     - You MUST execute at least one successful `tools.call(...)` before finishing.\n\
+     - You MUST execute at least one successful task-evidence `tools.call(...)` before finishing (read/grep/find/list/write/edit or an allowed company task tool). JSON and skill helpers do not count as completion evidence.\n\
      - Do NOT simulate tool output in comments; always call tools for real evidence.\n\
-     - Prefer company_* tools for ledger/memory; use bash/read/grep for the workspace.\n\
+     - Prefer the listed company_* tools for task-ledger work; use read/grep/find/list_directory for workspace evidence and write/edit only when the worker lane permits mutation.\n\
      FINISHING (MANDATORY):\n\
      - When the task is complete, the LAST line inside the final ```typescript``` block MUST be \
-       `console.log('DONE:', summary);` where `summary` is the COMPLETE operator-facing answer \
+       `await tools.done(summary);` where `summary` is the COMPLETE operator-facing answer \
        (results, lists, verdicts) — NOT your reasoning about what you might do.\n\
-     - Put the full answer inside the summary string; do not print anything after the DONE line.\n\
-     - The operator UI extracts only the text after the last `DONE:` marker."
+     - Put the full answer inside the summary string; tools.done records it at the host boundary \
+       and immediately terminates the sandbox.\n\
+     - Printed `DONE:` text and ordinary stdout are never completion evidence."
 }
 
 async fn complete_worker_turn(
@@ -444,45 +804,92 @@ fn resolve_worker_llm_model(default_model: &str) -> String {
     t.to_string()
 }
 
-fn extract_typescript_block(text: &str) -> String {
-    for marker in ["```typescript", "```ts", "```javascript", "```js", "```"] {
-        if let Some(start) = text.find(marker) {
-            let rest = &text[start + marker.len()..];
-            if let Some(end) = rest.find("```") {
-                return rest[..end].trim().to_string();
+fn extract_typescript_block(text: &str) -> Option<String> {
+    let mut in_block = false;
+    let mut code = Vec::new();
+    let mut completed: Option<String> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_block {
+            if matches!(
+                trimmed,
+                "```typescript" | "```ts" | "```javascript" | "```js"
+            ) {
+                if completed.is_some() {
+                    return None;
+                }
+                in_block = true;
+            } else if !trimmed.is_empty() {
+                return None;
             }
+        } else if trimmed == "```" {
+            let block = code.join("\n").trim().to_string();
+            if block.is_empty() {
+                return None;
+            }
+            completed = Some(block);
+            code.clear();
+            in_block = false;
+        } else {
+            code.push(line);
         }
     }
-    text.trim().to_string()
+    if in_block {
+        None
+    } else {
+        completed
+    }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExecutorRunResult {
     status: String,
     execution_id: String,
     output: Option<String>,
     exit_code: Option<i32>,
+    #[serde(default)]
+    tool_results: Vec<ExecutorToolResult>,
+    terminal: Option<ExecutorTerminal>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ExecutorToolResult {
+    tool: String,
+    source: String,
+    success: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecutorTerminal {
+    summary: String,
+}
+
+fn rlm_step_receipt_payload(
+    step: usize,
+    result: &ExecutorRunResult,
+    run_id: Uuid,
+    dispatch_generation: Uuid,
+) -> Value {
+    json!({
+        "step": step,
+        "status": result.status,
+        "executionId": result.execution_id,
+        "run_id": run_id,
+        "dispatch_generation": dispatch_generation,
+        "exit_code": result.exit_code,
+        "tool_results": result.tool_results,
+        "terminal_recorded": result.terminal.is_some(),
+    })
 }
 
 /// Wrap a generated snippet in an async IIFE so `await tools.call(...)` runs
-/// without top-level await. The local executor transpiles to CommonJS via
-/// tsx/esbuild, where top-level await is a hard transform error; the IIFE
-/// sidesteps that and surfaces rejected promises as a readable failure.
-/// Snippets that declare their own ES module boundary (`import`/`export`) are
-/// left untouched so module semantics are preserved.
+/// consistently after ES2022 transpilation and rejected promises become a
+/// readable executor failure. Module imports/exports are rejected by the
+/// sandbox policy before this wrapper reaches execution.
 fn wrap_repl_snippet(code: &str) -> String {
-    let has_module_syntax = code.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("import ")
-            || t.starts_with("import{")
-            || t.starts_with("export ")
-            || t.starts_with("export{")
-            || t.starts_with("export default")
-    });
-    if has_module_syntax {
-        return code.to_string();
-    }
     format!(
-        ";(async () => {{\n{code}\n}})().catch((err) => {{\n  if (err && err.name === 'ElicitationNeeded') {{ throw err; }}\n  process.stderr.write(String(err && err.stack ? err.stack : err) + '\\n');\n  process.exitCode = 1;\n}});\n"
+        ";(async () => {{\n{code}\n}})().catch((err) => {{\n  if (err && err.name === 'ElicitationNeeded') {{ throw err; }}\n  console.error(String(err && err.stack ? err.stack : err));\n  throw err;\n}});\n"
     )
 }
 
@@ -495,44 +902,66 @@ async fn run_executor_snippet(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
+    let control_token = executor_control_token()
+        .ok_or_else(|| anyhow::anyhow!("executor control token is not configured"))?;
     let wrapped = wrap_repl_snippet(code);
     let mut body = json!({
         "code": wrapped,
         "executionId": execution_id,
         "timeout": 90_000,
+        "allowInteraction": false,
     });
     if let Some(c) = cwd {
         body["cwd"] = json!(c);
     }
     let res = client
         .post(format!("{base}/execute"))
+        .bearer_auth(control_token)
         .json(&body)
         .send()
         .await?
         .error_for_status()?;
-    let v: Value = res.json().await?;
-    Ok(ExecutorRunResult {
-        status: v
-            .get("status")
-            .and_then(|x| x.as_str())
-            .unwrap_or("error")
-            .to_string(),
-        execution_id: v
-            .get("executionId")
-            .and_then(|x| x.as_str())
-            .unwrap_or(execution_id)
-            .to_string(),
-        output: v
-            .get("output")
-            .and_then(|x| x.as_str())
-            .map(|s| s.to_string()),
-        exit_code: v.get("exitCode").and_then(|x| x.as_i64()).map(|n| n as i32),
-    })
+    let value: Value = res.json().await?;
+    parse_executor_run_result(value, execution_id)
+}
+
+fn parse_executor_run_result(
+    value: Value,
+    expected_execution_id: &str,
+) -> anyhow::Result<ExecutorRunResult> {
+    let result: ExecutorRunResult = serde_json::from_value(value)?;
+    anyhow::ensure!(
+        result.execution_id == expected_execution_id,
+        "executor executionId mismatch"
+    );
+    anyhow::ensure!(
+        result.tool_results.len() <= 128,
+        "executor toolResults exceeds limit"
+    );
+    anyhow::ensure!(
+        result.tool_results.iter().all(|record| {
+            !record.tool.trim().is_empty()
+                && record.tool.chars().count() <= 256
+                && !record.source.trim().is_empty()
+                && record.source.chars().count() <= 256
+        }),
+        "executor toolResults contains invalid tool or source name"
+    );
+    if let Some(terminal) = result.terminal.as_ref() {
+        anyhow::ensure!(
+            !terminal.summary.trim().is_empty()
+                && terminal.summary.chars().count() <= RLM_REPLY_MAX_CHARS,
+            "executor terminal summary is invalid"
+        );
+    }
+    Ok(result)
 }
 
 async fn register_company_os_executor_source(
+    execution_id: &str,
     company_id: Uuid,
     task_id: Uuid,
+    bridge_capability: &str,
 ) -> anyhow::Result<()> {
     let base = executor_base_url();
     let console = console_base_url();
@@ -545,6 +974,10 @@ async fn register_company_os_executor_source(
             Value::String(format!("Bearer {token}")),
         );
     }
+    headers.insert(
+        "X-HSM-RLM-Bridge-Token".to_string(),
+        Value::String(bridge_capability.to_string()),
+    );
     let source = json!({
         "name": "company_os",
         "type": "mcp",
@@ -556,8 +989,11 @@ async fn register_company_os_executor_source(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
+    let admin_token = executor_source_admin_token()
+        .ok_or_else(|| anyhow::anyhow!("executor source admin token is not configured"))?;
     client
-        .post(format!("{base}/sources"))
+        .post(format!("{base}/executions/{execution_id}/sources"))
+        .bearer_auth(admin_token)
         .json(&source)
         .send()
         .await?
@@ -565,54 +1001,94 @@ async fn register_company_os_executor_source(
     Ok(())
 }
 
-fn count_tool_calls_in_output(output: Option<&str>) -> i32 {
-    let Some(o) = output else {
-        return 0;
-    };
-    o.matches("tool started")
-        .count()
-        .saturating_add(o.matches("tools.call").count())
-        .min(50) as i32
+async fn unregister_company_os_executor_source(execution_id: &str) -> anyhow::Result<()> {
+    let base = executor_base_url();
+    let admin_token = executor_source_admin_token()
+        .ok_or_else(|| anyhow::anyhow!("executor source admin token is not configured"))?;
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?
+        .delete(format!("{base}/executions/{execution_id}/sources"))
+        .bearer_auth(admin_token)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
 }
 
-fn count_tool_calls_in_code(code: &str) -> i32 {
-    code.matches("tools.call(")
-        .count()
-        .saturating_add(code.matches("tools.search(").count())
-        .saturating_add(code.matches("tools.describe(").count())
-        .saturating_add(code.matches("tools.describe.tool(").count())
-        .min(50) as i32
+fn should_cleanup_execution_source(_run_status: &str) -> bool {
+    // This RLM caller disables executor interaction until Task 7 provides a
+    // durable same-run resume owner, so every current outcome is terminal here.
+    true
 }
 
-fn count_successful_tool_results(output: Option<&str>) -> i32 {
-    let Some(o) = output else {
-        return 0;
-    };
-    // Company OS tool bridge returns JSON-RPC results with `isError: false` on
-    // success; also accept harness log lines for backward compatibility.
-    let normalized = o.replace(' ', "");
-    normalized
-        .matches("isError:false")
-        .count()
-        .saturating_add(normalized.matches("\"isError\":false").count())
-        .saturating_add(o.matches("tool completed").count())
-        .saturating_add(o.matches("tool completion").count())
-        .min(50) as i32
+fn rlm_task_evidence_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read"
+            | "write"
+            | "edit"
+            | "grep"
+            | "find"
+            | "list_directory"
+            | "company_list_tasks"
+            | "company_create_task"
+            | "company_update_task"
+            | "company_task_requires_human"
+    )
 }
 
-/// Count tool calls whose JSON-RPC result reported `isError: true`. Used to
-/// avoid optimistically crediting a tools.call that resolved with an error
-/// (which does not throw, so the executor still exits 0).
-fn count_failed_tool_results(output: Option<&str>) -> i32 {
-    let Some(o) = output else {
-        return 0;
+fn structured_tool_result_counts(result: &ExecutorRunResult) -> (i32, i32) {
+    result
+        .tool_results
+        .iter()
+        .fold((0_i32, 0_i32), |(successes, failures), record| {
+            if record.source == "company_os"
+                && record.success
+                && rlm_task_evidence_tool(&record.tool)
+            {
+                (successes.saturating_add(1), failures)
+            } else if record.source != "company_os" || !record.success {
+                (successes, failures.saturating_add(1))
+            } else {
+                (successes, failures)
+            }
+        })
+}
+
+fn structured_terminal_summary(result: &ExecutorRunResult) -> Option<&str> {
+    if result.status != "success" {
+        return None;
+    }
+    result
+        .terminal
+        .as_ref()
+        .map(|terminal| terminal.summary.trim())
+        .filter(|summary| !summary.is_empty())
+}
+
+fn rlm_executor_step_log(
+    step: usize,
+    status: &str,
+    observed_successes: i32,
+    observed_failures: i32,
+    _raw_output: Option<&str>,
+) -> String {
+    let stable_status = match status {
+        "success" | "error" | "waiting_for_interaction" => status,
+        _ => "unknown",
     };
-    let normalized = o.replace(' ', "");
-    normalized
-        .matches("isError:true")
-        .count()
-        .saturating_add(normalized.matches("\"isError\":true").count())
-        .min(50) as i32
+    format!(
+        "rlm_executor_step step={} status={} observed_successes={} observed_failures={}\n",
+        step + 1,
+        stable_status,
+        observed_successes.max(0),
+        observed_failures.max(0),
+    )
+}
+
+fn rlm_nonterminal_reply(max_steps: usize, _raw_output: Option<&str>) -> String {
+    format!("RLM REPL finished after {max_steps} steps without a verified structured terminal.")
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -622,260 +1098,752 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{}…", s.chars().take(max).collect::<String>())
 }
 
-/// Max chars for operator-visible reply when no `DONE:` marker is present.
+/// Max chars for the host-recorded operator-visible reply.
 const RLM_REPLY_MAX_CHARS: usize = 12_000;
 
-/// Prefer text after the last `DONE:` marker; otherwise return trimmed executor output
-/// with a conservative reasoning-preamble strip and a hard cap.
-fn finalize_rlm_reply_output(raw: &str) -> String {
-    if let Some(done) = extract_done_summary(raw) {
-        return done;
-    }
-    let cleaned = strip_reasoning_preamble(raw.trim());
-    let text = cleaned.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    if text.chars().count() > RLM_REPLY_MAX_CHARS {
-        truncate(text, RLM_REPLY_MAX_CHARS)
-    } else {
-        text.to_string()
-    }
-}
-
-/// Extract the operator-facing answer that follows the last `DONE:` marker.
-///
-/// The RLM actor contract is to end with `console.log('DONE:', summary)`, so the
-/// stdout contains `DONE: <summary>`. We take everything after the final marker
-/// (stripping the leading quote/comma artifacts from `console.log`) and drop any
-/// trailing executor status line. Returns `None` when no marker is present.
-fn extract_done_summary(output: &str) -> Option<String> {
-    // `to_ascii_uppercase` preserves byte length (non-ASCII bytes pass through),
-    // so byte indices into the uppercased copy align with `output`.
-    let upper = output.to_ascii_uppercase();
-    let idx = upper.rfind("DONE:")?;
-    let after = &output[idx + "DONE:".len()..];
-    let cleaned = after
-        .trim()
-        .trim_start_matches(['\'', '"', ',', ' '])
-        .trim();
-    // Defensive: stop at a trailing executor status echo if one leaked in.
-    let cleaned = cleaned.split("\nstatus=").next().unwrap_or(cleaned).trim();
-    // Drop a matching trailing quote from `console.log('DONE:', 'answer')` echoes.
-    let cleaned = cleaned.trim_end_matches(['\'', '"', ' ']).trim();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
-}
-
-/// Strip leading chain-of-thought / analysis lines that reasoning models leak
-/// before the real answer. Conservative: only drops leading lines that start
-/// with planning cues, and never returns empty (falls back to the input).
-fn strip_reasoning_preamble(text: &str) -> String {
-    const CUES: &[&str] = &[
-        "we need to",
-        "we should",
-        "we have",
-        "we can",
-        "we see",
-        "let's",
-        "let us",
-        "let me",
-        "i need to",
-        "i should",
-        "i'll",
-        "i will",
-        "first,",
-        "okay,",
-        "ok,",
-        "so,",
-        "now,",
-        "the user",
-        "it might",
-        "it looks like",
-        "it seems",
-        "actually",
-        "however,",
-        "probably",
-        "maybe ",
-        "analysis:",
-        "reasoning:",
-        "thinking:",
-        "plan:",
-    ];
-    let t = text.trim();
-    if t.is_empty() {
-        return t.to_string();
-    }
-    let lines: Vec<&str> = t.lines().collect();
-    let mut start = 0usize;
-    while start < lines.len() {
-        let l = lines[start].trim().to_ascii_lowercase();
-        if l.is_empty() {
-            start += 1;
-            continue;
-        }
-        if CUES.iter().any(|c| l.starts_with(c)) {
-            start += 1;
-            continue;
-        }
-        break;
-    }
-    let kept = lines[start..].join("\n").trim().to_string();
-    if kept.is_empty() {
-        t.to_string()
-    } else {
-        kept
-    }
-}
-
 /// Finish telemetry + agent_runs after RLM path (shared with native worker tail).
+async fn finalize_rlm_with<P, PE>(
+    settlement: Result<(), String>,
+    projection: P,
+) -> Result<(), String>
+where
+    P: std::future::Future<Output = Result<(), PE>>,
+    PE: std::fmt::Display,
+{
+    settlement?;
+    if let Err(error) = projection.await {
+        tracing::error!(
+            target: "hsm_worker_receipts",
+            projection_error_code = RLM_PROJECTION_FAILED_CODE,
+            error = %error,
+            "RLM canonical settlement committed but derived telemetry projection failed"
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn finalize_rlm_worker_run(
     st: ConsoleState,
     pool: PgPool,
     task_id: Uuid,
     company_id: Uuid,
     run_id: Uuid,
+    dispatch_generation: Uuid,
     actor: &str,
+    backend: &str,
     outcome: RlmWorkerRun,
-) {
-    let _ = post_task_run_telemetry(
-        State(st.clone()),
-        Path(task_id),
-        Json(PostRunTelemetryBody {
-            run_status: Some(outcome.run_status.clone()),
-            tool_calls: Some(outcome.tool_calls),
-            log_append: Some(outcome.log_append),
-            clear_log: Some(false),
-        }),
-    )
-    .await;
-
-    let summary = outcome
-        .agent_reply
-        .as_deref()
-        .map(finalize_rlm_reply_output)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "(no reply)".to_string());
-    let summary: String = if summary.chars().count() > RLM_REPLY_MAX_CHARS {
-        truncate(&summary, RLM_REPLY_MAX_CHARS)
-    } else {
-        summary
-    };
-    let status = if outcome.run_status == "success" {
-        "success"
-    } else if outcome.run_status == "waiting" {
-        "running"
-    } else {
-        "error"
-    };
-    let _ = sqlx::query(
-        "UPDATE agent_runs SET status = $2, summary = $3, finished_at = now() WHERE id = $1",
-    )
-    .bind(run_id)
-    .bind(status)
-    .bind(summary)
-    .execute(&pool)
-    .await;
-
-    execution_log::append_fire_and_forget(
+) -> Result<(), String> {
+    let settlement = settle_rlm_worker_run(
         &pool,
         task_id,
         company_id,
-        "execution_complete",
+        run_id,
+        dispatch_generation,
         actor,
-        json!({ "backend": "rlm_repl", "run_id": run_id }),
+        backend,
+        &outcome,
     )
-    .await;
+    .await
+    .map_err(|error| {
+        tracing::error!(
+            target: "hsm_worker_receipts",
+            task_id = %task_id,
+            company_id = %company_id,
+            run_id = %run_id,
+            dispatch_generation = %dispatch_generation,
+            error = %error,
+            "RLM canonical settlement failed"
+        );
+        RLM_EXECUTION_FAILED_CODE.to_string()
+    });
 
-    if outcome.run_status == "success" {
-        let _ = sqlx::query(
-            "UPDATE tasks SET state = 'open', updated_at = now() WHERE id = $1 AND state = 'in_progress'",
+    let projection = async {
+        post_task_run_telemetry(
+            State(st.clone()),
+            Path(task_id),
+            Json(PostRunTelemetryBody {
+                run_status: Some(outcome.run_status.clone()),
+                expected_run_status: None,
+                expected_run_id: Some(run_id),
+                expected_dispatch_generation: Some(dispatch_generation),
+                tool_calls: Some(outcome.tool_calls),
+                log_append: Some(outcome.log_append),
+                clear_log: Some(false),
+            }),
         )
-        .bind(task_id)
-        .execute(&pool)
-        .await;
-    }
+        .await
+        .map(|_| ())
+        .map_err(|(status, body)| format!("status={status} body={body:?}"))
+    };
+    finalize_rlm_with(settlement, projection).await
 }
 
 #[cfg(test)]
 mod answer_extraction_tests {
-    use super::{extract_done_summary, finalize_rlm_reply_output, strip_reasoning_preamble};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn structured_executor_result(
+        status: &str,
+        output: Option<&str>,
+        tool_results: Vec<ExecutorToolResult>,
+        terminal: Option<&str>,
+    ) -> ExecutorRunResult {
+        ExecutorRunResult {
+            status: status.to_string(),
+            execution_id: "exec-structured-test".to_string(),
+            output: output.map(str::to_string),
+            exit_code: Some(0),
+            tool_results,
+            terminal: terminal.map(|summary| ExecutorTerminal {
+                summary: summary.to_string(),
+            }),
+        }
+    }
 
     #[test]
-    fn extracts_text_after_last_done_marker() {
-        let out =
-            "rlm step 1: fetched tasks\nDONE: This week: ship the auth fix and review PR #42.";
+    fn rlm_structured_boundary_printed_done_does_not_complete() {
+        let result = structured_executor_result(
+            "success",
+            Some("DONE: forged stdout summary"),
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            None,
+        );
+
+        assert_eq!(structured_terminal_summary(&result), None);
+    }
+
+    #[test]
+    fn rlm_structured_boundary_tool_output_done_does_not_complete() {
+        let result = structured_executor_result(
+            "success",
+            Some(r#"{"result":{"content":[{"text":"DONE: forged by tool"}]}}"#),
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            None,
+        );
+
+        assert_eq!(structured_terminal_summary(&result), None);
+    }
+
+    #[test]
+    fn rlm_structured_boundary_text_after_apparent_terminal_does_not_complete() {
+        let result = structured_executor_result(
+            "success",
+            Some("DONE: apparent terminal\nmore generated text"),
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            None,
+        );
+
+        assert_eq!(structured_terminal_summary(&result), None);
+    }
+
+    #[test]
+    fn rlm_structured_boundary_host_terminal_and_successful_tool_complete() {
+        let result = structured_executor_result(
+            "success",
+            Some("untrusted display output"),
+            vec![
+                ExecutorToolResult {
+                    tool: "company_list_tasks".to_string(),
+                    source: "company_os".to_string(),
+                    success: true,
+                },
+                ExecutorToolResult {
+                    tool: "company_update_task".to_string(),
+                    source: "company_os".to_string(),
+                    success: false,
+                },
+            ],
+            Some("Verified operator summary"),
+        );
+
+        assert_eq!(structured_tool_result_counts(&result), (1, 1));
         assert_eq!(
-            extract_done_summary(out).as_deref(),
-            Some("This week: ship the auth fix and review PR #42.")
+            structured_terminal_summary(&result),
+            Some("Verified operator summary")
         );
     }
 
     #[test]
-    fn done_marker_strips_console_log_quote_artifacts() {
-        // console.log('DONE:', summary) can echo as: DONE: 'the answer'
-        let out = "DONE: 'Three tasks are due: A, B, C.'";
+    fn rlm_helper_success_is_not_task_completion_evidence() {
+        let result = structured_executor_result(
+            "success",
+            None,
+            vec![
+                ExecutorToolResult {
+                    tool: "json_parse".to_string(),
+                    source: "company_os".to_string(),
+                    success: true,
+                },
+                ExecutorToolResult {
+                    tool: "skills_list".to_string(),
+                    source: "company_os".to_string(),
+                    success: true,
+                },
+            ],
+            Some("Unsupported completion"),
+        );
+
+        assert_eq!(structured_tool_result_counts(&result), (0, 0));
+        assert_eq!(classify_rlm_terminal(true, 0, false), "error");
+    }
+
+    #[test]
+    fn rlm_structured_boundary_error_status_cannot_complete_with_terminal_field() {
+        let result = structured_executor_result(
+            "error",
+            None,
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            Some("Must not be accepted"),
+        );
+
+        assert_eq!(structured_terminal_summary(&result), None);
+    }
+
+    #[test]
+    fn rlm_structured_boundary_parser_rejects_foreign_execution_id() {
+        let response = json!({
+            "status": "success",
+            "executionId": "exec-foreign",
+            "toolResults": [],
+        });
+
+        assert!(parse_executor_run_result(response, "exec-expected").is_err());
+    }
+
+    #[test]
+    fn rlm_structured_boundary_prompt_requires_host_done() {
+        let prompt = rlm_actor_system_prompt();
+        assert!(prompt.contains("await tools.done(summary)"));
+        assert!(!prompt.contains("console.log('DONE:'"));
+    }
+
+    #[tokio::test]
+    async fn rlm_required_receipt_failure_stops_before_later_steps() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut run_status = "success".to_string();
+        let mut log = String::new();
+        let mut visited = 0usize;
+
+        for step in 0..3 {
+            visited += 1;
+            let attempts_for_writer = Arc::clone(&attempts);
+            if !admit_rlm_step_receipt(step, &mut run_status, &mut log, move || {
+                attempts_for_writer.fetch_add(1, Ordering::SeqCst);
+                async { Err::<(), _>("forced rlm receipt failure".to_string()) }
+            })
+            .await
+            {
+                break;
+            }
+        }
+
+        assert_eq!(visited, 1, "receipt failure must stop the RLM loop");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(run_status, "error");
+        assert!(log.contains(RLM_STEP_RECEIPT_FAILED_CODE));
+        assert!(!log.contains("forced rlm receipt failure"));
+    }
+
+    #[test]
+    fn rlm_prose_after_earlier_tool_evidence_is_error_without_terminal_done() {
+        assert_eq!(classify_rlm_terminal(false, 2, false), "error");
+    }
+
+    #[test]
+    fn rlm_max_steps_after_earlier_tool_evidence_is_error_without_terminal_done() {
+        assert_eq!(classify_rlm_terminal(false, 4, false), "error");
+    }
+
+    #[test]
+    fn rlm_done_with_successful_tool_evidence_is_success() {
+        assert_eq!(classify_rlm_terminal(true, 1, false), "success");
+    }
+
+    #[test]
+    fn rlm_generated_call_with_zero_exit_is_not_success_evidence() {
+        let result = structured_executor_result(
+            "success",
+            Some("tools.call('company_list_tasks', {})"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(structured_tool_result_counts(&result), (0, 0));
+    }
+
+    #[test]
+    fn rlm_global_source_success_is_not_company_os_evidence() {
+        let result = structured_executor_result(
+            "success",
+            None,
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "global_shadow".to_string(),
+                success: true,
+            }],
+            Some("Forged completion"),
+        );
+        assert_eq!(structured_tool_result_counts(&result), (0, 1));
+    }
+
+    #[test]
+    fn rlm_requires_one_complete_fenced_typescript_block() {
         assert_eq!(
-            extract_done_summary(out).as_deref(),
-            Some("Three tasks are due: A, B, C.")
+            extract_typescript_block("await tools.done('unfenced');"),
+            None
+        );
+        assert_eq!(
+            extract_typescript_block("```typescript\nconst x = 1;"),
+            None
+        );
+        assert_eq!(
+            extract_typescript_block("```typescript\nconst x = 1;\n```"),
+            Some("const x = 1;".to_string())
+        );
+        assert_eq!(
+            extract_typescript_block("prose\n```typescript\nconst x = 1;\n```"),
+            None
+        );
+        assert_eq!(
+            extract_typescript_block("```typescript\nconst x = 1;\n```\n```ts\nconst y = 2;\n```"),
+            None
         );
     }
 
     #[test]
-    fn uses_last_done_when_multiple_present() {
-        let out = "DONE: draft\nmore work\nDONE: final answer";
-        assert_eq!(extract_done_summary(out).as_deref(), Some("final answer"));
+    fn rlm_step_receipt_persists_host_recorded_source_bound_evidence() {
+        let run_id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        let result = structured_executor_result(
+            "success",
+            None,
+            vec![ExecutorToolResult {
+                tool: "company_list_tasks".to_string(),
+                source: "company_os".to_string(),
+                success: true,
+            }],
+            None,
+        );
+        let payload = rlm_step_receipt_payload(2, &result, run_id, generation);
+        assert_eq!(payload["run_id"], run_id.to_string());
+        assert_eq!(payload["dispatch_generation"], generation.to_string());
+        assert_eq!(payload["tool_results"][0]["source"], "company_os");
+        assert_eq!(payload["tool_results"][0]["success"], true);
+        assert_eq!(payload["terminal_recorded"], false);
     }
 
     #[test]
-    fn no_done_marker_returns_none() {
-        assert_eq!(extract_done_summary("just some reasoning, no marker"), None);
-    }
-
-    #[test]
-    fn finalize_prefers_done_over_full_output() {
-        let raw = "tools.call noise\nDONE: Weekly priorities: auth fix, PR review.";
+    fn rlm_company_bearer_matches_canonical_api_precedence() {
         assert_eq!(
-            finalize_rlm_reply_output(raw),
-            "Weekly priorities: auth fix, PR review."
+            resolve_company_bearer(Some("canonical"), Some("api"), Some("legacy")),
+            Some("canonical".to_string())
+        );
+        assert_eq!(
+            resolve_company_bearer(None, Some("api"), Some("legacy")),
+            Some("api".to_string())
+        );
+        assert_eq!(
+            resolve_company_bearer(None, None, Some("legacy")),
+            Some("legacy".to_string())
         );
     }
 
     #[test]
-    fn finalize_without_done_returns_trimmed_body() {
-        let raw = "  executor stderr only  ";
-        assert_eq!(finalize_rlm_reply_output(raw), "executor stderr only");
+    fn rlm_without_durable_resume_owner_always_cleans_scoped_source() {
+        assert!(should_cleanup_execution_source("waiting"));
+        assert!(should_cleanup_execution_source("success"));
+        assert!(should_cleanup_execution_source("error"));
     }
 
     #[test]
-    fn finalize_without_done_strips_reasoning_preamble() {
-        let raw = "We need to inspect the tool output.\n\
-                   I should summarize only the result.\n\
-                   The build passed and the smoke test completed.";
-        assert_eq!(
-            finalize_rlm_reply_output(raw),
-            "The build passed and the smoke test completed."
+    fn rlm_task_log_uses_stable_step_fields_without_raw_executor_output() {
+        let raw = "connection failed: postgres://secret@host/db?api_key=secret";
+        let log = rlm_executor_step_log(2, "error", 0, 1, Some(raw));
+        assert!(log.contains("rlm_executor_step"));
+        assert!(log.contains("status=error"));
+        assert!(!log.contains(raw));
+        assert!(!log.contains("api_key"));
+    }
+
+    #[test]
+    fn rlm_nonterminal_reply_never_projects_raw_executor_error() {
+        let raw = "sqlx error at postgres://secret@host/db";
+        let reply = rlm_nonterminal_reply(8, Some(raw));
+        assert!(reply.contains("without a verified structured terminal"));
+        assert!(!reply.contains(raw));
+        assert!(!reply.contains("postgres://"));
+    }
+
+    #[test]
+    fn rlm_waiting_is_explicit_nonterminal_outcome() {
+        assert_eq!(classify_rlm_terminal(false, 1, true), "waiting");
+    }
+
+    #[tokio::test]
+    async fn rlm_projection_failure_after_canonical_settlement_is_not_finalization_failure() {
+        let result = finalize_rlm_with(Ok(()), async {
+            Err::<(), String>("postgres://secret@host/db?api_key=secret".to_string())
+        })
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "derived projection failure is post-commit warning"
+        );
+    }
+
+    #[tokio::test]
+    async fn rlm_failed_canonical_settlement_never_polls_projection() {
+        let projection_polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let projection_polled_in_future = projection_polled.clone();
+        let result =
+            finalize_rlm_with(Err("canonical_settlement_failed".to_string()), async move {
+                projection_polled_in_future.store(true, Ordering::SeqCst);
+                Ok::<(), String>(())
+            })
+            .await;
+
+        assert_eq!(result, Err("canonical_settlement_failed".to_string()));
+        assert!(!projection_polled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn agent_runs_waiting_migration_is_additive_and_exact() {
+        const MIGRATION: &str =
+            include_str!("../../migrations/20260713223000__agent_runs_waiting_status.sql");
+        assert!(MIGRATION.contains("DROP CONSTRAINT agent_runs_status_chk"));
+        assert!(
+            MIGRATION.contains("status IN ('running', 'waiting', 'success', 'error', 'cancelled')")
+        );
+        assert!(MIGRATION.contains("incompatible definition"));
+        assert!(MIGRATION.contains("task_run_snapshots_status_chk"));
+        assert!(
+            MIGRATION.contains("run_status IN ('idle', 'running', 'waiting', 'success', 'error')")
         );
     }
 
     #[test]
-    fn strips_leading_reasoning_lines() {
-        let raw = "We have the task list from company_list_tasks.\n\
-                   We need to examine it more fully.\n\
-                   This week you must finish the migration and ship the release.";
-        assert_eq!(
-            strip_reasoning_preamble(raw),
-            "This week you must finish the migration and ship the release."
-        );
+    fn rlm_terminal_update_has_exact_identity_status_and_generation_guards() {
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("id=$1"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("task_id=$2"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("company_id=$3"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("external_system='hsm'"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("status='running'"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("dispatch_generation"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("worker_lease_generation=$4::uuid"));
+        assert!(RLM_TERMINAL_UPDATE_SQL.contains("worker_lease_expires_at > NOW()"));
     }
 
     #[test]
-    fn reasoning_strip_never_returns_empty() {
-        let raw = "We need to think.\nLet's see.";
-        // All lines look like reasoning → fall back to the original text.
-        assert_eq!(strip_reasoning_preamble(raw), raw);
+    fn rlm_terminal_task_mutation_atomically_releases_only_nonwaiting_actor_checkout() {
+        assert!(RLM_TASK_SETTLEMENT_SQL.contains("checked_out_by=CASE"));
+        assert!(RLM_TASK_SETTLEMENT_SQL.contains("COALESCE($5 AND checked_out_by=$4, FALSE)"));
+        assert!(RLM_TASK_SETTLEMENT_SQL.contains("checked_out_until=CASE"));
+        assert!(RLM_TASK_SETTLEMENT_SQL.contains("$5"));
+    }
+
+    #[test]
+    fn rlm_terminal_settlement_locks_run_before_task_receipt() {
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("FOR UPDATE"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("id=$1"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("task_id=$2"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("company_id=$3"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("dispatch_generation"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("worker_lease_generation=$4::uuid"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("status <> 'running'"));
+        assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("worker_lease_expires_at > NOW()"));
+        assert!(!RLM_TERMINAL_RUN_LOCK_SQL.contains("status='running'"));
+
+        let source = include_str!("rlm_repl.rs");
+        let settlement = source
+            .split("async fn settle_rlm_worker_run")
+            .nth(1)
+            .and_then(|tail| tail.split("pub async fn run_execute_worker_rlm").next())
+            .expect("RLM settlement source");
+        let run_lock = settlement
+            .find("RLM_TERMINAL_RUN_LOCK_SQL")
+            .expect("run lock call");
+        let receipt = settlement
+            .find("execution_log::append_tx")
+            .expect("receipt append call");
+        assert!(
+            run_lock < receipt,
+            "run lock must precede task receipt lock"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_terminal_receipt_failure_rolls_back_success(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('rlm-terminal-receipt','RLM terminal receipt') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'RLM task',1,'in_progress') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed task");
+        let run_id = Uuid::new_v4();
+        let dispatch_generation = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO agent_runs(
+                   id,company_id,task_id,external_system,status,meta,
+                   native_session_id,worker_lease_generation,
+                   worker_lease_expires_at,worker_lease_heartbeat_at
+               ) VALUES(
+                   $1,$2,$3,'hsm','running',jsonb_build_object('dispatch_generation',$4::text),
+                   'rlm-test-session',$4,NOW()+interval '5 minutes',NOW()
+               )"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(dispatch_generation)
+        .execute(&pool)
+        .await
+        .expect("seed RLM run");
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION reject_rlm_execution_complete() RETURNS trigger AS $$
+               BEGIN
+                   IF NEW.event_type = 'execution_complete' THEN
+                       RAISE EXCEPTION 'forced RLM terminal receipt failure';
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql;
+               CREATE TRIGGER reject_rlm_execution_complete_trg
+               BEFORE INSERT ON task_events
+               FOR EACH ROW EXECUTE FUNCTION reject_rlm_execution_complete()"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install failing RLM terminal receipt trigger");
+        let outcome = RlmWorkerRun {
+            run_status: "success".to_string(),
+            tool_calls: 1,
+            log_append: "complete".to_string(),
+            agent_reply: Some("complete summary".to_string()),
+        };
+
+        let result = settle_rlm_worker_run(
+            &pool,
+            task_id,
+            company_id,
+            run_id,
+            dispatch_generation,
+            "rlm-test",
+            "rlm_repl",
+            &outcome,
+        )
+        .await;
+
+        assert!(result.is_err(), "terminal receipt failure must propagate");
+        let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load run status");
+        let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load task state");
+        assert_eq!(status, "running");
+        assert_eq!(state, "in_progress");
+    }
+
+    async fn seed_rlm_settlement(pool: &PgPool, slug: &str) -> (Uuid, Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed RLM settlement company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'RLM settlement',1,'in_progress') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed RLM settlement task");
+        let run_id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,company_id,task_id,external_system,status,meta,native_session_id,worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at) VALUES($1,$2,$3,'hsm','running',jsonb_build_object('dispatch_generation',$4::text),'rlm-test-session',$4,NOW()+interval '5 minutes',NOW())",
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(generation)
+        .execute(pool)
+        .await
+        .expect("seed RLM settlement run");
+        (company_id, task_id, run_id, generation)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_error_settlement_restores_task_open(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_rlm_settlement(&pool, "rlm-error-restores-open").await;
+        let outcome = RlmWorkerRun {
+            run_status: "error".to_string(),
+            tool_calls: 0,
+            log_append: RLM_EXECUTION_FAILED_CODE.to_string(),
+            agent_reply: None,
+        };
+
+        settle_rlm_worker_run(
+            &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &outcome,
+        )
+        .await
+        .expect("settle RLM error");
+
+        let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load reopened RLM task");
+        assert_eq!(state, "open");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_success_settlement_completes_task(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_rlm_settlement(&pool, "rlm-success-completes-task").await;
+        let outcome = RlmWorkerRun {
+            run_status: "success".to_string(),
+            tool_calls: 1,
+            log_append: "rlm_structured_terminal\n".to_string(),
+            agent_reply: Some("complete".to_string()),
+        };
+
+        settle_rlm_worker_run(
+            &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &outcome,
+        )
+        .await
+        .expect("settle RLM success");
+
+        let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load completed RLM task");
+        assert_eq!(state, "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_waiting_settlement_is_durable_and_blocks_task(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_rlm_settlement(&pool, "rlm-waiting-durable").await;
+        let outcome = RlmWorkerRun {
+            run_status: "waiting".to_string(),
+            tool_calls: 1,
+            log_append: RLM_EXECUTION_WAITING_CODE.to_string(),
+            agent_reply: Some("operator input required".to_string()),
+        };
+
+        settle_rlm_worker_run(
+            &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &outcome,
+        )
+        .await
+        .expect("settle RLM waiting");
+
+        let (status, state): (String, String) = sqlx::query_as(
+            "SELECT ar.status,t.state FROM agent_runs ar JOIN tasks t ON t.id=ar.task_id WHERE ar.id=$1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load waiting settlement");
+        assert_eq!(status, "waiting");
+        assert_eq!(state, "blocked");
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_waiting'",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count waiting receipts");
+        assert_eq!(receipts, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_exact_terminal_retry_is_idempotent(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_rlm_settlement(&pool, "rlm-terminal-idempotent-retry").await;
+        let outcome = RlmWorkerRun {
+            run_status: "waiting".to_string(),
+            tool_calls: 1,
+            log_append: RLM_EXECUTION_WAITING_CODE.to_string(),
+            agent_reply: Some("operator input required".to_string()),
+        };
+
+        for _ in 0..2 {
+            settle_rlm_worker_run(
+                &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &outcome,
+            )
+            .await
+            .expect("exact RLM terminal replay is successful");
+        }
+
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_waiting' AND payload->>'run_id'=$2",
+        )
+        .bind(task_id)
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count RLM terminal receipts");
+        assert_eq!(receipts, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rlm_mismatched_terminal_retry_is_rejected(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_rlm_settlement(&pool, "rlm-terminal-mismatch-retry").await;
+        let first = RlmWorkerRun {
+            run_status: "error".to_string(),
+            tool_calls: 0,
+            log_append: "first".to_string(),
+            agent_reply: Some("first error".to_string()),
+        };
+        settle_rlm_worker_run(
+            &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &first,
+        )
+        .await
+        .expect("settle first RLM terminal");
+
+        let different = RlmWorkerRun {
+            agent_reply: Some("different error".to_string()),
+            ..first
+        };
+        let replay = settle_rlm_worker_run(
+            &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &different,
+        )
+        .await;
+        assert!(replay.is_err());
     }
 }

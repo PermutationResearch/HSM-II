@@ -1479,7 +1479,12 @@ impl RooDb {
 
     // === MESSAGES ===
 
-    pub async fn insert_message(&self, row: &MessageRow) -> anyhow::Result<()> {
+    /// Persist a non-authoritative visual/simulation message only.
+    ///
+    /// This legacy RooDB table is not a Company OS communication ledger and
+    /// must never be used for Company OS identity, delivery, acknowledgement,
+    /// receipts, task state, or promotion evidence.
+    pub async fn insert_legacy_simulation_message(&self, row: &MessageRow) -> anyhow::Result<()> {
         let mut conn = self.pool.get_conn().await?;
         conn.exec_drop(
             "INSERT IGNORE INTO messages (msg_id, sender, target, kind, content, created_at) \
@@ -1497,7 +1502,11 @@ impl RooDb {
         Ok(())
     }
 
-    pub async fn fetch_messages(&self, limit: usize) -> anyhow::Result<Vec<MessageRow>> {
+    /// Read non-authoritative visual/simulation messages only.
+    pub async fn fetch_legacy_simulation_messages(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<MessageRow>> {
         let mut conn = self.pool.get_conn().await?;
         let rows: Vec<mysql_async::Row> = conn
             .exec(

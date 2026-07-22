@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post, put},
     Json, Router,
 };
@@ -62,35 +62,21 @@ fn access_token_hint(auth: &Value) -> Option<String> {
     auth.get("access_token")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| {
-            let p: String = s.chars().take(8).collect();
-            format!("{p}…")
-        })
+        .map(|_| "configured".to_string())
 }
 
 fn redacted_auth_state(auth: &Value) -> Value {
+    if auth.get("__encrypted").is_some() {
+        return json!({"redacted": true});
+    }
     fn sensitive_key(key: &str) -> bool {
-        let k = key.to_ascii_lowercase();
-        k.contains("access_token")
-            || k.contains("refresh_token")
-            || k.contains("secret")
-            || k.contains("password")
-            || k == "token"
-            || k.ends_with("_token")
-            || k.contains("api_key")
-            || k.contains("apikey")
-            || k.contains("private_key")
+        super::work_package_governance::key_is_sensitive(key)
+            || matches!(key.to_ascii_lowercase().as_str(), "cookie" | "session")
     }
 
     fn redact_value(key: Option<&str>, value: &Value) -> Value {
         if key.map(sensitive_key).unwrap_or(false) {
-            return match value.as_str().filter(|s| !s.is_empty()) {
-                Some(s) => json!({
-                    "redacted": true,
-                    "hint": format!("{}…", s.chars().take(8).collect::<String>()),
-                }),
-                None => json!({ "redacted": true }),
-            };
+            return json!({ "redacted": true });
         }
         match value {
             Value::Object(obj) => Value::Object(
@@ -108,6 +94,66 @@ fn redacted_auth_state(auth: &Value) -> Value {
     redact_value(None, auth)
 }
 
+fn encrypt_auth_state(
+    company_id: Uuid,
+    provider: &str,
+    account_ref: &str,
+    auth: &Value,
+) -> Result<Value, String> {
+    let serialized = serde_json::to_string(auth).map_err(|e| e.to_string())?;
+    let context = super::workspace_catalog::connector_secret_context(
+        company_id,
+        provider,
+        account_ref,
+        "auth_state",
+    );
+    let encrypted = super::workspace_catalog::encrypt_credential_secret_for(&context, &serialized)?;
+    if encrypted.starts_with("enc:v2:") {
+        Ok(json!({"__encrypted": encrypted}))
+    } else {
+        Err("connector vault writes require HSM_COMPANY_CREDENTIALS_KEY".to_string())
+    }
+}
+
+pub(crate) fn decrypt_auth_state_stored(
+    company_id: Uuid,
+    provider: &str,
+    account_ref: &str,
+    auth: &Value,
+) -> Result<Value, String> {
+    let Some(envelope) = auth.get("__encrypted").and_then(Value::as_str) else {
+        return Ok(auth.clone());
+    };
+    let context = super::workspace_catalog::connector_secret_context(
+        company_id,
+        provider,
+        account_ref,
+        "auth_state",
+    );
+    let plain = super::workspace_catalog::decrypt_company_secret_stored_for(&context, envelope)?;
+    serde_json::from_str(&plain).map_err(|e| format!("invalid encrypted auth_state: {e}"))
+}
+
+fn redact_public_value(value: &Value) -> Value {
+    let redacted = super::work_package_governance::redact_value(value);
+    match redacted {
+        Value::String(ref text) => match url::Url::parse(text) {
+            Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+                Value::String("[redacted]".to_string())
+            }
+            _ => redacted,
+        },
+        Value::Array(items) => Value::Array(items.iter().map(redact_public_value).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), redact_public_value(value)))
+                .collect(),
+        ),
+        _ => redacted,
+    }
+}
+
 fn public_connector_account(row: ConnectorAccountRow) -> Value {
     let has_auth_state = row
         .auth_state
@@ -121,7 +167,7 @@ fn public_connector_account(row: ConnectorAccountRow) -> Value {
         "provider": row.provider,
         "account_ref": row.account_ref,
         "status": row.status,
-        "config_meta": row.config_meta.0,
+        "config_meta": redact_public_value(&row.config_meta.0),
         "connector_key": row.connector_key,
         "user_ref": row.user_ref,
         "account_label": row.account_label,
@@ -131,13 +177,26 @@ fn public_connector_account(row: ConnectorAccountRow) -> Value {
         "has_auth_state": has_auth_state,
         "token_refresh_status": row.token_refresh_status,
         "token_expires_at": row.token_expires_at,
-        "access_token_hint": row.access_token_hint,
+        "access_token_hint": row.access_token_hint.map(|_| "[redacted]"),
         "last_success_at": row.last_success_at,
         "last_failure_at": row.last_failure_at,
-        "last_error": row.last_error,
+        "last_error": row.last_error.map(|error| {
+            super::work_package_governance::redact_value(&Value::String(error))
+                .as_str().unwrap_or("[redacted]").to_string()
+        }),
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     })
+}
+
+fn public_trigger_subscription(row: TriggerSubscriptionRow) -> Value {
+    let mut value = serde_json::to_value(row).unwrap_or_else(|_| json!({}));
+    for field in ["filter_spec", "action_payload", "last_error"] {
+        if let Some(raw) = value.get(field).cloned() {
+            value[field] = redact_public_value(&raw);
+        }
+    }
+    value
 }
 
 #[derive(Debug, Serialize)]
@@ -304,6 +363,26 @@ struct ConnectorSessionRow {
     last_active_at: chrono::DateTime<chrono::Utc>,
     created_at: String,
     updated_at: String,
+}
+
+fn public_connector_session(row: ConnectorSessionRow) -> Value {
+    let mut value = serde_json::to_value(row).unwrap_or_else(|_| json!({}));
+    for field in ["linked_accounts", "context_meta"] {
+        if let Some(raw) = value.get(field).cloned() {
+            value[field] = redact_public_value(&raw);
+        }
+    }
+    value
+}
+
+fn public_connector_template(row: ConnectorSessionTemplateRow) -> Value {
+    let mut value = serde_json::to_value(row).unwrap_or_else(|_| json!({}));
+    for field in ["linked_accounts", "context_meta"] {
+        if let Some(raw) = value.get(field).cloned() {
+            value[field] = redact_public_value(&raw);
+        }
+    }
+    value
 }
 
 #[derive(Debug, Deserialize)]
@@ -599,12 +678,21 @@ async fn list_connector_accounts(
 async fn put_connector_account(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PutConnectorAccountBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company_os:connectors",
+    )
+    .await?;
     let provider = body.provider.trim().to_ascii_lowercase();
     let account_ref = body.account_ref.trim().to_string();
     if provider.is_empty() || account_ref.is_empty() {
@@ -613,14 +701,55 @@ async fn put_connector_account(
             Json(json!({ "error": "provider and account_ref required" })),
         ));
     }
+    if body
+        .config_meta
+        .as_ref()
+        .is_some_and(|value| super::work_package_governance::redact_value(value) != *value)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "config_meta contains credential material; put secrets in auth_state"
+            })),
+        ));
+    }
     let status = body
         .status
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("active");
-    let auth_state = body.auth_state.clone().unwrap_or_else(|| json!({}));
-    let has_access = auth_state
+    let existing: Option<(SqlxJson<Value>, Option<String>)> = sqlx::query_as(
+        "SELECT auth_state, refresh_token FROM connector_accounts WHERE company_id=$1 AND provider=$2 AND account_ref=$3 FOR UPDATE",
+    )
+    .bind(company_id).bind(&provider).bind(&account_ref).fetch_optional(&mut *tx).await
+    .map_err(|e| db_err("connectors", e))?;
+    let legacy_auth_needs_rewrap = body.auth_state.is_none()
+        && existing.as_ref().is_some_and(|(auth, _)| {
+            auth.0.as_object().is_some_and(|object| {
+                !object.is_empty()
+                    && object
+                        .get("__encrypted")
+                        .and_then(Value::as_str)
+                        .is_none_or(|stored| !stored.starts_with("enc:v2:"))
+            })
+        });
+    let auth_state_supplied = body.auth_state.is_some() || legacy_auth_needs_rewrap;
+    let config_meta_supplied = body.config_meta.is_some();
+    let raw_auth_state = match body.auth_state.clone() {
+        Some(value) => value,
+        None if legacy_auth_needs_rewrap => {
+            let stored = &existing.as_ref().unwrap().0 .0;
+            if stored.get("__encrypted").is_some() {
+                decrypt_auth_state_stored(company_id, &provider, &account_ref, stored)
+                    .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?
+            } else {
+                stored.clone()
+            }
+        }
+        None => json!({}),
+    };
+    let has_access = raw_auth_state
         .get("access_token")
         .and_then(|v| v.as_str())
         .map(|s| !s.is_empty())
@@ -642,12 +771,71 @@ async fn put_connector_account(
                 None
             }
         });
-    let access_hint = access_token_hint(&auth_state);
+    let access_hint = access_token_hint(&raw_auth_state);
+    let auth_state = if auth_state_supplied {
+        encrypt_auth_state(company_id, &provider, &account_ref, &raw_auth_state)
+            .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": e}))))?
+    } else {
+        json!({})
+    };
     let refresh_trim = body
         .refresh_token
         .as_ref()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let refresh_context = super::workspace_catalog::connector_secret_context(
+        company_id,
+        &provider,
+        &account_ref,
+        "refresh_token",
+    );
+    if body.refresh_token.is_none() {
+        if let Some(stored) = existing
+            .as_ref()
+            .and_then(|(_, refresh)| refresh.as_deref())
+            .filter(|stored| stored.starts_with("enc:v2:"))
+        {
+            super::workspace_catalog::decrypt_company_secret_stored_for(&refresh_context, stored)
+                .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
+        }
+    }
+    let refresh_for_write = match refresh_trim {
+        Some(value) => Some(value),
+        None => existing
+            .as_ref()
+            .and_then(|(_, refresh)| refresh.as_deref())
+            .filter(|value| !value.starts_with("enc:v2:"))
+            .map(|stored| {
+                if stored.starts_with("enc:") {
+                    super::workspace_catalog::decrypt_company_secret_stored_for(
+                        &refresh_context,
+                        stored,
+                    )
+                } else {
+                    Ok(stored.to_string())
+                }
+            })
+            .transpose()
+            .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?,
+    };
+    let encrypted_refresh = refresh_for_write
+        .as_deref()
+        .map(|secret| {
+            super::workspace_catalog::encrypt_credential_secret_for(&refresh_context, secret)
+        })
+        .transpose()
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": e}))))?;
+    if encrypted_refresh
+        .as_deref()
+        .is_some_and(|value| !value.starts_with("enc:v2:"))
+    {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "connector vault writes require HSM_COMPANY_CREDENTIALS_KEY"
+            })),
+        ));
+    }
 
     let row = sqlx::query_as::<_, ConnectorAccountRow>(
         r#"INSERT INTO connector_accounts
@@ -660,13 +848,13 @@ async fn put_connector_account(
                $15)
            ON CONFLICT (company_id, provider, account_ref) DO UPDATE
               SET status = EXCLUDED.status,
-                  config_meta = EXCLUDED.config_meta,
+                  config_meta = CASE WHEN $17 THEN EXCLUDED.config_meta ELSE connector_accounts.config_meta END,
                   connector_key = EXCLUDED.connector_key,
                   user_ref = EXCLUDED.user_ref,
                   account_label = EXCLUDED.account_label,
                   credential_provider_key = EXCLUDED.credential_provider_key,
                   scopes = EXCLUDED.scopes,
-                  auth_state = EXCLUDED.auth_state,
+                  auth_state = CASE WHEN $16 THEN EXCLUDED.auth_state ELSE connector_accounts.auth_state END,
                   refresh_token = COALESCE(EXCLUDED.refresh_token, connector_accounts.refresh_token),
                   token_expires_at = COALESCE(EXCLUDED.token_expires_at, connector_accounts.token_expires_at),
                   access_token_hint = COALESCE(EXCLUDED.access_token_hint, connector_accounts.access_token_hint),
@@ -700,13 +888,33 @@ async fn put_connector_account(
     )
     .bind(SqlxJson(json!(body.scopes.unwrap_or_default())))
     .bind(SqlxJson(auth_state))
-    .bind(refresh_trim.as_deref())
+    .bind(encrypted_refresh.as_deref())
     .bind(body.token_expires_at)
     .bind(token_refresh_update.as_deref())
     .bind(access_hint.as_deref())
-    .fetch_one(pool)
+    .bind(auth_state_supplied)
+    .bind(config_meta_supplied)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
+    if body.auth_state.is_none() {
+        if let Some(stored) = existing
+            .as_ref()
+            .and_then(|(auth, _)| auth.0.get("__encrypted"))
+            .and_then(Value::as_str)
+            .filter(|stored| stored.starts_with("enc:v2:"))
+        {
+            let wrapped = json!({"__encrypted":stored});
+            decrypt_auth_state_stored(company_id, &provider, &account_ref, &wrapped)
+                .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
+        }
+    }
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'authored_connector_account_upserted','connector_account',$3,$4,'system')")
+        .bind(company_id).bind(&actor).bind(row.id.to_string())
+        .bind(SqlxJson(super::work_package_governance::with_governance(
+            json!({"provider":provider,"account_ref":account_ref}), &governance)))
+        .execute(&mut *tx).await.map_err(|e| db_err("connectors", e))?;
+    tx.commit().await.map_err(|e| db_err("connectors", e))?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "account": public_connector_account(row) })),
@@ -733,18 +941,29 @@ async fn list_connector_sessions(
     .fetch_all(pool)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok(Json(json!({ "sessions": rows })))
+    Ok(Json(
+        json!({ "sessions": rows.into_iter().map(public_connector_session).collect::<Vec<_>>() }),
+    ))
 }
 
 async fn put_connector_session(
     State(st): State<ConsoleState>,
     Path((company_id, session_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
     Json(body): Json<PutConnectorSessionBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let session_key = session_key.trim().to_string();
     if session_key.is_empty() {
         return Err((
@@ -780,24 +999,74 @@ async fn put_connector_session(
     )
     .bind(company_id)
     .bind(&session_key)
-    .bind(body.user_ref.as_deref().map(str::trim))
-    .bind(body.thread_id.as_deref().map(str::trim))
-    .bind(SqlxJson(json!(body.linked_accounts.unwrap_or_default())))
-    .bind(SqlxJson(json!(body
+    .bind(
+        body.user_ref
+            .as_deref()
+            .map(str::trim)
+            .map(super::work_package_governance::redact_secret_text),
+    )
+    .bind(
+        body.thread_id
+            .as_deref()
+            .map(str::trim)
+            .map(super::work_package_governance::redact_secret_text),
+    )
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .linked_accounts
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
         .preferred_connectors
-        .unwrap_or_default())))
-    .bind(SqlxJson(json!(body.allowed_toolkits.unwrap_or_default())))
-    .bind(SqlxJson(body.context_meta.unwrap_or_else(|| json!({}))))
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
+        .allowed_toolkits
+        .unwrap_or_default()))))
+    .bind(SqlxJson(super::work_package_governance::redact_value(
+        &body.context_meta.unwrap_or_else(|| json!({})),
+    )))
     .bind(status)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok((StatusCode::CREATED, Json(json!({ "session": row }))))
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_connector_session_upserted",
+        "connector_session",
+        &row.id.to_string(),
+        json!({"session_key":session_key}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("connectors", e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "session": public_connector_session(row) })),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn credential_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        super::super::workspace_catalog::credential_env_lock()
+    }
+
+    async fn governed_headers(pool: &sqlx::PgPool, company_id: Uuid) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'connector-owner','owner','active') RETURNING id")
+            .bind(company_id).fetch_one(pool).await.unwrap();
+        let raw = format!("hsmp_{}_test", Uuid::new_v4());
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'connector-owner',$2,'connector-owner','company_agent',$3)")
+            .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(&raw))
+            .bind(principal_id).execute(pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        headers
+    }
 
     #[test]
     fn redacts_nested_auth_state_secrets() {
@@ -813,10 +1082,58 @@ mod tests {
         assert_eq!(redacted["safe"], "region-us-east-2");
         assert_eq!(redacted["nested"]["public_label"], "demo");
         assert_eq!(redacted["access_token"]["redacted"], true);
-        assert_eq!(redacted["access_token"]["hint"], "baselaye…");
+        assert!(redacted["access_token"].get("hint").is_none());
         assert_eq!(redacted["nested"]["api_key"]["redacted"], true);
         assert!(!redacted.to_string().contains("bl_key_123456789"));
         assert!(!redacted.to_string().contains("baselayer-secret-token"));
+    }
+
+    #[test]
+    fn redacts_legacy_plaintext_auth_state_session_and_header_fields() {
+        let auth = json!({
+            "authorization": "Bearer legacy-secret",
+            "cookie": "sid=legacy-secret",
+            "session": "legacy-session",
+            "nested": {
+                "accessToken": "legacy-token",
+                "sessionId": "legacy-session-id",
+                "cookieHeader": "sid=legacy-cookie-header",
+                "apiKeyValue": "legacy-api-key-value",
+                "credentialValue": "legacy-credential-value",
+                "passwordHash": "legacy-password-hash",
+                "refreshTokenValue": "legacy-refresh-token-value",
+                "clientSecretValue": "legacy-client-secret-value",
+                "region": "ca"
+            }
+        });
+        let redacted = redacted_auth_state(&auth);
+        for key in ["authorization", "cookie", "session"] {
+            assert_eq!(redacted[key]["redacted"], true, "{key} must be redacted");
+        }
+        for key in [
+            "accessToken",
+            "sessionId",
+            "cookieHeader",
+            "apiKeyValue",
+            "credentialValue",
+            "passwordHash",
+            "refreshTokenValue",
+            "clientSecretValue",
+        ] {
+            assert_eq!(
+                redacted["nested"][key]["redacted"], true,
+                "{key} must be redacted"
+            );
+        }
+        assert_eq!(redacted["nested"]["region"], "ca");
+        assert!(!redacted.to_string().contains("legacy-secret"));
+        assert!(!redacted.to_string().contains("legacy-session"));
+        assert!(!redacted.to_string().contains("legacy-token"));
+        assert!(!redacted.to_string().contains("legacy-api-key-value"));
+        assert!(!redacted.to_string().contains("legacy-credential-value"));
+        assert!(!redacted.to_string().contains("legacy-password-hash"));
+        assert!(!redacted.to_string().contains("legacy-refresh-token-value"));
+        assert!(!redacted.to_string().contains("legacy-client-secret-value"));
     }
 
     #[test]
@@ -829,6 +1146,110 @@ mod tests {
         assert_eq!(t.category, "browser");
         assert!(t.trigger_kinds.contains(&"manual"));
         assert!(t.notes.contains("/v1"));
+    }
+
+    #[test]
+    fn connector_public_projection_redacts_config_and_errors() {
+        let row = ConnectorAccountRow {
+            id: Uuid::nil(),
+            company_id: Uuid::nil(),
+            provider: "demo".into(),
+            account_ref: "primary".into(),
+            status: "active".into(),
+            config_meta: SqlxJson(json!({
+                "authorization": "Bearer secret-value", "region": "ca",
+                "endpoint": "https://operator:secret@api.example.com"
+            })),
+            connector_key: None,
+            user_ref: None,
+            account_label: None,
+            credential_provider_key: None,
+            scopes: SqlxJson(json!([])),
+            auth_state: SqlxJson(json!({})),
+            token_refresh_status: None,
+            token_expires_at: None,
+            access_token_hint: None,
+            last_success_at: None,
+            last_failure_at: None,
+            last_error: Some("request failed with ghp_abcdefghijklmnop".into()),
+            created_at: "now".into(),
+            updated_at: "now".into(),
+        };
+
+        let public = public_connector_account(row);
+        assert_eq!(public["config_meta"]["authorization"], "[redacted]");
+        assert_eq!(public["config_meta"]["region"], "ca");
+        assert_eq!(public["config_meta"]["endpoint"], "[redacted]");
+        assert!(!public["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ghp_"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn omitted_auth_state_preserves_existing_vault_material(pool: sqlx::PgPool) {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('connector-patch-auth', 'Connector patch auth') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO connector_accounts (company_id, provider, account_ref, auth_state) VALUES ($1, 'github', 'primary', $2)")
+            .bind(company_id).bind(SqlxJson(json!({"access_token":"vault-secret"})))
+            .execute(&pool).await.unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-connector-patch-auth"),
+            Some(pool.clone()),
+        );
+        let headers = governed_headers(&pool, company_id).await;
+
+        let _ = put_connector_account(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(PutConnectorAccountBody {
+                provider: "github".into(),
+                account_ref: "primary".into(),
+                connector_key: None,
+                user_ref: None,
+                account_label: Some("Primary".into()),
+                credential_provider_key: None,
+                scopes: None,
+                auth_state: None,
+                config_meta: None,
+                status: None,
+                refresh_token: None,
+                token_expires_at: None,
+                token_refresh_status: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let stored = sqlx::query_scalar::<_, SqlxJson<Value>>(
+            "SELECT auth_state FROM connector_accounts WHERE company_id=$1 AND provider='github' AND account_ref='primary'"
+        ).bind(company_id).fetch_one(&pool).await.unwrap().0;
+        let envelope = stored["__encrypted"].as_str().expect("encrypted envelope");
+        assert!(envelope.starts_with("enc:v2:"));
+        let decrypted =
+            decrypt_auth_state_stored(company_id, "github", "primary", &stored).unwrap();
+        assert_eq!(decrypted["access_token"], "vault-secret");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    #[test]
+    fn connector_vault_write_fails_closed_without_encryption_key() {
+        let _env = credential_env_lock();
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+        assert!(encrypt_auth_state(
+            Uuid::new_v4(),
+            "github",
+            "primary",
+            &json!({"access_token":"secret"})
+        )
+        .is_err());
     }
 }
 
@@ -852,18 +1273,29 @@ async fn list_trigger_subscriptions(
     .fetch_all(pool)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok(Json(json!({ "subscriptions": rows })))
+    Ok(Json(json!({
+        "subscriptions": rows.into_iter().map(public_trigger_subscription).collect::<Vec<_>>()
+    })))
 }
 
 async fn create_trigger_subscription(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateTriggerSubscriptionBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company_os:connectors",
+    )
+    .await?;
     let connector_key = body.connector_key.trim().to_ascii_lowercase();
     let provider_key = body.provider_key.trim().to_ascii_lowercase();
     let event_type = body.event_type.trim().to_string();
@@ -886,6 +1318,20 @@ async fn create_trigger_subscription(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("webhook");
+    for (field, value) in [
+        ("filter_spec", body.filter_spec.as_ref()),
+        ("action_payload", body.action_payload.as_ref()),
+    ] {
+        if value.is_some_and(|value| super::work_package_governance::redact_value(value) != *value)
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("{field} contains inline credential material; store it in the connector vault and pass a reference")
+                })),
+            ));
+        }
+    }
     let row = sqlx::query_as::<_, TriggerSubscriptionRow>(
         r#"INSERT INTO company_trigger_subscriptions
               (company_id, connector_key, provider_key, account_ref, event_type, trigger_kind,
@@ -907,10 +1353,27 @@ async fn create_trigger_subscription(
     .bind(SqlxJson(body.action_payload.unwrap_or_else(|| json!({}))))
     .bind(body.target_session_key.as_deref().map(str::trim))
     .bind(body.created_by.as_deref().map(str::trim))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok((StatusCode::CREATED, Json(json!({ "subscription": row }))))
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_trigger_subscription_created",
+        "trigger_subscription",
+        &row.id.to_string(),
+        json!({"connector_key":connector_key,"event_type":event_type}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("connectors", e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "subscription": public_trigger_subscription(row)
+        })),
+    ))
 }
 
 async fn discover_connectors(
@@ -1018,16 +1481,18 @@ async fn discover_connectors(
     let account_map = accounts.iter().fold(
         std::collections::HashMap::<String, Vec<Value>>::new(),
         |mut acc, row| {
-            acc.entry(row.provider.clone()).or_default().push(json!({
-                "account_ref": row.account_ref,
-                "label": row.account_label,
-                "connector_key": row.connector_key,
-                "status": row.status,
-                "scopes": row.scopes.0,
-                "token_refresh_status": row.token_refresh_status,
-                "token_expires_at": row.token_expires_at,
-                "access_token_hint": row.access_token_hint,
-            }));
+            acc.entry(row.provider.clone())
+                .or_default()
+                .push(redact_public_value(&json!({
+                    "account_ref": row.account_ref,
+                    "label": row.account_label,
+                    "connector_key": row.connector_key,
+                    "status": row.status,
+                    "scopes": row.scopes.0,
+                    "token_refresh_status": row.token_refresh_status,
+                    "token_expires_at": row.token_expires_at,
+                    "access_token_hint": row.access_token_hint.as_ref().map(|_| "[redacted]"),
+                })));
             acc
         },
     );
@@ -1128,7 +1593,7 @@ async fn discover_connectors(
                 "trigger_kinds": t.trigger_kinds,
                 "notes": t.notes,
                 "configured_connectors": configured_count,
-                "linked_accounts": linked_accounts,
+                "linked_accounts": redact_public_value(&Value::Array(linked_accounts)),
                 "catalog_active_tools": active_tools,
                 "catalog_query_matches": query_matches,
                 "score": score,
@@ -1165,7 +1630,7 @@ async fn discover_connectors(
                 "trigger_kinds": ["manual"],
                 "notes": "Matched from live company_tool_catalog",
                 "configured_connectors": configured_map.get(pk).copied().unwrap_or(0),
-                "linked_accounts": linked,
+                "linked_accounts": redact_public_value(&Value::Array(linked)),
                 "catalog_active_tools": active_tools,
                 "catalog_query_matches": query_matches,
                 "score": score,
@@ -1211,7 +1676,17 @@ async fn list_trigger_delivery_log(
     .fetch_all(pool)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok(Json(json!({ "deliveries": rows })))
+    let deliveries = rows
+        .into_iter()
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .map(|mut value| {
+            if let Some(detail) = value.get("detail").cloned() {
+                value["detail"] = redact_public_value(&detail);
+            }
+            value
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "deliveries": deliveries })))
 }
 
 async fn list_connector_session_templates(
@@ -1233,18 +1708,29 @@ async fn list_connector_session_templates(
     .fetch_all(pool)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok(Json(json!({ "templates": rows })))
+    Ok(Json(
+        json!({ "templates": rows.into_iter().map(public_connector_template).collect::<Vec<_>>() }),
+    ))
 }
 
 async fn put_connector_session_template(
     State(st): State<ConsoleState>,
     Path((company_id, role_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
     Json(body): Json<PutConnectorSessionTemplateBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let role_key = role_key.trim().to_ascii_lowercase();
     if role_key.is_empty() {
         return Err((
@@ -1268,28 +1754,54 @@ async fn put_connector_session_template(
     )
     .bind(company_id)
     .bind(&role_key)
-    .bind(body.label.as_deref().map(str::trim))
-    .bind(SqlxJson(json!(body.linked_accounts.unwrap_or_default())))
-    .bind(SqlxJson(json!(body
+    .bind(body.label.as_deref().map(str::trim).map(super::work_package_governance::redact_secret_text))
+    .bind(SqlxJson(redact_public_value(&json!(body.linked_accounts.unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body
         .preferred_connectors
-        .unwrap_or_default())))
-    .bind(SqlxJson(json!(body.allowed_toolkits.unwrap_or_default())))
-    .bind(SqlxJson(body.context_meta.unwrap_or_else(|| json!({}))))
-    .fetch_one(pool)
+        .unwrap_or_default()))))
+    .bind(SqlxJson(redact_public_value(&json!(body.allowed_toolkits.unwrap_or_default()))))
+    .bind(SqlxJson(super::work_package_governance::redact_value(
+        &body.context_meta.unwrap_or_else(|| json!({})),
+    )))
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
-    Ok((StatusCode::CREATED, Json(json!({ "template": row }))))
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_connector_session_template_upserted",
+        "connector_session_template",
+        &role_key,
+        json!({"role_key":role_key}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("connectors", e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "template": public_connector_template(row) })),
+    ))
 }
 
 async fn apply_connector_session_role_template(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ApplyRoleTemplateBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool.begin().await.map_err(|e| db_err("connectors", e))?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
     let session_key = body.session_key.trim().to_string();
     let role_key = body.role_key.trim().to_ascii_lowercase();
     if session_key.is_empty() || role_key.is_empty() {
@@ -1306,7 +1818,7 @@ async fn apply_connector_session_role_template(
     )
     .bind(company_id)
     .bind(&role_key)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
     let Some(tmpl) = tmpl else {
@@ -1344,18 +1856,40 @@ async fn apply_connector_session_role_template(
     )
     .bind(company_id)
     .bind(&session_key)
-    .bind(body.user_ref.as_deref().map(str::trim))
-    .bind(body.thread_id.as_deref().map(str::trim))
-    .bind(SqlxJson(json!(linked)))
-    .bind(SqlxJson(json!(preferred)))
-    .bind(SqlxJson(json!(toolkits)))
-    .bind(SqlxJson(tmpl.context_meta.0.clone()))
+    .bind(
+        body.user_ref
+            .as_deref()
+            .map(str::trim)
+            .map(super::work_package_governance::redact_secret_text),
+    )
+    .bind(
+        body.thread_id
+            .as_deref()
+            .map(str::trim)
+            .map(super::work_package_governance::redact_secret_text),
+    )
+    .bind(SqlxJson(redact_public_value(&json!(linked))))
+    .bind(SqlxJson(redact_public_value(&json!(preferred))))
+    .bind(SqlxJson(redact_public_value(&json!(toolkits))))
+    .bind(SqlxJson(redact_public_value(&tmpl.context_meta.0)))
     .bind("active")
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_connector_session_template_applied",
+        "connector_session",
+        &row.id.to_string(),
+        json!({"session_key":session_key,"role_key":role_key}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("connectors", e))?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "session": row, "applied_role": role_key })),
+        Json(json!({ "session": public_connector_session(row), "applied_role": role_key })),
     ))
 }

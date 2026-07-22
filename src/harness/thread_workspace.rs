@@ -36,6 +36,10 @@ pub fn thread_workspace_enabled() -> bool {
 
 static ACTIVE_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 
+tokio::task_local! {
+    static TASK_LOCAL_ROOT: PathBuf;
+}
+
 fn active_slot() -> &'static RwLock<Option<PathBuf>> {
     ACTIVE_ROOT.get_or_init(|| RwLock::new(None))
 }
@@ -118,7 +122,20 @@ pub fn deactivate_thread_workspace() {
 }
 
 pub fn current_root() -> Option<PathBuf> {
-    active_slot().read().ok().and_then(|g| g.clone())
+    TASK_LOCAL_ROOT
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| active_slot().read().ok().and_then(|g| g.clone()))
+}
+
+/// Scope filesystem tools to one canonical workspace for the lifetime of an
+/// async operation. This takes precedence over the legacy process-global root.
+pub async fn with_tool_workspace_root<F>(root: PathBuf, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    let canonical = root.canonicalize().unwrap_or(root);
+    TASK_LOCAL_ROOT.scope(canonical, future).await
 }
 
 fn lexical_normalize(path: PathBuf) -> PathBuf {
@@ -208,6 +225,7 @@ pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
             base_norm.display()
         ));
     }
+    crate::tools::security::deny_untrusted_workspace_path(&candidate)?;
 
     Ok(candidate)
 }
@@ -237,5 +255,65 @@ impl Drop for HarnessTurnCleanup {
             (*tr).set_harness_context(None);
         }
         deactivate_thread_workspace();
+    }
+}
+
+#[cfg(test)]
+mod task_local_workspace_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_tool_workspace_roots_do_not_cross_contaminate() {
+        let first_root =
+            std::env::temp_dir().join(format!("hsm-workspace-a-{}", uuid::Uuid::new_v4()));
+        let second_root =
+            std::env::temp_dir().join(format!("hsm-workspace-b-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&first_root).expect("create first root");
+        std::fs::create_dir_all(&second_root).expect("create second root");
+        let first_expected = first_root.canonicalize().expect("canonical first");
+        let second_expected = second_root.canonicalize().expect("canonical second");
+
+        let first = tokio::spawn(with_tool_workspace_root(first_root.clone(), async {
+            tokio::task::yield_now().await;
+            resolve_tool_fs_path(".").expect("resolve first")
+        }));
+        let second = tokio::spawn(with_tool_workspace_root(second_root.clone(), async {
+            tokio::task::yield_now().await;
+            resolve_tool_fs_path(".").expect("resolve second")
+        }));
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first.expect("first joins"), first_expected);
+        assert_eq!(second.expect("second joins"), second_expected);
+
+        let _ = std::fs::remove_dir_all(first_root);
+        let _ = std::fs::remove_dir_all(second_root);
+    }
+
+    #[tokio::test]
+    async fn task_workspace_never_exposes_checkout_credentials() {
+        let root =
+            std::env::temp_dir().join(format!("hsm-workspace-secrets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".git")).expect("create git directory");
+        std::fs::create_dir_all(root.join(".claude")).expect("create claude directory");
+        std::fs::write(root.join(".env"), "TOKEN=secret").expect("write env");
+        std::fs::write(root.join(".env.local"), "TOKEN=secret").expect("write local env");
+        std::fs::write(root.join(".env.example"), "TOKEN=placeholder").expect("write example");
+        std::fs::write(root.join(".git/config"), "credential=secret").expect("write git config");
+        std::fs::write(
+            root.join(".claude/settings.local.json"),
+            "credential=secret",
+        )
+        .expect("write claude settings");
+
+        with_tool_workspace_root(root.clone(), async {
+            assert!(resolve_tool_fs_path(".env").is_err());
+            assert!(resolve_tool_fs_path(".env.local").is_err());
+            assert!(resolve_tool_fs_path(".git/config").is_err());
+            assert!(resolve_tool_fs_path(".claude/settings.local.json").is_err());
+            assert!(resolve_tool_fs_path(".env.example").is_ok());
+        })
+        .await;
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

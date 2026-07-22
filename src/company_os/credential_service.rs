@@ -27,6 +27,11 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::connectors::decrypt_auth_state_stored;
+use super::workspace_catalog::{
+    connector_secret_context, decrypt_company_secret_stored_for, encrypt_credential_secret_for,
+};
+
 #[derive(Debug)]
 pub enum CredentialError {
     NotFound,
@@ -67,11 +72,13 @@ pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String,
         token_expires_at: Option<chrono::DateTime<Utc>>,
         token_refresh_status: Option<String>,
         provider: Option<String>,
+        company_id: Uuid,
+        account_ref: String,
     }
 
     let row = sqlx::query_as::<_, TokenRow>(
         r#"SELECT auth_state, refresh_token, token_expires_at,
-                  token_refresh_status, provider
+                  token_refresh_status, provider, company_id, account_ref
            FROM connector_accounts WHERE id = $1"#,
     )
     .bind(account_id)
@@ -91,21 +98,52 @@ pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String,
     if needs_refresh {
         if let Some(refresh_token) = &row.refresh_token {
             let provider = row.provider.as_deref().unwrap_or("").to_string();
-            refresh_token_for_account(pool, account_id, &provider, refresh_token).await?;
+            let refresh_context = connector_secret_context(
+                row.company_id,
+                &provider,
+                &row.account_ref,
+                "refresh_token",
+            );
+            let refresh_token = decrypt_company_secret_stored_for(&refresh_context, refresh_token)
+                .map_err(CredentialError::RefreshFailed)?;
+            refresh_token_for_account(
+                pool,
+                account_id,
+                row.company_id,
+                &provider,
+                &row.account_ref,
+                &refresh_token,
+            )
+            .await?;
             // Re-fetch the refreshed auth_state in one extra query (avoids async recursion).
             let fresh: Option<serde_json::Value> =
                 sqlx::query_scalar("SELECT auth_state FROM connector_accounts WHERE id = $1")
                     .bind(account_id)
                     .fetch_optional(pool)
                     .await?;
-            return fresh
-                .as_ref()
-                .and_then(extract_access_token)
-                .ok_or(CredentialError::NoToken);
+            let fresh = fresh.ok_or(CredentialError::NoToken)?;
+            let fresh =
+                decrypt_auth_state_stored(row.company_id, &provider, &row.account_ref, &fresh)
+                    .map_err(CredentialError::RefreshFailed)?;
+            return extract_access_token(&fresh).ok_or(CredentialError::NoToken);
         }
+        sqlx::query(
+            "UPDATE connector_accounts SET token_refresh_status='needs_reconsent',last_error='expired access token has no refresh token',updated_at=now() WHERE id=$1",
+        )
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+        return Err(CredentialError::NeedsReconsent);
     }
 
-    extract_access_token(&row.auth_state).ok_or(CredentialError::NoToken)
+    let auth_state = decrypt_auth_state_stored(
+        row.company_id,
+        row.provider.as_deref().unwrap_or(""),
+        &row.account_ref,
+        &row.auth_state,
+    )
+    .map_err(CredentialError::RefreshFailed)?;
+    extract_access_token(&auth_state).ok_or(CredentialError::NoToken)
 }
 
 /// Force an immediate token refresh, regardless of expiry. Used by the
@@ -115,9 +153,11 @@ pub async fn force_refresh(pool: &PgPool, account_id: Uuid) -> Result<(), Creden
     struct RefreshRow {
         refresh_token: Option<String>,
         provider: Option<String>,
+        company_id: Uuid,
+        account_ref: String,
     }
     let row = sqlx::query_as::<_, RefreshRow>(
-        "SELECT refresh_token, provider FROM connector_accounts WHERE id = $1",
+        "SELECT refresh_token, provider, company_id, account_ref FROM connector_accounts WHERE id = $1",
     )
     .bind(account_id)
     .fetch_optional(pool)
@@ -126,7 +166,19 @@ pub async fn force_refresh(pool: &PgPool, account_id: Uuid) -> Result<(), Creden
 
     let rt = row.refresh_token.ok_or(CredentialError::NoToken)?;
     let provider = row.provider.as_deref().unwrap_or("").to_string();
-    refresh_token_for_account(pool, account_id, &provider, &rt).await
+    let refresh_context =
+        connector_secret_context(row.company_id, &provider, &row.account_ref, "refresh_token");
+    let rt = decrypt_company_secret_stored_for(&refresh_context, &rt)
+        .map_err(CredentialError::RefreshFailed)?;
+    refresh_token_for_account(
+        pool,
+        account_id,
+        row.company_id,
+        &provider,
+        &row.account_ref,
+        &rt,
+    )
+    .await
 }
 
 // ─── Internal ────────────────────────────────────────────────────────────────
@@ -134,85 +186,194 @@ pub async fn force_refresh(pool: &PgPool, account_id: Uuid) -> Result<(), Creden
 async fn refresh_token_for_account(
     pool: &PgPool,
     account_id: Uuid,
+    company_id: Uuid,
     provider: &str,
+    account_ref: &str,
     refresh_token: &str,
 ) -> Result<(), CredentialError> {
-    // Distributed-safe: SELECT FOR UPDATE SKIP LOCKED so only one worker
-    // attempts the refresh while others skip and return the last-known token.
-    let locked: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM connector_accounts
-           WHERE id = $1
-             AND token_refresh_status != 'refreshing'
-           FOR UPDATE SKIP LOCKED"#,
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await?;
-
-    if locked.is_none() {
-        // Another worker holds the lock; wait briefly and let caller retry.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        return Ok(());
+    let refresh_started_at = Utc::now();
+    let auth_context = connector_secret_context(company_id, provider, account_ref, "auth_state");
+    let refresh_context =
+        connector_secret_context(company_id, provider, account_ref, "refresh_token");
+    let probe = encrypt_credential_secret_for(&auth_context, "connector-vault-key-check")
+        .map_err(CredentialError::RefreshFailed)?;
+    if !probe.starts_with("enc:v2:") {
+        return Err(CredentialError::RefreshFailed(
+            "connector vault writes require HSM_COMPANY_CREDENTIALS_KEY".to_string(),
+        ));
     }
-
-    // Mark in-progress atomically.
-    sqlx::query(
-        "UPDATE connector_accounts SET token_refresh_status = 'refreshing', updated_at = now() WHERE id = $1",
-    )
-    .bind(account_id)
-    .execute(pool)
-    .await?;
+    // Generation-safe lease claim: no database lock is held during provider I/O.
+    // A loser waits and retries; stale claims can be recovered after five minutes.
+    let claim = Uuid::new_v4();
+    let mut generation: Option<i64> = None;
+    for attempt in 0..3 {
+        generation = sqlx::query_scalar(
+            r#"UPDATE connector_accounts
+               SET token_refresh_status='refreshing', token_refresh_claim=$2,
+                   token_refresh_generation=token_refresh_generation+1, updated_at=NOW()
+               WHERE id=$1 AND (token_refresh_status IS DISTINCT FROM 'refreshing'
+                    OR updated_at < NOW()-INTERVAL '5 minutes')
+               RETURNING token_refresh_generation"#,
+        )
+        .bind(account_id)
+        .bind(claim)
+        .fetch_optional(pool)
+        .await?;
+        if generation.is_some() {
+            break;
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let status: Option<(Option<String>, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+                "SELECT token_refresh_status,token_last_refreshed_at FROM connector_accounts WHERE id=$1",
+            )
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
+            if let Some((status, refreshed_at)) = status {
+                if status.as_deref() == Some("ok")
+                    && refreshed_at.is_some_and(|at| at >= refresh_started_at)
+                {
+                    return Ok(());
+                }
+                if status.as_deref() != Some("refreshing") {
+                    return Err(CredentialError::RefreshFailed(
+                        "concurrent credential refresh did not produce a fresh token".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    let generation = generation.ok_or_else(|| {
+        CredentialError::RefreshFailed("credential refresh is already in progress".to_string())
+    })?;
 
     match call_token_endpoint(provider, refresh_token).await {
         Ok(resp) => {
-            let expires_at = resp["expires_in"]
-                .as_u64()
-                .map(|s| Utc::now() + chrono::Duration::seconds(s as i64));
-            let new_refresh = resp["refresh_token"].as_str().map(str::to_string);
-            let access_hint = resp["access_token"]
-                .as_str()
-                .map(|s| s.chars().take(8).collect::<String>() + "…");
-            // Merge new access_token into auth_state JSONB so existing callers
-            // reading auth_state["access_token"] continue to work.
-            sqlx::query(
-                r#"UPDATE connector_accounts
-                   SET auth_state               = auth_state || jsonb_build_object('access_token', $2::text),
+            let outcome: Result<(), CredentialError> = async {
+                let expires_at = resp["expires_in"]
+                    .as_u64()
+                    .map(|s| Utc::now() + chrono::Duration::seconds(s as i64));
+                let new_refresh = resp["refresh_token"]
+                    .as_str()
+                    .map(|secret| encrypt_credential_secret_for(&refresh_context, secret))
+                    .transpose()
+                    .map_err(CredentialError::RefreshFailed)?;
+                if new_refresh
+                    .as_deref()
+                    .is_some_and(|value| !value.starts_with("enc:v2:"))
+                {
+                    return Err(CredentialError::RefreshFailed(
+                        "connector vault writes require HSM_COMPANY_CREDENTIALS_KEY".to_string(),
+                    ));
+                }
+                let access_hint = resp["access_token"]
+                    .as_str()
+                    .map(|_| "configured".to_string());
+                let access_token = resp
+                    .get("access_token")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| {
+                        CredentialError::RefreshFailed(
+                            "OAuth provider response omitted access_token".to_string(),
+                        )
+                    })?;
+                let mut tx = pool.begin().await?;
+                let stored: Value = sqlx::query_scalar(
+                    "SELECT auth_state FROM connector_accounts WHERE id=$1 AND token_refresh_claim=$2 AND token_refresh_generation=$3 FOR UPDATE",
+                )
+                .bind(account_id)
+                .bind(claim)
+                .bind(generation)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| {
+                    CredentialError::RefreshFailed(
+                        "credential refresh claim was superseded".to_string(),
+                    )
+                })?;
+                let mut auth =
+                    decrypt_auth_state_stored(company_id, provider, account_ref, &stored)
+                        .map_err(CredentialError::RefreshFailed)?;
+                auth["access_token"] = Value::String(access_token.to_string());
+                let serialized = serde_json::to_string(&auth)
+                    .map_err(|e| CredentialError::RefreshFailed(e.to_string()))?;
+                let encrypted = encrypt_credential_secret_for(&auth_context, &serialized)
+                    .map_err(CredentialError::RefreshFailed)?;
+                if !encrypted.starts_with("enc:v2:") {
+                    return Err(CredentialError::RefreshFailed(
+                        "connector vault writes require HSM_COMPANY_CREDENTIALS_KEY".to_string(),
+                    ));
+                }
+                let stored_auth = serde_json::json!({"__encrypted": encrypted});
+                let updated = sqlx::query(
+                    r#"UPDATE connector_accounts
+                   SET auth_state               = $2,
                        access_token_hint        = $3,
                        refresh_token            = COALESCE($4, refresh_token),
                        token_expires_at         = $5,
                        token_refresh_status     = 'ok',
+                       token_refresh_claim      = NULL,
                        token_last_refreshed_at  = now(),
                        last_success_at          = now(),
                        updated_at               = now()
-                   WHERE id = $1"#,
-            )
-            .bind(account_id)
-            .bind(resp["access_token"].as_str().unwrap_or(""))
-            .bind(access_hint)
-            .bind(new_refresh)
-            .bind(expires_at)
-            .execute(pool)
-            .await?;
+                   WHERE id = $1 AND token_refresh_claim=$6 AND token_refresh_generation=$7"#,
+                )
+                .bind(account_id)
+                .bind(sqlx::types::Json(stored_auth))
+                .bind(access_hint)
+                .bind(new_refresh)
+                .bind(expires_at)
+                .bind(claim)
+                .bind(generation)
+                .execute(&mut *tx)
+                .await?;
+                if updated.rows_affected() != 1 {
+                    return Err(CredentialError::RefreshFailed(
+                        "credential refresh claim was superseded".to_string(),
+                    ));
+                }
+                tx.commit().await?;
+                Ok(())
+            }
+            .await;
+            if let Err(error) = outcome {
+                let safe = super::work_package_governance::redact_secret_text(&error.to_string());
+                let _ = sqlx::query(
+                    "UPDATE connector_accounts SET token_refresh_status='failed',token_refresh_claim=NULL,last_failure_at=NOW(),last_error=$4,updated_at=NOW() WHERE id=$1 AND token_refresh_claim=$2 AND token_refresh_generation=$3",
+                ).bind(account_id).bind(claim).bind(generation).bind(safe).execute(pool).await;
+                return Err(error);
+            }
         }
         Err(e) => {
+            let e = super::work_package_governance::redact_secret_text(&e);
             let status = if e.contains("invalid_grant") || e.contains("revoked") {
                 "needs_reconsent"
             } else {
                 "failed"
             };
-            sqlx::query(
+            let updated = sqlx::query(
                 r#"UPDATE connector_accounts
                    SET token_refresh_status = $2,
+                       token_refresh_claim  = NULL,
                        last_failure_at      = now(),
                        last_error           = $3,
                        updated_at           = now()
-                   WHERE id = $1"#,
+                   WHERE id = $1 AND token_refresh_claim=$4 AND token_refresh_generation=$5"#,
             )
             .bind(account_id)
             .bind(status)
             .bind(&e)
+            .bind(claim)
+            .bind(generation)
             .execute(pool)
             .await?;
+            if updated.rows_affected() != 1 {
+                return Err(CredentialError::RefreshFailed(
+                    "credential refresh claim was superseded".to_string(),
+                ));
+            }
 
             if status == "needs_reconsent" {
                 return Err(CredentialError::NeedsReconsent);
@@ -236,10 +397,15 @@ async fn call_token_endpoint(provider: &str, refresh_token: &str) -> Result<Valu
         .map_err(|_| format!("HSM_OAUTH_{upper}_CLIENT_ID not set"))?;
     let client_secret = std::env::var(format!("HSM_OAUTH_{upper}_CLIENT_SECRET"))
         .map_err(|_| format!("HSM_OAUTH_{upper}_CLIENT_SECRET not set"))?;
+    let default_url = default_token_url(provider)
+        .ok_or_else(|| format!("unsupported OAuth provider: {provider}"))?;
     let token_url = std::env::var(format!("HSM_OAUTH_{upper}_TOKEN_URL"))
-        .unwrap_or_else(|_| default_token_url(provider).to_string());
+        .unwrap_or_else(|_| default_url.to_string());
+    let allowed_origins =
+        std::env::var(format!("HSM_OAUTH_{upper}_ALLOWED_TOKEN_ORIGINS")).unwrap_or_default();
+    validate_oauth_token_url(default_url, &token_url, &allowed_origins)?;
 
-    let client = reqwest::Client::new();
+    let client = super::openapi_connector::pinned_public_client(&token_url).await?;
     let resp = client
         .post(&token_url)
         .form(&[
@@ -253,19 +419,120 @@ async fn call_token_endpoint(provider: &str, refresh_token: &str) -> Result<Valu
         .map_err(|e| e.to_string())?;
 
     if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(body);
+        let status = resp.status().as_u16();
+        let body = super::openapi_connector::read_response_capped(resp, 1024 * 1024)
+            .await
+            .ok()
+            .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+            .unwrap_or(Value::Null);
+        let code = body
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|code| {
+                matches!(
+                    *code,
+                    "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied"
+                )
+            })
+            .unwrap_or("provider_error");
+        return Err(format!("OAuth provider returned HTTP {status} ({code})"));
     }
-    resp.json::<Value>().await.map_err(|e| e.to_string())
+    let body = super::openapi_connector::read_response_capped(resp, 1024 * 1024).await?;
+    let payload: Value = serde_json::from_str(&body)
+        .map_err(|_| "OAuth provider returned invalid JSON".to_string())?;
+    if payload
+        .get("access_token")
+        .and_then(Value::as_str)
+        .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err("OAuth provider response omitted access_token".to_string());
+    }
+    Ok(payload)
 }
 
-fn default_token_url(provider: &str) -> &'static str {
+fn validate_oauth_token_url(
+    default_url: &str,
+    configured_url: &str,
+    allowed_origins_csv: &str,
+) -> Result<(), String> {
+    super::openapi_connector::is_safe_url(configured_url)?;
+    let parsed = url::Url::parse(configured_url).map_err(|_| "invalid OAuth token URL")?;
+    if parsed.scheme() != "https" {
+        return Err("OAuth token endpoints require HTTPS".to_string());
+    }
+    let configured_origin = super::openapi_connector::canonical_origin(configured_url)
+        .ok_or("OAuth token URL has no canonical origin")?;
+    let default_origin = super::openapi_connector::canonical_origin(default_url)
+        .ok_or("default OAuth token URL has no canonical origin")?;
+    let explicitly_allowed = allowed_origins_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .any(|origin| origin.eq_ignore_ascii_case(&configured_origin));
+    if configured_origin != default_origin && !explicitly_allowed {
+        return Err("OAuth token endpoint origin is not allowlisted".to_string());
+    }
+    Ok(())
+}
+
+fn default_token_url(provider: &str) -> Option<&'static str> {
     match provider {
-        "slack" => "https://slack.com/api/oauth.v2.access",
-        "github" => "https://github.com/login/oauth/access_token",
-        "google" => "https://oauth2.googleapis.com/token",
-        "linear" => "https://api.linear.app/oauth/token",
-        "notion" => "https://api.notion.com/v1/oauth/token",
-        _ => "https://oauth2.googleapis.com/token",
+        "slack" => Some("https://slack.com/api/oauth.v2.access"),
+        "github" => Some("https://github.com/login/oauth/access_token"),
+        "google" => Some("https://oauth2.googleapis.com/token"),
+        "linear" => Some("https://api.linear.app/oauth/token"),
+        "notion" => Some("https://api.notion.com/v1/oauth/token"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn oauth_token_destination_requires_https_public_and_allowlisted_origin() {
+        let default = "https://github.com/login/oauth/access_token";
+        assert!(validate_oauth_token_url(default, "http://github.com/token", "").is_err());
+        assert!(validate_oauth_token_url(default, "https://127.0.0.1/token", "").is_err());
+        assert!(
+            validate_oauth_token_url(default, "https://user:pass@github.com/token", "").is_err()
+        );
+        assert!(validate_oauth_token_url(default, "https://evil.example/token", "").is_err());
+        assert!(validate_oauth_token_url(
+            default,
+            "https://oauth.example.com/token",
+            "https://oauth.example.com:443"
+        )
+        .is_ok());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn expired_access_token_without_refresh_token_fails_closed(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('expired-no-refresh','Expired') RETURNING id",
+        )
+        .fetch_one(&pool).await.unwrap();
+        let account_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO connector_accounts
+               (company_id,provider,account_ref,auth_state,token_expires_at)
+               VALUES($1,'github','primary',$2,now()-interval '1 minute') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(sqlx::types::Json(
+            serde_json::json!({"access_token":"expired-token"}),
+        ))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let result = get_access_token(&pool, account_id).await;
+        assert!(matches!(result, Err(CredentialError::NeedsReconsent)));
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT token_refresh_status FROM connector_accounts WHERE id=$1")
+                .bind(account_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status.as_deref(), Some("needs_reconsent"));
     }
 }

@@ -57,13 +57,13 @@ pub fn worker_lane_policy_markdown(lane: WorkerLane) -> String {
     match lane {
         WorkerLane::Lite => "## Worker lane: inspect (worker_lite)\n\n\
             - **Read-only**: list/search/read/grep/company_* queries that do not mutate state.\n\
-            - **Forbidden**: bash that writes files, `company_update_task`, promotions, credentials, \
+            - **Forbidden**: bash, file writes/edits, task creation/update, promotions, credentials, \
               checkout, spawn, or any destructive/edit tool.\n\
             - **Budget**: fewer REPL steps; answer with evidence citations; stop when inspect goal is met.\n\
             - If mutation is required, state that the operator must re-issue as an **execute** turn.\n\n"
             .to_string(),
         WorkerLane::Full => "## Worker lane: execute (worker_full)\n\n\
-            - Mutating tools and bash are allowed when justified by task evidence.\n\
+            - Mutating file/task tools are allowed when justified by task evidence. Bash is usable only when the selected runtime explicitly exposes it; the RLM bridge does not.\n\
             - Prefer `company_task_requires_human` before high-risk writes.\n\
             - Full step budget and audit trail apply.\n\n"
             .to_string(),
@@ -81,7 +81,9 @@ pub fn lite_lane_tool_allowed(tool_name: &str) -> bool {
         "write",
         "edit",
         "patch",
+        "company_create_task",
         "company_update_task",
+        "company_task_requires_human",
         "company_checkout_task",
         "company_spawn",
         "company_promote",

@@ -9,7 +9,8 @@
 //! # Sandbox model
 //!
 //! - No local code execution — only outbound HTTP
-//! - Credentials fetched just-in-time from env vars or `connector_accounts`
+//! - Credentials fetched just-in-time only from company-scoped `connector_accounts`
+//!   vault entries whose `config_meta.allowed_origins` includes the exact destination origin
 //! - One credential lookup per call; nothing cached in process memory
 //! - Full audit record written to `company_tool_executions` after every call
 //! - SSRF protection: spec URLs and base URLs must be public internet (no RFC-1918, no link-local)
@@ -25,10 +26,11 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
@@ -83,8 +85,12 @@ pub fn router() -> Router<ConsoleState> {
 
 // ── SSRF protection ──────────────────────────────────────────────────────────
 
-fn is_safe_url(url_str: &str) -> Result<(), String> {
+pub(super) fn is_safe_url(url_str: &str) -> Result<(), String> {
     let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL userinfo is forbidden".to_string());
+    }
 
     match parsed.scheme() {
         "http" | "https" => {}
@@ -126,9 +132,12 @@ fn ip_is_global(ip: &std::net::IpAddr) -> bool {
             !v4.is_private()
                 && !v4.is_loopback()
                 && !v4.is_link_local()
+                && !v4.is_multicast()
                 && !v4.is_broadcast()
                 && !v4.is_unspecified()
                 && !v4.is_documentation()
+                && v4.octets()[0] < 240
+                && !(v4.octets()[0] == 198 && (v4.octets()[1] == 18 || v4.octets()[1] == 19))
                 // 100.64.0.0/10 (CGNAT)
                 && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
         }
@@ -136,8 +145,47 @@ fn ip_is_global(ip: &std::net::IpAddr) -> bool {
             !v6.is_loopback() && !v6.is_unspecified()
             // Simplified: block all non-global unicast
             && (v6.segments()[0] & 0xE000) == 0x2000
+            // RFC 3849 documentation prefix 2001:db8::/32
+            && !(v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
         }
     }
+}
+
+pub(super) fn canonical_origin(url_str: &str) -> Option<String> {
+    let url = url::Url::parse(url_str).ok()?;
+    Some(format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str()?.to_ascii_lowercase(),
+        url.port_or_known_default()?
+    ))
+}
+
+/// Resolve once, reject any non-public answer, and pin the request client to a
+/// vetted address. This closes DNS-rebinding between validation and dispatch.
+pub(super) async fn pinned_public_client(url_str: &str) -> Result<reqwest::Client, String> {
+    is_safe_url(url_str)?;
+    let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
+    let host = parsed.host_str().ok_or("URL has no host")?.to_string();
+    let port = parsed
+        .port_or_known_default()
+        .ok_or("URL has no usable port")?;
+    let addresses = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| format!("DNS resolution failed: {e}"))?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() {
+        return Err("DNS resolution returned no addresses".to_string());
+    }
+    if let Some(blocked) = addresses.iter().find(|addr| !ip_is_global(&addr.ip())) {
+        return Err(format!("DNS resolved to non-public IP: {}", blocked.ip()));
+    }
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&host, addresses[0])
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 // ── Spec ingestion ────────────────────────────────────────────────────────────
@@ -189,16 +237,27 @@ struct ToolSourceRow {
 async fn ingest_openapi_spec(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<IngestBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::tool_catalog::require_governed_principal(
+        pool,
+        company_id,
+        &headers,
+        "company_os:openapi",
+    )
+    .await?;
 
     let spec_url = body.spec_url.trim().to_string();
     let connector_name = body.connector_name.trim().to_string();
     let credential_key = body.credential_key.trim().to_ascii_lowercase();
-    if spec_url.is_empty() || connector_name.is_empty() || credential_key.is_empty() {
+    if spec_url.is_empty()
+        || connector_name.is_empty()
+        || (body.auth_scheme != "none" && credential_key.is_empty())
+    {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "spec_url, connector_name, and credential_key are required" })),
@@ -227,6 +286,29 @@ async fn ingest_openapi_spec(
 
     // Validate auth_scheme
     validate_auth_scheme(&body.auth_scheme)?;
+    if body.auth_scheme == "api_key_header" {
+        let header = body.api_key_header.as_deref().unwrap_or("X-API-Key");
+        let normalized = header.trim().to_ascii_lowercase();
+        if normalized.parse::<reqwest::header::HeaderName>().is_err()
+            || matches!(
+                normalized.as_str(),
+                "host"
+                    | "content-length"
+                    | "connection"
+                    | "transfer-encoding"
+                    | "proxy-authorization"
+                    | "cookie"
+                    | "set-cookie"
+            )
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"api_key_header is invalid or security-sensitive"
+                })),
+            ));
+        }
+    }
 
     // Fetch the spec
     let spec_text = fetch_spec(&spec_url).await.map_err(|e| {
@@ -275,6 +357,50 @@ async fn ingest_openapi_spec(
             )
         })?;
     }
+    if body.auth_scheme != "none" {
+        if url::Url::parse(&base_url)
+            .ok()
+            .map(|url| url.scheme().to_string())
+            .as_deref()
+            != Some("https")
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"credential-bearing OpenAPI sources require HTTPS"})),
+            ));
+        }
+        let origin = canonical_origin(&base_url).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"authenticated OpenAPI source requires an absolute base URL"})),
+            )
+        })?;
+        let authorized_ref: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM connector_accounts
+               WHERE company_id=$1 AND status='active'
+                 AND (lower(provider)=$2 OR lower(credential_provider_key)=$2)
+                 AND COALESCE(config_meta->'allowed_origins','[]'::jsonb) ? $3)"#,
+        )
+        .bind(company_id)
+        .bind(&credential_key)
+        .bind(origin)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":e.to_string()})),
+            )
+        })?;
+        if !authorized_ref {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"company credential reference is missing or not authorized for the OpenAPI host"
+                })),
+            ));
+        }
+    }
 
     // Extract operations
     let filter_tags: std::collections::HashSet<String> = body
@@ -291,7 +417,21 @@ async fn ingest_openapi_spec(
         operations
     };
 
-    // Upsert the tool source row
+    // Source refresh is all-or-nothing. Removed operations are deactivated,
+    // and another source can never silently steal this source's tool key.
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company_os:openapi",
+    )
+    .await?;
     let source_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_tool_sources
                (company_id, kind, name, source_url, auth, config, status)
@@ -315,7 +455,7 @@ async fn ingest_openapi_spec(
         "base_url": base_url,
         "connector_name": connector_name,
     })))
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -324,7 +464,10 @@ async fn ingest_openapi_spec(
         )
     })?;
 
-    // Ingest each operation as a tool
+    sqlx::query("UPDATE company_tool_catalog SET active=FALSE, updated_at=NOW() WHERE company_id=$1 AND source_id=$2")
+        .bind(company_id).bind(source_id).execute(&mut *tx).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
     let mut ingested = 0usize;
     for op in &operations {
         let tool_key = sanitize_tool_key(&format!(
@@ -352,7 +495,7 @@ async fn ingest_openapi_spec(
             "query_params": op.query_params,
         });
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"INSERT INTO company_tool_catalog
                (company_id, source_id, tool_key, display_name, description, schema, meta, active)
                VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
@@ -363,7 +506,8 @@ async fn ingest_openapi_spec(
                  schema       = EXCLUDED.schema,
                  meta         = EXCLUDED.meta,
                  active       = TRUE,
-                 updated_at   = NOW()"#,
+                 updated_at   = NOW()
+               WHERE company_tool_catalog.source_id = EXCLUDED.source_id"#,
         )
         .bind(company_id)
         .bind(source_id)
@@ -372,7 +516,7 @@ async fn ingest_openapi_spec(
         .bind(op.description.as_deref())
         .bind(SqlxJson(op.schema.clone()))
         .bind(SqlxJson(meta))
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -381,16 +525,41 @@ async fn ingest_openapi_spec(
             )
         })?;
 
+        if result.rows_affected() != 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": format!("tool key {tool_key} is owned by another source")
+                })),
+            ));
+        }
         ingested += 1;
     }
 
-    let _ = sqlx::query(
+    sqlx::query(
         "UPDATE company_tool_sources SET last_ingested_at = NOW(), updated_at = NOW() WHERE id = $1",
     )
     .bind(source_id)
-    .execute(pool)
-    .await;
-
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "authored_openapi_source_ingested",
+        "tool_source",
+        &source_id.to_string(),
+        json!({"operations":ingested}),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     Ok(Json(json!({
         "ok": true,
         "source_id": source_id,
@@ -434,16 +603,26 @@ struct ExecuteBody {
     tool_key: String,
     #[serde(default)]
     args: Option<Value>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 async fn execute_openapi_tool(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ExecuteBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let (_, governance) = super::tool_catalog::require_governed_principal(
+        pool,
+        company_id,
+        &headers,
+        "company_os:openapi",
+    )
+    .await?;
 
     let tk = sanitize_tool_key(&body.tool_key);
     let row: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
@@ -463,9 +642,16 @@ async fn execute_openapi_tool(
     };
 
     let args = body.args.unwrap_or_else(|| json!({}));
-    execute_http_tool(pool, company_id, &tk, &meta.0, args, json!({}))
-        .await
-        .map(|(_, j)| j)
+    let (_, Json(response)) = execute_http_tool(
+        pool,
+        company_id,
+        &tk,
+        &meta.0,
+        args,
+        json!({"governance":governance.clone(),"idempotency_key":body.idempotency_key}),
+    )
+    .await?;
+    Ok(Json(response))
 }
 
 /// Called from `tool_catalog::call_tool` when `meta.source_kind == "openapi_http"`.
@@ -476,7 +662,7 @@ pub async fn execute_http_tool(
     tool_key: &str,
     meta: &Value,
     args: Value,
-    _flow: Value,
+    flow: Value,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let base_url = meta
         .get("base_url")
@@ -518,6 +704,12 @@ pub async fn execute_http_tool(
         .and_then(|v| v.as_str())
         .unwrap_or("application/json")
         .to_string();
+    let requested_idempotency_key = flow
+        .get("idempotency_key")
+        .and_then(Value::as_str)
+        .or_else(|| args.get("idempotency_key").and_then(Value::as_str));
+    let idempotency_key = validated_idempotency_key(&method, requested_idempotency_key)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
 
     // Separate path params, query params, and body args
     let path_params: Vec<String> = meta
@@ -546,6 +738,9 @@ pub async fn execute_http_tool(
 
     if let Some(obj) = args.as_object() {
         for (k, v) in obj {
+            if k == "idempotency_key" {
+                continue;
+            }
             let placeholder = format!("{{{k}}}");
             if path.contains(&placeholder) {
                 let val = v
@@ -577,20 +772,50 @@ pub async fn execute_http_tool(
             Json(json!({ "error": format!("outbound URL blocked: {e}") })),
         )
     })?;
+    if auth_scheme != "none"
+        && url::Url::parse(&url)
+            .ok()
+            .map(|url| url.scheme().to_string())
+            .as_deref()
+            != Some("https")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"credential-bearing OpenAPI calls require HTTPS"})),
+        ));
+    }
 
     // Resolve credential just-in-time
-    let secret = resolve_credential(pool, company_id, &credential_key).await;
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| {
+    let secret = resolve_credential(pool, company_id, &credential_key, &url)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "hsm.openapi_connector",
+                %company_id,
+                tool_key,
+                %error,
+                "credential lookup failed"
+            );
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
+                Json(json!({"error":"credential lookup failed"})),
             )
         })?;
+    if auth_scheme != "none" && secret.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "company credential is missing or not authorized for this host"
+            })),
+        ));
+    }
+
+    let client = pinned_public_client(&url).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     let mut req = match method.as_str() {
         "GET" => client.get(&url),
@@ -645,57 +870,143 @@ pub async fn execute_http_tool(
         }
     }
 
-    let http_resp = req.send().await.map_err(|e| {
+    // Persist a redacted running receipt before dispatch. If the process dies
+    // after the remote side effect, the ledger still shows an incomplete call.
+    let audit_url = url::Url::parse(&base_url)
+        .ok()
+        .and_then(|base| {
+            Some(format!(
+                "{}://{}{}",
+                base.scheme(),
+                base.host_str()?,
+                path_template
+            ))
+        })
+        .unwrap_or_else(|| "[redacted]".to_string());
+    let execution_id: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow,idempotency_key)
+           VALUES($1,$2,'running',$3,$4,$5)
+           ON CONFLICT (company_id,tool_key,idempotency_key) WHERE idempotency_key IS NOT NULL
+           DO NOTHING RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(tool_key)
+    .bind(SqlxJson(super::work_package_governance::redact_value(
+        &args,
+    )))
+    .bind(SqlxJson(json!({
+        "source_kind":"openapi_http", "url":audit_url, "method":method,
+        "sandbox":"outbound_http",
+        "governance":flow.get("governance").cloned().unwrap_or(Value::Null)
+    })))
+    .bind(idempotency_key.as_deref())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
         (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("HTTP call failed: {e}") })),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
         )
     })?;
+    let Some(execution_id) = execution_id else {
+        let existing: Option<(Uuid,String)> = sqlx::query_as(
+            "SELECT id,status FROM company_tool_executions WHERE company_id=$1 AND tool_key=$2 AND idempotency_key=$3",
+        )
+        .bind(company_id).bind(tool_key).bind(idempotency_key.as_deref())
+        .fetch_optional(pool).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"idempotency key already used; remote mutation will not be replayed",
+                "execution_id":existing.as_ref().map(|row| row.0),
+                "status":existing.as_ref().map(|row| row.1.as_str())
+            })),
+        ));
+    };
+
+    if let Some(key) = idempotency_key.as_deref() {
+        req = req.header("Idempotency-Key", key);
+    }
+
+    let http_resp = match req.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(execution_id=%execution_id, error=%super::work_package_governance::redact_secret_text(&error.to_string()), "OpenAPI HTTP dispatch failed");
+            let message = "HTTP call failed".to_string();
+            finalize_openapi_failure(pool, company_id, execution_id, tool_key, &message, &flow)
+                .await?;
+            return Err((StatusCode::BAD_GATEWAY, Json(json!({"error":message}))));
+        }
+    };
 
     let http_status = http_resp.status();
     let succeeded = http_status.is_success();
 
     // Read response body with size cap
-    let resp_text = read_response_capped(http_resp, MAX_RESPONSE_BYTES)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("response read failed: {e}") })),
-            )
-        })?;
+    let resp_text = match read_response_capped(http_resp, MAX_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(error) => {
+            let message = format!("response read failed: {error}");
+            finalize_openapi_failure(pool, company_id, execution_id, tool_key, &message, &flow)
+                .await?;
+            return Err((StatusCode::BAD_GATEWAY, Json(json!({"error":message}))));
+        }
+    };
 
     let result: Value =
         serde_json::from_str(&resp_text).unwrap_or_else(|_| json!({ "raw": resp_text }));
+    let public_result = super::work_package_governance::redact_value(&result);
 
-    let exec_status = if succeeded { "success" } else { "failed" };
+    let exec_status = if succeeded { "success" } else { "error" };
 
-    // Audit log: record URL without credentials
-    let audit_url = redact_url_secret(&url, &api_key_param);
-
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     let exec = sqlx::query_as::<_, ExecRow>(
-        r#"INSERT INTO company_tool_executions
-           (company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, NULL)
+        r#"UPDATE company_tool_executions
+           SET status=$2, result=$3, error=$4,
+               flow=jsonb_set(flow,'{http_status}',$5::jsonb,true), updated_at=NOW()
+           WHERE id=$1
            RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
                      created_at::text, updated_at::text"#,
     )
-    .bind(company_id)
-    .bind(tool_key)
+    .bind(execution_id)
     .bind(exec_status)
-    .bind(SqlxJson(args))
-    .bind(SqlxJson(json!({
-        "source_kind": "openapi_http",
-        "url": audit_url,
-        "method": method,
-        "http_status": http_status.as_u16(),
-        "sandbox": "outbound_http",
-    })))
-    .bind(Some(SqlxJson(result.clone())))
+    .bind(Some(SqlxJson(super::work_package_governance::redact_value(
+        &result,
+    ))))
     .bind(if succeeded { None } else { Some(format!("HTTP {}", http_status.as_u16())) })
-    .fetch_one(pool)
+    .bind(SqlxJson(json!(http_status.as_u16())))
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    if let Some(governance) = flow.get("governance") {
+        let actor = governance
+            .pointer("/identity/actor")
+            .and_then(Value::as_str)
+            .unwrap_or("authenticated_principal");
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            "authored_openapi_tool_executed",
+            "tool_execution",
+            &execution_id.to_string(),
+            json!({"tool_key":tool_key,"status":exec_status}),
+            governance,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
 
     Ok((
         if succeeded {
@@ -705,10 +1016,64 @@ pub async fn execute_http_tool(
         },
         Json(json!({
             "execution": exec,
+            "result": public_result,
             "sandbox": "outbound_http",
             "http_status": http_status.as_u16(),
         })),
     ))
+}
+
+async fn finalize_openapi_failure(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    execution_id: Uuid,
+    tool_key: &str,
+    message: &str,
+    flow: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    sqlx::query(
+        "UPDATE company_tool_executions SET status='error',error=$2,updated_at=NOW() WHERE id=$1",
+    )
+    .bind(execution_id)
+    .bind(message)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    if let Some(governance) = flow.get("governance") {
+        let actor = governance
+            .pointer("/identity/actor")
+            .and_then(Value::as_str)
+            .unwrap_or("authenticated_principal");
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            "authored_openapi_tool_failed",
+            "tool_execution",
+            &execution_id.to_string(),
+            json!({"tool_key":tool_key,"error":message}),
+            governance,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
+    Ok(())
 }
 
 // ── OpenAPI spec parsing ──────────────────────────────────────────────────────
@@ -895,59 +1260,62 @@ fn extract_operations(
 
 // ── Credential resolution ─────────────────────────────────────────────────────
 
-async fn resolve_credential(
+pub(super) async fn resolve_credential(
     pool: &sqlx::PgPool,
     company_id: Uuid,
     credential_key: &str,
-) -> Option<String> {
-    // Priority 1: env var (e.g. GITHUB_API_KEY, STRIPE_SECRET_KEY)
-    let normalized = credential_key.to_uppercase().replace('-', "_");
-    let env_candidates = [
-        format!("{normalized}_API_KEY"),
-        format!("{normalized}_SECRET_KEY"),
-        format!("{normalized}_TOKEN"),
-        normalized,
-    ];
-    for candidate in &env_candidates {
-        if let Ok(val) = std::env::var(candidate) {
-            if !val.trim().is_empty() {
-                return Some(val.trim().to_string());
-            }
-        }
-    }
-
-    // Priority 2: connector_accounts.auth_state["access_token"] for this company + provider
-    let token: Option<Value> = sqlx::query_scalar(
-        r#"SELECT auth_state FROM connector_accounts
+    outbound_url: &str,
+) -> Result<Option<String>, super::credential_service::CredentialError> {
+    // Company-scoped connector vault only. `credential_key` is caller supplied,
+    // so it must never be interpreted as a process environment variable name.
+    let Some(origin) = canonical_origin(outbound_url) else {
+        return Ok(None);
+    };
+    let account_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM connector_accounts
            WHERE company_id = $1
              AND (lower(provider) = $2 OR lower(credential_provider_key) = $2)
              AND status = 'active'
+             AND COALESCE(config_meta->'allowed_origins', '[]'::jsonb) ? $3
            ORDER BY updated_at DESC
            LIMIT 1"#,
     )
     .bind(company_id)
     .bind(credential_key)
+    .bind(origin)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    .await?;
+    let Some(account_id) = account_id else {
+        return Ok(None);
+    };
 
-    token
-        .as_ref()
-        .and_then(|v| v.get("access_token"))
-        .and_then(|t| t.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    match super::credential_service::get_access_token(pool, account_id).await {
+        Ok(token) => Ok(Some(token)),
+        Err(
+            super::credential_service::CredentialError::NotFound
+            | super::credential_service::CredentialError::NoToken
+            | super::credential_service::CredentialError::NeedsReconsent,
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn validated_idempotency_key(method: &str, key: Option<&str>) -> Result<Option<String>, String> {
+    let mutating = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
+    let key = key.map(str::trim).filter(|value| !value.is_empty());
+    if mutating && key.is_none() {
+        return Err("idempotency_key is required for mutating OpenAPI calls".to_string());
+    }
+    if key.is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control)) {
+        return Err("idempotency_key must be at most 256 printable characters".to_string());
+    }
+    Ok(key.map(str::to_string))
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async fn fetch_spec(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = pinned_public_client(url).await?;
     let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
     if resp.status().is_redirection() {
         return Err(format!(
@@ -962,7 +1330,10 @@ async fn fetch_spec(url: &str) -> Result<String, String> {
 }
 
 /// Read response body up to a max size, returning an error if exceeded.
-async fn read_response_capped(resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+pub(super) async fn read_response_capped(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
     let content_length = resp.content_length().unwrap_or(0) as usize;
     if content_length > max_bytes {
         return Err(format!(
@@ -970,15 +1341,178 @@ async fn read_response_capped(resp: reqwest::Response, max_bytes: usize) -> Resu
         ));
     }
 
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > max_bytes {
-        return Err(format!(
-            "response too large: {} bytes (max {max_bytes})",
-            bytes.len()
-        ));
+    let mut stream = resp.bytes_stream();
+    let mut bytes = Vec::with_capacity(content_length.min(max_bytes));
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response too large (max {max_bytes})"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "response is not valid UTF-8".to_string())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn outbound_urls_reject_embedded_userinfo() {
+        let result = is_safe_url("https://operator:secret@api.example.com/v1");
+        assert!(
+            result.is_err(),
+            "credential-bearing URL userinfo must be rejected"
+        );
     }
 
-    String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".to_string())
+    #[test]
+    fn credential_permission_origin_includes_scheme_and_effective_port() {
+        assert_eq!(
+            canonical_origin("https://API.Example.com/v1").as_deref(),
+            Some("https://api.example.com:443")
+        );
+        assert_eq!(
+            canonical_origin("https://api.example.com:8443/v1").as_deref(),
+            Some("https://api.example.com:8443")
+        );
+        assert_ne!(
+            canonical_origin("http://api.example.com"),
+            canonical_origin("https://api.example.com")
+        );
+    }
+
+    #[test]
+    fn mutating_openapi_methods_require_a_bounded_idempotency_key() {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert!(validated_idempotency_key(method, None).is_err());
+            assert_eq!(
+                validated_idempotency_key(method, Some("call-42")).unwrap(),
+                Some("call-42".into())
+            );
+        }
+        assert_eq!(validated_idempotency_key("GET", None).unwrap(), None);
+        assert!(validated_idempotency_key("POST", Some(&"x".repeat(257))).is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_resolution_never_reads_process_environment(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('openapi-env-isolation', 'OpenAPI env isolation') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // This is a process credential used by Company OS itself. It must never
+        // be selectable through a caller-controlled OpenAPI credential key.
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", "must-not-be-exfiltrated");
+
+        let resolved = resolve_credential(
+            &pool,
+            company_id,
+            "hsm_company_api_bearer",
+            "https://api.example.com/v1",
+        )
+        .await;
+
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        assert_eq!(resolved.unwrap(), None);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_resolution_is_company_scoped_and_reads_legacy_vault_rows(
+        pool: sqlx::PgPool,
+    ) {
+        let a: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('vault-a','Vault A') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let b: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('vault-b','Vault B') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (company, secret) in [(a, "token-a"), (b, "token-b")] {
+            sqlx::query("INSERT INTO connector_accounts(company_id,provider,account_ref,auth_state,config_meta) VALUES($1,'billing','primary',$2,$3)")
+                .bind(company).bind(SqlxJson(json!({"access_token":secret})))
+                .bind(SqlxJson(json!({"allowed_origins":["https://api.example.com:443"]})))
+                .execute(&pool).await.unwrap();
+        }
+        let resolved = resolve_credential(&pool, a, "billing", "https://api.example.com/v1")
+            .await
+            .unwrap();
+        assert_eq!(resolved.as_deref(), Some("token-a"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_resolution_does_not_return_an_expired_unrefreshable_token(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('openapi-expired','Expired') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO connector_accounts
+               (company_id,provider,account_ref,auth_state,config_meta,token_expires_at)
+               VALUES($1,'billing','primary',$2,$3,now()-interval '1 minute')"#,
+        )
+        .bind(company_id)
+        .bind(SqlxJson(json!({"access_token":"expired-token"})))
+        .bind(SqlxJson(
+            json!({"allowed_origins":["https://api.example.com:443"]}),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resolved =
+            resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1")
+                .await
+                .unwrap();
+        assert_eq!(resolved, None);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn credential_lookup_database_failure_is_not_reported_as_missing_auth(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('openapi-credential-db-error','Credential DB Error') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            "ALTER TABLE connector_accounts RENAME COLUMN credential_provider_key TO broken_credential_provider_key",
+        )
+        .execute(&pool)
+        .await
+        .expect("break only the credential account lookup");
+
+        let error = execute_http_tool(
+            &pool,
+            company_id,
+            "billing_lookup",
+            &json!({
+                "base_url":"https://api.example.com",
+                "path":"/v1",
+                "method":"GET",
+                "credential_key":"billing",
+                "auth_scheme":"bearer"
+            }),
+            json!({}),
+            json!({}),
+        )
+        .await
+        .expect_err("credential database failure must stop before dispatch");
+
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }
 
 /// RFC 3986 percent-encoding for path/query values.
@@ -995,33 +1529,6 @@ fn percent_encode(input: &str) -> String {
         }
     }
     encoded
-}
-
-/// Strip credential values from URL for audit logging.
-fn redact_url_secret(url: &str, api_key_param: &str) -> String {
-    // Redact api_key_query credentials from the URL
-    if let Some(qmark) = url.find('?') {
-        let (base, query) = url.split_at(qmark + 1);
-        let redacted_params: Vec<String> = query
-            .split('&')
-            .map(|pair| {
-                if let Some(eq) = pair.find('=') {
-                    let key = &pair[..eq];
-                    if key == api_key_param
-                        || key.to_ascii_lowercase().contains("key")
-                        || key.to_ascii_lowercase().contains("token")
-                        || key.to_ascii_lowercase().contains("secret")
-                    {
-                        return format!("{key}=REDACTED");
-                    }
-                }
-                pair.to_string()
-            })
-            .collect();
-        format!("{base}{}", redacted_params.join("&"))
-    } else {
-        url.to_string()
-    }
 }
 
 fn sanitize_tool_key(raw: &str) -> String {

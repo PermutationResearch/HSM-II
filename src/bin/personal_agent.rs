@@ -426,6 +426,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         );
         hyper_stigmergy::company_os::start_paperclip_reconcile_worker(console_state.clone());
         info!("Company OS Paperclip reconcile worker started (embedded console)");
+        hyper_stigmergy::company_os::start_execution_controller_supervisor(console_state.clone());
         let console_app = console_router(console_state)
             .layer(local_cors_layer())
             .layer(tower_http::trace::TraceLayer::new_for_http());

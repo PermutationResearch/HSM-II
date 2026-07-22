@@ -1,8 +1,11 @@
 //! Beads Viewer — graph triage, priority scoring, dependency plans,
 //! robot-mode recommendations, and agent briefs.
 //!
-//! Replaces external `bv` CLI with Rust-native implementation.
-//! Consumes the same flat bead ledger via [`super::beads_ledger`].
+//! Complements the external `bv` CLI (which stays the operator-facing viewer)
+//! with an in-process analysis layer for Rust callers such as the
+//! `company_beads_insight` tool.
+//! Consumes the same flat bead ledger via [`super::beads_ledger`], typically
+//! hydrated from real `br` CLI output.
 
 use serde::{Deserialize, Serialize};
 
@@ -76,14 +79,19 @@ impl BeadsViewer {
     }
 
     /// Get robot-mode triage recommendations (sorted by priority).
+    /// Covers the full open work queue; dependency-blocked beads score 0.
     pub fn triage(&self) -> Vec<TriageRecommendation> {
-        let ready = self.ledger.ready_work();
-        let beads = self.ledger_ready_beads();
+        let queue = self.ledger.work_queue();
+        let beads = self.ledger.all_beads();
 
-        ready
+        queue
             .iter()
             .map(|rw| {
-                let score = self.score_bead(&rw.bead, &beads);
+                let score = if rw.blocked_by.is_empty() {
+                    self.score_bead(&rw.bead, &beads)
+                } else {
+                    0.0
+                };
                 let risk_factors = self.assess_risk(&rw.bead);
                 let effort = self.estimate_effort(&rw.bead);
 
@@ -110,7 +118,7 @@ impl BeadsViewer {
 
     /// Generate an agent brief for a specific bead.
     pub fn agent_brief(&self, bead_id: &str) -> Option<AgentBrief> {
-        let beads = self.ledger_ready_beads();
+        let beads = self.ledger.all_beads();
         let bead = beads.iter().find(|b| b.id == bead_id)?;
 
         let dependencies: Vec<String> = bead
@@ -163,7 +171,7 @@ impl BeadsViewer {
     /// Analyze dependencies across all beads.
     pub fn analyze_dependencies(&self) -> DependencyAnalysis {
         let graph = self.ledger.dependency_graph();
-        let beads = self.ledger_ready_beads();
+        let beads = self.ledger.all_beads();
 
         // Find bottlenecks
         let mut blocked_counts: std::collections::HashMap<String, Vec<String>> =
@@ -237,9 +245,9 @@ impl BeadsViewer {
         }
     }
 
-    /// Generate a graph insight summary.
+    /// Generate a graph insight summary over every bead, not just ready ones.
     pub fn graph_insight(&self) -> GraphInsight {
-        let beads = self.ledger_ready_beads();
+        let beads = self.ledger.all_beads();
         let graph = self.ledger.dependency_graph();
 
         let mut by_state = std::collections::HashMap::new();
@@ -274,14 +282,6 @@ impl BeadsViewer {
             orphan_count: beads.len().saturating_sub(connected.len()),
             critical_beads,
         }
-    }
-
-    fn ledger_ready_beads(&self) -> Vec<Bead> {
-        self.ledger
-            .ready_work()
-            .into_iter()
-            .map(|r| r.bead)
-            .collect()
     }
 
     fn score_bead(&self, bead: &Bead, all_beads: &[Bead]) -> f64 {

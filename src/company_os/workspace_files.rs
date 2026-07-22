@@ -3,7 +3,7 @@
 use axum::{
     body::Body,
     extract::{Multipart, Path as PathParam, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
     Json, Router,
@@ -12,13 +12,17 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::work_package_governance::{
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
+    with_governance, SCOPE_WORKSPACE_FILES,
+};
 
 const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
@@ -27,6 +31,132 @@ const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
 /// Inline viewer responses for Extend UI document previews.
 const MAX_RAW_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 800;
+
+const WORKSPACE_MUTATION_SUBJECT: &str = "workspace_path";
+
+async fn authorize_workspace_mutation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    let (actor, auth) =
+        resolve_principal_tx(tx, company_id, headers, "operator", "operator").await?;
+    let governance =
+        governance_context_tx(tx, company_id, &actor, SCOPE_WORKSPACE_FILES, auth.as_ref())
+            .await
+            .map_err(workspace_db_err)?;
+    let unscoped = governance
+        .get("delegation")
+        .and_then(|v| v.get("mode"))
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(workspace_db_err)?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "delegation required", "scope": SCOPE_WORKSPACE_FILES })),
+        ));
+    }
+    Ok((actor, governance))
+}
+
+fn workspace_db_err(error: sqlx::Error) -> (StatusCode, Json<Value>) {
+    tracing::error!(error = %error, "workspace governance database operation failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "workspace governance database operation failed" })),
+    )
+}
+
+struct WorkspaceMutationAuthority {
+    actor: String,
+    governance: Value,
+    intent_id: Uuid,
+}
+
+async fn start_workspace_mutation(
+    pool: &PgPool,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    operation: &str,
+    path_hint: &str,
+) -> Result<WorkspaceMutationAuthority, (StatusCode, Json<Value>)> {
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    let (actor, governance) = authorize_workspace_mutation_tx(&mut tx, company_id, headers).await?;
+    let subject_id = redact_secret_text(path_hint.trim());
+    let origin = if governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token") {
+        "system"
+    } else {
+        "external"
+    };
+    let intent_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'workspace_mutation_started', $3, $4, $5, 'info', $6)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(WORKSPACE_MUTATION_SUBJECT)
+    .bind(subject_id)
+    .bind(SqlxJson(with_governance(
+        json!({ "operation": operation }),
+        &governance,
+    )))
+    .bind(origin)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(workspace_db_err)?;
+    tx.commit().await.map_err(workspace_db_err)?;
+    Ok(WorkspaceMutationAuthority {
+        actor,
+        governance,
+        intent_id,
+    })
+}
+
+async fn complete_workspace_mutation(
+    pool: &PgPool,
+    company_id: Uuid,
+    authority: &WorkspaceMutationAuthority,
+    action: &str,
+    path: &str,
+    result: Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = pool.begin().await.map_err(workspace_db_err)?;
+    let origin = if authority
+        .governance
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        == Some("principal_token")
+    {
+        "system"
+    } else {
+        "external"
+    };
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, $4, $5, $6, 'info', $7)"#,
+    )
+    .bind(company_id)
+    .bind(&authority.actor)
+    .bind(action)
+    .bind(WORKSPACE_MUTATION_SUBJECT)
+    .bind(redact_secret_text(path.trim()))
+    .bind(SqlxJson(with_governance(
+        json!({ "intent_id": authority.intent_id, "result": result }),
+        &authority.governance,
+    )))
+    .bind(origin)
+    .execute(&mut *tx)
+    .await
+    .map_err(workspace_db_err)?;
+    tx.commit().await.map_err(workspace_db_err)
+}
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -435,14 +565,14 @@ fn mime_from_workspace_path(file_abs: &Path) -> &'static str {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
+        Some("svg") => "text/plain; charset=utf-8",
         Some("ico") => "image/x-icon",
         Some("pdf") => "application/pdf",
         Some("csv") => "text/csv; charset=utf-8",
         Some("md") | Some("markdown") => "text/markdown; charset=utf-8",
         Some("txt") | Some("log") | Some("jsonl") => "text/plain; charset=utf-8",
         Some("json") => "application/json; charset=utf-8",
-        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("html") | Some("htm") => "text/plain; charset=utf-8",
         Some("doc") => "application/msword",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("xls") => "application/vnd.ms-excel",
@@ -472,7 +602,16 @@ fn inline_content_disposition(file_abs: &Path) -> String {
     if safe.trim().is_empty() {
         safe = "workspace-file".to_string();
     }
-    format!("inline; filename=\"{safe}\"")
+    let disposition = match file_abs
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html" | "htm" | "svg") => "attachment",
+        _ => "inline",
+    };
+    format!("{disposition}; filename=\"{safe}\"")
 }
 
 async fn get_workspace_file_raw(
@@ -688,12 +827,26 @@ async fn delete_workspace_file_by_rel_path(
 async fn delete_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Query(q): Query<FileQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    delete_workspace_file_by_rel_path(pool, company_id, &q.path).await
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "delete_file", &q.path).await?;
+    let out = delete_workspace_file_by_rel_path(pool, company_id, &q.path).await?;
+    let path = out.0["path"].as_str().unwrap_or(q.path.trim()).to_string();
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_file_deleted",
+        &path,
+        out.0.clone(),
+    )
+    .await?;
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -704,12 +857,29 @@ struct DeleteWorkspaceFileBody {
 async fn post_delete_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<DeleteWorkspaceFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    delete_workspace_file_by_rel_path(pool, company_id, &body.path).await
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "delete_file", &body.path).await?;
+    let out = delete_workspace_file_by_rel_path(pool, company_id, &body.path).await?;
+    let path = out.0["path"]
+        .as_str()
+        .unwrap_or(body.path.trim())
+        .to_string();
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_file_deleted",
+        &path,
+        out.0.clone(),
+    )
+    .await?;
+    Ok(out)
 }
 
 const RECYCLE_REL: &str = ".recycle";
@@ -723,11 +893,14 @@ struct TrashWorkspaceFileBody {
 async fn post_trash_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<TrashWorkspaceFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "trash_file", &body.path).await?;
     if body.path.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -836,11 +1009,18 @@ async fn post_trash_workspace_file(
     })?;
     let to_disp = rel_display(&home_canon, &dest_abs);
 
-    Ok(Json(json!({
-        "ok": true,
-        "from": from_disp,
-        "to": to_disp,
-    })))
+    let payload = json!({ "ok": true, "from": from_disp, "to": to_disp });
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_file_trashed",
+        &from_disp,
+        payload.clone(),
+    )
+    .await?;
+
+    Ok(Json(payload))
 }
 
 #[derive(Deserialize)]
@@ -852,6 +1032,7 @@ struct MkdirBody {
 async fn post_mkdir_workspace(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<MkdirBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -863,6 +1044,8 @@ async fn post_mkdir_workspace(
             Json(json!({ "error": "path is required" })),
         ));
     }
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "mkdir", &body.path).await?;
     let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -906,11 +1089,22 @@ async fn post_mkdir_workspace(
                     Json(json!({ "error": "path escapes workspace root" })),
                 ));
             }
-            return Ok(Json(json!({
+            let path = rel_display(&home_canon, &canon);
+            let payload = json!({
                 "ok": true,
-                "path": rel_display(&home_canon, &canon),
+                "path": path,
                 "created": false,
-            })));
+            });
+            complete_workspace_mutation(
+                pool,
+                company_id,
+                &authority,
+                "workspace_directory_ensured",
+                &path,
+                payload.clone(),
+            )
+            .await?;
+            return Ok(Json(payload));
         }
         return Err((
             StatusCode::BAD_REQUEST,
@@ -935,11 +1129,22 @@ async fn post_mkdir_workspace(
             Json(json!({ "error": "path escapes workspace root" })),
         ));
     }
-    Ok(Json(json!({
+    let path = rel_display(&home_canon, &canon);
+    let payload = json!({
         "ok": true,
-        "path": rel_display(&home_canon, &canon),
+        "path": path,
         "created": true,
-    })))
+    });
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_directory_created",
+        &path,
+        payload.clone(),
+    )
+    .await?;
+    Ok(Json(payload))
 }
 
 fn sanitize_upload_filename(raw: &str) -> Result<String, &'static str> {
@@ -970,6 +1175,7 @@ struct PutFileBody {
 async fn put_workspace_file(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<PutFileBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -981,6 +1187,8 @@ async fn put_workspace_file(
             Json(json!({ "error": "path is required" })),
         ));
     }
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "write_file", &body.path).await?;
     let write_bytes = if let Some(b64) = body
         .content_base64
         .as_deref()
@@ -1095,6 +1303,16 @@ async fn put_workspace_file(
             }
         }
     }
+    let path = out["path"].as_str().unwrap_or(body.path.trim()).to_string();
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_file_written",
+        &path,
+        out.clone(),
+    )
+    .await?;
     Ok(Json(out))
 }
 
@@ -1111,12 +1329,15 @@ struct UploadQuery {
 async fn post_workspace_upload(
     State(st): State<ConsoleState>,
     PathParam(company_id): PathParam<Uuid>,
+    headers: HeaderMap,
     Query(q): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let authority =
+        start_workspace_mutation(pool, company_id, &headers, "upload_file", q.dir.trim()).await?;
     let home_cell = fetch_hsmii_home_cell(pool, company_id).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1252,6 +1473,15 @@ async fn post_workspace_upload(
             }
         }
     }
+    complete_workspace_mutation(
+        pool,
+        company_id,
+        &authority,
+        "workspace_file_uploaded",
+        &path_disp,
+        out.clone(),
+    )
+    .await?;
     let auto_index = q
         .auto_index
         .as_deref()
@@ -1366,4 +1596,158 @@ fn walk_agent_markdown(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod governance_tests {
+    use super::super::work_package_governance::{
+        hash_principal_token, known_scopes, PRINCIPAL_TOKEN_HEADER,
+    };
+    use super::*;
+
+    #[test]
+    fn active_workspace_documents_are_forced_to_download_as_inert_content() {
+        for name in ["report.html", "diagram.svg"] {
+            let path = Path::new(name);
+            assert_eq!(mime_from_workspace_path(path), "text/plain; charset=utf-8");
+            assert!(
+                inline_content_disposition(path).starts_with("attachment;"),
+                "{name} must not execute in the authenticated application origin"
+            );
+        }
+        assert_eq!(
+            mime_from_workspace_path(Path::new("photo.png")),
+            "image/png"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enforced_workspace_put_requires_an_authenticated_principal(pool: PgPool) {
+        let root =
+            std::env::temp_dir().join(format!("hsm-workspace-governance-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("workspace root");
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Workspace Governance', $2,
+                       '{"work_package_policy":{"enforce_delegation":true}}')
+               RETURNING id"#,
+        )
+        .bind(format!("workspace-governance-{}", Uuid::new_v4()))
+        .bind(root.to_string_lossy().as_ref())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let state = ConsoleState::new(root.clone(), Some(pool));
+
+        let denied = put_workspace_file(
+            State(state),
+            PathParam(company_id),
+            HeaderMap::new(),
+            Json(PutFileBody {
+                path: "blocked.txt".into(),
+                content: Some("must not be written".into()),
+                content_base64: None,
+            }),
+        )
+        .await
+        .expect_err("enforced workspace mutation must require principal authentication");
+
+        assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
+        assert!(!root.join("blocked.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn scoped_workspace_put_writes_system_governance_receipt(pool: PgPool) {
+        assert!(
+            known_scopes().contains(&"company_os:workspace_files"),
+            "workspace authority must be independently grantable"
+        );
+        let root = std::env::temp_dir().join(format!("hsm-workspace-receipt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("workspace root");
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Workspace Receipt', $2,
+                       '{"work_package_policy":{"enforce_delegation":true}}')
+               RETURNING id"#,
+        )
+        .bind(format!("workspace-receipt-{}", Uuid::new_v4()))
+        .bind(root.to_string_lossy().as_ref())
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'owner','owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("owner");
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'worker','worker') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("worker");
+        let token = "hsmp_workspace_receipt_test";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'worker',$2,'owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(token))
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .expect("worker token");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'owner','worker',$2,now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(SCOPE_WORKSPACE_FILES)
+        .bind(owner_id)
+        .bind(worker_id)
+        .execute(&pool)
+        .await
+        .expect("delegation");
+        let state = ConsoleState::new(root.clone(), Some(pool.clone()));
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().expect("header"));
+
+        let written = put_workspace_file(
+            State(state),
+            PathParam(company_id),
+            headers,
+            Json(PutFileBody {
+                path: "governed.txt".into(),
+                content: Some("governed".into()),
+                content_base64: None,
+            }),
+        )
+        .await
+        .expect("scoped write");
+        assert_eq!(written.0["ok"], true);
+
+        let receipt: (String, String, String, String) = sqlx::query_as(
+            r#"SELECT origin, actor, payload->'governance'->>'scope',
+                      payload->'governance'->'delegation'->>'mode'
+               FROM governance_events
+               WHERE company_id=$1 AND action='workspace_file_written'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("workspace receipt");
+        assert_eq!(receipt.0, "system");
+        assert_eq!(receipt.1, "worker");
+        assert_eq!(receipt.2, SCOPE_WORKSPACE_FILES);
+        assert_eq!(receipt.3, "delegated");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

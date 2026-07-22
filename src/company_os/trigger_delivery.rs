@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::next_task_display_number_tx;
+use super::work_package_governance::{redact_secret_text, redact_text, redact_value};
 use super::{no_db, verify_company};
 
 #[derive(Clone, Debug)]
@@ -213,6 +214,7 @@ pub(crate) async fn deliver_subscription(
     if title.is_empty() {
         title = "Trigger task".into();
     }
+    title = redact_secret_text(&title);
 
     let mut spec = sub
         .action_payload
@@ -223,12 +225,14 @@ pub(crate) async fn deliver_subscription(
         .to_string();
     if let Some(ref event) = ctx.event_payload {
         if !event.is_null() {
+            let event = redact_value(event);
             spec.push_str("\n\n## Trigger event\n");
             spec.push_str(
-                &serde_json::to_string_pretty(event).unwrap_or_else(|_| event.to_string()),
+                &serde_json::to_string_pretty(&event).unwrap_or_else(|_| event.to_string()),
             );
         }
     }
+    spec = redact_secret_text(&spec);
 
     let owner = sub
         .action_payload
@@ -237,7 +241,7 @@ pub(crate) async fn deliver_subscription(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|x| !x.is_empty())
-        .map(str::to_string);
+        .map(redact_text);
     let checked = sub
         .action_payload
         .0
@@ -245,7 +249,7 @@ pub(crate) async fn deliver_subscription(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|x| !x.is_empty())
-        .map(str::to_string);
+        .map(redact_text);
     let priority = sub
         .action_payload
         .0

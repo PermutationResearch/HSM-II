@@ -117,6 +117,8 @@ struct PatchRunBody {
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
+    expected_status: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
     meta: Option<Value>,
@@ -154,10 +156,11 @@ struct PromoteBody {
 fn normalize_run_status(s: &str) -> Result<&'static str, &'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "running" => Ok("running"),
+        "waiting" => Ok("waiting"),
         "success" => Ok("success"),
         "error" => Ok("error"),
         "cancelled" => Ok("cancelled"),
-        _ => Err("status must be running|success|error|cancelled"),
+        _ => Err("status must be running|waiting|success|error|cancelled"),
     }
 }
 
@@ -254,7 +257,7 @@ async fn list_agent_runs(
              AND (
                $7::boolean IS DISTINCT FROM TRUE
                OR COALESCE(tsk.requires_human, false) = TRUE
-               OR ar.status IN ('error', 'cancelled')
+               OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
            ORDER BY ar.started_at DESC LIMIT $8"#;
@@ -282,7 +285,7 @@ async fn list_agent_runs(
              AND (
                $6::boolean IS DISTINCT FROM TRUE
                OR COALESCE(tsk.requires_human, false) = TRUE
-               OR ar.status IN ('error', 'cancelled')
+               OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
            ORDER BY ar.started_at DESC LIMIT $7"#;
@@ -309,7 +312,7 @@ async fn list_agent_runs(
              AND (
                $6::boolean IS DISTINCT FROM TRUE
                OR COALESCE(tsk.requires_human, false) = TRUE
-               OR ar.status IN ('error', 'cancelled')
+               OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
            ORDER BY ar.started_at DESC LIMIT $7"#;
@@ -336,7 +339,7 @@ async fn list_agent_runs(
              AND (
                $5::boolean IS DISTINCT FROM TRUE
                OR COALESCE(tsk.requires_human, false) = TRUE
-               OR ar.status IN ('error', 'cancelled')
+               OR ar.status IN ('waiting', 'error', 'cancelled')
                OR COALESCE(ar.meta->>'needs_human', '') = 'true'
              )
            ORDER BY ar.started_at DESC LIMIT $6"#;
@@ -564,6 +567,15 @@ async fn patch_agent_run(
     } else {
         None
     };
+    let expected_status = if let Some(ref s) = body.expected_status {
+        Some(
+            normalize_run_status(s)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
+                .to_string(),
+        )
+    } else {
+        None
+    };
     let summary_upd = body
         .summary
         .as_ref()
@@ -580,6 +592,7 @@ async fn patch_agent_run(
             meta = COALESCE($5, meta),
             finished_at = CASE WHEN $6 THEN COALESCE(finished_at, NOW()) ELSE finished_at END
            WHERE id = $1 AND company_id = $2
+             AND ($7::text IS NULL OR status = $7)
            RETURNING id, company_id, task_id, company_agent_id, external_run_id, external_system, status,
                      started_at::text, finished_at::text, summary, meta"#,
     )
@@ -589,6 +602,7 @@ async fn patch_agent_run(
     .bind(summary_upd.as_deref())
     .bind(meta_upd.as_ref())
     .bind(finished)
+    .bind(expected_status.as_deref())
     .fetch_optional(pool)
     .await
     .map_err(|e| {
@@ -598,6 +612,12 @@ async fn patch_agent_run(
         )
     })?;
     let Some(row) = row else {
+        if expected_status.is_some() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "agent run status changed" })),
+            ));
+        }
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "run not found" })),
@@ -878,4 +898,42 @@ async fn post_promote_feedback_to_task(
             "feedback_event_id": event_id,
         })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_run_status;
+
+    #[test]
+    fn agent_run_waiting_status_is_canonical() {
+        assert_eq!(normalize_run_status("waiting"), Ok("waiting"));
+        assert_eq!(normalize_run_status(" WAITING "), Ok("waiting"));
+    }
+
+    #[test]
+    fn agent_run_waiting_status_is_visible_in_every_operator_inbox_query() {
+        let source = include_str!("agent_runs.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        assert_eq!(
+            production
+                .matches("ar.status IN ('waiting', 'error', 'cancelled')")
+                .count(),
+            4
+        );
+        assert!(!production.contains("ar.status IN ('error', 'cancelled')"));
+    }
+
+    #[test]
+    fn agent_run_patch_supports_compare_and_set_status_updates() {
+        let source = include_str!("agent_runs.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        assert!(production.contains("AND ($7::text IS NULL OR status = $7)"));
+        assert!(production.contains("agent run status changed"));
+    }
 }

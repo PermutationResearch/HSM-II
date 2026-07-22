@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -26,6 +26,36 @@ pub const DEFAULT_CLAIM_GRACE_MS: u64 = 12_000;
 pub const DEFAULT_BRIDGED_IDLE_TIMEOUT_MS: u64 = 600_000;
 pub const DEFAULT_BRIDGED_MAX_MS: u64 = 3_600_000;
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 1_500;
+const MAX_WAKE_RESPONSE_BYTES: usize = 64 * 1024;
+const EXTERNAL_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Debug)]
+enum WakeSendError {
+    Invalid(String),
+    Internal(String),
+    Ambiguous(String),
+}
+
+impl WakeSendError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Invalid(message) | Self::Internal(message) | Self::Ambiguous(message) => message,
+        }
+    }
+
+    fn failure_kind(&self) -> WakeDeliveryFailureKind {
+        match self {
+            Self::Ambiguous(_) => WakeDeliveryFailureKind::Ambiguous,
+            Self::Invalid(_) | Self::Internal(_) => WakeDeliveryFailureKind::Definitive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeDeliveryFailureKind {
+    Definitive,
+    Ambiguous,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +82,10 @@ pub struct ExternalAdapterConfig {
     pub method: String,
     #[serde(default)]
     pub headers: Value,
+    #[serde(default)]
+    pub credential_provider_key: Option<String>,
+    #[serde(default)]
+    pub credential_header: Option<String>,
     #[serde(default)]
     pub payload_template: Value,
     #[serde(default)]
@@ -127,8 +161,8 @@ pub struct ExternalAdapterWakePlan {
     pub summary: &'static str,
 }
 
-pub fn parse_config(raw: &Value) -> ExternalAdapterConfig {
-    serde_json::from_value(raw.clone()).unwrap_or_default()
+pub fn parse_config(raw: &Value) -> Result<ExternalAdapterConfig, serde_json::Error> {
+    serde_json::from_value(raw.clone())
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -142,8 +176,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
     })
 }
 
-pub fn build_wake_plan(raw: &Value) -> ExternalAdapterWakePlan {
-    let cfg = parse_config(raw);
+fn build_wake_plan_from_config(cfg: &ExternalAdapterConfig) -> ExternalAdapterWakePlan {
     ExternalAdapterWakePlan {
         mode: cfg.mode.clone(),
         server_runs_model: false,
@@ -151,7 +184,9 @@ pub fn build_wake_plan(raw: &Value) -> ExternalAdapterWakePlan {
         cost_usd: None,
         delivery_url: match cfg.mode {
             ExternalAdapterMode::Noop => None,
-            ExternalAdapterMode::Webhook | ExternalAdapterMode::Bridged => non_empty(cfg.url),
+            ExternalAdapterMode::Webhook | ExternalAdapterMode::Bridged => {
+                non_empty(cfg.url.clone())
+            }
         },
         method: if cfg.method.trim().is_empty() {
             "POST".to_string()
@@ -167,6 +202,10 @@ pub fn build_wake_plan(raw: &Value) -> ExternalAdapterWakePlan {
         poll_interval_ms: cfg.poll_interval_ms.unwrap_or(DEFAULT_POLL_INTERVAL_MS),
         summary: "cost-safe external wake; no Company OS server-side model execution",
     }
+}
+
+pub fn build_wake_plan(raw: &Value) -> Result<ExternalAdapterWakePlan, serde_json::Error> {
+    parse_config(raw).map(|cfg| build_wake_plan_from_config(&cfg))
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -209,22 +248,20 @@ fn summarize(checks: &[ExternalAdapterDiagnosticCheck]) -> String {
     }
 }
 
-fn has_auth_header(headers: &Value) -> bool {
-    let Some(obj) = headers.as_object() else {
-        return false;
-    };
-    obj.keys().any(|key| {
-        let k = key.to_ascii_lowercase();
-        k == "authorization"
-            || k.contains("secret")
-            || k.contains("token")
-            || k.contains("signature")
-            || k.starts_with("x-")
-    })
+fn has_credential_reference(cfg: &ExternalAdapterConfig) -> bool {
+    cfg.credential_provider_key
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn static_wake_header_allowed(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "accept" | "user-agent" | "x-hsm-event" | "x-hsm-schema"
+    )
 }
 
 pub fn diagnose_config(raw: &Value) -> ExternalAdapterDiagnostics {
-    let cfg = parse_config(raw);
     let mut checks = Vec::new();
     checks.push(check(
         "external_cost_safe",
@@ -232,6 +269,22 @@ pub fn diagnose_config(raw: &Value) -> ExternalAdapterDiagnostics {
         "External adapter wakes never run a Company OS server-side model and never emit usage/costUsd.",
         None,
     ));
+    let cfg = match parse_config(raw) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            checks.push(check(
+                "external_config_shape_invalid",
+                "error",
+                "External adapter config has invalid field types or enum values.",
+                Some("Use a documented mode and the documented JSON type for each config field."),
+            ));
+            return ExternalAdapterDiagnostics {
+                adapter_type: "external".to_string(),
+                status: summarize(&checks),
+                checks,
+            };
+        }
+    };
 
     if cfg.mode == ExternalAdapterMode::Noop {
         checks.push(check(
@@ -302,11 +355,27 @@ pub fn diagnose_config(raw: &Value) -> ExternalAdapterDiagnostics {
         )),
     }
 
-    if has_auth_header(&cfg.headers) {
+    let wake_plan = build_wake_plan_from_config(&cfg);
+    match validate_wake_request_config(&cfg, &wake_plan) {
+        Ok(()) => checks.push(check(
+            "external_request_shape_valid",
+            "info",
+            "Wake method and headers are valid HTTP request metadata.",
+            None,
+        )),
+        Err(error) => checks.push(check(
+            "external_request_shape_invalid",
+            "error",
+            &error.to_string(),
+            Some("Use a valid HTTP method and string-valued HTTP header names and values."),
+        )),
+    }
+
+    if has_credential_reference(&cfg) {
         checks.push(check(
             "external_webhook_authenticated",
             "info",
-            "Webhook includes an auth-like header.",
+            "Webhook authentication uses a company-scoped vault reference.",
             None,
         ));
     } else {
@@ -314,7 +383,7 @@ pub fn diagnose_config(raw: &Value) -> ExternalAdapterDiagnostics {
             "external_webhook_unauthenticated",
             "warn",
             "Webhook URL is set without an auth header.",
-            Some("Add Authorization or X-Webhook-Secret so only your runner can claim wakes."),
+            Some("Set credentialProviderKey (and optionally credentialHeader) to a company connector vault reference."),
         ));
     }
 
@@ -335,7 +404,9 @@ pub fn config_schema_json() -> Value {
                     {"key": "mode", "type": "select", "default": "noop", "options": ["noop", "webhook", "bridged"]},
                     {"key": "url", "type": "text", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "method", "type": "text", "default": "POST", "visibleWhen": {"mode": ["webhook", "bridged"]}},
-                    {"key": "headers", "type": "json", "visibleWhen": {"mode": ["webhook", "bridged"]}},
+                    {"key": "headers", "type": "json", "description": "Allowlisted non-secret static headers only", "visibleWhen": {"mode": ["webhook", "bridged"]}},
+                    {"key": "credentialProviderKey", "type": "text", "description": "Company connector vault reference", "visibleWhen": {"mode": ["webhook", "bridged"]}},
+                    {"key": "credentialHeader", "type": "text", "default": "Authorization", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "payloadTemplate", "type": "json", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "timeoutMs", "type": "number", "visibleWhen": {"mode": ["webhook", "bridged"]}},
                     {"key": "claimGraceMs", "type": "number", "default": DEFAULT_CLAIM_GRACE_MS, "visibleWhen": {"mode": ["bridged"]}},
@@ -363,7 +434,8 @@ async fn get_contract() -> Json<Value> {
         "schema": "hsm.company_os.external_adapter.v1",
         "capabilities": capabilities(),
         "configSchema": config_schema_json(),
-        "defaultWakePlan": build_wake_plan(&json!({"mode": "noop"})),
+        "defaultWakePlan": build_wake_plan(&json!({"mode": "noop"}))
+            .expect("static noop external adapter config must be valid"),
         "notes": [
             "Company OS-native first; no Paperclip drop-in claim.",
             "External runner materializes desired skills and performs compute outside Company OS."
@@ -378,7 +450,7 @@ async fn post_diagnose(Json(body): Json<Value>) -> Json<Value> {
         .unwrap_or(&body);
     Json(json!({
         "diagnostics": diagnose_config(adapter_config),
-        "wakePlan": build_wake_plan(adapter_config),
+        "wakePlan": build_wake_plan(adapter_config).ok(),
     }))
 }
 
@@ -439,14 +511,24 @@ struct ExternalRunRow {
 struct ReconcileRunRow {
     id: Uuid,
     company_id: Uuid,
-    task_id: Option<Uuid>,
-    company_agent_id: Option<Uuid>,
-    external_run_id: Option<String>,
-    status: String,
     started_at: DateTime<Utc>,
     last_runner_event_at: Option<DateTime<Utc>>,
     claimed: bool,
     meta: SqlxJson<Value>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LockedReconcileRunRow {
+    id: Uuid,
+    company_id: Uuid,
+    started_at: DateTime<Utc>,
+    meta: SqlxJson<Value>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReconcileActivity {
+    last_runner_event_at: Option<DateTime<Utc>>,
+    claimed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,6 +539,76 @@ struct ReconcileDecision {
     reason: &'static str,
     elapsed_ms: u64,
     limit_ms: u64,
+}
+
+#[derive(Debug)]
+enum ExternalMutationError {
+    NotFound,
+    Conflict(&'static str),
+    Database(sqlx::Error),
+}
+
+#[derive(Debug)]
+pub enum ExternalDispatchError {
+    InvalidRequest(String),
+    Conflict(String),
+    Internal(&'static str),
+    Upstream(&'static str),
+}
+
+impl std::fmt::Display for ExternalDispatchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRequest(message) | Self::Conflict(message) => formatter.write_str(message),
+            Self::Internal(message) | Self::Upstream(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ExternalDispatchError {}
+
+impl ExternalDispatchError {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Upstream(_) => StatusCode::BAD_GATEWAY,
+        }
+    }
+}
+
+fn dispatch_database_error(error: sqlx::Error, operation: &'static str) -> ExternalDispatchError {
+    tracing::error!(
+        target: "hsm.external_adapter",
+        %error,
+        %operation,
+        "external adapter database operation failed"
+    );
+    ExternalDispatchError::Internal("external adapter database operation failed")
+}
+
+fn reconcile_database_error(
+    error: sqlx::Error,
+    operation: &'static str,
+    company_id: Uuid,
+    run_id: Option<Uuid>,
+) -> ExternalDispatchError {
+    tracing::error!(
+        target: "hsm.external_adapter",
+        %error,
+        %operation,
+        %company_id,
+        ?run_id,
+        "external adapter reconciliation database operation failed"
+    );
+    ExternalDispatchError::Internal("external adapter reconciliation failed")
+}
+
+impl From<sqlx::Error> for ExternalMutationError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
 }
 
 fn body_adapter_config(body: &ExternalWakeBody) -> Value {
@@ -489,15 +641,22 @@ fn external_adapter_meta(
     diagnostics: &ExternalAdapterDiagnostics,
     body: &ExternalWakeBody,
 ) -> Value {
+    let wake_delivery_state = if wake_plan.mode == ExternalAdapterMode::Noop {
+        "not_required"
+    } else {
+        "pending"
+    };
     json!({
         "execution_mode": "external_adapter",
         "execution_verified": false,
         "adapter_type": "external",
         "external_adapter": {
             "schema": "hsm.company_os.external_adapter.run.v1",
+            "request_identity": external_wake_request_identity(adapter_config, wake_plan, body),
             "adapter_config": adapter_config,
             "wake_plan": wake_plan,
             "diagnostics": diagnostics,
+            "wake_delivery_state": wake_delivery_state,
             "actor": clean_opt_string(&body.actor),
             "prompt": clean_opt_string(&body.prompt),
             "context": body.context.clone().unwrap_or_else(|| json!({})),
@@ -507,6 +666,89 @@ fn external_adapter_meta(
             "emits_usage_or_cost": false,
             "cost_usd": Value::Null,
         }
+    })
+}
+
+fn external_wake_request_identity(
+    adapter_config: &Value,
+    wake_plan: &ExternalAdapterWakePlan,
+    body: &ExternalWakeBody,
+) -> Value {
+    json!({
+        "adapter_config": adapter_config,
+        "wake_plan": wake_plan,
+        "actor": clean_opt_string(&body.actor),
+        "prompt": clean_opt_string(&body.prompt),
+        "context": body.context.clone().unwrap_or_else(|| json!({})),
+        "instructions_bundle": body.instructions_bundle.clone().unwrap_or(Value::Null),
+        "skills": body.skills.clone().unwrap_or(Value::Null),
+    })
+}
+
+fn stored_external_wake_request_identity(run: &ExternalRunRow) -> Value {
+    run.meta
+        .0
+        .pointer("/external_adapter/request_identity")
+        .cloned()
+        .unwrap_or_else(|| {
+            let external = run
+                .meta
+                .0
+                .get("external_adapter")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            json!({
+                "adapter_config": external.get("adapter_config").cloned().unwrap_or_else(|| json!({})),
+                "wake_plan": external.get("wake_plan").cloned().unwrap_or(Value::Null),
+                "actor": external.get("actor").cloned().unwrap_or(Value::Null),
+                "prompt": external.get("prompt").cloned().unwrap_or(Value::Null),
+                "context": external.get("context").cloned().unwrap_or_else(|| json!({})),
+                "instructions_bundle": external.get("instructions_bundle").cloned().unwrap_or(Value::Null),
+                "skills": external.get("skills").cloned().unwrap_or(Value::Null),
+            })
+        })
+}
+
+fn ensure_existing_wake_matches_request(
+    run: &ExternalRunRow,
+    body: &ExternalWakeBody,
+    request_identity: &Value,
+) -> Result<(), ExternalDispatchError> {
+    if run.task_id != body.task_id || run.company_agent_id != body.company_agent_id {
+        return Err(ExternalDispatchError::Conflict(
+            "external adapter idempotency key is bound to different run references".to_string(),
+        ));
+    }
+    if stored_external_wake_request_identity(run) != *request_identity {
+        return Err(ExternalDispatchError::Conflict(
+            "external adapter idempotency key is bound to a different wake request".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn idempotent_wake_response(
+    run: &ExternalRunRow,
+    fallback_wake_plan: &ExternalAdapterWakePlan,
+    fallback_diagnostics: &ExternalAdapterDiagnostics,
+) -> Value {
+    let wake_plan = run
+        .meta
+        .0
+        .pointer("/external_adapter/wake_plan")
+        .cloned()
+        .unwrap_or_else(|| json!(fallback_wake_plan));
+    let diagnostics = run
+        .meta
+        .0
+        .pointer("/external_adapter/diagnostics")
+        .cloned()
+        .unwrap_or_else(|| json!(fallback_diagnostics));
+    json!({
+        "run": existing_to_json(run),
+        "wakePlan": wake_plan,
+        "diagnostics": diagnostics,
+        "idempotent": true,
     })
 }
 
@@ -528,20 +770,11 @@ fn mark_external_meta(mut meta: Value, patch: Value) -> Value {
         obj.insert("external_adapter".to_string(), external);
         obj.insert("execution_mode".to_string(), json!("external_adapter"));
         obj.insert("adapter_type".to_string(), json!("external"));
+        if let Some(execution_verified) = patch.get("execution_verified") {
+            obj.insert("execution_verified".to_string(), execution_verified.clone());
+        }
     }
     meta
-}
-
-fn external_run_from_reconcile(row: &ReconcileRunRow) -> ExternalRunRow {
-    ExternalRunRow {
-        id: row.id,
-        company_id: row.company_id,
-        task_id: row.task_id,
-        company_agent_id: row.company_agent_id,
-        external_run_id: row.external_run_id.clone(),
-        status: row.status.clone(),
-        meta: row.meta.clone(),
-    }
 }
 
 fn meta_u64(meta: &Value, path: &[&str], default: u64) -> u64 {
@@ -622,47 +855,65 @@ fn classify_bridged_timeout(
     None
 }
 
-async fn append_external_event(
-    pool: &PgPool,
-    run: &ExternalRunRow,
-    event_type: &str,
-    phase: &str,
-    payload: Value,
-) {
-    let _ = run_execution_events::append(
-        pool,
-        run.id,
-        run.company_id,
-        run.task_id,
-        &AppendRunEventBody {
-            event_type: event_type.to_string(),
-            phase: Some(phase.to_string()),
-            lane: Some("external_adapter".to_string()),
-            backend: Some("external".to_string()),
-            model: None,
-            tool_name: None,
-            duration_ms: None,
-            error_code: None,
-            fallback_reason: None,
-            payload: Some(payload),
-        },
-    )
-    .await;
+fn external_event_body(event_type: &str, phase: &str, payload: Value) -> AppendRunEventBody {
+    AppendRunEventBody {
+        event_type: event_type.to_string(),
+        phase: Some(phase.to_string()),
+        lane: Some("external_adapter".to_string()),
+        backend: Some("external".to_string()),
+        model: None,
+        tool_name: None,
+        duration_ms: None,
+        error_code: None,
+        fallback_reason: None,
+        payload: Some(payload),
+    }
 }
 
-async fn fetch_external_run(
-    pool: &PgPool,
+async fn append_external_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &ExternalRunRow,
+    body: &AppendRunEventBody,
+) -> Result<(), sqlx::Error> {
+    run_execution_events::append_tx(tx, run.id, run.company_id, run.task_id, body).await?;
+    Ok(())
+}
+
+async fn fetch_external_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     run_id: Uuid,
 ) -> Result<Option<ExternalRunRow>, sqlx::Error> {
     sqlx::query_as::<_, ExternalRunRow>(
         r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
            FROM agent_runs
-           WHERE id = $1 AND company_id = $2"#,
+           WHERE id = $1 AND company_id = $2
+           FOR UPDATE"#,
     )
     .bind(run_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn has_runner_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM run_execution_events
+               WHERE run_id = $1
+                 AND event_type IN (
+                     'external_adapter_runner_claimed',
+                     'external_adapter_runner_progress',
+                     'external_adapter_runner_completed'
+                 )
+           )"#,
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
     .await
 }
 
@@ -670,7 +921,7 @@ async fn ensure_wake_refs(
     pool: &PgPool,
     company_id: Uuid,
     body: &ExternalWakeBody,
-) -> Result<(), String> {
+) -> Result<(), ExternalDispatchError> {
     if let Some(task_id) = body.task_id {
         let ok: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND company_id = $2)",
@@ -679,9 +930,11 @@ async fn ensure_wake_refs(
         .bind(company_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| dispatch_database_error(error, "validate wake task reference"))?;
         if !ok {
-            return Err("task_id not in company".to_string());
+            return Err(ExternalDispatchError::InvalidRequest(
+                "task_id not in company".to_string(),
+            ));
         }
     }
     if let Some(agent_id) = body.company_agent_id {
@@ -692,20 +945,129 @@ async fn ensure_wake_refs(
         .bind(company_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| dispatch_database_error(error, "validate wake agent reference"))?;
         if !ok {
-            return Err("company_agent_id not in company".to_string());
+            return Err(ExternalDispatchError::InvalidRequest(
+                "company_agent_id not in company".to_string(),
+            ));
         }
     }
     Ok(())
 }
 
+fn validate_wake_request_config(
+    cfg: &ExternalAdapterConfig,
+    wake_plan: &ExternalAdapterWakePlan,
+) -> Result<(), ExternalDispatchError> {
+    if cfg.mode == ExternalAdapterMode::Noop {
+        return Ok(());
+    }
+
+    reqwest::Method::from_bytes(wake_plan.method.as_bytes()).map_err(|_| {
+        ExternalDispatchError::InvalidRequest("invalid external adapter wake method".to_string())
+    })?;
+    let delivery_url = wake_plan.delivery_url.as_deref().ok_or_else(|| {
+        ExternalDispatchError::InvalidRequest(
+            "external adapter wake URL is required for webhook/bridged mode".to_string(),
+        )
+    })?;
+    let parsed_url = crate::tools::security::validate_outbound_url(delivery_url)
+        .map_err(ExternalDispatchError::InvalidRequest)?;
+    if parsed_url.query_pairs().any(|(name, _)| {
+        let name = name.to_ascii_lowercase();
+        [
+            "token",
+            "secret",
+            "key",
+            "signature",
+            "password",
+            "credential",
+            "bearer",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker))
+    }) {
+        return Err(ExternalDispatchError::InvalidRequest(
+            "credential-shaped URL query parameters are forbidden; use a vault reference"
+                .to_string(),
+        ));
+    }
+    let credential_provider_key = cfg
+        .credential_provider_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if credential_provider_key.is_some() && parsed_url.scheme() != "https" {
+        return Err(ExternalDispatchError::InvalidRequest(
+            "credential-bearing external adapter wakes require HTTPS".to_string(),
+        ));
+    }
+    if credential_provider_key.is_some_and(|value| {
+        value.len() > 128 || value.chars().any(|character| character.is_control())
+    }) {
+        return Err(ExternalDispatchError::InvalidRequest(
+            "credentialProviderKey must be at most 128 printable characters".to_string(),
+        ));
+    }
+
+    let Some(headers) = cfg.headers.as_object() else {
+        if cfg.headers.is_null() {
+            return Ok(());
+        }
+        return Err(ExternalDispatchError::InvalidRequest(
+            "external adapter wake headers must be an object of string values".to_string(),
+        ));
+    };
+    for (name, value) in headers {
+        reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            ExternalDispatchError::InvalidRequest(
+                "invalid external adapter wake header name".to_string(),
+            )
+        })?;
+        let Some(value) = value.as_str() else {
+            return Err(ExternalDispatchError::InvalidRequest(
+                "external adapter wake headers must be an object of string values".to_string(),
+            ));
+        };
+        reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            ExternalDispatchError::InvalidRequest(
+                "invalid external adapter wake header value".to_string(),
+            )
+        })?;
+        if !static_wake_header_allowed(name) {
+            return Err(ExternalDispatchError::InvalidRequest(format!(
+                "external adapter static header {name:?} is not allowlisted; authentication headers require a vault reference"
+            )));
+        }
+    }
+    if let Some(name) = cfg
+        .credential_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if credential_provider_key.is_none() {
+            return Err(ExternalDispatchError::InvalidRequest(
+                "credentialHeader requires credentialProviderKey".to_string(),
+            ));
+        }
+        reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            ExternalDispatchError::InvalidRequest(
+                "invalid external adapter credential header name".to_string(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 async fn maybe_send_wake(
+    pool: &PgPool,
+    company_id: Uuid,
     cfg: &ExternalAdapterConfig,
     wake_plan: &ExternalAdapterWakePlan,
     run: &ExternalRunRow,
     body: &ExternalWakeBody,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, WakeSendError> {
     if cfg.mode == ExternalAdapterMode::Noop {
         return Ok(None);
     }
@@ -717,13 +1079,11 @@ async fn maybe_send_wake(
     } else {
         wake_plan.timeout_ms.clamp(1_000, 120_000)
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(timeout))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let (client, governed_url) = crate::tools::security::governed_outbound_client(url)
+        .await
+        .map_err(WakeSendError::Invalid)?;
     let method = reqwest::Method::from_bytes(wake_plan.method.as_bytes())
-        .map_err(|e| format!("invalid wake method: {e}"))?;
+        .map_err(|error| WakeSendError::Invalid(format!("invalid wake method: {error}")))?;
     let runtime_payload = json!({
         "schema": "hsm.company_os.external_adapter.wake.v1",
         "company_id": run.company_id,
@@ -739,7 +1099,9 @@ async fn maybe_send_wake(
         "wake_plan": wake_plan,
     });
     let payload = merge_payload_template(&cfg.payload_template, runtime_payload);
-    let mut req = client.request(method.clone(), url);
+    let mut req = client
+        .request(method.clone(), governed_url)
+        .timeout(std::time::Duration::from_millis(timeout));
     if let Some(headers) = cfg.headers.as_object() {
         for (key, value) in headers {
             if let Some(v) = value.as_str() {
@@ -747,44 +1109,323 @@ async fn maybe_send_wake(
             }
         }
     }
+    if let Some(provider_key) = cfg
+        .credential_provider_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let secret = super::openapi_connector::resolve_credential(
+            pool,
+            company_id,
+            &provider_key.to_ascii_lowercase(),
+            url,
+        )
+        .await
+        .map_err(|_| WakeSendError::Internal("credential lookup failed".to_string()))?
+        .ok_or_else(|| {
+            WakeSendError::Invalid(
+                "company credential is missing or not authorized for this wake origin".to_string(),
+            )
+        })?;
+        let header_name = cfg
+            .credential_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Authorization");
+        let header_value = if header_name.eq_ignore_ascii_case("authorization") {
+            format!("Bearer {secret}")
+        } else {
+            secret
+        };
+        req = req.header(header_name, header_value);
+    }
     if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
         req = req.json(&payload);
     }
-    let response = req.send().await.map_err(|e| e.to_string())?;
+    let response = req.send().await.map_err(|error| {
+        if error.is_builder() {
+            WakeSendError::Invalid("invalid external adapter wake request".to_string())
+        } else {
+            WakeSendError::Ambiguous(error.to_string())
+        }
+    })?;
     let status = response.status();
-    let text = response.text().await.unwrap_or_default();
+    let text = super::openapi_connector::read_response_capped(response, MAX_WAKE_RESPONSE_BYTES)
+        .await
+        .map_err(WakeSendError::Ambiguous)?;
+    let redacted_text = super::work_package_governance::redact_text(&text);
     if !status.is_success() {
-        return Err(format!(
+        return Err(WakeSendError::Ambiguous(format!(
             "wake endpoint HTTP {}: {}",
             status.as_u16(),
-            text.chars().take(500).collect::<String>()
-        ));
+            redacted_text.chars().take(500).collect::<String>()
+        )));
     }
     Ok(Some(json!({
         "url": url,
         "method": wake_plan.method,
         "status": status.as_u16(),
-        "response_preview": text.chars().take(1000).collect::<String>(),
+        "response_preview": redacted_text.chars().take(1000).collect::<String>(),
     })))
+}
+
+async fn settle_wake_failure(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    wake_error: &str,
+    failure_kind: WakeDeliveryFailureKind,
+) -> Result<(), ExternalMutationError> {
+    let mut tx = pool.begin().await?;
+    let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
+        return Err(ExternalMutationError::NotFound);
+    };
+    if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
+        return Err(ExternalMutationError::Conflict(
+            "run is not an external adapter run",
+        ));
+    }
+    let has_runner_receipt = has_runner_receipt_tx(&mut tx, run.id).await?;
+    let preserve_execution_state = failure_kind == WakeDeliveryFailureKind::Ambiguous
+        || run.status != "running"
+        || has_runner_receipt;
+    let wake_delivery_state = if has_runner_receipt {
+        "confirmed_by_runner"
+    } else if failure_kind == WakeDeliveryFailureKind::Ambiguous {
+        "unknown"
+    } else {
+        "failed"
+    };
+    let mut meta_patch = json!({
+        "wake_error": wake_error,
+        "wake_delivery_state": wake_delivery_state,
+        "wake_delivery_failure_kind": match failure_kind {
+            WakeDeliveryFailureKind::Definitive => "definitive",
+            WakeDeliveryFailureKind::Ambiguous => "ambiguous",
+        },
+        "last_event": "wake_failed",
+    });
+    if !preserve_execution_state {
+        if let Some(patch) = meta_patch.as_object_mut() {
+            patch.insert("terminal_status".to_string(), json!("error"));
+            patch.insert("execution_verified".to_string(), json!(false));
+        }
+    }
+    let meta = mark_external_meta(run.meta.0.clone(), meta_patch);
+    let updated = if !preserve_execution_state {
+        sqlx::query_as::<_, ExternalRunRow>(
+            r#"UPDATE agent_runs
+               SET status = 'error', summary = $3, finished_at = now(), meta = $4
+               WHERE id = $1
+                 AND company_id = $2
+                 AND external_system = 'external_adapter'
+                 AND status = 'running'
+                 AND meta->>'execution_mode' = 'external_adapter'
+                 AND meta #>> '{external_adapter,wake_delivery_state}' = 'pending'
+               RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
+        )
+        .bind(run.id)
+        .bind(run.company_id)
+        .bind("External adapter wake failed.")
+        .bind(SqlxJson(meta))
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, ExternalRunRow>(
+            r#"UPDATE agent_runs
+               SET meta = $4
+               WHERE id = $1
+                 AND company_id = $2
+                 AND status = $3
+                 AND external_system = 'external_adapter'
+                 AND meta->>'execution_mode' = 'external_adapter'
+                 AND meta #>> '{external_adapter,wake_delivery_state}' = 'pending'
+               RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
+        )
+        .bind(run.id)
+        .bind(run.company_id)
+        .bind(&run.status)
+        .bind(SqlxJson(meta))
+        .fetch_optional(&mut *tx)
+        .await?
+    }
+    .ok_or(ExternalMutationError::Conflict(
+        "external adapter run changed before wake failure settlement",
+    ))?;
+    let event_body = external_event_body(
+        "external_adapter_wake_failed",
+        "wake",
+        json!({
+            "error": wake_error,
+            "delivery_outcome": wake_delivery_state,
+        }),
+    );
+    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    tx.commit().await?;
+    run_execution_events::record_reputation_after_commit(
+        pool,
+        updated.id,
+        updated.company_id,
+        updated.task_id,
+        &event_body,
+    )
+    .await;
+    Ok(())
+}
+
+async fn ensure_existing_wake_is_replayable(
+    pool: &PgPool,
+    run: &ExternalRunRow,
+) -> Result<(), ExternalDispatchError> {
+    let mode = run
+        .meta
+        .0
+        .pointer("/external_adapter/wake_plan/mode")
+        .and_then(Value::as_str);
+    if mode == Some("noop") {
+        return Ok(());
+    }
+    match run
+        .meta
+        .0
+        .pointer("/external_adapter/wake_delivery_state")
+        .and_then(Value::as_str)
+    {
+        Some("sent")
+        | Some("failed")
+        | Some("not_required")
+        | Some("confirmed_by_runner")
+        | Some("timed_out") => return Ok(()),
+        Some("pending") => {
+            return Err(ExternalDispatchError::Conflict(
+                "external adapter wake delivery proof is pending".to_string(),
+            ))
+        }
+        Some("unknown") => {
+            return Err(ExternalDispatchError::Conflict(
+                "external adapter wake delivery outcome is unknown".to_string(),
+            ))
+        }
+        _ => {}
+    }
+
+    let terminal_delivery_receipt_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM run_execution_events
+               WHERE run_id = $1
+                 AND company_id = $2
+                 AND task_id IS NOT DISTINCT FROM $3
+                 AND event_type IN (
+                     'external_adapter_wake_sent',
+                     'external_adapter_wake_failed'
+                 )
+           )"#,
+    )
+    .bind(run.id)
+    .bind(run.company_id)
+    .bind(run.task_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| dispatch_database_error(error, "inspect wake delivery receipts"))?;
+    if terminal_delivery_receipt_exists {
+        Ok(())
+    } else {
+        Err(ExternalDispatchError::Conflict(
+            "external adapter wake delivery proof is pending".to_string(),
+        ))
+    }
+}
+
+async fn record_wake_sent(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    delivery_payload: Value,
+) -> Result<ExternalRunRow, ExternalMutationError> {
+    let mut tx = pool.begin().await?;
+    let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
+        return Err(ExternalMutationError::NotFound);
+    };
+    if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
+        return Err(ExternalMutationError::Conflict(
+            "run is not an external adapter run",
+        ));
+    }
+    let delivery_state = run
+        .meta
+        .0
+        .pointer("/external_adapter/wake_delivery_state")
+        .and_then(Value::as_str);
+    if delivery_state != Some("pending") {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter wake delivery is not pending",
+        ));
+    }
+
+    let meta = mark_external_meta(
+        run.meta.0.clone(),
+        json!({
+            "wake_delivery_state": "sent",
+            "last_event": "wake_sent",
+            "last_event_payload": delivery_payload,
+        }),
+    );
+    let updated = sqlx::query_as::<_, ExternalRunRow>(
+        r#"UPDATE agent_runs
+           SET meta = $3
+           WHERE id = $1
+             AND company_id = $2
+             AND external_system = 'external_adapter'
+             AND meta->>'execution_mode' = 'external_adapter'
+             AND meta #>> '{external_adapter,wake_delivery_state}' = 'pending'
+           RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
+    )
+    .bind(run.id)
+    .bind(run.company_id)
+    .bind(SqlxJson(meta))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ExternalMutationError::Conflict(
+        "external adapter run changed before wake delivery receipt",
+    ))?;
+    let event_body = external_event_body("external_adapter_wake_sent", "wake", delivery_payload);
+    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    tx.commit().await?;
+    run_execution_events::record_reputation_after_commit(
+        pool,
+        updated.id,
+        updated.company_id,
+        updated.task_id,
+        &event_body,
+    )
+    .await;
+    Ok(updated)
 }
 
 pub async fn dispatch_external_wake(
     pool: &PgPool,
     company_id: Uuid,
     body: ExternalWakeBody,
-) -> Result<Value, String> {
-    ensure_wake_refs(pool, company_id, &body).await?;
+) -> Result<Value, ExternalDispatchError> {
     let adapter_config = body_adapter_config(&body);
+    let cfg = parse_config(&adapter_config).map_err(|_| {
+        ExternalDispatchError::InvalidRequest("invalid external adapter config shape".to_string())
+    })?;
+    let wake_plan = build_wake_plan_from_config(&cfg);
+    validate_wake_request_config(&cfg, &wake_plan)?;
     let diagnostics = diagnose_config(&adapter_config);
     if diagnostics.status == "fail" {
-        return Err(format!(
+        return Err(ExternalDispatchError::InvalidRequest(format!(
             "external adapter config failed diagnostics: {:?}",
             diagnostics.checks
-        ));
+        )));
     }
-    let cfg = parse_config(&adapter_config);
-    let wake_plan = build_wake_plan(&adapter_config);
-    let ext_run_id = clean_opt_string(&body.external_run_id).unwrap_or_else(|| {
+    ensure_wake_refs(pool, company_id, &body).await?;
+    let request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
+    let explicit_ext_run_id = clean_opt_string(&body.external_run_id);
+    let base_ext_run_id = explicit_ext_run_id.clone().unwrap_or_else(|| {
         format!(
             "external-wake:{}",
             body.task_id
@@ -793,27 +1434,69 @@ pub async fn dispatch_external_wake(
         )
     });
 
-    if let Some(existing) = sqlx::query_as::<_, ExternalRunRow>(
-        r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
-           FROM agent_runs
-           WHERE company_id = $1 AND external_system = 'external_adapter' AND external_run_id = $2"#,
-    )
-    .bind(company_id)
-    .bind(&ext_run_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    {
-        return Ok(json!({
-            "run": existing_to_json(&existing),
-            "wakePlan": wake_plan,
-            "diagnostics": diagnostics,
-            "idempotent": true,
-        }));
-    }
+    let ext_run_id = if explicit_ext_run_id.is_some() {
+        if let Some(existing) = sqlx::query_as::<_, ExternalRunRow>(
+            r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
+               FROM agent_runs
+               WHERE company_id = $1 AND external_system = 'external_adapter' AND external_run_id = $2"#,
+        )
+        .bind(company_id)
+        .bind(&base_ext_run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| dispatch_database_error(error, "lookup explicit wake idempotency key"))?
+        {
+            ensure_existing_wake_matches_request(&existing, &body, &request_identity)?;
+            ensure_existing_wake_is_replayable(pool, &existing).await?;
+            return Ok(idempotent_wake_response(
+                &existing,
+                &wake_plan,
+                &diagnostics,
+            ));
+        }
+        base_ext_run_id
+    } else if body.task_id.is_some() {
+        let latest = sqlx::query_as::<_, ExternalRunRow>(
+            r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
+               FROM agent_runs
+               WHERE company_id = $1
+                 AND external_system = 'external_adapter'
+                 AND (external_run_id = $2 OR external_run_id LIKE $2 || ':rerun:%')
+               ORDER BY started_at DESC, id DESC
+               LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(&base_ext_run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| dispatch_database_error(error, "lookup implicit wake idempotency key"))?;
+
+        match latest {
+            Some(existing) if existing.status == "running" => {
+                ensure_existing_wake_matches_request(&existing, &body, &request_identity)?;
+                ensure_existing_wake_is_replayable(pool, &existing).await?;
+                return Ok(idempotent_wake_response(
+                    &existing,
+                    &wake_plan,
+                    &diagnostics,
+                ));
+            }
+            Some(existing) => {
+                ensure_existing_wake_is_replayable(pool, &existing).await?;
+                format!("{base_ext_run_id}:rerun:{}", existing.id)
+            }
+            None => base_ext_run_id,
+        }
+    } else {
+        base_ext_run_id
+    };
 
     let meta = external_adapter_meta(&adapter_config, &wake_plan, &diagnostics, &body);
-    let run = sqlx::query_as::<_, ExternalRunRow>(
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| dispatch_database_error(error, "begin wake creation transaction"))?;
+    let inserted = sqlx::query_as::<_, ExternalRunRow>(
         r#"INSERT INTO agent_runs
            (company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
            VALUES ($1, $2, $3, $4, 'external_adapter', 'running', $5, $6)
@@ -825,13 +1508,43 @@ pub async fn dispatch_external_wake(
     .bind(&ext_run_id)
     .bind("External adapter wake created; waiting for runner.")
     .bind(SqlxJson(meta))
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    .fetch_one(&mut *tx)
+    .await;
+    let run = match inserted {
+        Ok(run) => run,
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+            tx.rollback().await.map_err(|error| {
+                dispatch_database_error(error, "roll back duplicate wake creation")
+            })?;
+            let existing = sqlx::query_as::<_, ExternalRunRow>(
+                r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
+                   FROM agent_runs
+                   WHERE company_id = $1
+                     AND external_system = 'external_adapter'
+                     AND external_run_id = $2"#,
+            )
+            .bind(company_id)
+            .bind(&ext_run_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| dispatch_database_error(error, "load duplicate wake"))?;
+            ensure_existing_wake_matches_request(&existing, &body, &request_identity)?;
+            ensure_existing_wake_is_replayable(pool, &existing).await?;
+            return Ok(idempotent_wake_response(
+                &existing,
+                &wake_plan,
+                &diagnostics,
+            ));
+        }
+        Err(error) => {
+            return Err(dispatch_database_error(
+                error,
+                "insert external adapter wake run",
+            ))
+        }
+    };
 
-    append_external_event(
-        pool,
-        &run,
+    let creation_event = external_event_body(
         "external_adapter_wake_created",
         "wake",
         json!({
@@ -840,23 +1553,62 @@ pub async fn dispatch_external_wake(
             "server_runs_model": false,
             "emits_usage_or_cost": false,
         }),
-    )
-    .await;
+    );
+    append_external_event_tx(&mut tx, &run, &creation_event)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                target: "hsm.external_adapter",
+                %company_id,
+                run_id = %run.id,
+                %error,
+                "wake creation receipt transaction failed"
+            );
+            ExternalDispatchError::Internal("external adapter wake creation receipt failed")
+        })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(
+            target: "hsm.external_adapter",
+            %company_id,
+            run_id = %run.id,
+            %error,
+            "wake creation transaction commit failed"
+        );
+        ExternalDispatchError::Internal("external adapter wake creation commit failed")
+    })?;
 
-    match maybe_send_wake(&cfg, &wake_plan, &run, &body).await {
+    match maybe_send_wake(pool, company_id, &cfg, &wake_plan, &run, &body).await {
         Ok(delivery) => {
-            if let Some(delivery_payload) = delivery.as_ref() {
-                append_external_event(
-                    pool,
-                    &run,
-                    "external_adapter_wake_sent",
-                    "wake",
-                    delivery_payload.clone(),
-                )
-                .await;
-            }
+            let response_run = if let Some(delivery_payload) = delivery.as_ref() {
+                record_wake_sent(pool, company_id, run.id, delivery_payload.clone())
+                    .await
+                    .map_err(|error| {
+                        if let ExternalMutationError::Database(ref database_error) = error {
+                            tracing::error!(
+                                target: "hsm.external_adapter",
+                                %company_id,
+                                run_id = %run.id,
+                                error = %database_error,
+                                "wake delivery succeeded but its receipt transaction failed"
+                            );
+                        } else {
+                            tracing::warn!(
+                                target: "hsm.external_adapter",
+                                %company_id,
+                                run_id = %run.id,
+                                ?error,
+                                "wake delivery succeeded but its receipt was fenced"
+                            );
+                        }
+                        ExternalDispatchError::Internal(
+                            "external adapter wake delivery receipt failed",
+                        )
+                    })?
+            } else {
+                run
+            };
             Ok(json!({
-                "run": existing_to_json(&run),
+                "run": existing_to_json(&response_run),
                 "wakePlan": wake_plan,
                 "diagnostics": diagnostics,
                 "delivery": delivery,
@@ -864,24 +1616,50 @@ pub async fn dispatch_external_wake(
             }))
         }
         Err(error) => {
-            append_external_event(
+            settle_wake_failure(
                 pool,
-                &run,
-                "external_adapter_wake_failed",
-                "wake",
-                json!({ "error": error }),
+                company_id,
+                run.id,
+                error.message(),
+                error.failure_kind(),
             )
-            .await;
-            let meta = mark_external_meta(run.meta.0.clone(), json!({ "wake_error": error }));
-            let _ = sqlx::query(
-                "UPDATE agent_runs SET status = 'error', summary = $2, finished_at = now(), meta = $3 WHERE id = $1",
-            )
-            .bind(run.id)
-            .bind("External adapter wake failed.")
-            .bind(SqlxJson(meta))
-            .execute(pool)
-            .await;
-            Err("external adapter wake failed".to_string())
+            .await
+            .map_err(|settlement_error| {
+                match settlement_error {
+                    ExternalMutationError::Database(ref database_error) => tracing::error!(
+                        target: "hsm.external_adapter",
+                        %company_id,
+                        run_id = %run.id,
+                        error = %database_error,
+                        "wake failure receipt transaction failed"
+                    ),
+                    ExternalMutationError::NotFound => tracing::error!(
+                        target: "hsm.external_adapter",
+                        %company_id,
+                        run_id = %run.id,
+                        "wake failure settlement lost its run"
+                    ),
+                    ExternalMutationError::Conflict(reason) => tracing::warn!(
+                        target: "hsm.external_adapter",
+                        %company_id,
+                        run_id = %run.id,
+                        %reason,
+                        "wake failure settlement was fenced by a newer state"
+                    ),
+                }
+                ExternalDispatchError::Internal("external adapter wake failure settlement failed")
+            })?;
+            match error {
+                WakeSendError::Invalid(message) => {
+                    Err(ExternalDispatchError::InvalidRequest(message))
+                }
+                WakeSendError::Ambiguous(_) => Err(ExternalDispatchError::Upstream(
+                    "external adapter wake failed",
+                )),
+                WakeSendError::Internal(_) => Err(ExternalDispatchError::Internal(
+                    "external adapter wake client failed",
+                )),
+            }
         }
     }
 }
@@ -899,26 +1677,142 @@ fn existing_to_json(run: &ExternalRunRow) -> Value {
     })
 }
 
-pub async fn reconcile_bridged_runs(pool: &PgPool, company_id: Uuid) -> Result<Value, String> {
+async fn fetch_reconcile_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<LockedReconcileRunRow>, sqlx::Error> {
+    sqlx::query_as::<_, LockedReconcileRunRow>(
+        r#"SELECT ar.id, ar.company_id, ar.started_at, ar.meta
+           FROM agent_runs ar
+           WHERE ar.id = $1
+             AND ar.company_id = $2
+             AND ar.external_system = 'external_adapter'
+             AND ar.status = 'running'
+             AND ar.meta->>'execution_mode' = 'external_adapter'
+             AND ar.meta #>> '{external_adapter,wake_plan,mode}' = 'bridged'
+           FOR UPDATE OF ar"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn fetch_reconcile_activity_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+) -> Result<ReconcileActivity, sqlx::Error> {
+    sqlx::query_as::<_, ReconcileActivity>(
+        r#"SELECT
+               MAX(ts) FILTER (
+                   WHERE event_type IN (
+                       'external_adapter_runner_claimed',
+                       'external_adapter_runner_progress'
+                   )
+               ) AS last_runner_event_at,
+               COALESCE(
+                   bool_or(event_type IN (
+                       'external_adapter_runner_claimed',
+                       'external_adapter_runner_progress'
+                   )),
+                   false
+               ) AS claimed
+           FROM run_execution_events
+           WHERE run_id = $1"#,
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn settle_reconcile_candidate(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<(ExternalRunRow, ReconcileDecision)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(locked) = fetch_reconcile_run_tx(&mut tx, company_id, run_id).await? else {
+        return Ok(None);
+    };
+    let activity = fetch_reconcile_activity_tx(&mut tx, locked.id).await?;
+    let row = ReconcileRunRow {
+        id: locked.id,
+        company_id: locked.company_id,
+        started_at: locked.started_at,
+        last_runner_event_at: activity.last_runner_event_at,
+        claimed: activity.claimed,
+        meta: locked.meta,
+    };
+    let Some(decision) = classify_bridged_timeout(&row, Utc::now()) else {
+        return Ok(None);
+    };
+    let payload = json!({
+        "reason": decision.reason,
+        "elapsed_ms": decision.elapsed_ms,
+        "limit_ms": decision.limit_ms,
+        "started_at": row.started_at,
+        "last_runner_event_at": row.last_runner_event_at,
+        "claimed": row.claimed,
+    });
+    let mut meta_patch = json!({
+        "last_event": decision.event_type,
+        "last_event_payload": payload,
+        "reconcile_reason": decision.reason,
+        "terminal_status": "error",
+        "execution_verified": false,
+    });
+    if matches!(
+        row.meta
+            .0
+            .pointer("/external_adapter/wake_delivery_state")
+            .and_then(Value::as_str),
+        Some("pending" | "unknown")
+    ) {
+        if let Some(patch) = meta_patch.as_object_mut() {
+            patch.insert("wake_delivery_state".to_string(), json!("timed_out"));
+        }
+    }
+    let meta = mark_external_meta(row.meta.0.clone(), meta_patch);
+    let updated = sqlx::query_as::<_, ExternalRunRow>(
+        r#"UPDATE agent_runs
+           SET status = 'error', summary = $3, finished_at = now(), meta = $4
+           WHERE id = $1
+             AND company_id = $2
+             AND external_system = 'external_adapter'
+             AND status = 'running'
+             AND meta->>'execution_mode' = 'external_adapter'
+             AND meta #>> '{external_adapter,wake_plan,mode}' = 'bridged'
+           RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
+    )
+    .bind(row.id)
+    .bind(row.company_id)
+    .bind(decision.summary)
+    .bind(SqlxJson(meta))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(sqlx::Error::RowNotFound)?;
+    let event_body = external_event_body(decision.event_type, decision.phase, payload);
+    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    tx.commit().await?;
+    run_execution_events::record_reputation_after_commit(
+        pool,
+        updated.id,
+        updated.company_id,
+        updated.task_id,
+        &event_body,
+    )
+    .await;
+    Ok(Some((updated, decision)))
+}
+
+pub async fn reconcile_bridged_runs(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Value, ExternalDispatchError> {
     let now = Utc::now();
-    let rows = sqlx::query_as::<_, ReconcileRunRow>(
-        r#"SELECT ar.id, ar.company_id, ar.task_id, ar.company_agent_id, ar.external_run_id,
-                  ar.status, ar.started_at, ar.meta,
-                  (
-                    SELECT MAX(ree.ts)
-                    FROM run_execution_events ree
-                    WHERE ree.run_id = ar.id
-                      AND ree.event_type IN (
-                        'external_adapter_runner_claimed',
-                        'external_adapter_runner_progress'
-                      )
-                  ) AS last_runner_event_at,
-                  EXISTS (
-                    SELECT 1
-                    FROM run_execution_events ree
-                    WHERE ree.run_id = ar.id
-                      AND ree.event_type = 'external_adapter_runner_claimed'
-                  ) AS claimed
+    let run_ids = sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT ar.id
            FROM agent_runs ar
            WHERE ar.company_id = $1
              AND ar.external_system = 'external_adapter'
@@ -931,54 +1825,28 @@ pub async fn reconcile_bridged_runs(pool: &PgPool, company_id: Uuid) -> Result<V
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| {
+        reconcile_database_error(
+            error,
+            "list bridged reconciliation candidates",
+            company_id,
+            None,
+        )
+    })?;
 
     let mut reconciled = Vec::new();
-    for row in rows {
-        let Some(decision) = classify_bridged_timeout(&row, now) else {
-            continue;
-        };
-        let run = external_run_from_reconcile(&row);
-        let payload = json!({
-            "reason": decision.reason,
-            "elapsed_ms": decision.elapsed_ms,
-            "limit_ms": decision.limit_ms,
-            "started_at": row.started_at,
-            "last_runner_event_at": row.last_runner_event_at,
-            "claimed": row.claimed,
-        });
-        append_external_event(
-            pool,
-            &run,
-            decision.event_type,
-            decision.phase,
-            payload.clone(),
-        )
-        .await;
-        let meta = mark_external_meta(
-            row.meta.0.clone(),
-            json!({
-                "last_event": decision.event_type,
-                "last_event_payload": payload,
-                "reconcile_reason": decision.reason,
-                "terminal_status": "error",
-                "execution_verified": false,
-            }),
-        );
-        let updated = sqlx::query_as::<_, ExternalRunRow>(
-            r#"UPDATE agent_runs
-               SET status = 'error', summary = $2, finished_at = now(), meta = $3
-               WHERE id = $1 AND status = 'running'
-               RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
-        )
-        .bind(row.id)
-        .bind(decision.summary)
-        .bind(SqlxJson(meta))
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        if let Some(updated) = updated {
+    for run_id in run_ids {
+        if let Some((updated, decision)) = settle_reconcile_candidate(pool, company_id, run_id)
+            .await
+            .map_err(|error| {
+                reconcile_database_error(
+                    error,
+                    "settle bridged reconciliation candidate",
+                    company_id,
+                    Some(run_id),
+                )
+            })?
+        {
             reconciled.push(json!({
                 "run": existing_to_json(&updated),
                 "event": decision.event_type,
@@ -995,6 +1863,76 @@ pub async fn reconcile_bridged_runs(pool: &PgPool, company_id: Uuid) -> Result<V
     }))
 }
 
+/// Reconcile every tenant that currently has a running bridged external run.
+/// This is the scheduler entry point; the company-scoped HTTP endpoint remains
+/// an operator aid, not the only way stale runs reach a terminal state.
+pub async fn reconcile_all_bridged_runs(pool: &PgPool) -> Result<u64, ExternalDispatchError> {
+    let company_ids = sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT DISTINCT company_id
+           FROM agent_runs
+           WHERE external_system = 'external_adapter'
+             AND status = 'running'
+             AND meta->>'execution_mode' = 'external_adapter'
+             AND meta #>> '{external_adapter,wake_plan,mode}' = 'bridged'
+           ORDER BY company_id
+           LIMIT 500"#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        reconcile_database_error(
+            error,
+            "list external-adapter reconciliation tenants",
+            Uuid::nil(),
+            None,
+        )
+    })?;
+
+    let mut reconciled = 0_u64;
+    for company_id in company_ids {
+        let result = reconcile_bridged_runs(pool, company_id).await?;
+        reconciled =
+            reconciled.saturating_add(result.get("count").and_then(Value::as_u64).unwrap_or(0));
+    }
+    Ok(reconciled)
+}
+
+fn external_reconciler_enabled() -> bool {
+    std::env::var("HSM_EXTERNAL_ADAPTER_RECONCILE")
+        .map(|value| value.trim() != "0")
+        .unwrap_or(true)
+}
+
+/// Start the fail-soft stale bridged-run reconciler. Runs immediately and then
+/// every 30 seconds; set `HSM_EXTERNAL_ADAPTER_RECONCILE=0` to disable it.
+pub fn start_external_adapter_reconciler(pool: PgPool) {
+    if !external_reconciler_enabled() {
+        tracing::info!(
+            target: "hsm.external_adapter",
+            "external adapter reconciler disabled via HSM_EXTERNAL_ADAPTER_RECONCILE=0"
+        );
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            match reconcile_all_bridged_runs(&pool).await {
+                Ok(count) if count > 0 => tracing::info!(
+                    target: "hsm.external_adapter",
+                    count,
+                    "scheduled external adapter reconciliation settled stale run(s)"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    target: "hsm.external_adapter",
+                    %error,
+                    "scheduled external adapter reconciliation tick failed"
+                ),
+            }
+            tokio::time::sleep(EXTERNAL_RECONCILE_INTERVAL).await;
+        }
+    });
+}
+
 async fn post_wake(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -1005,7 +1943,10 @@ async fn post_wake(
     };
     let response = dispatch_external_wake(pool, company_id, body)
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+        .map_err(|error| {
+            let status = error.status_code();
+            (status, Json(json!({ "error": error.to_string() })))
+        })?;
     let status = if response.get("idempotent").and_then(|v| v.as_bool()) == Some(true) {
         StatusCode::OK
     } else {
@@ -1023,11 +1964,9 @@ async fn post_reconcile(
     };
     let response = reconcile_bridged_runs(pool, company_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e })),
-            )
+        .map_err(|error| {
+            let status = error.status_code();
+            (status, Json(json!({ "error": error.to_string() })))
         })?;
     Ok(Json(response))
 }
@@ -1056,37 +1995,23 @@ async fn post_complete(
     runner_event(st, company_id, run_id, "complete", body).await
 }
 
-async fn runner_event(
-    st: ConsoleState,
+async fn apply_runner_event(
+    pool: &PgPool,
     company_id: Uuid,
     run_id: Uuid,
     kind: &str,
     body: RunnerEventBody,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = st.company_db else {
-        return Err(no_db());
+) -> Result<ExternalRunRow, ExternalMutationError> {
+    let (event_type, phase) = match kind {
+        "claim" => ("external_adapter_runner_claimed", "claim"),
+        "progress" => ("external_adapter_runner_progress", "progress"),
+        "complete" => ("external_adapter_runner_completed", "complete"),
+        _ => {
+            return Err(ExternalMutationError::Conflict(
+                "unsupported external runner event",
+            ))
+        }
     };
-    let Some(run) = fetch_external_run(pool, company_id, run_id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?
-    else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "run not found" })),
-        ));
-    };
-    if run.meta.0.get("execution_mode").and_then(|v| v.as_str()) != Some("external_adapter") {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "run is not an external adapter run" })),
-        ));
-    }
-
     let runner_id =
         clean_opt_string(&body.runner_id).unwrap_or_else(|| "external-runner".to_string());
     let payload = json!({
@@ -1098,17 +2023,9 @@ async fn runner_event(
         "error": clean_opt_string(&body.error),
         "payload": body.payload.clone().unwrap_or_else(|| json!({})),
     });
-    let (event_type, phase) = match kind {
-        "claim" => ("external_adapter_runner_claimed", "claim"),
-        "progress" => ("external_adapter_runner_progress", "progress"),
-        "complete" => ("external_adapter_runner_completed", "complete"),
-        _ => ("external_adapter_runner_event", "event"),
-    };
-    append_external_event(pool, &run, event_type, phase, payload.clone()).await;
-
-    let mut status = run.status.clone();
+    let mut status = "running".to_string();
     let mut summary = clean_opt_string(&body.summary).or_else(|| clean_opt_string(&body.message));
-    let mut finished = false;
+    let finished = kind == "complete";
     let mut meta_patch = json!({
         "last_runner_id": runner_id,
         "last_event": kind,
@@ -1118,7 +2035,7 @@ async fn runner_event(
         summary.get_or_insert_with(|| "External runner claimed wake.".to_string());
     } else if kind == "progress" {
         summary.get_or_insert_with(|| "External runner reported progress.".to_string());
-    } else if kind == "complete" {
+    } else {
         let normalized = clean_opt_string(&body.status)
             .unwrap_or_else(|| {
                 if body.error.is_some() {
@@ -1133,7 +2050,6 @@ async fn runner_event(
             "cancelled" | "canceled" => "cancelled".to_string(),
             _ => "error".to_string(),
         };
-        finished = true;
         summary.get_or_insert_with(|| {
             if status == "success" {
                 "External runner completed successfully.".to_string()
@@ -1147,39 +2063,131 @@ async fn runner_event(
             obj.insert("execution_verified".to_string(), json!(status == "success"));
         }
     }
+
+    let mut tx = pool.begin().await?;
+    let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
+        return Err(ExternalMutationError::NotFound);
+    };
+    if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
+        return Err(ExternalMutationError::Conflict(
+            "run is not an external adapter run",
+        ));
+    }
+    if run.status != "running" {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter run is no longer running",
+        ));
+    }
+
+    if run
+        .meta
+        .0
+        .pointer("/external_adapter/wake_delivery_state")
+        .and_then(Value::as_str)
+        == Some("unknown")
+    {
+        if let Some(patch) = meta_patch.as_object_mut() {
+            patch.insert(
+                "wake_delivery_state".to_string(),
+                json!("confirmed_by_runner"),
+            );
+        }
+    }
     let meta = mark_external_meta(run.meta.0.clone(), meta_patch);
     let updated = if finished {
         sqlx::query_as::<_, ExternalRunRow>(
             r#"UPDATE agent_runs
-               SET status = $2, summary = COALESCE($3, summary), finished_at = now(), meta = $4
+               SET status = $3, summary = COALESCE($4, summary), finished_at = now(), meta = $5
                WHERE id = $1
+                 AND company_id = $2
+                 AND external_system = 'external_adapter'
+                 AND status = 'running'
+                 AND meta->>'execution_mode' = 'external_adapter'
                RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
         )
         .bind(run.id)
+        .bind(run.company_id)
         .bind(&status)
         .bind(summary)
         .bind(SqlxJson(meta))
-        .fetch_one(pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?
     } else {
         sqlx::query_as::<_, ExternalRunRow>(
             r#"UPDATE agent_runs
-               SET status = 'running', summary = COALESCE($2, summary), meta = $3
+               SET summary = COALESCE($3, summary), meta = $4
                WHERE id = $1
+                 AND company_id = $2
+                 AND external_system = 'external_adapter'
+                 AND status = 'running'
+                 AND meta->>'execution_mode' = 'external_adapter'
                RETURNING id, company_id, task_id, company_agent_id, external_run_id, status, meta"#,
         )
         .bind(run.id)
+        .bind(run.company_id)
         .bind(summary)
         .bind(SqlxJson(meta))
-        .fetch_one(pool)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?
     }
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .ok_or(ExternalMutationError::Conflict(
+        "external adapter run changed before runner event settlement",
+    ))?;
+    let event_body = external_event_body(event_type, phase, payload);
+    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    tx.commit().await?;
+    run_execution_events::record_reputation_after_commit(
+        pool,
+        updated.id,
+        updated.company_id,
+        updated.task_id,
+        &event_body,
+    )
+    .await;
+    Ok(updated)
+}
+
+async fn runner_event(
+    st: ConsoleState,
+    company_id: Uuid,
+    run_id: Uuid,
+    kind: &str,
+    body: RunnerEventBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let event_type = match kind {
+        "claim" => "external_adapter_runner_claimed",
+        "progress" => "external_adapter_runner_progress",
+        "complete" => "external_adapter_runner_completed",
+        _ => "external_adapter_runner_event",
+    };
+    let updated = apply_runner_event(pool, company_id, run_id, kind, body)
+        .await
+        .map_err(|error| match error {
+            ExternalMutationError::NotFound => (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "run not found" })),
+            ),
+            ExternalMutationError::Conflict(reason) => {
+                (StatusCode::CONFLICT, Json(json!({ "error": reason })))
+            }
+            ExternalMutationError::Database(error) => {
+                tracing::error!(
+                    target: "hsm.external_adapter",
+                    %company_id,
+                    %run_id,
+                    %kind,
+                    %error,
+                    "runner event receipt transaction failed"
+                );
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "external adapter runner event transaction failed" })),
+                )
+            }
+        })?;
 
     Ok(Json(
         json!({ "run": existing_to_json(&updated), "event": event_type }),
@@ -1219,6 +2227,97 @@ pub fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
 
+    async fn reject_external_event(pool: &PgPool, event_type: &str) {
+        assert!(
+            event_type
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+            "test event type must be safe to embed in DDL"
+        );
+        sqlx::query(&format!(
+            "ALTER TABLE run_execution_events ADD CONSTRAINT reject_selected_external_event CHECK (event_type <> '{event_type}')"
+        ))
+        .execute(pool)
+        .await
+        .expect("install receipt failure constraint");
+    }
+
+    async fn seed_wake_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id, title, state, priority, display_number) VALUES ($1, 'External wake', 'open', 0, 1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed task");
+        (company_id, task_id)
+    }
+
+    async fn seed_overdue_bridged_run(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO agent_runs (
+                   company_id, task_id, external_run_id, external_system, status, summary,
+                   started_at, meta
+               ) VALUES (
+                   $1, $2, $3, 'external_adapter', 'running', 'Waiting for bridged runner',
+                   now() - interval '5 seconds', $4
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(format!("external-overdue-{task_id}"))
+        .bind(SqlxJson(json!({
+            "execution_mode": "external_adapter",
+            "execution_verified": false,
+            "adapter_type": "external",
+            "external_adapter": {
+                "wake_delivery_state": "unknown",
+                "wake_plan": {
+                    "mode": "bridged",
+                    "claim_grace_ms": 10,
+                    "bridged_timeout_ms": 100_000,
+                    "bridged_max_ms": 100_000
+                }
+            }
+        })))
+        .fetch_one(pool)
+        .await
+        .expect("seed overdue bridged run")
+    }
+
+    fn noop_wake(task_id: Uuid) -> ExternalWakeBody {
+        ExternalWakeBody {
+            task_id: Some(task_id),
+            adapter_config: Some(json!({"mode": "noop"})),
+            ..ExternalWakeBody::default()
+        }
+    }
+
+    fn runner_progress(message: &str) -> RunnerEventBody {
+        RunnerEventBody {
+            runner_id: Some("runner-test".to_string()),
+            message: Some(message.to_string()),
+            progress: Some(0.5),
+            ..RunnerEventBody::default()
+        }
+    }
+
+    fn runner_complete(status: &str) -> RunnerEventBody {
+        RunnerEventBody {
+            runner_id: Some("runner-test".to_string()),
+            status: Some(status.to_string()),
+            summary: Some(format!("runner completed with {status}")),
+            ..RunnerEventBody::default()
+        }
+    }
+
     fn bridged_reconcile_row(
         now: DateTime<Utc>,
         started_age_ms: i64,
@@ -1228,10 +2327,6 @@ mod tests {
         ReconcileRunRow {
             id: Uuid::nil(),
             company_id: Uuid::nil(),
-            task_id: None,
-            company_agent_id: None,
-            external_run_id: Some("external-test".to_string()),
-            status: "running".to_string(),
             started_at: now - chrono::Duration::milliseconds(started_age_ms),
             last_runner_event_at: last_runner_age_ms
                 .map(|age| now - chrono::Duration::milliseconds(age)),
@@ -1252,7 +2347,7 @@ mod tests {
 
     #[test]
     fn noop_plan_is_cost_safe_and_has_no_usage() {
-        let plan = build_wake_plan(&json!({"mode": "noop"}));
+        let plan = build_wake_plan(&json!({"mode": "noop"})).expect("valid noop config");
 
         assert_eq!(plan.mode, ExternalAdapterMode::Noop);
         assert!(!plan.server_runs_model);
@@ -1266,7 +2361,8 @@ mod tests {
         let plan = build_wake_plan(&json!({
             "mode": "bridged",
             "url": "https://runner.example/wake"
-        }));
+        }))
+        .expect("valid bridged config");
 
         assert_eq!(plan.mode, ExternalAdapterMode::Bridged);
         assert_eq!(plan.claim_grace_ms, DEFAULT_CLAIM_GRACE_MS);
@@ -1302,6 +2398,184 @@ mod tests {
             .checks
             .iter()
             .any(|check| check.code == "external_webhook_unauthenticated"));
+
+        let malformed_header = diagnose_config(&json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "headers": {"x-runner": "unsafe\r\nvalue"}
+        }));
+        assert_eq!(malformed_header.status, "fail");
+        assert!(malformed_header
+            .checks
+            .iter()
+            .any(|check| check.code == "external_request_shape_invalid"));
+
+        let malformed_type = diagnose_config(&json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "timeoutMs": "not-a-number"
+        }));
+        assert_eq!(malformed_type.status, "fail");
+        assert!(malformed_type
+            .checks
+            .iter()
+            .any(|check| check.code == "external_config_shape_invalid"));
+    }
+
+    #[test]
+    fn wake_request_validation_rejects_malformed_method_and_headers() {
+        let invalid_method = json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "method": "POST BAD"
+        });
+        let method_error = validate_wake_request_config(
+            &parse_config(&invalid_method).expect("typed method config"),
+            &build_wake_plan(&invalid_method).expect("typed method wake plan"),
+        )
+        .expect_err("malformed HTTP method must fail before dispatch");
+        assert_eq!(
+            method_error.to_string(),
+            "invalid external adapter wake method"
+        );
+
+        let invalid_name = json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "headers": {"bad header": "value"}
+        });
+        let name_error = validate_wake_request_config(
+            &parse_config(&invalid_name).expect("typed header-name config"),
+            &build_wake_plan(&invalid_name).expect("typed header-name wake plan"),
+        )
+        .expect_err("malformed header name must fail before dispatch");
+        assert_eq!(
+            name_error.to_string(),
+            "invalid external adapter wake header name"
+        );
+
+        let invalid_value = json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "headers": {"x-runner": "unsafe\r\nvalue"}
+        });
+        let value_error = validate_wake_request_config(
+            &parse_config(&invalid_value).expect("typed header-value config"),
+            &build_wake_plan(&invalid_value).expect("typed header-value wake plan"),
+        )
+        .expect_err("malformed header value must fail before dispatch");
+        assert_eq!(
+            value_error.to_string(),
+            "invalid external adapter wake header value"
+        );
+    }
+
+    #[test]
+    fn wake_security_requires_governed_urls_and_vault_referenced_credentials() {
+        let embedded = json!({
+            "mode": "webhook",
+            "url": "https://operator:secret@runner.example/wake"
+        });
+        let embedded_error = validate_wake_request_config(
+            &parse_config(&embedded).unwrap(),
+            &build_wake_plan(&embedded).unwrap(),
+        )
+        .expect_err("URL credentials must be rejected");
+        assert!(embedded_error.to_string().contains("vault reference"));
+
+        let inline_header = json!({
+            "mode": "webhook",
+            "url": "https://runner.example/wake",
+            "headers": {"Authorization": "Bearer inline-secret"}
+        });
+        let inline_error = validate_wake_request_config(
+            &parse_config(&inline_header).unwrap(),
+            &build_wake_plan(&inline_header).unwrap(),
+        )
+        .expect_err("inline authentication headers must be rejected");
+        assert!(inline_error.to_string().contains("vault reference"));
+
+        let insecure_vault = json!({
+            "mode": "webhook",
+            "url": "http://93.184.216.34/wake",
+            "credentialProviderKey": "runner"
+        });
+        let insecure_error = validate_wake_request_config(
+            &parse_config(&insecure_vault).unwrap(),
+            &build_wake_plan(&insecure_vault).unwrap(),
+        )
+        .expect_err("credential-bearing traffic must require HTTPS");
+        assert!(insecure_error.to_string().contains("require HTTPS"));
+
+        let governed = json!({
+            "mode": "webhook",
+            "url": "https://93.184.216.34/wake",
+            "headers": {"Accept": "application/json", "X-HSM-Event": "wake"},
+            "credentialProviderKey": "runner",
+            "credentialHeader": "X-Webhook-Secret"
+        });
+        validate_wake_request_config(
+            &parse_config(&governed).unwrap(),
+            &build_wake_plan(&governed).unwrap(),
+        )
+        .expect("vault reference plus allowlisted static headers is valid");
+    }
+
+    #[test]
+    fn verification_patch_updates_authoritative_and_adapter_metadata() {
+        let meta = mark_external_meta(
+            json!({
+                "execution_mode": "external_adapter",
+                "execution_verified": false,
+                "external_adapter": {"execution_verified": false}
+            }),
+            json!({"execution_verified": true, "terminal_status": "success"}),
+        );
+
+        assert_eq!(meta.get("execution_verified"), Some(&json!(true)));
+        assert_eq!(
+            meta.pointer("/external_adapter/execution_verified"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            meta.pointer("/external_adapter/terminal_status"),
+            Some(&json!("success"))
+        );
+    }
+
+    #[test]
+    fn dispatch_errors_preserve_http_failure_class() {
+        assert_eq!(
+            ExternalDispatchError::InvalidRequest("bad config".to_string()).status_code(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            ExternalDispatchError::Conflict("pending proof".to_string()).status_code(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ExternalDispatchError::Internal("receipt failed").status_code(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            ExternalDispatchError::Upstream("wake failed").status_code(),
+            StatusCode::BAD_GATEWAY
+        );
+
+        let reconciliation_error = reconcile_database_error(
+            sqlx::Error::RowNotFound,
+            "test reconciliation mapping",
+            Uuid::nil(),
+            Some(Uuid::nil()),
+        );
+        assert_eq!(
+            reconciliation_error.status_code(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            reconciliation_error.to_string(),
+            "external adapter reconciliation failed"
+        );
     }
 
     #[test]
@@ -1338,5 +2612,1205 @@ mod tests {
         assert_eq!(decision.event_type, "external_adapter_max_lifetime_timeout");
         assert_eq!(decision.reason, "max_lifetime_timeout");
         assert_eq!(decision.limit_ms, 5_000);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn terminal_external_adapter_run_does_not_suppress_rerun(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-rerun").await;
+        let first = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch first wake");
+        let first_run_id = first["run"]["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("first run id");
+        let first_external_run_id = first["run"]["external_run_id"]
+            .as_str()
+            .expect("first external run id")
+            .to_string();
+        sqlx::query("UPDATE agent_runs SET status = 'success', finished_at = now() WHERE id = $1")
+            .bind(first_run_id)
+            .execute(&pool)
+            .await
+            .expect("finish first run");
+
+        let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch rerun wake");
+        let rerun_id = rerun["run"]["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("rerun id");
+        let rerun_external_id = rerun["run"]["external_run_id"]
+            .as_str()
+            .expect("rerun external run id");
+
+        assert_eq!(rerun["idempotent"], false);
+        assert_ne!(rerun_id, first_run_id);
+        assert_ne!(rerun_external_id, first_external_run_id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_external_adapter_run_remains_idempotent(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-active-idempotency").await;
+        let first = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch first wake");
+        let replay = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch idempotent replay");
+
+        assert_eq!(first["idempotent"], false);
+        assert_eq!(replay["idempotent"], true);
+        assert_eq!(replay["run"]["id"], first["run"]["id"]);
+        assert_eq!(
+            replay["run"]["external_run_id"],
+            first["run"]["external_run_id"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_idempotency_rejects_changed_wake_identity(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-active-identity").await;
+        let explicit_key = "external-active-identity-key";
+        let mut first_body = noop_wake(task_id);
+        first_body.external_run_id = Some(explicit_key.to_string());
+        dispatch_external_wake(&pool, company_id, first_body)
+            .await
+            .expect("dispatch explicit wake");
+
+        let changed_explicit = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                external_run_id: Some(explicit_key.to_string()),
+                adapter_config: Some(json!({
+                    "mode": "webhook",
+                    "url": "https://runner.invalid/changed"
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+
+        let (implicit_company_id, implicit_task_id) =
+            seed_wake_task(&pool, "external-active-implicit-identity").await;
+        dispatch_external_wake(&pool, implicit_company_id, noop_wake(implicit_task_id))
+            .await
+            .expect("dispatch implicit wake");
+        let changed_implicit = dispatch_external_wake(
+            &pool,
+            implicit_company_id,
+            ExternalWakeBody {
+                task_id: Some(implicit_task_id),
+                adapter_config: Some(json!({
+                    "mode": "bridged",
+                    "url": "https://runner.invalid/changed"
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+
+        assert!(
+            changed_explicit.is_err(),
+            "explicit key must bind immutable wake identity"
+        );
+        assert!(
+            changed_implicit.is_err(),
+            "active implicit wake must bind immutable identity"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wake_created_receipt_failure_rolls_back_run_creation(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-created-receipt-rollback").await;
+        reject_external_event(&pool, "external_adapter_wake_created").await;
+
+        let result = dispatch_external_wake(&pool, company_id, noop_wake(task_id)).await;
+
+        assert!(
+            result.is_err(),
+            "dispatch must propagate wake-created receipt failure"
+        );
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='external_adapter'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count external runs");
+        assert_eq!(
+            run_count, 0,
+            "run creation and its proof receipt must be atomic"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn malformed_wake_headers_do_not_create_a_run(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-malformed-wake-headers").await;
+        let result = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                adapter_config: Some(json!({
+                    "mode": "webhook",
+                    "url": "https://runner.example/wake",
+                    "headers": {"x-runner": "unsafe\r\nvalue"}
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+
+        let error = result.expect_err("malformed header must fail before persistence");
+        assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error.to_string(),
+            "invalid external adapter wake header value"
+        );
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='external_adapter'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count external runs");
+        assert_eq!(run_count, 0, "invalid request must not strand a run");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn malformed_typed_wake_config_does_not_create_a_run(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-malformed-typed-wake-config").await;
+        let result = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                adapter_config: Some(json!({
+                    "mode": "webhook",
+                    "url": "https://runner.example/wake",
+                    "timeoutMs": "not-a-number"
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+
+        let error = result.expect_err("typed config error must fail before persistence");
+        assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(error.to_string(), "invalid external adapter config shape");
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='external_adapter'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count external runs");
+        assert_eq!(run_count, 0, "malformed config must not strand a run");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn progress_receipt_failure_rolls_back_run_mutation(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-progress-receipt-rollback").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        let before: (String, SqlxJson<Value>, i64) =
+            sqlx::query_as("SELECT summary, meta, next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load initial run state");
+        reject_external_event(&pool, "external_adapter_runner_progress").await;
+
+        let result = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "progress",
+            runner_progress("uncommitted progress"),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "runner mutation must propagate receipt failure"
+        );
+        let after: (String, SqlxJson<Value>, i64) =
+            sqlx::query_as("SELECT summary, meta, next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load rolled-back run state");
+        assert_eq!(
+            after, before,
+            "progress state must roll back with its receipt"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn claim_receipt_failure_rolls_back_run_mutation_and_sequence(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-claim-receipt-rollback").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        let before: (String, SqlxJson<Value>, i64) =
+            sqlx::query_as("SELECT summary, meta, next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load initial run state");
+        reject_external_event(&pool, "external_adapter_runner_claimed").await;
+
+        let result = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-test".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "claim mutation must propagate receipt failure"
+        );
+        let after: (String, SqlxJson<Value>, i64) =
+            sqlx::query_as("SELECT summary, meta, next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load rolled-back run state");
+        assert_eq!(after, before, "claim state and sequence must roll back");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn completion_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-complete-receipt-rollback").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        let before: (SqlxJson<Value>, i64) =
+            sqlx::query_as("SELECT meta, next_event_seq FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("load initial metadata");
+        reject_external_event(&pool, "external_adapter_runner_completed").await;
+
+        let result = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "terminal mutation must propagate receipt failure"
+        );
+        let state: (String, Option<DateTime<Utc>>, SqlxJson<Value>, i64) = sqlx::query_as(
+            "SELECT status, finished_at, meta, next_event_seq FROM agent_runs WHERE id=$1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load rolled-back terminal state");
+        assert_eq!(state, ("running".to_string(), None, before.0, before.1));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wake_failure_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-wake-failure-receipt-rollback").await;
+        let external_run_id = "wake-failure-receipt-rollback";
+        let dispatched = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                external_run_id: Some(external_run_id.to_string()),
+                adapter_config: Some(json!({"mode": "noop"})),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await
+        .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"webhook"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model definitive delivery failure");
+        reject_external_event(&pool, "external_adapter_wake_failed").await;
+
+        let result = settle_wake_failure(
+            &pool,
+            company_id,
+            run_id,
+            "HTTP 400",
+            WakeDeliveryFailureKind::Definitive,
+        )
+        .await;
+
+        assert!(result.is_err(), "wake failure receipt error must propagate");
+        let state: (String, Option<DateTime<Utc>>, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status, ar.finished_at, ar.next_event_seq,
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_failed')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.company_id=$1 AND ar.external_run_id=$2
+               GROUP BY ar.status, ar.finished_at, ar.next_event_seq"#,
+        )
+        .bind(company_id)
+        .bind(external_run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load wake-failure run");
+        assert_eq!(state, ("running".to_string(), None, 1, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn missing_wake_sent_receipt_is_not_hidden_by_idempotent_retry(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-sent-receipt-pending").await;
+        let external_run_id = "wake-sent-receipt-pending";
+        let body = ExternalWakeBody {
+            task_id: Some(task_id),
+            external_run_id: Some(external_run_id.to_string()),
+            ..ExternalWakeBody::default()
+        };
+        let dispatched = dispatch_external_wake(&pool, company_id, body.clone())
+            .await
+            .expect("seed wake without network delivery");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"webhook"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model successful transport awaiting durable receipt");
+        reject_external_event(&pool, "external_adapter_wake_sent").await;
+
+        let first = record_wake_sent(
+            &pool,
+            company_id,
+            run_id,
+            json!({"status": 200, "response_preview": "{}"}),
+        )
+        .await;
+        let retry = dispatch_external_wake(&pool, company_id, body).await;
+
+        assert!(first.is_err(), "sent receipt failure must propagate");
+        assert!(
+            retry.is_err(),
+            "pending delivery proof must not become idempotent success"
+        );
+        let state: (String, Option<String>, i64) = sqlx::query_as(
+            r#"SELECT status,
+                      meta #>> '{external_adapter,wake_delivery_state}',
+                      next_event_seq
+               FROM agent_runs
+               WHERE company_id=$1 AND external_run_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(external_run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load pending wake run");
+        assert_eq!(
+            state,
+            ("running".to_string(), Some("pending".to_string()), 1)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wake_sent_receipt_preserves_fast_runner_terminal_state(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-sent-after-complete").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"webhook"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model webhook delivery pending");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("fast runner completes");
+
+        record_wake_sent(
+            &pool,
+            company_id,
+            run_id,
+            json!({"status": 200, "response_preview": "{}"}),
+        )
+        .await
+        .expect("sent receipt commits after terminal callback");
+
+        let state: (String, bool, Option<String>, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      COALESCE((ar.meta->>'execution_verified')::boolean, false),
+                      ar.meta #>> '{external_adapter,wake_delivery_state}',
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_sent')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.meta"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load terminal delivery state");
+        assert_eq!(
+            state,
+            ("success".to_string(), true, Some("sent".to_string()), 1)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn terminal_pending_delivery_proof_blocks_explicit_and_implicit_replay(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-pending-proof").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        let external_run_id = dispatched["run"]["external_run_id"]
+            .as_str()
+            .expect("external run id")
+            .to_string();
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"webhook"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model webhook delivery pending");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("fast runner completes");
+        reject_external_event(&pool, "external_adapter_wake_sent").await;
+
+        let receipt = record_wake_sent(
+            &pool,
+            company_id,
+            run_id,
+            json!({"status": 200, "response_preview": "{}"}),
+        )
+        .await;
+        let explicit_replay = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                external_run_id: Some(external_run_id),
+                adapter_config: Some(json!({
+                    "mode": "webhook",
+                    "url": "https://runner.invalid/wake"
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+        let implicit_replay = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                task_id: Some(task_id),
+                adapter_config: Some(json!({
+                    "mode": "webhook",
+                    "url": "https://runner.invalid/wake"
+                })),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await;
+
+        assert!(receipt.is_err(), "sent receipt failure must roll back");
+        assert!(
+            explicit_replay.is_err(),
+            "explicit replay must surface pending proof"
+        );
+        assert!(
+            implicit_replay.is_err(),
+            "implicit replay must not create a rerun"
+        );
+        let state: (String, Option<String>, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      ar.meta #>> '{external_adapter,wake_delivery_state}',
+                      ar.next_event_seq,
+                      count(sibling.id)
+               FROM agent_runs ar
+               JOIN agent_runs sibling
+                 ON sibling.company_id=ar.company_id
+                AND sibling.external_system='external_adapter'
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.meta, ar.next_event_seq"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load pending terminal run");
+        assert_eq!(
+            state,
+            ("success".to_string(), Some("pending".to_string()), 2, 1)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wake_failure_receipt_preserves_independent_terminal_state(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-failure-after-complete").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"bridged"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model bridged delivery pending");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("independent runner completes");
+
+        settle_wake_failure(
+            &pool,
+            company_id,
+            run_id,
+            "connection reset",
+            WakeDeliveryFailureKind::Definitive,
+        )
+        .await
+        .expect("wake failure receipt commits without rewriting terminal result");
+
+        let state: (String, bool, Option<String>, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      COALESCE((ar.meta->>'execution_verified')::boolean, false),
+                      ar.meta #>> '{external_adapter,wake_delivery_state}',
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_failed')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.meta"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load terminal wake-failure state");
+        assert_eq!(
+            state,
+            (
+                "success".to_string(),
+                true,
+                Some("confirmed_by_runner".to_string()),
+                1
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn wake_failure_receipt_preserves_claimed_running_work(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-failure-after-claim").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"bridged"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model bridged delivery pending");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("accepted-before-reset".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await
+        .expect("runner claims wake");
+
+        settle_wake_failure(
+            &pool,
+            company_id,
+            run_id,
+            "response reset",
+            WakeDeliveryFailureKind::Ambiguous,
+        )
+        .await
+        .expect("wake failure receipt preserves claimed work");
+
+        let state: (String, Option<String>, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      ar.meta #>> '{external_adapter,wake_delivery_state}',
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_runner_claimed'),
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_failed')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.meta"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load claimed wake-failure state");
+        assert_eq!(
+            state,
+            (
+                "running".to_string(),
+                Some("confirmed_by_runner".to_string()),
+                1,
+                1
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn ambiguous_delivery_failure_keeps_run_open_for_delayed_callback(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-ambiguous-delayed-claim").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"bridged"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model bridged delivery pending");
+
+        settle_wake_failure(
+            &pool,
+            company_id,
+            run_id,
+            "response timeout",
+            WakeDeliveryFailureKind::Ambiguous,
+        )
+        .await
+        .expect("commit ambiguous delivery proof");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("delayed-callback".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await
+        .expect("delayed callback remains admissible");
+
+        let state: (String, Option<String>, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      ar.meta #>> '{external_adapter,wake_delivery_state}',
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_runner_claimed')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.meta"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load ambiguous delivery state");
+        assert_eq!(
+            state,
+            (
+                "running".to_string(),
+                Some("confirmed_by_runner".to_string()),
+                1
+            )
+        );
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("confirmed runner completes");
+        let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("confirmed terminal run permits implicit successor");
+        assert_ne!(rerun["run"]["id"], dispatched["run"]["id"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn proven_wake_failure_allows_implicit_rerun(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-proven-failure-rerun").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        sqlx::query(
+            r#"UPDATE agent_runs
+               SET meta = jsonb_set(
+                   jsonb_set(meta, '{external_adapter,wake_plan,mode}', '"webhook"'::jsonb),
+                   '{external_adapter,wake_delivery_state}',
+                   '"pending"'::jsonb
+               )
+               WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("model webhook delivery pending");
+        settle_wake_failure(
+            &pool,
+            company_id,
+            run_id,
+            "connection refused",
+            WakeDeliveryFailureKind::Definitive,
+        )
+        .await
+        .expect("commit proven wake failure");
+
+        let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("proven failure permits implicit rerun");
+        let rerun_id = Uuid::parse_str(rerun["run"]["id"].as_str().expect("rerun id"))
+            .expect("valid rerun id");
+
+        assert_ne!(rerun_id, run_id);
+        assert_eq!(rerun["idempotent"], false);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn successful_completion_marks_authoritative_and_adapter_verification(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-complete-verified").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("successful completion commits");
+
+        let verification: (bool, bool) = sqlx::query_as(
+            r#"SELECT
+                 COALESCE((meta->>'execution_verified')::boolean, false),
+                 COALESCE((meta #>> '{external_adapter,execution_verified}')::boolean, false)
+               FROM agent_runs WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load verification metadata");
+        assert_eq!(verification, (true, true));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciliation_receipt_failure_rolls_back_timeout_state(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-reconcile-receipt-rollback").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+        reject_external_event(&pool, "external_adapter_claim_timeout").await;
+
+        let result = settle_reconcile_candidate(&pool, company_id, run_id).await;
+
+        assert!(
+            result.is_err(),
+            "timeout mutation must propagate receipt failure"
+        );
+        let api_error = reconcile_bridged_runs(&pool, company_id)
+            .await
+            .expect_err("reconciliation receipt failure must reach the API boundary");
+        assert_eq!(
+            api_error.to_string(),
+            "external adapter reconciliation failed",
+            "database details must not cross the API boundary"
+        );
+        assert_eq!(api_error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        let state: (String, Option<DateTime<Utc>>, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status, ar.finished_at, ar.next_event_seq, count(ree.id)
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status, ar.finished_at, ar.next_event_seq"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load reconciled run state");
+        assert_eq!(state, ("running".to_string(), None, 0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciliation_resolves_unknown_delivery_for_implicit_rerun(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-reconcile-unknown-rerun").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+
+        let settled = settle_reconcile_candidate(&pool, company_id, run_id)
+            .await
+            .expect("reconciliation succeeds")
+            .expect("overdue run settles");
+        assert_eq!(settled.0.status, "error");
+        assert_eq!(
+            settled
+                .0
+                .meta
+                .0
+                .pointer("/external_adapter/wake_delivery_state"),
+            Some(&json!("timed_out"))
+        );
+
+        let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("timed-out proof permits implicit successor");
+        assert_ne!(rerun["run"]["id"], json!(run_id));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn scheduled_reconciliation_scans_tenants_without_operator_post(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-scheduled-reconciliation").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+
+        assert_eq!(reconcile_all_bridged_runs(&pool).await.unwrap(), 1);
+        let status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "error");
+        let timeout_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND event_type='external_adapter_claim_timeout'",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(timeout_events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciliation_rechecks_receipts_after_waiting_for_run_lock(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-reconcile-post-lock-recheck").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+        let mut claim_tx = pool.begin().await.expect("begin claim transaction");
+        let run = fetch_external_run_tx(&mut claim_tx, company_id, run_id)
+            .await
+            .expect("lock run for claim")
+            .expect("run exists");
+        let claim_body = external_event_body(
+            "external_adapter_runner_claimed",
+            "claim",
+            json!({"runner_id": "runner-before-timeout"}),
+        );
+        append_external_event_tx(&mut claim_tx, &run, &claim_body)
+            .await
+            .expect("stage claim receipt");
+
+        let settle_pool = pool.clone();
+        let settle = tokio::spawn(async move {
+            settle_reconcile_candidate(&settle_pool, company_id, run_id).await
+        });
+        let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let waiter_count: i64 = sqlx::query_scalar(
+                r#"SELECT count(*)
+                   FROM pg_stat_activity
+                   WHERE datname = current_database()
+                     AND wait_event_type = 'Lock'
+                     AND query LIKE '%FOR UPDATE%'"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("inspect lock waiters");
+            if waiter_count > 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < wait_deadline,
+                "reconciliation must reach the run lock before claim commit"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        claim_tx
+            .commit()
+            .await
+            .expect("commit claim before reconciliation continues");
+
+        let settled = settle
+            .await
+            .expect("reconciliation task must not panic")
+            .expect("reconciliation query succeeds");
+        assert!(
+            settled.is_none(),
+            "fresh claim must cancel stale timeout decision"
+        );
+        let state: (String, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_runner_claimed'),
+                      count(ree.id) FILTER (WHERE ree.event_type LIKE 'external_adapter_%_timeout')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load post-recheck state");
+        assert_eq!(state, ("running".to_string(), 1, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fresh_progress_without_claim_prevents_claim_timeout(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-reconcile-progress-only").await;
+        let run_id = seed_overdue_bridged_run(&pool, company_id, task_id).await;
+        let mut progress_tx = pool
+            .begin()
+            .await
+            .expect("begin progress receipt transaction");
+        let run = fetch_external_run_tx(&mut progress_tx, company_id, run_id)
+            .await
+            .expect("lock run for progress")
+            .expect("run exists");
+        let progress_body = external_event_body(
+            "external_adapter_runner_progress",
+            "progress",
+            json!({"message": "runner is already active"}),
+        );
+        append_external_event_tx(&mut progress_tx, &run, &progress_body)
+            .await
+            .expect("stage progress receipt");
+        progress_tx.commit().await.expect("commit progress receipt");
+
+        let settled = settle_reconcile_candidate(&pool, company_id, run_id)
+            .await
+            .expect("reconciliation query succeeds");
+        assert!(
+            settled.is_none(),
+            "fresh progress proves runner activity even without a separate claim receipt"
+        );
+        let state: (String, i64, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_runner_progress'),
+                      count(ree.id) FILTER (WHERE ree.event_type LIKE 'external_adapter_%_timeout')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load progress-only reconciliation state");
+        assert_eq!(state, ("running".to_string(), 1, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runner_terminalization_is_single_shot(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-terminal-single-shot").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+
+        let first = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("first completion commits");
+        let first_state: (String, Option<DateTime<Utc>>, String, SqlxJson<Value>, i64) =
+            sqlx::query_as(
+                "SELECT status, finished_at, summary, meta, next_event_seq FROM agent_runs WHERE id=$1",
+            )
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("snapshot first terminal state");
+        assert_eq!(first.status, "success");
+        let replay = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("error"),
+        )
+        .await;
+
+        assert!(
+            replay.is_err(),
+            "terminal run must reject completion replay"
+        );
+        let stored: (String, Option<DateTime<Utc>>, String, SqlxJson<Value>, i64) = sqlx::query_as(
+            "SELECT status, finished_at, summary, meta, next_event_seq FROM agent_runs WHERE id=$1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load terminal run after replay");
+        assert_eq!(
+            stored, first_state,
+            "terminal replay must not mutate any run state"
+        );
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND event_type='external_adapter_runner_completed'",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count completion receipts");
+        assert_eq!(receipt_count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn progress_after_terminal_does_not_resurrect_run(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-progress-after-terminal").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("complete run");
+
+        let progress = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "progress",
+            runner_progress("too late"),
+        )
+        .await;
+
+        assert!(progress.is_err(), "late progress must be fenced");
+        let stored: (String, i64) = sqlx::query_as(
+            r#"SELECT ar.status,
+                      count(ree.id) FILTER (WHERE ree.event_type='external_adapter_runner_progress')
+               FROM agent_runs ar
+               LEFT JOIN run_execution_events ree ON ree.run_id=ar.id
+               WHERE ar.id=$1
+               GROUP BY ar.status"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load run after late progress");
+        assert_eq!(stored, ("success".to_string(), 0));
     }
 }

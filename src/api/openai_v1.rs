@@ -379,6 +379,42 @@ async fn stream_response(
                     Ok(Event::default().data("[DONE]")),
                 ]
             }
+            Ok(LlmStreamEvent::ToolCallDelta {
+                index,
+                id: call_id,
+                name,
+                arguments_fragment,
+            }) => {
+                // Relay in OpenAI tool_calls chunk shape; id/name appear only
+                // on the fragment that opens the call, matching upstream.
+                let mut function = serde_json::Map::new();
+                if let Some(name) = name {
+                    function.insert("name".into(), json!(name));
+                }
+                function.insert("arguments".into(), json!(arguments_fragment));
+                let mut tool_call = serde_json::Map::new();
+                tool_call.insert("index".into(), json!(index));
+                if let Some(call_id) = call_id {
+                    tool_call.insert("id".into(), json!(call_id));
+                    tool_call.insert("type".into(), json!("function"));
+                }
+                tool_call.insert("function".into(), Value::Object(function));
+                let chunk = json!({
+                    "id": id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "tool_calls": [Value::Object(tool_call)] },
+                        "finish_reason": null,
+                    }],
+                });
+                vec![Ok(Event::default().data(chunk.to_string()))]
+            }
+            // The OpenAI-compat surface has no reasoning channel; thinking is
+            // deliberately not relayed as answer content.
+            Ok(LlmStreamEvent::Thinking { .. }) => Vec::new(),
             Err(e) => {
                 let err_chunk = json!({
                     "error": { "message": e.to_string(), "type": "upstream_error" }

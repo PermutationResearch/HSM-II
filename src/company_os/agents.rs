@@ -47,6 +47,10 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/llm-context",
             get(get_task_llm_context),
         )
+        .route(
+            "/api/company/tasks/:task_id/company",
+            get(get_task_company_binding),
+        )
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -1650,6 +1654,34 @@ async fn get_task_llm_context(
         "combined_system_addon_bytes": combined_system_addon_bytes,
         "context_manifest": context_manifest_json,
     })))
+}
+
+async fn get_task_company_binding(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let company_id = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?;
+    let Some(company_id) = company_id else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
+    Ok(Json(
+        json!({ "task_id": task_id, "company_id": company_id }),
+    ))
 }
 
 #[derive(Serialize)]

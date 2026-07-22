@@ -75,6 +75,22 @@ pub async fn llm_chat_stream(
                 "type": "delta",
                 "text": text,
             }),
+            Ok(LlmStreamEvent::Thinking { text }) => serde_json::json!({
+                "type": "thinking",
+                "text": text,
+            }),
+            Ok(LlmStreamEvent::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments_fragment,
+            }) => serde_json::json!({
+                "type": "tool_call_delta",
+                "index": index,
+                "id": id,
+                "name": name,
+                "arguments_fragment": arguments_fragment,
+            }),
             Ok(LlmStreamEvent::Done {
                 model,
                 usage,

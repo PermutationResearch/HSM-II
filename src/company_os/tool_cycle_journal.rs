@@ -1,0 +1,439 @@
+//! Private encrypted checkpoint persistence for Task 12.
+//!
+//! This journal is deliberately separate from `run_execution_events`: the
+//! latter is an operator/Console projection while checkpoint arguments can be
+//! sensitive. Only redacted metadata may leave this module.
+
+use anyhow::{anyhow, Context, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::{
+    tool_cycle_resume::{CheckpointRecord, CycleKey},
+    workspace_catalog::{decrypt_company_secret_stored_for, encrypt_credential_secret_for},
+};
+
+/// Authenticated, task-local authority for one native Company OS run's private
+/// tool-cycle journal. The pool and tenant/run IDs are supplied by the worker
+/// dispatcher, never inferred from process environment or tool arguments.
+#[derive(Clone)]
+pub struct ToolCycleJournalRunScope {
+    pool: PgPool,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Uuid,
+    session_id: String,
+}
+
+/// One deterministic agent-loop turn inside a [`ToolCycleJournalRunScope`].
+/// This is intentionally opaque outside this module so callers cannot mix a
+/// record with a different tenant, run, or session identity.
+#[derive(Clone)]
+pub struct ToolCycleJournalCallScope {
+    run: ToolCycleJournalRunScope,
+    key: CycleKey,
+}
+
+impl ToolCycleJournalRunScope {
+    pub fn new(
+        pool: PgPool,
+        company_id: Uuid,
+        task_id: Option<Uuid>,
+        run_id: Uuid,
+        session_id: impl Into<String>,
+    ) -> Result<Self> {
+        let session_id = session_id.into();
+        if session_id.trim().is_empty() || session_id.len() > 256 {
+            return Err(anyhow!(
+                "private tool-cycle session identity must be 1..=256 non-blank bytes"
+            ));
+        }
+        Ok(Self {
+            pool,
+            company_id,
+            task_id,
+            run_id,
+            session_id,
+        })
+    }
+
+    pub fn call(&self, turn: u64) -> ToolCycleJournalCallScope {
+        ToolCycleJournalCallScope {
+            run: self.clone(),
+            key: CycleKey {
+                session_id: self.session_id.clone(),
+                turn,
+            },
+        }
+    }
+}
+
+impl ToolCycleJournalCallScope {
+    pub fn key(&self) -> &CycleKey {
+        &self.key
+    }
+
+    pub async fn append(&self, record: &CheckpointRecord) -> Result<StoredCheckpoint> {
+        if record.key() != &self.key {
+            return Err(anyhow!("private tool-cycle record escaped its bound cycle"));
+        }
+        append(
+            &self.run.pool,
+            self.run.company_id,
+            self.run.run_id,
+            self.run.task_id,
+            record,
+        )
+        .await
+    }
+
+    /// Load this exact private cycle. Decryption or identity failure is a
+    /// fail-closed error at the caller's authority boundary.
+    pub async fn load(&self) -> Result<Vec<StoredCheckpoint>> {
+        load(
+            &self.run.pool,
+            self.run.company_id,
+            self.run.run_id,
+            &self.key,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn credential_env_lock_for_tests() -> std::sync::MutexGuard<'static, ()> {
+    super::workspace_catalog::credential_env_lock()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredCheckpoint {
+    pub sequence: i64,
+    pub record: CheckpointRecord,
+    pub public_metadata: Value,
+}
+
+fn context(company_id: Uuid, run_id: Uuid, key: &CycleKey, sequence: i64) -> String {
+    format!(
+        "company:{company_id}:tool-cycle:run:{run_id}:session:{}:turn:{}:sequence:{sequence}",
+        key.session_id, key.turn
+    )
+}
+
+fn record_kind(record: &CheckpointRecord) -> &'static str {
+    match record {
+        CheckpointRecord::UserTurn { .. } => "user_turn",
+        CheckpointRecord::AssistantToolCall { .. } => "assistant_tool_call",
+        CheckpointRecord::ToolClaim { .. } => "tool_claim",
+        CheckpointRecord::ToolResult { .. } => "tool_result",
+        CheckpointRecord::ProviderRequestStart { .. } => "provider_request_start",
+        CheckpointRecord::ProviderDispatchIntent { .. } => "provider_dispatch_intent",
+        CheckpointRecord::ProviderAcceptedResponse { .. } => "provider_accepted_response",
+        CheckpointRecord::ProviderResumeReceipt { .. } => "provider_resume_receipt",
+        CheckpointRecord::ProviderFinish { .. } => "provider_finish",
+    }
+}
+
+fn digest(record: &CheckpointRecord) -> Result<String> {
+    let bytes = serde_json::to_vec(record).context("serialize checkpoint record")?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn public_metadata(record: &CheckpointRecord) -> Value {
+    let value = match record {
+        CheckpointRecord::UserTurn { key } => json!({"kind":"user_turn","turn":key.turn}),
+        CheckpointRecord::AssistantToolCall {
+            key,
+            call_id,
+            tool_name,
+            ..
+        } => json!({
+            "kind":"assistant_tool_call", "turn":key.turn, "call_id":call_id,
+            "tool_name":tool_name, "has_encrypted_arguments":true,
+        }),
+        CheckpointRecord::ToolClaim {
+            key,
+            call_id,
+            destructive,
+        } => json!({
+            "kind":"tool_claim", "turn":key.turn, "call_id":call_id, "destructive":destructive,
+        }),
+        CheckpointRecord::ToolResult {
+            key,
+            call_id,
+            tool_name,
+            status,
+            duration_ms,
+            ..
+        } => json!({
+            "kind":"tool_result", "turn":key.turn, "call_id":call_id, "tool_name":tool_name,
+            "status":status, "duration_ms":duration_ms, "has_encrypted_output":true,
+        }),
+        CheckpointRecord::ProviderRequestStart { key } => {
+            json!({"kind":"provider_request_start","turn":key.turn})
+        }
+        CheckpointRecord::ProviderDispatchIntent {
+            key,
+            recovery_capability,
+            ..
+        } => json!({
+            "kind":"provider_dispatch_intent",
+            "turn":key.turn,
+            "recovery_capability": recovery_capability,
+            "has_encrypted_operation":true,
+        }),
+        CheckpointRecord::ProviderAcceptedResponse { key, .. } => {
+            json!({"kind":"provider_accepted_response","turn":key.turn,"has_encrypted_response":true})
+        }
+        CheckpointRecord::ProviderResumeReceipt {
+            key,
+            provider_decision,
+            ..
+        } => json!({
+            "kind":"provider_resume_receipt",
+            "turn":key.turn,
+            "provider_action": match provider_decision {
+                super::tool_cycle_resume::ProviderResumeDecision::NoOperation => "no_operation",
+                super::tool_cycle_resume::ProviderResumeDecision::ReplayAcceptedResponse { .. } => "replay_accepted_response",
+                super::tool_cycle_resume::ProviderResumeDecision::RetrieveOrRetry { .. } => "retrieve_or_retry",
+                super::tool_cycle_resume::ProviderResumeDecision::RequiresReconciliation => "requires_reconciliation",
+            },
+            "has_encrypted_receipt":true,
+        }),
+        CheckpointRecord::ProviderFinish { key } => {
+            json!({"kind":"provider_finish","turn":key.turn})
+        }
+    };
+    value
+}
+
+/// Append one encrypted boundary. Duplicate exact records are idempotently
+/// returned; encryption/key failures fail before any mutable execution begins.
+pub async fn append(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    record: &CheckpointRecord,
+) -> Result<StoredCheckpoint> {
+    let key = record.key();
+    let digest = digest(record)?;
+    let mut tx = pool.begin().await.context("begin checkpoint transaction")?;
+    if let Some(existing) = sqlx::query_as::<_, (i64, Value)>(
+        r#"SELECT sequence, public_metadata FROM company_tool_cycle_checkpoints
+           WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4 AND record_digest=$5"#,
+    )
+    .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64).bind(&digest)
+    .fetch_optional(&mut *tx).await.context("lookup idempotent checkpoint")? {
+        tx.commit().await?;
+        return Ok(StoredCheckpoint { sequence: existing.0, record: record.clone(), public_metadata: existing.1 });
+    }
+    let sequence: i64 = sqlx::query_scalar(
+        r#"INSERT INTO company_tool_cycle_journal_heads(company_id,run_id,cycle_session_id,cycle_turn)
+           VALUES($1,$2,$3,$4)
+           ON CONFLICT(company_id,run_id,cycle_session_id,cycle_turn)
+           DO UPDATE SET next_sequence=company_tool_cycle_journal_heads.next_sequence+1
+           RETURNING next_sequence"#,
+    )
+    .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64)
+    .fetch_one(&mut *tx).await.context("allocate checkpoint sequence")?;
+    let plaintext = serde_json::to_string(record).context("serialize encrypted checkpoint")?;
+    let encrypted =
+        encrypt_credential_secret_for(&context(company_id, run_id, key, sequence), &plaintext)
+            .map_err(|error| anyhow!("encrypt checkpoint: {error}"))?;
+    if !encrypted.starts_with("enc:v2:") {
+        return Err(anyhow!("checkpoint encryption must use enc:v2"));
+    }
+    let metadata = public_metadata(record);
+    sqlx::query(
+        r#"INSERT INTO company_tool_cycle_checkpoints(company_id,run_id,task_id,cycle_session_id,cycle_turn,sequence,record_kind,record_digest,public_metadata,encrypted_record)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#,
+    )
+    .bind(company_id).bind(run_id).bind(task_id).bind(&key.session_id).bind(key.turn as i64)
+    .bind(sequence).bind(record_kind(record)).bind(&digest).bind(&metadata).bind(&encrypted)
+    .execute(&mut *tx).await.context("insert encrypted checkpoint")?;
+    tx.commit().await.context("commit checkpoint")?;
+    Ok(StoredCheckpoint {
+        sequence,
+        record: record.clone(),
+        public_metadata: metadata,
+    })
+}
+
+/// Load and decrypt a complete ordered journal. Any ciphertext, schema, or
+/// identity mismatch is corruption and fails closed.
+pub async fn load(
+    pool: &PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    key: &CycleKey,
+) -> Result<Vec<StoredCheckpoint>> {
+    let rows: Vec<(i64, Value, String)> = sqlx::query_as(
+        r#"SELECT sequence, public_metadata, encrypted_record FROM company_tool_cycle_checkpoints
+           WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4 ORDER BY sequence ASC"#,
+    )
+    .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64)
+    .fetch_all(pool).await.context("load encrypted checkpoint journal")?;
+    rows.into_iter()
+        .map(|(sequence, metadata, encrypted)| {
+            let plain = decrypt_company_secret_stored_for(
+                &context(company_id, run_id, key, sequence),
+                &encrypted,
+            )
+            .map_err(|error| anyhow!("decrypt checkpoint: {error}"))?;
+            let record: CheckpointRecord =
+                serde_json::from_str(&plain).context("decode checkpoint record")?;
+            if record.key() != key {
+                return Err(anyhow!("checkpoint cycle identity mismatch"));
+            }
+            Ok(StoredCheckpoint {
+                sequence,
+                record,
+                public_metadata: metadata,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::company_os::workspace_catalog::credential_env_lock;
+
+    async fn seed_run(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-cycle-private','Tool Cycle Private') RETURNING id",
+        ).fetch_one(pool).await.unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Private journal',1) RETURNING id",
+        ).bind(company_id).fetch_one(pool).await.unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        ).bind(company_id).bind(task_id).fetch_one(pool).await.unwrap();
+        (company_id, task_id, run_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn encrypted_journal_is_idempotent_ordered_and_never_exposes_arguments(pool: PgPool) {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "tool-cycle-test");
+        let (company_id, task_id, run_id) = seed_run(&pool).await;
+        let key = CycleKey {
+            session_id: "session-a".into(),
+            turn: 4,
+        };
+        let secret = "sk_live_very_secret_checkpoint_argument";
+        let call = CheckpointRecord::AssistantToolCall {
+            key: key.clone(),
+            call_id: "call-1".into(),
+            tool_name: "https_request".into(),
+            arguments: json!({"authorization": format!("Bearer {secret}")}),
+        };
+        let first = append(&pool, company_id, run_id, Some(task_id), &call)
+            .await
+            .unwrap();
+        let repeated = append(&pool, company_id, run_id, Some(task_id), &call)
+            .await
+            .unwrap();
+        assert_eq!(first.sequence, 0);
+        assert_eq!(repeated.sequence, 0);
+        assert!(!first.public_metadata.to_string().contains(secret));
+        let finish = CheckpointRecord::ProviderFinish { key: key.clone() };
+        assert_eq!(
+            append(&pool, company_id, run_id, Some(task_id), &finish)
+                .await
+                .unwrap()
+                .sequence,
+            1
+        );
+        assert_eq!(
+            load(&pool, company_id, run_id, &key)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.record.clone())
+                .collect::<Vec<_>>(),
+            vec![call, finish]
+        );
+        let stored: (String, Value) = sqlx::query_as(
+            "SELECT encrypted_record,public_metadata FROM company_tool_cycle_checkpoints WHERE company_id=$1 AND run_id=$2",
+        ).bind(company_id).bind(run_id).fetch_one(&pool).await.unwrap();
+        assert!(!stored.0.contains(secret));
+        assert!(!stored.1.to_string().contains(secret));
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provider_recovery_records_keep_operation_key_and_response_private(pool: PgPool) {
+        let _env = credential_env_lock();
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY_ID",
+            "tool-cycle-provider-recovery",
+        );
+        let (company_id, task_id, run_id) = seed_run(&pool).await;
+        let key = CycleKey {
+            session_id: "provider-recovery-session".into(),
+            turn: 5,
+        };
+        let provider_key = "provider-idempotency-secret-42";
+        let provider_request = "private provider request payload";
+        let provider_response = "provider response with private continuation content";
+        let intent = CheckpointRecord::ProviderDispatchIntent {
+            key: key.clone(),
+            operation_id: "provider-op-42".into(),
+            provider_idempotency_key: provider_key.into(),
+            recovery_payload: provider_request.into(),
+            recovery_capability:
+                super::super::tool_cycle_resume::ProviderRecoveryCapability::IdempotencyAndRetrieval,
+        };
+        let accepted = CheckpointRecord::ProviderAcceptedResponse {
+            key: key.clone(),
+            operation_id: "provider-op-42".into(),
+            response: provider_response.into(),
+        };
+        append(&pool, company_id, run_id, Some(task_id), &intent)
+            .await
+            .expect("append provider intent");
+        append(&pool, company_id, run_id, Some(task_id), &accepted)
+            .await
+            .expect("append accepted provider response");
+
+        let public: Value = sqlx::query_scalar(
+            "SELECT jsonb_agg(public_metadata) FROM company_tool_cycle_checkpoints WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load redacted metadata");
+        let rendered = public.to_string();
+        assert!(!rendered.contains(provider_key));
+        assert!(!rendered.contains(provider_request));
+        assert!(!rendered.contains(provider_response));
+        assert!(rendered.contains("provider_dispatch_intent"));
+        assert!(rendered.contains("provider_accepted_response"));
+
+        let recovered = load(&pool, company_id, run_id, &key)
+            .await
+            .expect("decrypt provider recovery records");
+        assert_eq!(
+            recovered
+                .into_iter()
+                .map(|row| row.record)
+                .collect::<Vec<_>>(),
+            vec![intent, accepted]
+        );
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+}

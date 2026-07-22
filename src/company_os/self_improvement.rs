@@ -1,13 +1,13 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use chrono::{DateTime, Utc};
@@ -16,6 +16,10 @@ use crate::console::ConsoleState;
 
 use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::no_db;
+use super::work_package_governance::{
+    delegation_enforced_tx, governance_context_tx, redact_secret_text, resolve_principal_tx,
+    SCOPE_SELF_IMPROVEMENT,
+};
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -111,11 +115,7 @@ async fn list_proposals(
 #[derive(FromRow)]
 struct FailureRow {
     id: Uuid,
-    run_id: Option<Uuid>,
-    task_id: Option<Uuid>,
-    company_agent_id: Option<Uuid>,
     failure_class: String,
-    confidence: f32,
     evidence: SqlxJson<Value>,
 }
 
@@ -335,12 +335,18 @@ async fn generate_proposals(
     limit: i64,
 ) -> Result<i64, sqlx::Error> {
     let failures: Vec<FailureRow> = sqlx::query_as(
-        r#"SELECT f.id, f.run_id, f.task_id, f.company_agent_id, f.failure_class, f.confidence, f.evidence
+        r#"SELECT f.id, f.failure_class, f.evidence
            FROM run_failure_events f
            WHERE f.company_id = $1
+             -- Re-enqueue a failure whose only prior proposals were rejected or
+             -- rolled back (e.g. a fix that measured ineffective): the effectiveness
+             -- sweep rolls the patch back, and this lets a fresh proposal be
+             -- generated next cycle — closing the feedback loop. Matches the
+             -- partial unique index idx_self_improve_proposals_failure_dedupe.
              AND NOT EXISTS (
                SELECT 1 FROM self_improvement_proposals p
                WHERE p.company_id = f.company_id AND p.failure_event_id = f.id
+                 AND p.status NOT IN ('rejected', 'rolled_back')
              )
            ORDER BY f.created_at DESC
            LIMIT $2"#,
@@ -351,19 +357,41 @@ async fn generate_proposals(
     .await?;
     let mut created = 0i64;
     for f in failures {
-        let _ = (
-            &f.run_id,
-            &f.task_id,
-            &f.company_agent_id,
-            &f.confidence,
-            &f.evidence,
-        );
-        let (target_surface, patch_kind, patch) = proposal_template(&f.failure_class);
+        // Prefer a real optimizer-synthesized patch that reads the actual
+        // failure evidence; fall back to the deterministic template. (The
+        // evidence used to be discarded here — that was the "static rules table"
+        // gap.) `source` records which path produced the patch.
+        let (target_surface, patch_kind, patch, source) =
+            match synthesize_patch(&f.failure_class, &f.evidence).await {
+                Some((s, k, p)) => (s, k, p, "optimizer"),
+                None => {
+                    let (s, k, p) = proposal_template(&f.failure_class);
+                    (s.to_string(), k.to_string(), p, "template")
+                }
+            };
         let auto_eligible = matches!(
-            target_surface,
+            target_surface.as_str(),
             "prompt_instruction" | "tool_description" | "skill_markdown"
         );
-        let rationale = format!("Auto-generated from failure class '{}'", f.failure_class);
+        let evidence_hint = f
+            .evidence
+            .get("summary")
+            .or_else(|| f.evidence.get("reason"))
+            .or_else(|| f.evidence.get("detail"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().take(200).collect::<String>())
+            .unwrap_or_default();
+        let rationale = if evidence_hint.is_empty() {
+            format!(
+                "Auto-generated ({source}) from failure class '{}'",
+                f.failure_class
+            )
+        } else {
+            format!(
+                "Auto-generated ({source}) from failure class '{}': {}",
+                f.failure_class, evidence_hint
+            )
+        };
         let inserted: Option<Uuid> = sqlx::query_scalar(
             r#"INSERT INTO self_improvement_proposals
                (company_id, failure_event_id, proposal_type, target_surface, patch_kind, proposed_patch, rationale, auto_apply_eligible)
@@ -373,8 +401,8 @@ async fn generate_proposals(
         )
         .bind(company_id)
         .bind(f.id)
-        .bind(target_surface)
-        .bind(patch_kind)
+        .bind(&target_surface)
+        .bind(&patch_kind)
         .bind(SqlxJson(patch))
         .bind(rationale)
         .bind(auto_eligible)
@@ -385,6 +413,79 @@ async fn generate_proposals(
         }
     }
     Ok(created)
+}
+
+/// Synthesize an evidence-specific patch from the failure class + evidence using
+/// the configured model, when `HSM_SI_LLM_PROPOSALS` is enabled. Fail-soft:
+/// returns `None` on disabled / unconfigured provider / parse failure so the
+/// caller falls back to the deterministic [`proposal_template`].
+///
+/// This is prompt/skill/tool-scaffolding optimization around frozen models — it
+/// does NOT train or fine-tune model weights. The returned patch always carries
+/// a top-level `rule` string so the existing replay validator accepts it.
+async fn synthesize_patch(
+    failure_class: &str,
+    evidence: &Value,
+) -> Option<(String, String, Value)> {
+    if !env_flag("HSM_SI_LLM_PROPOSALS", false) {
+        return None;
+    }
+    let client = crate::llm::LlmClient::new().ok()?;
+    let model = std::env::var("HSM_SI_LLM_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "gpt-4o-mini".to_string());
+    let evidence_str: String = serde_json::to_string(evidence)
+        .unwrap_or_default()
+        .chars()
+        .take(2000)
+        .collect();
+    let sys = "You harden an AI agent's scaffolding (prompts, tool descriptions, skills) to prevent a recurring failure. You do NOT train model weights. Reply with ONLY minified JSON: {\"target_surface\":\"prompt_instruction|tool_description|skill_markdown\",\"patch_kind\":\"short_slug\",\"rule\":\"one imperative sentence the agent must follow to avoid this failure\"}.";
+    let user = format!("failure_class: {failure_class}\nevidence: {evidence_str}");
+    let req = crate::llm::LlmRequest {
+        model,
+        messages: vec![
+            crate::llm::Message::system(sys),
+            crate::llm::Message::user(user),
+        ],
+        temperature: 0.0,
+        max_tokens: Some(300),
+        ..Default::default()
+    };
+    let resp = client.chat(req).await.ok()?;
+    let text = resp.content;
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let rule = parsed
+        .get("rule")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let surface = match parsed.get("target_surface").and_then(|v| v.as_str()) {
+        Some(s @ ("prompt_instruction" | "tool_description" | "skill_markdown")) => s,
+        _ => "prompt_instruction",
+    }
+    .to_string();
+    let kind: String = parsed
+        .get("patch_kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("llm_guardrail")
+        .chars()
+        .take(60)
+        .collect();
+    Some((
+        surface,
+        kind,
+        json!({ "rule": rule, "source": "llm", "failure_class": failure_class }),
+    ))
 }
 
 async fn post_generate_proposals(
@@ -418,6 +519,46 @@ fn si_db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     )
 }
 
+/// Error type shared by the self-improvement core functions so the same logic
+/// backs both the HTTP handlers and the background auto-cycle. `Http` carries an
+/// explicit status+body (a precondition/conflict the caller expects); `Db` is an
+/// unexpected database error. `?` on a `sqlx::Error` yields `Db` automatically.
+#[derive(Debug)]
+enum SiError {
+    Http(StatusCode, Value),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for SiError {
+    fn from(e: sqlx::Error) -> Self {
+        SiError::Db(e)
+    }
+}
+
+impl SiError {
+    fn http(code: StatusCode, body: Value) -> Self {
+        SiError::Http(code, body)
+    }
+    fn into_response(self) -> (StatusCode, Json<Value>) {
+        match self {
+            SiError::Http(code, body) => (code, Json(body)),
+            SiError::Db(e) => si_db_err(e),
+        }
+    }
+    /// Expected precondition/conflict outcomes the auto-cycle skips quietly
+    /// rather than logging as failures (e.g. "not yet replay-passed").
+    fn is_benign_skip(&self) -> bool {
+        matches!(
+            self,
+            SiError::Http(c, _)
+                if *c == StatusCode::CONFLICT
+                    || *c == StatusCode::BAD_REQUEST
+                    || *c == StatusCode::FORBIDDEN
+                    || *c == StatusCode::NOT_FOUND
+        )
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct ReplayRow {
     status: String,
@@ -434,10 +575,23 @@ async fn post_replay_proposal(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    replay_proposal_core(pool, company_id, proposal_id)
+        .await
+        .map(Json)
+        .map_err(SiError::into_response)
+}
+
+/// Replay-gate a proposal (statistical + trace-replay eval). Shared by the HTTP
+/// handler and the background cycle. Returns `{proposal_id, status, report}`.
+async fn replay_proposal_core(
+    pool: &PgPool,
+    company_id: Uuid,
+    proposal_id: Uuid,
+) -> Result<Value, SiError> {
     if !env_flag("HSM_SELF_IMPROVEMENT_REPLAY", true) {
-        return Err((
+        return Err(SiError::http(
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"replay disabled by feature flag"})),
+            json!({"error":"replay disabled by feature flag"}),
         ));
     }
 
@@ -452,20 +606,19 @@ async fn post_replay_proposal(
     .bind(proposal_id)
     .bind(company_id)
     .fetch_optional(pool)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
     let Some(row) = row else {
-        return Err((
+        return Err(SiError::http(
             StatusCode::NOT_FOUND,
-            Json(json!({"error":"proposal not found"})),
+            json!({"error":"proposal not found"}),
         ));
     };
 
     if !matches!(row.status.as_str(), "proposed" | "replay_failed") {
-        return Err((
+        return Err(SiError::http(
             StatusCode::CONFLICT,
-            Json(json!({"error": format!("cannot replay proposal in status '{}'", row.status)})),
+            json!({"error": format!("cannot replay proposal in status '{}'", row.status)}),
         ));
     }
 
@@ -513,8 +666,7 @@ async fn post_replay_proposal(
         .bind(&row.failure_class)
         .bind(row.created_at)
         .fetch_one(pool)
-        .await
-        .unwrap_or(0);
+        .await?;
 
         let ac: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM run_failure_events
@@ -525,8 +677,7 @@ async fn post_replay_proposal(
         .bind(&row.failure_class)
         .bind(row.created_at)
         .fetch_one(pool)
-        .await
-        .unwrap_or(0);
+        .await?;
 
         if bc == 0 {
             reject_reason = Some(format!(
@@ -557,8 +708,7 @@ async fn post_replay_proposal(
     })))
     .bind(stat_passed)
     .execute(pool)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
     // Stage-2: trace-replay eval (only if statistical gate passed).
     let mut trace_eval: Option<Value> = None;
@@ -566,38 +716,23 @@ async fn post_replay_proposal(
 
     if stat_passed && !row.failure_class.is_empty() {
         // Auto-curate a benchmark pack if none exists for this class.
-        let pack_id = ensure_benchmark_pack(pool, company_id, &row.failure_class).await;
-
-        if let Some(pack_id) = pack_id {
-            match super::eval_harness::run_eval(pool, company_id, pack_id, &row.failure_class).await
-            {
-                Ok(eval_result) => {
-                    passed = eval_result.passed;
-                    let eval_json = serde_json::to_value(&eval_result).unwrap_or(Value::Null);
-                    // Persist stage-2 result.
-                    let _ = sqlx::query(
-                        r#"INSERT INTO si_eval_runs (company_id, proposal_id, pack_id, stage, result, passed)
-                           VALUES ($1, $2, $3, 'trace_replay', $4, $5)"#,
-                    )
-                    .bind(company_id)
-                    .bind(proposal_id)
-                    .bind(pack_id)
-                    .bind(SqlxJson(eval_json.clone()))
-                    .bind(passed)
-                    .execute(pool)
-                    .await;
-                    trace_eval = Some(eval_json);
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        target: "hsm.self_improvement",
-                        error = %e,
-                        proposal_id = %proposal_id,
-                        "trace_replay eval failed, falling back to statistical result"
-                    );
-                }
-            }
-        }
+        let pack_id = ensure_benchmark_pack(pool, company_id, &row.failure_class).await?;
+        let eval_result =
+            super::eval_harness::run_eval(pool, company_id, pack_id, &row.failure_class).await?;
+        passed = eval_result.passed;
+        let eval_json = serde_json::to_value(&eval_result).unwrap_or(Value::Null);
+        sqlx::query(
+            r#"INSERT INTO si_eval_runs (company_id, proposal_id, pack_id, stage, result, passed)
+               VALUES ($1, $2, $3, 'trace_replay', $4, $5)"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .bind(pack_id)
+        .bind(SqlxJson(eval_json.clone()))
+        .bind(passed)
+        .execute(pool)
+        .await?;
+        trace_eval = Some(eval_json);
     }
 
     let status = if passed {
@@ -631,12 +766,9 @@ async fn post_replay_proposal(
     .bind(passed)
     .bind(SqlxJson(report.clone()))
     .execute(pool)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
-    Ok(Json(
-        json!({ "proposal_id": proposal_id, "status": status, "report": report }),
-    ))
+    Ok(json!({ "proposal_id": proposal_id, "status": status, "report": report }))
 }
 
 async fn persist_apply_artifacts_tx(
@@ -645,7 +777,7 @@ async fn persist_apply_artifacts_tx(
     proposal_id: Uuid,
     target_surface: &str,
     patch_kind: &str,
-    rationale: &str,
+    rule: &str,
     actor: &str,
 ) -> Result<Uuid, sqlx::Error> {
     let mut mem_req = MemoryWriteRequest::self_improvement_proposal(
@@ -653,7 +785,7 @@ async fn persist_apply_artifacts_tx(
         proposal_id,
         patch_kind,
         target_surface,
-        rationale,
+        rule,
         actor,
     );
     let memory_id = memory_arbitrator::write_memory_tx(tx, &mut mem_req).await?;
@@ -664,7 +796,7 @@ async fn persist_apply_artifacts_tx(
     );
     let skill_title = format!("Self-improvement patch ({patch_kind})");
     let body = format!(
-        "# {skill_title}\n\n- Proposal: `{proposal_id}`\n- Surface: `{target_surface}`\n\n## Rule\n\n{rationale}\n\n## Usage\n\nApply when similar failures recur in this domain."
+        "# {skill_title}\n\n- Proposal: `{proposal_id}`\n- Surface: `{target_surface}`\n\n## Rule\n\n{rule}\n\n## Usage\n\nApply when similar failures recur in this domain."
     );
     sqlx::query(
         r#"INSERT INTO self_improvement_skills
@@ -690,19 +822,57 @@ async fn persist_apply_artifacts_tx(
 async fn post_apply_proposal(
     State(st): State<ConsoleState>,
     Path((company_id, proposal_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<ApplyBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let claimed_approver = body.approved_by.as_deref().unwrap_or("").trim();
+    apply_proposal_core(
+        pool,
+        company_id,
+        proposal_id,
+        claimed_approver,
+        body.force.unwrap_or(false),
+        Some(&headers),
+    )
+    .await
+    .map(Json)
+    .map_err(SiError::into_response)
+}
+
+/// Apply a replay-passed proposal: materialize the patch as memory + a learned
+/// skill row, mark the proposal applied, and leave a governance receipt. Shared
+/// by the HTTP handler and the background cycle. `approved_by` must be a
+/// non-empty verifier distinct from the failure's origin agent.
+async fn apply_proposal_core(
+    pool: &PgPool,
+    company_id: Uuid,
+    proposal_id: Uuid,
+    approved_by: &str,
+    force: bool,
+    http_headers: Option<&HeaderMap>,
+) -> Result<Value, SiError> {
     if !env_flag("HSM_SELF_IMPROVEMENT_AUTO_APPLY", true) {
-        return Err((
+        return Err(SiError::http(
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"auto apply disabled by feature flag"})),
+            json!({"error":"auto apply disabled by feature flag"}),
+        ));
+    }
+    if http_headers.is_none() && approved_by.trim().is_empty() {
+        return Err(SiError::http(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"approved_by (verifier) required for apply"}),
         ));
     }
 
-    let mut tx = pool.begin().await.map_err(si_db_err)?;
+    let mut tx = pool.begin().await?;
+    let approved_by = if let Some(headers) = http_headers {
+        authenticate_apply_principal_tx(&mut tx, company_id, headers, approved_by, force).await?
+    } else {
+        approved_by.trim().to_string()
+    };
 
     #[derive(sqlx::FromRow)]
     struct ApplyRow {
@@ -711,12 +881,12 @@ async fn post_apply_proposal(
         replay_passed: Option<bool>,
         target_surface: String,
         patch_kind: String,
-        rationale: String,
+        proposed_patch: SqlxJson<Value>,
         failure_class: String,
     }
     let row = sqlx::query_as::<_, ApplyRow>(
         r#"SELECT p.status, p.auto_apply_eligible, p.replay_passed,
-                  p.target_surface, p.patch_kind, p.rationale,
+                  p.target_surface, p.patch_kind, p.proposed_patch,
                   COALESCE(f.failure_class, '') AS failure_class
            FROM self_improvement_proposals p
            LEFT JOIN run_failure_events f ON f.id = p.failure_event_id
@@ -726,12 +896,11 @@ async fn post_apply_proposal(
     .bind(proposal_id)
     .bind(company_id)
     .fetch_optional(&mut *tx)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
     let Some(row) = row else {
-        return Err((
+        return Err(SiError::http(
             StatusCode::NOT_FOUND,
-            Json(json!({"error":"proposal not found"})),
+            json!({"error":"proposal not found"}),
         ));
     };
     let (
@@ -740,7 +909,7 @@ async fn post_apply_proposal(
         replay_passed,
         target_surface,
         patch_kind,
-        rationale,
+        proposed_patch,
         failure_class,
     ) = (
         row.status,
@@ -748,15 +917,27 @@ async fn post_apply_proposal(
         row.replay_passed,
         row.target_surface,
         row.patch_kind,
-        row.rationale,
+        row.proposed_patch,
         row.failure_class,
     );
     if status != "replay_passed" || replay_passed != Some(true) {
-        return Err((
+        return Err(SiError::http(
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"proposal must pass replay before apply"})),
+            json!({"error":"proposal must pass replay before apply"}),
         ));
     }
+    let rule = proposed_patch
+        .get("rule")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(redact_secret_text)
+        .ok_or_else(|| {
+            SiError::http(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"replayed proposal is missing a non-empty patch rule"}),
+            )
+        })?;
 
     // Snapshot 7-day failure count for this class before applying — stored for later
     // effectiveness measurement by the check-effectiveness endpoint.
@@ -769,8 +950,7 @@ async fn post_apply_proposal(
         .bind(company_id)
         .bind(&failure_class)
         .fetch_one(&mut *tx)
-        .await
-        .unwrap_or(0)
+        .await?
     } else {
         0
     };
@@ -779,7 +959,6 @@ async fn post_apply_proposal(
         target_surface.as_str(),
         "system_policy" | "global_system_prompt"
     );
-    let force = body.force.unwrap_or(false);
     if high_impact && !force {
         sqlx::query(
             r#"INSERT INTO self_improvement_applies
@@ -788,26 +967,25 @@ async fn post_apply_proposal(
         )
         .bind(company_id)
         .bind(proposal_id)
-        .bind(body.approved_by.as_deref().unwrap_or("system"))
+        .bind(&approved_by)
         .bind(SqlxJson(json!({"reason":"high_impact_surface_requires_human"})))
         .bind(pre_failure_count)
         .execute(&mut *tx)
-        .await
-        .map_err(si_db_err)?;
-        tx.commit().await.map_err(si_db_err)?;
-        return Err((
+        .await?;
+        tx.commit().await?;
+        return Err(SiError::http(
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"high-impact surface requires explicit approval"})),
+            json!({"error":"high-impact surface requires explicit approval"}),
         ));
     }
     if !auto_apply_eligible && !force {
-        return Err((
+        return Err(SiError::http(
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"proposal not auto-eligible"})),
+            json!({"error":"proposal not auto-eligible"}),
         ));
     }
 
-    let origin_agent: Option<String> = sqlx::query_scalar(
+    let origin_agent: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT a.name
            FROM self_improvement_proposals p
            LEFT JOIN run_failure_events f ON f.id = p.failure_event_id
@@ -816,26 +994,16 @@ async fn post_apply_proposal(
     )
     .bind(proposal_id)
     .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(si_db_err)?;
-    let approver = body
-        .approved_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error":"approved_by (verifier) required for apply"})),
-            )
-        })?;
+    .fetch_one(&mut *tx)
+    .await?;
+    let approver = approved_by.trim();
     if let Some(ref origin) = origin_agent {
         super::separate_verifier::require_distinct_verifier(
             approver,
             origin,
             "self_improvement_apply",
-        )?;
+        )
+        .map_err(|(c, j)| SiError::Http(c, j.0))?;
     }
 
     let apply_id: Uuid = sqlx::query_scalar(
@@ -846,23 +1014,22 @@ async fn post_apply_proposal(
     )
     .bind(company_id)
     .bind(proposal_id)
-    .bind(body.approved_by.as_deref().unwrap_or("self_improvement"))
+    .bind(&approved_by)
     .bind(SqlxJson(
         json!({"auto_apply_eligible": auto_apply_eligible, "target_surface": &target_surface}),
     ))
     .bind(pre_failure_count)
     .fetch_one(&mut *tx)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
-    let actor = body.approved_by.as_deref().unwrap_or("self_improvement");
+    let actor = approved_by.as_str();
     let memory_id = match persist_apply_artifacts_tx(
         &mut tx,
         company_id,
         proposal_id,
         &target_surface,
         &patch_kind,
-        &rationale,
+        &rule,
         actor,
     )
     .await
@@ -880,10 +1047,10 @@ async fn post_apply_proposal(
             .bind(SqlxJson(json!({"artifact_error": e.to_string()})))
             .execute(&mut *tx)
             .await;
-            tx.commit().await.map_err(si_db_err)?;
-            return Err((
+            tx.commit().await?;
+            return Err(SiError::http(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "Failed to persist apply artifacts"})),
+                json!({"error": "Failed to persist apply artifacts"}),
             ));
         }
     };
@@ -895,34 +1062,32 @@ async fn post_apply_proposal(
     .bind(proposal_id)
     .bind(company_id)
     .execute(&mut *tx)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
-    tx.commit().await.map_err(si_db_err)?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, decision, severity, origin)
+           VALUES ($1, $2, 'self_improvement_apply', 'self_improvement_proposal', $3, $4, 'applied', 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(approver)
+    .bind(proposal_id.to_string())
+    .bind(SqlxJson(json!({
+        "apply_id": apply_id,
+        "target_surface": &target_surface,
+        "patch_kind": &patch_kind,
+        "failure_class": &failure_class,
+    })))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
 
     let embed_title = format!("Self-improvement fix: {patch_kind}");
     let embed_body = format!(
-        "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRationale: {rationale}"
+        "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRule: {rule}"
     );
     memory_arbitrator::spawn_memory_embed(pool, memory_id, embed_title, embed_body);
-
-    let _ = super::promotion_gates::record_governance_event(
-        pool,
-        company_id,
-        approver,
-        "self_improvement_apply",
-        "self_improvement_proposal",
-        &proposal_id.to_string(),
-        json!({
-            "apply_id": apply_id,
-            "target_surface": target_surface,
-            "patch_kind": patch_kind,
-            "failure_class": failure_class,
-        }),
-        Some("applied"),
-        "info",
-    )
-    .await;
 
     // Compound phase: write the applied proposal to docs/company-os/decisions/
     // as a git commit. Non-fatal — the Postgres record is authoritative.
@@ -931,13 +1096,78 @@ async fn post_apply_proposal(
         company_id,
         proposal_id,
         &patch_kind,
-        &rationale,
+        &rule,
     )
     .await;
 
-    Ok(Json(
-        json!({ "proposal_id": proposal_id, "status": "applied", "apply_id": apply_id }),
-    ))
+    Ok(json!({ "proposal_id": proposal_id, "status": "applied", "apply_id": apply_id }))
+}
+
+async fn authenticate_apply_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_approver: &str,
+    force: bool,
+) -> Result<String, SiError> {
+    let (actor, auth) = resolve_principal_tx(
+        tx,
+        company_id,
+        headers,
+        claimed_approver,
+        "self_improvement_verifier",
+    )
+    .await
+    .map_err(|(status, body)| SiError::Http(status, body.0))?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err(SiError::http(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"self-improvement apply requires an authenticated principal token"}),
+        ));
+    }
+    let governance = governance_context_tx(
+        tx,
+        company_id,
+        &actor,
+        SCOPE_SELF_IMPROVEMENT,
+        auth.as_ref(),
+    )
+    .await?;
+    let unscoped = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id).await? && unscoped {
+        return Err(SiError::http(
+            StatusCode::FORBIDDEN,
+            json!({"error":"delegation required","scope":SCOPE_SELF_IMPROVEMENT}),
+        ));
+    }
+    if force {
+        let is_admin: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM company_agents
+                 WHERE company_id=$1 AND name=$2 AND status='active'
+                   AND lower(role) IN ('owner','admin')
+               )"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !is_admin {
+            return Err(SiError::http(
+                StatusCode::FORBIDDEN,
+                json!({"error":"force apply requires an authenticated owner/admin"}),
+            ));
+        }
+    }
+    Ok(actor)
 }
 
 #[derive(Serialize)]
@@ -964,7 +1194,7 @@ async fn get_self_improvement_summary(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let repeat_classes: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)::bigint FROM (
              SELECT failure_class FROM run_failure_events
@@ -975,35 +1205,35 @@ async fn get_self_improvement_summary(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let terminal_runs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM agent_runs WHERE company_id=$1 AND status IN ('success','error','cancelled') AND started_at > now() - interval '7 days'",
     )
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let proposals_created: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM self_improvement_proposals WHERE company_id = $1 AND created_at > now() - interval '7 days'",
     )
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let proposals_applied: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM self_improvement_proposals WHERE company_id = $1 AND status='applied' AND applied_at > now() - interval '7 days'",
     )
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let rollbacks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM self_improvement_applies WHERE company_id = $1 AND outcome='rolled_back' AND created_at > now() - interval '7 days'",
     )
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
+    .map_err(si_db_err)?;
     let avg_recovery_hours: Option<f64> = sqlx::query_scalar(
         r#"SELECT AVG(EXTRACT(EPOCH FROM (p.applied_at - f.created_at)) / 3600.0)::float8
            FROM self_improvement_proposals p
@@ -1015,8 +1245,7 @@ async fn get_self_improvement_summary(
     .bind(company_id)
     .fetch_one(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(si_db_err)?;
 
     let repeat_rate = if total_failures > 0 {
         (repeat_classes as f64 / total_failures as f64).min(1.0)
@@ -1058,15 +1287,45 @@ async fn post_check_effectiveness(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let eff = check_effectiveness_core(pool, company_id, apply_id)
+        .await
+        .map_err(SiError::into_response)?;
+    Ok(Json(json!({
+        "apply_id": apply_id,
+        "failure_class": eff.failure_class,
+        "pre_failure_count": eff.pre,
+        "post_failure_count": eff.post,
+        "effectiveness_score": eff.score,
+    })))
+}
 
+/// Outcome of measuring a patch's effectiveness — carries enough for the
+/// auto-sweep to decide whether to roll back.
+struct EffOutcome {
+    proposal_id: Uuid,
+    failure_class: String,
+    pre: i64,
+    post: i64,
+    score: f64,
+}
+
+/// Compute (and persist) how much of the pre-apply failure baseline a patch
+/// eliminated. Shared by the HTTP handler and the auto-effectiveness sweep.
+async fn check_effectiveness_core(
+    pool: &PgPool,
+    company_id: Uuid,
+    apply_id: Uuid,
+) -> Result<EffOutcome, SiError> {
     #[derive(sqlx::FromRow)]
     struct EffRow {
+        proposal_id: Uuid,
         pre_failure_count: Option<i32>,
         failure_class: String,
         applied_at: Option<DateTime<Utc>>,
     }
     let row = sqlx::query_as::<_, EffRow>(
-        r#"SELECT a.pre_failure_count,
+        r#"SELECT a.proposal_id,
+                  a.pre_failure_count,
                   COALESCE(f.failure_class, '') AS failure_class,
                   a.created_at AS applied_at
            FROM self_improvement_applies a
@@ -1077,13 +1336,12 @@ async fn post_check_effectiveness(
     .bind(apply_id)
     .bind(company_id)
     .fetch_optional(pool)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
     let Some(row) = row else {
-        return Err((
+        return Err(SiError::http(
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "apply record not found or not in applied state"})),
+            json!({"error": "apply record not found or not in applied state"}),
         ));
     };
 
@@ -1099,8 +1357,7 @@ async fn post_check_effectiveness(
             .bind(&row.failure_class)
             .bind(applied_at)
             .fetch_one(pool)
-            .await
-            .unwrap_or(0)
+            .await?
         } else {
             0
         };
@@ -1109,7 +1366,7 @@ async fn post_check_effectiveness(
     // effectiveness_score: fraction of the pre-apply baseline that was eliminated.
     // 1.0 = complete elimination; 0.0 = no improvement or pre_count was zero.
     let effectiveness_score: f64 = if pre == 0 {
-        1.0
+        0.0
     } else {
         ((pre - post_count).max(0) as f64 / pre as f64).min(1.0)
     };
@@ -1126,16 +1383,351 @@ async fn post_check_effectiveness(
     .bind(post_count as i32)
     .bind(effectiveness_score)
     .execute(pool)
-    .await
-    .map_err(si_db_err)?;
+    .await?;
 
-    Ok(Json(json!({
-        "apply_id": apply_id,
-        "failure_class": row.failure_class,
-        "pre_failure_count": pre,
-        "post_failure_count": post_count,
-        "effectiveness_score": effectiveness_score,
+    Ok(EffOutcome {
+        proposal_id: row.proposal_id,
+        failure_class: row.failure_class,
+        pre,
+        post: post_count,
+        score: effectiveness_score,
+    })
+}
+
+/// Append the company's currently-applied self-improvement skills to a worker
+/// prompt prefix. This is the runtime arm of the compound loop: a patch the
+/// auto-cycle applied only changes behavior because it is injected here on the
+/// next run. Only skills whose proposal is still `applied` are shown (rolled-back
+/// ones are deleted by the effectiveness sweep, but the join is belt-and-suspenders),
+/// newest first, bounded for prompt/cost discipline.
+pub async fn append_learned_skills_section(out: &mut String, pool: &PgPool, company_id: Uuid) {
+    if !env_flag("HSM_SELF_IMPROVEMENT_INJECT_SKILLS", true) {
+        return;
+    }
+    let limit: i64 = std::env::var("HSM_SI_INJECT_LIMIT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: i64| v.clamp(1, 20))
+        .unwrap_or(8);
+    #[derive(sqlx::FromRow)]
+    struct SkillRow {
+        title: String,
+        body_markdown: String,
+        target_surface: String,
+    }
+    let rows: Vec<SkillRow> = match sqlx::query_as(
+        r#"SELECT s.title, s.body_markdown, s.target_surface
+           FROM self_improvement_skills s
+           JOIN self_improvement_proposals p ON p.id = s.proposal_id
+           WHERE s.company_id = $1 AND p.status = 'applied'
+           ORDER BY s.updated_at DESC
+           LIMIT $2"#,
+    )
+    .bind(company_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm.self_improvement",
+                %company_id,
+                %error,
+                "learned-skill injection query failed"
+            );
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    out.push_str(
+        "\n## Learned skills (self-improvement)\nHard-won fixes from past failures — apply them:\n",
+    );
+    for r in rows {
+        // Each skill body starts with a rule line; keep it compact.
+        let rule = r
+            .body_markdown
+            .lines()
+            .find(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#') && !t.starts_with('-')
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(300).collect::<String>())
+            .unwrap_or_else(|| r.title.clone());
+        out.push_str(&format!("- ({}) {}\n", r.target_surface, rule));
+    }
+}
+
+/// Outcome counters for one auto-cycle pass, surfaced in logs.
+#[derive(Default, Debug)]
+pub struct CycleStats {
+    pub companies: u32,
+    pub generated: i64,
+    pub replayed: u32,
+    pub applied: u32,
+    pub rolled_back: u32,
+}
+
+/// The closed self-improvement loop, driven on a timer instead of by hand.
+///
+/// For every company with recent failure signal it runs
+/// `generate → replay → apply(auto-eligible, low-impact only)` and then an
+/// effectiveness sweep that rolls back patches that measured ineffective and
+/// re-opens their failure class for a fresh proposal. High-impact surfaces
+/// (`system_policy`, `global_system_prompt`) are never auto-applied — they still
+/// require an explicit human `force`. Fail-soft: per-company/per-proposal errors
+/// are logged and skipped. `HSM_SELF_IMPROVEMENT_AUTO_CYCLE=0` disables.
+pub async fn run_self_improvement_cycle(pool: &PgPool) -> Result<CycleStats, sqlx::Error> {
+    let mut stats = CycleStats::default();
+    if !env_flag("HSM_SELF_IMPROVEMENT_AUTO_CYCLE", true) {
+        return Ok(stats);
+    }
+    let per_cycle: i64 = std::env::var("HSM_SI_CYCLE_LIMIT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: i64| v.clamp(1, 100))
+        .unwrap_or(10);
+
+    // Companies with fresh failure signal or applies still awaiting an
+    // effectiveness verdict — the only ones with work to do this pass.
+    let companies: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT company_id FROM run_failure_events
+           WHERE created_at > now() - interval '3 days'
+           UNION
+           SELECT DISTINCT company_id FROM self_improvement_applies
+           WHERE outcome = 'applied' AND effectiveness_checked_at IS NULL"#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for company_id in companies {
+        stats.companies += 1;
+
+        // 1. Generate proposals from unaddressed failures.
+        match generate_proposals(pool, company_id, per_cycle).await {
+            Ok(n) => stats.generated += n,
+            Err(e) => {
+                tracing::warn!(target: "hsm.self_improvement", %company_id, error = %e, "auto-cycle generate failed");
+            }
+        }
+
+        // 2. Replay every freshly-proposed proposal.
+        let proposed: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT id FROM self_improvement_proposals
+               WHERE company_id = $1 AND status = 'proposed'
+               ORDER BY created_at ASC LIMIT $2"#,
+        )
+        .bind(company_id)
+        .bind(per_cycle)
+        .fetch_all(pool)
+        .await?;
+        for proposal_id in proposed {
+            match replay_proposal_core(pool, company_id, proposal_id).await {
+                Ok(_) => stats.replayed += 1,
+                Err(e) if e.is_benign_skip() => {}
+                Err(SiError::Db(e)) => {
+                    tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle replay db error");
+                }
+                Err(_) => {}
+            }
+        }
+
+        // 3. Apply auto-eligible, replay-passed, low-impact proposals. The
+        //    daemon is a distinct verifier from any origin agent, satisfying the
+        //    separation-of-duties gate.
+        let ready: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT id FROM self_improvement_proposals
+               WHERE company_id = $1 AND status = 'replay_passed'
+                 AND auto_apply_eligible = true
+                 AND target_surface NOT IN ('system_policy', 'global_system_prompt')
+               ORDER BY created_at ASC LIMIT $2"#,
+        )
+        .bind(company_id)
+        .bind(per_cycle)
+        .fetch_all(pool)
+        .await?;
+        for proposal_id in ready {
+            match apply_proposal_core(
+                pool,
+                company_id,
+                proposal_id,
+                SELF_IMPROVEMENT_DAEMON,
+                false,
+                None,
+            )
+            .await
+            {
+                Ok(_) => stats.applied += 1,
+                Err(e) if e.is_benign_skip() => {}
+                Err(SiError::Db(e)) => {
+                    tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle apply db error");
+                }
+                Err(_) => {}
+            }
+        }
+
+        // 4. Effectiveness sweep: measure matured applies, roll back the ones
+        //    that did not help, and let generation re-open their failure class.
+        match effectiveness_sweep(pool, company_id).await {
+            Ok(rolled) => stats.rolled_back += rolled,
+            Err(e) => {
+                tracing::warn!(target: "hsm.self_improvement", %company_id, error = %e, "auto-cycle effectiveness sweep failed");
+            }
+        }
+    }
+
+    if stats.companies > 0 {
+        tracing::info!(
+            target: "hsm.self_improvement",
+            companies = stats.companies,
+            generated = stats.generated,
+            replayed = stats.replayed,
+            applied = stats.applied,
+            rolled_back = stats.rolled_back,
+            "self-improvement auto-cycle complete"
+        );
+    }
+    Ok(stats)
+}
+
+/// The synthetic verifier the auto-cycle applies under. Distinct from any real
+/// company agent, so the separation-of-duties check in apply always passes.
+const SELF_IMPROVEMENT_DAEMON: &str = "self_improvement_daemon";
+
+/// Measure applied patches that have matured past the measurement window; roll
+/// back any whose effectiveness fell below threshold (they didn't reduce the
+/// failure class) and re-open that class for a fresh proposal.
+async fn effectiveness_sweep(pool: &PgPool, company_id: Uuid) -> Result<u32, sqlx::Error> {
+    let min_score: f64 = std::env::var("HSM_SI_EFFECTIVENESS_MIN")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: f64| v.clamp(0.0, 1.0))
+        .unwrap_or(0.5);
+    let window_hours: i64 = std::env::var("HSM_SI_EFFECTIVENESS_WINDOW_HOURS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: i64| v.clamp(0, 720))
+        .unwrap_or(24);
+
+    // Applies that are applied, matured past the window, and not yet measured.
+    let due: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT a.id FROM self_improvement_applies a
+           JOIN self_improvement_proposals p ON p.id = a.proposal_id
+           WHERE a.company_id = $1
+             AND a.outcome = 'applied'
+             AND p.status = 'applied'
+             AND a.effectiveness_checked_at IS NULL
+             AND a.created_at < now() - make_interval(hours => $2::int)
+           ORDER BY a.created_at ASC LIMIT 20"#,
+    )
+    .bind(company_id)
+    .bind(window_hours as i32)
+    .fetch_all(pool)
+    .await?;
+
+    let mut rolled_back = 0u32;
+    for apply_id in due {
+        let eff = match check_effectiveness_core(pool, company_id, apply_id).await {
+            Ok(e) => e,
+            Err(SiError::Db(e)) => {
+                tracing::warn!(target: "hsm.self_improvement", %company_id, %apply_id, error = %e, "effectiveness measure failed");
+                continue;
+            }
+            Err(_) => continue,
+        };
+        // Only roll back when there was a real baseline to improve and the patch
+        // measurably failed to. A zero baseline scores 0.0 but remains
+        // epistemically unknown rather than triggering an unsupported rollback.
+        if eff.pre > 0 && eff.score < min_score {
+            if let Err(e) =
+                rollback_ineffective_patch(pool, company_id, eff.proposal_id, apply_id, eff.score)
+                    .await
+            {
+                tracing::warn!(target: "hsm.self_improvement", %company_id, %apply_id, error = %e, "rollback failed");
+            } else {
+                rolled_back += 1;
+            }
+        }
+    }
+    Ok(rolled_back)
+}
+
+/// Roll back an applied patch that measured ineffective: mark the proposal
+/// `rolled_back`, delete its learned-skill row (so it stops being injected into
+/// prompts), flag the apply, and leave a `system`-origin governance receipt. The
+/// proposal moving to `rolled_back` re-opens its failure for `generate_proposals`.
+async fn rollback_ineffective_patch(
+    pool: &PgPool,
+    company_id: Uuid,
+    proposal_id: Uuid,
+    apply_id: Uuid,
+    score: f64,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        r#"UPDATE self_improvement_proposals
+           SET status = 'rolled_back', updated_at = now()
+           WHERE id = $1 AND company_id = $2 AND status = 'applied'"#,
+    )
+    .bind(proposal_id)
+    .bind(company_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        // Someone else already moved it; nothing to do.
+        tx.rollback().await.ok();
+        return Ok(());
+    }
+    // Stop the ineffective skill from being injected into future prompts.
+    sqlx::query(
+        r#"DELETE FROM self_improvement_skills
+           WHERE company_id = $1 AND proposal_id = $2"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE self_improvement_applies
+           SET outcome = 'rolled_back',
+               rolled_back_at = now(),
+               rollback_reason = 'effectiveness_below_threshold',
+               evidence = evidence || $3::jsonb
+           WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(apply_id)
+    .bind(company_id)
+    .bind(SqlxJson(json!({
+        "auto_rollback": "effectiveness_below_threshold",
+        "effectiveness_score": score,
     })))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'self_improvement', 'self_improvement_rollback', 'self_improvement_proposal', $2, $3, 'warn', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id.to_string())
+    .bind(SqlxJson(json!({
+        "apply_id": apply_id,
+        "effectiveness_score": score,
+        "reason": "auto-rollback: patch did not reduce its failure class; failure re-opened for a fresh proposal",
+    })))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(
+        target: "hsm.self_improvement",
+        %company_id, %proposal_id, score,
+        "auto-rolled-back ineffective patch; failure class re-opened"
+    );
+    Ok(())
 }
 
 pub async fn maybe_run_weekly_nudges(pool: &PgPool) -> Result<u32, sqlx::Error> {
@@ -1167,8 +1759,7 @@ pub async fn maybe_run_weekly_nudges(pool: &PgPool) -> Result<u32, sqlx::Error> 
            LIMIT 500"#,
     )
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut created = 0u32;
     for c in &candidates {
@@ -1177,34 +1768,40 @@ pub async fn maybe_run_weekly_nudges(pool: &PgPool) -> Result<u32, sqlx::Error> 
             "applied_fixes_7d": c.applied_fixes,
             "nudge": "Review top recurring failure classes and promote one reusable skill update."
         });
-        let nudge_result: Result<Uuid, _> = sqlx::query_scalar(
-            r#"INSERT INTO self_improvement_nudges (company_id, period_start, period_end, summary)
-               VALUES ($1, now() - interval '7 days', now(), $2)
-               RETURNING id"#,
-        )
-        .bind(c.company_id)
-        .bind(SqlxJson(summary.clone()))
-        .fetch_one(pool)
+        let nudge_result: Result<(), sqlx::Error> = async {
+            let mut tx = pool.begin().await?;
+            let _: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO self_improvement_nudges (company_id, period_start, period_end, summary)
+                   VALUES ($1, now() - interval '7 days', now(), $2)
+                   RETURNING id"#,
+            )
+            .bind(c.company_id)
+            .bind(SqlxJson(summary.clone()))
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+                   VALUES ($1, 'self_improvement', 'self_improvement_weekly_nudge', 'company', $2, $3, 'info', 'system')"#,
+            )
+            .bind(c.company_id)
+            .bind(c.company_id.to_string())
+            .bind(SqlxJson(summary.clone()))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        }
         .await;
         if let Err(e) = nudge_result {
             tracing::warn!(
                 target: "hsm.self_improvement",
                 company_id = %c.company_id,
                 error = %e,
-                "weekly nudge insert failed, skipping"
+                "weekly nudge/receipt transaction failed, skipping"
             );
             continue;
         }
-        let _ = sqlx::query(
-            r#"INSERT INTO governance_events
-               (company_id, actor, action, subject_type, subject_id, payload, severity)
-               VALUES ($1, 'self_improvement', 'self_improvement_weekly_nudge', 'company', $2, $3, 'info')"#,
-        )
-        .bind(c.company_id)
-        .bind(c.company_id.to_string())
-        .bind(SqlxJson(summary))
-        .execute(pool)
-        .await;
         created += 1;
     }
 
@@ -1241,27 +1838,17 @@ async fn post_run_weekly_nudges(
 
 /// Return the pack_id for the given failure_class, creating one if it doesn't exist.
 /// Populates target, neighbor, and regression_guard traces from the trace store.
-async fn ensure_benchmark_pack(
+async fn create_benchmark_pack_with_traces(
     pool: &PgPool,
     company_id: Uuid,
     failure_class: &str,
-) -> Option<Uuid> {
-    // Reuse existing pack if one already exists.
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM si_benchmark_packs WHERE company_id = $1 AND failure_class = $2 LIMIT 1",
-    )
-    .bind(company_id)
-    .bind(failure_class)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(id) = existing {
-        return Some(id);
-    }
-
-    // Create new pack.
+    name: &str,
+    description: &str,
+    targets: &[Uuid],
+    neighbors: &[Uuid],
+    guards: &[Uuid],
+) -> Result<Uuid, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let pack_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO si_benchmark_packs (company_id, failure_class, name, description)
            VALUES ($1, $2, $3, $4)
@@ -1269,32 +1856,29 @@ async fn ensure_benchmark_pack(
     )
     .bind(company_id)
     .bind(failure_class)
-    .bind(format!("Auto-curated: {failure_class}"))
-    .bind(format!(
-        "Automatically curated benchmark pack for failure class '{failure_class}'"
-    ))
-    .fetch_one(pool)
-    .await
-    .ok()?;
-
-    // Populate traces.
-    let targets =
-        super::trace_store::sample_traces_for_class(pool, company_id, failure_class, 5).await;
-    let neighbors =
-        super::trace_store::sample_neighbor_traces(pool, company_id, failure_class, 3).await;
-    let guards = super::trace_store::sample_success_traces(pool, company_id, 3).await;
+    .bind(name)
+    .bind(description)
+    .fetch_one(&mut *tx)
+    .await?;
 
     for (trace_id, role, expected_outcome) in targets
-        .into_iter()
+        .iter()
+        .copied()
         .map(|id| (id, "target", "error"))
-        .chain(neighbors.into_iter().map(|id| (id, "neighbor", "error")))
+        .chain(
+            neighbors
+                .iter()
+                .copied()
+                .map(|id| (id, "neighbor", "error")),
+        )
         .chain(
             guards
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|id| (id, "regression_guard", "success")),
         )
     {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO si_benchmark_traces (pack_id, trace_id, role, expected_outcome)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (pack_id, trace_id) DO NOTHING"#,
@@ -1303,11 +1887,47 @@ async fn ensure_benchmark_pack(
         .bind(trace_id)
         .bind(role)
         .bind(expected_outcome)
-        .execute(pool)
-        .await;
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(pack_id)
+}
+
+async fn ensure_benchmark_pack(
+    pool: &PgPool,
+    company_id: Uuid,
+    failure_class: &str,
+) -> Result<Uuid, sqlx::Error> {
+    // Reuse existing pack if one already exists.
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM si_benchmark_packs WHERE company_id = $1 AND failure_class = $2 LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(failure_class)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(id) = existing {
+        return Ok(id);
     }
 
-    Some(pack_id)
+    let targets =
+        super::trace_store::sample_traces_for_class(pool, company_id, failure_class, 5).await?;
+    let neighbors =
+        super::trace_store::sample_neighbor_traces(pool, company_id, failure_class, 3).await?;
+    let guards = super::trace_store::sample_success_traces(pool, company_id, 3).await?;
+    create_benchmark_pack_with_traces(
+        pool,
+        company_id,
+        failure_class,
+        &format!("Auto-curated: {failure_class}"),
+        &format!("Automatically curated benchmark pack for failure class '{failure_class}'"),
+        &targets,
+        &neighbors,
+        &guards,
+    )
+    .await
 }
 
 async fn post_curate_benchmark_pack(
@@ -1318,54 +1938,31 @@ async fn post_curate_benchmark_pack(
         return Err(no_db());
     };
 
-    // Force-create a new pack (dropping the reuse check).
-    let pack_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO si_benchmark_packs (company_id, failure_class, name, description)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(&failure_class)
-    .bind(format!("Curated: {failure_class}"))
-    .bind(format!(
-        "Benchmark pack for failure class '{failure_class}'"
-    ))
-    .fetch_one(pool)
-    .await
-    .map_err(si_db_err)?;
-
-    let targets =
-        super::trace_store::sample_traces_for_class(pool, company_id, &failure_class, 5).await;
-    let neighbors =
-        super::trace_store::sample_neighbor_traces(pool, company_id, &failure_class, 3).await;
-    let guards = super::trace_store::sample_success_traces(pool, company_id, 3).await;
+    let targets = super::trace_store::sample_traces_for_class(pool, company_id, &failure_class, 5)
+        .await
+        .map_err(si_db_err)?;
+    let neighbors = super::trace_store::sample_neighbor_traces(pool, company_id, &failure_class, 3)
+        .await
+        .map_err(si_db_err)?;
+    let guards = super::trace_store::sample_success_traces(pool, company_id, 3)
+        .await
+        .map_err(si_db_err)?;
 
     let target_count = targets.len();
     let neighbor_count = neighbors.len();
     let guard_count = guards.len();
-
-    for (trace_id, role, expected_outcome) in targets
-        .into_iter()
-        .map(|id| (id, "target", "error"))
-        .chain(neighbors.into_iter().map(|id| (id, "neighbor", "error")))
-        .chain(
-            guards
-                .into_iter()
-                .map(|id| (id, "regression_guard", "success")),
-        )
-    {
-        let _ = sqlx::query(
-            r#"INSERT INTO si_benchmark_traces (pack_id, trace_id, role, expected_outcome)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (pack_id, trace_id) DO NOTHING"#,
-        )
-        .bind(pack_id)
-        .bind(trace_id)
-        .bind(role)
-        .bind(expected_outcome)
-        .execute(pool)
-        .await;
-    }
+    let pack_id = create_benchmark_pack_with_traces(
+        pool,
+        company_id,
+        &failure_class,
+        &format!("Curated: {failure_class}"),
+        &format!("Benchmark pack for failure class '{failure_class}'"),
+        &targets,
+        &neighbors,
+        &guards,
+    )
+    .await
+    .map_err(si_db_err)?;
 
     Ok(Json(json!({
         "pack_id": pack_id,
@@ -1472,4 +2069,687 @@ async fn post_check_function(
     Ok(Json(
         json!({ "id": id, "invariant_name": body.invariant_name }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company")
+    }
+
+    async fn seed_failure(pool: &PgPool, company_id: Uuid, class: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO run_failure_events
+               (company_id, source, failure_class, confidence, evidence)
+               VALUES ($1, 'test', $2, 0.9, '{"summary":"seeded failure"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(class)
+        .fetch_one(pool)
+        .await
+        .expect("seed failure")
+    }
+
+    async fn seed_replay_passed_proposal(
+        pool: &PgPool,
+        company_id: Uuid,
+        failure_id: Uuid,
+        rule: &str,
+        rationale: &str,
+    ) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO self_improvement_proposals
+               (company_id, failure_event_id, proposal_type, target_surface, patch_kind,
+                proposed_patch, rationale, status, auto_apply_eligible, replay_passed)
+               VALUES ($1, $2, 'instruction_patch', 'tool_description', 'auth_regression',
+                       jsonb_build_object('rule', $3::text), $4, 'replay_passed', true, true)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failure_id)
+        .bind(rule)
+        .bind(rationale)
+        .fetch_one(pool)
+        .await
+        .expect("seed replay-passed proposal")
+    }
+
+    async fn seed_proposed_replay_candidate(
+        pool: &PgPool,
+        company_id: Uuid,
+        failure_id: Uuid,
+    ) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO self_improvement_proposals
+               (company_id, failure_event_id, proposal_type, target_surface, patch_kind,
+                proposed_patch, rationale, status, auto_apply_eligible)
+               VALUES ($1, $2, 'instruction_patch', 'tool_description', 'replay_guard',
+                       '{"rule":"Validate replay evidence before applying."}'::jsonb,
+                       'Replay candidate', 'proposed', true)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failure_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed proposed replay candidate")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn replay_count_query_failure_is_not_converted_to_zero_evidence(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-replay-count-error").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_proposed_replay_candidate(&pool, company_id, failure_id).await;
+        sqlx::query("ALTER TABLE run_failure_events RENAME COLUMN created_at TO broken_created_at")
+            .execute(&pool)
+            .await
+            .expect("break only the replay count query");
+
+        let result = replay_proposal_core(&pool, company_id, proposal_id).await;
+        assert!(
+            matches!(result, Err(SiError::Db(_))),
+            "database failure must remain an error, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn trace_eval_infrastructure_failure_cannot_mark_replay_passed(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-trace-eval-error").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_proposed_replay_candidate(&pool, company_id, failure_id).await;
+        sqlx::query("ALTER TABLE si_check_functions RENAME COLUMN check_kind TO broken_check_kind")
+            .execute(&pool)
+            .await
+            .expect("break trace-eval loading only");
+
+        let result = replay_proposal_core(&pool, company_id, proposal_id).await;
+        assert!(
+            matches!(result, Err(SiError::Db(_))),
+            "trace-eval infrastructure failure must fail closed, got {result:?}"
+        );
+        let replay_passed: Option<bool> =
+            sqlx::query_scalar("SELECT replay_passed FROM self_improvement_proposals WHERE id=$1")
+                .bind(proposal_id)
+                .fetch_one(&pool)
+                .await
+                .expect("proposal status");
+        assert_ne!(replay_passed, Some(true));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn summary_query_failure_is_reported_instead_of_fabricating_zeroes(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-summary-error").await;
+        let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
+        sqlx::query("ALTER TABLE run_failure_events RENAME COLUMN created_at TO broken_created_at")
+            .execute(&pool)
+            .await
+            .expect("break summary failure-window queries");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-si-summary-error"),
+            Some(pool),
+        );
+
+        let result = get_self_improvement_summary(State(state), Path(company_id)).await;
+        assert_eq!(
+            result.expect_err("summary must report the query failure").0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cycle_company_query_failure_is_not_converted_to_no_work(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-cycle-company-query-error").await;
+        let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
+        sqlx::query("ALTER TABLE run_failure_events RENAME COLUMN created_at TO broken_created_at")
+            .execute(&pool)
+            .await
+            .expect("break only the cycle company query");
+
+        let result = run_self_improvement_cycle(&pool).await;
+        assert!(
+            result.is_err(),
+            "company discovery failure must fail the cycle, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cycle_proposal_query_failure_is_not_converted_to_an_empty_queue(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-cycle-proposal-query-error").await;
+        let _ = seed_failure(&pool, company_id, "schema_mismatch").await;
+        sqlx::query(
+            "ALTER TABLE self_improvement_proposals RENAME COLUMN created_at TO broken_created_at",
+        )
+        .execute(&pool)
+        .await
+        .expect("break the cycle proposal queue query");
+
+        let result = run_self_improvement_cycle(&pool).await;
+        assert!(
+            result.is_err(),
+            "proposal queue failure must fail the cycle, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cycle_ready_query_failure_is_not_converted_to_an_empty_queue(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-cycle-ready-query-error").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let _ = seed_replay_passed_proposal(
+            &pool,
+            company_id,
+            failure_id,
+            "Apply only verified changes.",
+            "Seed a ready proposal.",
+        )
+        .await;
+        sqlx::query(
+            "ALTER TABLE self_improvement_proposals RENAME COLUMN auto_apply_eligible TO broken_auto_apply_eligible",
+        )
+        .execute(&pool)
+        .await
+        .expect("break only the cycle ready queue query");
+
+        let result = run_self_improvement_cycle(&pool).await;
+        assert!(
+            result.is_err(),
+            "ready queue failure must fail the cycle, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn benchmark_curation_reports_trace_insert_failure(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-benchmark-trace-insert-error").await;
+        sqlx::query(
+            r#"INSERT INTO agent_run_traces
+               (company_id,actor,prompt_hash,outcome,failure_class)
+               VALUES ($1,'test','benchmark-trace','error','schema_mismatch')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed benchmark target trace");
+        sqlx::query("DROP TABLE si_benchmark_traces")
+            .execute(&pool)
+            .await
+            .expect("break benchmark trace persistence");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-si-benchmark-trace-insert-error"),
+            Some(pool.clone()),
+        );
+
+        let result = post_curate_benchmark_pack(
+            State(state),
+            Path((company_id, "schema_mismatch".to_string())),
+        )
+        .await;
+        assert_eq!(
+            result.expect_err("trace insert failure must be reported").0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let packs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM si_benchmark_packs WHERE company_id=$1 AND failure_class='schema_mismatch'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count benchmark packs");
+        assert_eq!(packs, 0, "failed curation must roll back the pack");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn benchmark_sampling_database_failure_is_not_converted_to_an_empty_pack(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-benchmark-sampling-error").await;
+        sqlx::query(
+            "ALTER TABLE agent_run_traces RENAME COLUMN failure_class TO broken_failure_class",
+        )
+        .execute(&pool)
+        .await
+        .expect("break benchmark trace sampling");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-si-benchmark-sampling-error"),
+            Some(pool.clone()),
+        );
+
+        let result = post_curate_benchmark_pack(
+            State(state),
+            Path((company_id, "schema_mismatch".to_string())),
+        )
+        .await;
+        assert_eq!(
+            result
+                .expect_err("sampling database failure must be reported")
+                .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let packs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM si_benchmark_packs WHERE company_id=$1 AND failure_class='schema_mismatch'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count benchmark packs");
+        assert_eq!(packs, 0, "sampling failure must not create an empty pack");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn effectiveness_due_query_failure_is_not_converted_to_no_work(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-effectiveness-due-query-error").await;
+        sqlx::query(
+            "ALTER TABLE self_improvement_applies RENAME COLUMN effectiveness_checked_at TO broken_effectiveness_checked_at",
+        )
+        .execute(&pool)
+        .await
+        .expect("break only the effectiveness due query");
+
+        let result = effectiveness_sweep(&pool, company_id).await;
+        assert!(
+            result.is_err(),
+            "effectiveness query failure must fail the sweep, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_nudge_candidate_query_failure_is_not_converted_to_no_work(pool: PgPool) {
+        let _ = seed_company(&pool, "si-weekly-nudge-query-error").await;
+        sqlx::query(
+            "ALTER TABLE self_improvement_nudges RENAME COLUMN created_at TO broken_created_at",
+        )
+        .execute(&pool)
+        .await
+        .expect("break only the weekly nudge candidate query");
+
+        let result = maybe_run_weekly_nudges(&pool).await;
+        assert!(
+            result.is_err(),
+            "weekly nudge query failure must fail the pass, got {result:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weekly_nudge_receipt_failure_rolls_back_the_nudge_and_is_not_counted(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-weekly-nudge-receipt-error").await;
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_weekly_nudge_receipt() RETURNS trigger AS $$
+               BEGIN
+                   IF NEW.action = 'self_improvement_weekly_nudge' THEN
+                       RAISE EXCEPTION 'forced weekly nudge receipt failure';
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_weekly_nudge_receipt
+                   BEFORE INSERT ON governance_events
+                   FOR EACH ROW EXECUTE FUNCTION fail_weekly_nudge_receipt();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install receipt failure trigger");
+
+        let created = maybe_run_weekly_nudges(&pool)
+            .await
+            .expect("one company receipt failure must not stop the pass");
+        assert_eq!(created, 0, "only committed nudge+receipt pairs count");
+        let nudges: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM self_improvement_nudges WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("count nudges");
+        assert_eq!(nudges, 0, "a missing receipt must roll back its nudge");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-apply-auth").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_replay_passed_proposal(
+            &pool,
+            company_id,
+            failure_id,
+            "Use the verified patch rule.",
+            "Caller-controlled rationale must not grant authority.",
+        )
+        .await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-si-apply-auth"),
+            Some(pool),
+        );
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/company/companies/{company_id}/self-improvement/proposals/{proposal_id}/apply"
+            ))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"approved_by":"forged-reviewer","force":true}).to_string(),
+            ))
+            .unwrap();
+
+        let status = router()
+            .with_state(state)
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_materializes_the_replayed_patch_rule_not_its_rationale(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-apply-rule").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let rule = "Validate the exact schema before every tool call.";
+        let rationale = "Generated because one historical run failed.";
+        let proposal_id =
+            seed_replay_passed_proposal(&pool, company_id, failure_id, rule, rationale).await;
+        let temp_repo = tempfile::tempdir().expect("temporary non-git compound root");
+        let previous_repo_root = std::env::var_os("HSM_REPO_ROOT");
+        std::env::set_var("HSM_REPO_ROOT", temp_repo.path());
+
+        let applied = apply_proposal_core(
+            &pool,
+            company_id,
+            proposal_id,
+            SELF_IMPROVEMENT_DAEMON,
+            false,
+            None,
+        )
+        .await;
+
+        match previous_repo_root {
+            Some(value) => std::env::set_var("HSM_REPO_ROOT", value),
+            None => std::env::remove_var("HSM_REPO_ROOT"),
+        }
+        applied.expect("proposal applies");
+        let body: String = sqlx::query_scalar(
+            "SELECT body_markdown FROM self_improvement_skills WHERE company_id=$1 AND proposal_id=$2",
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("applied learned skill");
+        assert!(
+            body.contains(rule),
+            "applied skill did not contain rule: {body}"
+        );
+        assert!(
+            !body.contains(rationale),
+            "rationale was applied as the runtime rule: {body}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_receipt_failure_rolls_back_proposal_memory_skill_and_apply(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-apply-receipt-error").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_replay_passed_proposal(
+            &pool,
+            company_id,
+            failure_id,
+            "Keep the apply and receipt in one transaction.",
+            "Receipt persistence is required evidence.",
+        )
+        .await;
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_self_improvement_apply_receipt() RETURNS trigger AS $$
+               BEGIN
+                   IF NEW.action = 'self_improvement_apply' THEN
+                       RAISE EXCEPTION 'forced apply receipt failure';
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_self_improvement_apply_receipt
+                   BEFORE INSERT ON governance_events
+                   FOR EACH ROW EXECUTE FUNCTION fail_self_improvement_apply_receipt();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install receipt failure trigger");
+
+        let temp_repo = tempfile::tempdir().expect("temporary non-git compound root");
+        let previous_repo_root = std::env::var_os("HSM_REPO_ROOT");
+        std::env::set_var("HSM_REPO_ROOT", temp_repo.path());
+        let result = apply_proposal_core(
+            &pool,
+            company_id,
+            proposal_id,
+            SELF_IMPROVEMENT_DAEMON,
+            false,
+            None,
+        )
+        .await;
+        match previous_repo_root {
+            Some(value) => std::env::set_var("HSM_REPO_ROOT", value),
+            None => std::env::remove_var("HSM_REPO_ROOT"),
+        }
+        assert!(
+            matches!(result, Err(SiError::Db(_))),
+            "receipt persistence failure must fail the apply, got {result:?}"
+        );
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM self_improvement_proposals WHERE id=$1")
+                .bind(proposal_id)
+                .fetch_one(&pool)
+                .await
+                .expect("proposal status");
+        assert_eq!(status, "replay_passed");
+        let applies: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM self_improvement_applies WHERE company_id=$1 AND proposal_id=$2",
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count applies");
+        assert_eq!(applies, 0, "failed receipt must roll back the apply row");
+        let skills: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM self_improvement_skills WHERE company_id=$1 AND proposal_id=$2",
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count skills");
+        assert_eq!(skills, 0, "failed receipt must roll back the learned skill");
+        let memories: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM company_memory_entries
+               WHERE company_id=$1 AND source='self_improvement'
+                 AND entity_type='proposal' AND entity_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count apply memories");
+        assert_eq!(
+            memories, 0,
+            "failed receipt must roll back canonical memory"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn zero_failure_baseline_is_not_perfect_effectiveness(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-zero-baseline").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_applied_proposal_with_skill(&pool, company_id, failure_id).await;
+        let apply_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO self_improvement_applies
+               (company_id, proposal_id, gate_mode, approved_by, outcome, evidence,
+                pre_failure_count, created_at)
+               VALUES ($1,$2,'low_risk_auto','test-verifier','applied','{}'::jsonb,0,now())
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed zero-baseline apply");
+
+        let outcome = check_effectiveness_core(&pool, company_id, apply_id)
+            .await
+            .expect("measure effectiveness");
+        assert_eq!(outcome.pre, 0);
+        assert_eq!(outcome.score, 0.0, "no baseline cannot prove improvement");
+    }
+
+    async fn seed_applied_proposal_with_skill(
+        pool: &PgPool,
+        company_id: Uuid,
+        failure_id: Uuid,
+    ) -> Uuid {
+        let proposal_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO self_improvement_proposals
+               (company_id, failure_event_id, proposal_type, target_surface, patch_kind,
+                proposed_patch, rationale, status, auto_apply_eligible, applied_at)
+               VALUES ($1, $2, 'instruction_patch', 'tool_description', 'json_schema_guardrail',
+                       '{"rule":"Validate args against the tool schema before calling."}'::jsonb,
+                       'seed', 'applied', true, now())
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(failure_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed proposal");
+        sqlx::query(
+            r#"INSERT INTO self_improvement_skills
+               (company_id, proposal_id, slug, title, body_markdown, target_surface)
+               VALUES ($1, $2, 'seed-skill', 'Seed skill',
+                       E'# Seed skill\n\nValidate args against the tool schema before calling.',
+                       'tool_description')"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .execute(pool)
+        .await
+        .expect("seed skill");
+        proposal_id
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn learned_skills_injected_only_while_applied(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-inject").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_applied_proposal_with_skill(&pool, company_id, failure_id).await;
+
+        // Applied → the skill is injected into the worker prompt prefix.
+        let mut out = String::new();
+        append_learned_skills_section(&mut out, &pool, company_id).await;
+        assert!(
+            out.contains("Learned skills (self-improvement)")
+                && out.contains("Validate args against the tool schema"),
+            "applied skill must be injected, got: {out:?}"
+        );
+
+        // Rolled back → the skill must no longer be injected (the join gates on
+        // status='applied', and the sweep also deletes the row).
+        sqlx::query("UPDATE self_improvement_proposals SET status='rolled_back' WHERE id=$1")
+            .bind(proposal_id)
+            .execute(&pool)
+            .await
+            .expect("roll back");
+        let mut out2 = String::new();
+        append_learned_skills_section(&mut out2, &pool, company_id).await;
+        assert!(
+            !out2.contains("Validate args against the tool schema"),
+            "rolled-back skill must not be injected, got: {out2:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn ineffective_patch_rolls_back_and_reenqueues(pool: PgPool) {
+        let company_id = seed_company(&pool, "si-rollback").await;
+        let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+        let proposal_id = seed_applied_proposal_with_skill(&pool, company_id, failure_id).await;
+
+        // An apply matured past the default 24h window, baseline of 5 failures,
+        // not yet measured.
+        let apply_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO self_improvement_applies
+               (company_id, proposal_id, gate_mode, approved_by, outcome, evidence,
+                pre_failure_count, created_at)
+               VALUES ($1, $2, 'low_risk_auto', 'self_improvement_daemon', 'applied', '{}'::jsonb,
+                       5, now() - interval '2 days')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed apply");
+
+        // The failure class kept recurring after the fix (post == pre) → score 0.
+        for _ in 0..5 {
+            seed_failure(&pool, company_id, "schema_mismatch").await;
+        }
+
+        let rolled = effectiveness_sweep(&pool, company_id).await.expect("sweep");
+        assert_eq!(rolled, 1, "an ineffective patch must be rolled back");
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM self_improvement_proposals WHERE id=$1")
+                .bind(proposal_id)
+                .fetch_one(&pool)
+                .await
+                .expect("status");
+        assert_eq!(status, "rolled_back");
+
+        let skills: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM self_improvement_skills WHERE proposal_id=$1")
+                .bind(proposal_id)
+                .fetch_one(&pool)
+                .await
+                .expect("skills");
+        assert_eq!(skills, 0, "rolled-back skill row must be deleted");
+
+        let apply_outcome: String =
+            sqlx::query_scalar("SELECT outcome FROM self_improvement_applies WHERE id=$1")
+                .bind(apply_id)
+                .fetch_one(&pool)
+                .await
+                .expect("apply outcome");
+        assert_eq!(apply_outcome, "rolled_back");
+
+        // A system-origin rollback receipt was written (trusted internal writer).
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='self_improvement_rollback' AND origin='system'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipts");
+        assert_eq!(receipts, 1);
+
+        // Re-enqueue: the failure is re-opened, so generation produces a fresh
+        // proposal for it (LLM synthesis off in tests → deterministic template).
+        let created = generate_proposals(&pool, company_id, 10)
+            .await
+            .expect("regenerate");
+        assert!(created >= 1, "rolled-back failure must be re-enqueued");
+        let fresh: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM self_improvement_proposals WHERE failure_event_id=$1 AND status='proposed'",
+        )
+        .bind(failure_id)
+        .fetch_one(&pool)
+        .await
+        .expect("fresh proposal");
+        assert_eq!(
+            fresh, 1,
+            "exactly one fresh proposal for the re-opened failure"
+        );
+    }
 }
