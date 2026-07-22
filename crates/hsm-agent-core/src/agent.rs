@@ -24,7 +24,12 @@
 //! oneshot, driver shutdown when every handle is dropped, and drop-safe result
 //! delivery (`drop(result.send(..))`).
 
-use tokio::sync::{mpsc, oneshot};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::events::{AgentEvents, EventSink};
 
@@ -39,6 +44,8 @@ pub enum AgentError {
     DriverStopped,
     #[error("agent driver stopped before completing this turn")]
     TurnStopped,
+    #[error("turn was cancelled")]
+    Cancelled,
     #[error("no Tokio runtime is active; the agent driver needs one to run")]
     TokioRuntimeUnavailable,
     #[error("turn failed: {0}")]
@@ -80,9 +87,25 @@ pub struct TurnResult {
 /// cancelling the turn.
 pub struct Turn {
     result: oneshot::Receiver<Result<TurnResult, AgentError>>,
+    cancellation: TurnCancellation,
 }
 
 impl Turn {
+    /// Requests cancellation of this turn.
+    ///
+    /// Returns `true` only for the first cancellation request. The driver
+    /// drops the in-flight executor future, resolves the result as
+    /// [`AgentError::Cancelled`], and remains available for later turns.
+    pub fn cancel(&self) -> bool {
+        self.cancellation.cancel()
+    }
+
+    /// Returns whether cancellation has been requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
     /// Waits for and returns the final typed turn result.
     ///
     /// # Errors
@@ -91,6 +114,55 @@ impl Turn {
     /// driver stopped before completing it.
     pub async fn result(self) -> Result<TurnResult, AgentError> {
         self.result.await.map_err(|_| AgentError::TurnStopped)?
+    }
+}
+
+/// Cloneable cancellation capability for one accepted turn.
+///
+/// The driver enforces cancellation even when an executor does not poll this
+/// capability. Executors also receive a clone so they can stop owned child
+/// work cooperatively before their future is dropped.
+#[derive(Clone)]
+pub struct TurnCancellation {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl TurnCancellation {
+    /// Creates an uncancelled capability for direct executor integration.
+    ///
+    /// Normal callers receive this through [`Turn`]; adapter conformance tests
+    /// and higher-level runtime owners may construct one when invoking a
+    /// [`TurnExecutor`] directly.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        let first = !self.cancelled.swap(true, Ordering::AcqRel);
+        if first {
+            self.notify.notify_waiters();
+        }
+        first
+    }
+
+    /// Returns whether cancellation has been requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Waits until cancellation is requested.
+    pub async fn cancelled(&self) {
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
     }
 }
 
@@ -111,6 +183,7 @@ pub trait TurnExecutor: Send + 'static {
         &mut self,
         prompt: Prompt,
         events: &EventSink,
+        cancellation: TurnCancellation,
     ) -> impl std::future::Future<Output = Result<String, AgentError>> + Send;
 }
 
@@ -118,6 +191,7 @@ enum Command {
     Prompt {
         prompt: Prompt,
         result: oneshot::Sender<Result<TurnResult, AgentError>>,
+        cancellation: TurnCancellation,
     },
 }
 
@@ -155,15 +229,23 @@ impl Agent {
             return Err(AgentError::EmptyPrompt);
         }
         let (result, receiver) = oneshot::channel();
+        let cancellation = TurnCancellation::new();
         if self
             .commands
-            .send(Command::Prompt { prompt, result })
+            .send(Command::Prompt {
+                prompt,
+                result,
+                cancellation: cancellation.clone(),
+            })
             .await
             .is_err()
         {
             return Err(AgentError::DriverStopped);
         }
-        Ok(Turn { result: receiver })
+        Ok(Turn {
+            result: receiver,
+            cancellation,
+        })
     }
 }
 
@@ -212,7 +294,12 @@ async fn drive<E: TurnExecutor>(
     mut executor: E,
 ) {
     let mut turn_index = 0_u64;
-    while let Some(Command::Prompt { prompt, result }) = commands.recv().await {
+    while let Some(Command::Prompt {
+        prompt,
+        result,
+        cancellation,
+    }) = commands.recv().await
+    {
         turn_index += 1;
         // Event emission failures are serialization bugs in payloads we build
         // ourselves; they must not take down the driver.
@@ -220,10 +307,21 @@ async fn drive<E: TurnExecutor>(
             crate::events::AgentEventKind::RunStarted,
             serde_json::json!({ "turn": turn_index }),
         ));
-        let outcome = executor
-            .execute(prompt, &events)
-            .await
-            .map(|final_message| TurnResult { final_message });
+        let outcome = if cancellation.is_cancelled() {
+            // A queued turn may be cancelled before the driver reaches it. Do
+            // not even construct/poll its executor future: adapters may bind
+            // provider or tool side effects on first poll.
+            Err(AgentError::Cancelled)
+        } else {
+            let executor_cancellation = cancellation.clone();
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => Err(AgentError::Cancelled),
+                result = executor.execute(prompt, &events, executor_cancellation) => {
+                    result.map(|final_message| TurnResult { final_message })
+                }
+            }
+        };
         match &outcome {
             Ok(turn) => drop(events.emit(
                 crate::events::AgentEventKind::RunCompleted,
@@ -255,7 +353,7 @@ mod tests {
         Arc,
     };
 
-    use super::{Agent, AgentError, Prompt, TurnExecutor};
+    use super::{Agent, AgentError, Prompt, TurnCancellation, TurnExecutor};
     use crate::events::{AgentEventKind, EventSink};
 
     struct Echo;
@@ -265,6 +363,7 @@ mod tests {
             &mut self,
             prompt: Prompt,
             events: &EventSink,
+            _: TurnCancellation,
         ) -> Result<String, AgentError> {
             events
                 .emit(
@@ -279,7 +378,12 @@ mod tests {
     struct Failing;
 
     impl TurnExecutor for Failing {
-        async fn execute(&mut self, _: Prompt, _: &EventSink) -> Result<String, AgentError> {
+        async fn execute(
+            &mut self,
+            _: Prompt,
+            _: &EventSink,
+            _: TurnCancellation,
+        ) -> Result<String, AgentError> {
             Err(AgentError::Turn("provider exploded".to_owned()))
         }
     }
@@ -288,7 +392,12 @@ mod tests {
     struct Sequencer(Arc<AtomicU64>);
 
     impl TurnExecutor for Sequencer {
-        async fn execute(&mut self, prompt: Prompt, _: &EventSink) -> Result<String, AgentError> {
+        async fn execute(
+            &mut self,
+            prompt: Prompt,
+            _: &EventSink,
+            _: TurnCancellation,
+        ) -> Result<String, AgentError> {
             let position = self.0.fetch_add(1, Ordering::SeqCst);
             Ok(format!("{position}:{}", prompt.instruction))
         }
@@ -360,6 +469,47 @@ mod tests {
         drop(agent.prompt("abandoned").await.unwrap());
         let turn = agent.prompt("next").await.unwrap();
         assert_eq!(turn.result().await.unwrap().final_message, "echo: next");
+    }
+
+    struct FirstTurnBlocks(Arc<AtomicU64>);
+
+    impl TurnExecutor for FirstTurnBlocks {
+        async fn execute(
+            &mut self,
+            prompt: Prompt,
+            _: &EventSink,
+            cancellation: TurnCancellation,
+        ) -> Result<String, AgentError> {
+            assert!(!cancellation.is_cancelled());
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::future::pending().await
+            } else {
+                Ok(prompt.instruction)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_active_and_queued_turns_without_polling_queued_work() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (agent, _events) = Agent::new(FirstTurnBlocks(Arc::clone(&calls))).unwrap();
+        let active = agent.prompt("block").await.unwrap();
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let queued = agent.prompt("never dispatch").await.unwrap();
+        assert!(queued.cancel());
+        assert!(active.cancel());
+        assert!(!active.cancel());
+        assert!(active.is_cancelled());
+        assert!(matches!(active.result().await, Err(AgentError::Cancelled)));
+        assert!(matches!(queued.result().await, Err(AgentError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let next = agent.prompt("next").await.unwrap();
+        assert_eq!(next.result().await.unwrap().final_message, "next");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

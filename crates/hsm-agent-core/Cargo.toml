@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Library-first embeddable agent lifecycle: cheap cloneable handle, typed Turn, ordered event stream. No Postgres, no tenancy, no provider coupling."
 license = "MIT"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"

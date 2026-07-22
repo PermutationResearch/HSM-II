@@ -215,7 +215,7 @@ async fn retry_and_call_lifecycle_events_are_emitted_in_order() {
 
 #[tokio::test]
 async fn executor_threads_history_and_reported_tokens_through_context_manager() {
-    use hsm_agent_core::{EventSink, Prompt, TurnExecutor};
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
     let provider = ScriptedProvider::new(vec![
         Ok(ChatResponse {
             message: "first".to_owned(),
@@ -231,7 +231,7 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
     let (events, _stream) = EventSink::channel("ctx-session".to_owned());
 
     executor
-        .execute(Prompt::from("one"), &events)
+        .execute(Prompt::from("one"), &events, TurnCancellation::new())
         .await
         .unwrap();
     // Success recorded user+assistant into the managed transcript and the
@@ -240,7 +240,7 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
     assert_eq!(executor.context().active_context_tokens(), 1_234);
 
     executor
-        .execute(Prompt::from("two"), &events)
+        .execute(Prompt::from("two"), &events, TurnCancellation::new())
         .await
         .unwrap();
     assert_eq!(executor.context().items().len(), 4);

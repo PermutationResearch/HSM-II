@@ -20,7 +20,9 @@
 //!   `CycleKey` contract.
 
 use hsm_agent_context::{ContextConfig, ContextManager, MessageRole, OutputPart, TranscriptItem};
-use hsm_agent_core::{AgentError, AgentEventKind, EventSink, Prompt, TurnExecutor};
+use hsm_agent_core::{
+    AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
+};
 use tower::{retry::Retry, Service, ServiceExt};
 
 use crate::{
@@ -167,7 +169,12 @@ where
         + 'static,
     S::Future: Send,
 {
-    async fn execute(&mut self, prompt: Prompt, events: &EventSink) -> Result<String, AgentError> {
+    async fn execute(
+        &mut self,
+        prompt: Prompt,
+        events: &EventSink,
+        _cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
         self.turn += 1;
         // Budgeting governs the live turn: over-window trailing tool outputs
         // are rewritten (receipted) before this dispatch is assembled.

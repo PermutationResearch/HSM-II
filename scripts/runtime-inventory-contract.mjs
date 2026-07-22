@@ -119,12 +119,45 @@ const forbiddenCoreSource = [
   /\bToolRegistry\b/,
   /\b(?:Ollama|OpenRouter|Anthropic|Bedrock)(?:Client|Config|Provider|Transport)\b/,
 ];
-for (const file of rustFiles(join(root, "crates/hsm-agent-core/src"))) {
+const coreSourceFiles = rustFiles(join(root, "crates/hsm-agent-core/src"));
+for (const file of coreSourceFiles) {
   const source = readFileSync(file, "utf8");
   const match = forbiddenCoreSource.find((pattern) => pattern.test(source));
   if (match) {
     failures.push(`hsm-agent-core source coupling ${match} in ${relative(root, file)}`);
   }
+}
+
+const allowedCorePublicTypes = [
+  "Agent",
+  "AgentBuilder",
+  "AgentError",
+  "AgentEvent",
+  "AgentEventKind",
+  "AgentEvents",
+  "EventError",
+  "EventSink",
+  "Prompt",
+  "Turn",
+  "TurnCancellation",
+  "TurnExecutor",
+  "TurnResult",
+].sort();
+const corePublicTypes = coreSourceFiles
+  .flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    return [...source.matchAll(/\bpub\s+(?:struct|enum|trait)\s+([A-Za-z0-9_]+)/g)].map(
+      (match) => match[1],
+    );
+  })
+  .sort();
+if (JSON.stringify(corePublicTypes) !== JSON.stringify(allowedCorePublicTypes)) {
+  failures.push(
+    `hsm-agent-core public types changed: expected ${allowedCorePublicTypes.join(", ")}; got ${corePublicTypes.join(", ")}`,
+  );
+}
+if (!existsSync(join(root, "crates/hsm-agent-core/README.md"))) {
+  failures.push("hsm-agent-core README is missing");
 }
 
 const report = {
@@ -133,6 +166,7 @@ const report = {
   inventory_categories: Object.keys(inventory.inventories ?? {}).length,
   rust_binaries: rustBins.length,
   core_direct_dependencies: coreDependencies,
+  core_public_types: corePublicTypes,
   failures,
   passed: failures.length === 0,
 };

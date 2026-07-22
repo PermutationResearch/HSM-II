@@ -5,11 +5,11 @@
 //! The shape (adopted from nanocodex — see per-module provenance headers):
 //!
 //! ```rust
-//! # use hsm_agent_core::{Agent, AgentError, Prompt, TurnExecutor};
+//! # use hsm_agent_core::{Agent, AgentError, Prompt, TurnCancellation, TurnExecutor};
 //! # use hsm_agent_core::events::EventSink;
 //! # struct MyExecutor;
 //! # impl TurnExecutor for MyExecutor {
-//! #     async fn execute(&mut self, p: Prompt, _: &EventSink) -> Result<String, AgentError> {
+//! #     async fn execute(&mut self, p: Prompt, _: &EventSink, _: TurnCancellation) -> Result<String, AgentError> {
 //! #         Ok(p.instruction)
 //! #     }
 //! # }
@@ -30,9 +30,14 @@
 //!   `TurnExecutor` implementation; this crate compiles and tests without it.
 //! - **No tool registry.** Executors dispatch tools; the lifecycle only
 //!   carries their events.
+//! - **Cancellation is kernel-owned.** [`Turn::cancel`] stops the active
+//!   executor future and the [`TurnCancellation`] capability lets adapters
+//!   cooperatively terminate owned child work.
 
 pub mod agent;
 pub mod events;
 
-pub use agent::{Agent, AgentBuilder, AgentError, Prompt, Turn, TurnExecutor, TurnResult};
+pub use agent::{
+    Agent, AgentBuilder, AgentError, Prompt, Turn, TurnCancellation, TurnExecutor, TurnResult,
+};
 pub use events::{AgentEvent, AgentEventKind, AgentEvents, EventError, EventSink};
