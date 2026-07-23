@@ -458,3 +458,6 @@ fn write_synthetic_failure_at(
     writer.flush()?;
     Ok(())
 }
+
+/// Sans-IO Agent Client Protocol agent-side core (bead hsm-acp-server-mode-4we).
+pub mod acp;
