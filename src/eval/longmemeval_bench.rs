@@ -263,7 +263,7 @@ pub fn run_rrf_fusion_arm(
 }
 
 /// Shared recall/hit scoring over a ranking function.
-fn score_arm(
+pub(crate) fn score_arm(
     corpus: &BenchCorpus,
     cutoffs: &[usize],
     arm: &str,

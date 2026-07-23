@@ -78,6 +78,7 @@ pub mod autoreason;
 pub mod calibration;
 pub mod compounding;
 pub mod external;
+pub mod full_blend_bench;
 pub mod hsm_native_metrics;
 pub mod hsm_native_tasks;
 pub mod hybrid_retrieval;

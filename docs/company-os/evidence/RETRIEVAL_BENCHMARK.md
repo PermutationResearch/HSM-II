@@ -130,3 +130,64 @@ Follow-ups filed per the acceptance criteria:
   full Postgres-coupled HSM-II blend and the `/dream` consolidation pass on
   the identical corpus, which this benchmark could not reach and explicitly
   leaves open.
+
+## Full HSM-II blend measurement (2026-07-23, closes the oe3 ingestion arc)
+
+Harness: `src/eval/full_blend_bench.rs` (gated on `HSM_RUN_FULL_BLEND_BENCH`
++ live `HSM_COMPANY_OS_DATABASE_URL` + local Ollama). The pooled corpus was
+ingested as `shared`-scope memories under a throwaway eval company through the
+canonical write path (PII minimization applied), with the production chunk
+substrate (memory_artifacts + memory_chunks, production character chunker,
+per-chunk derived L0/L1 summaries, live chunk embeddings) and the SAME
+per-session artifact vectors as the other arms injected at entry level
+(MRL-truncated 1024→768 for pgvector). All 500 queries then ran through
+`hybrid_search_memory_debug` (default weights, `l0_l1` surface, limit 200),
+before and after `intelligence_operator::dream_routing_tick`.
+
+| arm | recall@1 | recall@5 | recall@10 | recall@20 | hit@10 | wall |
+|---|---|---|---|---|---|---|
+| full blend (production, many-channel RRF) | 0.0980 | 0.1481 | **0.1784** | 0.1974 | 0.2020 | 231s/500q |
+| full blend after `/dream` tick | 0.0980 | 0.1481 | 0.1784 | 0.1974 | 0.2020 | 233s/500q |
+| (best 2-channel arm: min-max 30/70) | 0.3301 | 0.6503 | 0.7517 | 0.8231 | 0.8460 | — |
+| (BM25 alone) | — | — | 0.7315 | — | 0.8360 | — |
+
+Artifact: `runs/retrieval_bench_full_blend.json`.
+
+**The RRF-in-many-channels question is answered, and not kindly.** On this
+single-shot recall task the production blend reaches barely a quarter of the
+recall of plain BM25 over full session text. The shape (strong recall@1
+0.098, shallow gains after) plus the channel probe pins the causes:
+
+1. **Non-informative channels at material weight.** Recency (0.45) and
+   temporal (0.65) always fire and carry no signal for this corpus, jointly
+   out-weighting the one good channel (vector, 0.9). RRF fuses ranks, so two
+   full-length noise rankings systematically dilute the informative one.
+2. **Chunk-AND FTS.** Postgres `plainto_tsquery` ANDs all non-stop terms of a
+   natural-language question and must find them inside one 1600-char chunk's
+   L0/L1 summaries — sparse but precise (it drives the decent recall@1).
+   FTS5-over-full-session-text in the 2-channel arms has no such handicap.
+3. **`l0_l1` surface.** Both FTS and stored vectors work on title+summaries
+   at this surface; summaries are heads, so mid-session content is invisible
+   to FTS (entry vectors used the 2000-char-head artifact embeddings, the
+   same information the 2-channel semantic arm had).
+
+The `/dream` routing tick was a measured no-op for retrieval on this corpus:
+it consolidates persona task statistics, none of which exist for the eval
+tenant. A memory-content consolidation pass remains unmeasured because none
+exists today.
+
+**Measurement integrity note.** Two earlier full runs were invalid and their
+numbers (0.0285, 0.0642 recall@10) must not be cited: the first ingested no
+chunks (the blend's FTS channel is chunk-based), and the second was scrambled
+by a production bug — `cache_weave_matches_for_prompt` ran inside the ranked
+search since 2026-06-30, replacing fused relevance order with an
+alphabetical-by-source sort for every consumer (Console memory search, agent
+context selection). Fixed in `2a27e34`; the probe test in
+`full_blend_bench.rs` now pins answer-on-top behavior. Chasing the second
+run's stall also surfaced and fixed an embedding-cache eviction deadlock
+(`8a2d06d`).
+
+Follow-up candidates (not filed as beads here): re-weight or gate the
+recency/temporal channels when the query carries no temporal intent; consider
+a `Full`-surface FTS option with OR/websearch semantics; measure again after
+either change.
