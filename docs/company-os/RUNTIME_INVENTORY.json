@@ -215,9 +215,9 @@
       {
         "id": "console-skill-route",
         "path": "web/company-console/app/api/skill-run/route.ts",
-        "decision": "migration-only",
+        "decision": "adapter",
         "owner": "company-console",
-        "migration": "Route through the canonical runtime/tool API in Gate 5."
+        "migration": "Verified 2026-07-22 (Gate 6): the route holds no provider/loop ownership \u2014 it authenticates a shared secret, creates the agent run, and delegates to the shared dispatchSkillToWorker, which executes via POST /api/company/tasks/:id/execute-worker through companyOsServerFetch (the canonical Company OS worker/runtime API shared with operator chat)."
       }
     ],
     "context_stores": [

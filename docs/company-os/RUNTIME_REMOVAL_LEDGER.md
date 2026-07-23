@@ -40,7 +40,6 @@ contract can prove the path stays deleted.
 | `console-agent-chat` | `web/company-console/app/lib/agent-chat-server.ts` | 26 | Product orchestration only; provider/loop ownership already moved to the shared runtime API (Gate 4/5). |
 | `root-llm-client` | `src/llm/client.rs` | 32 (`crate::llm` users) | Move product callers to `hsm-agent-transport` + Company OS gateway. |
 | `console-provider-client` | `web/company-console/app/lib/agent-chat-provider.mjs` | 6 | Remove direct provider calls after Console fully uses the single runtime API. |
-| `console-skill-route` | `web/company-console/app/api/skill-run/route.ts` | 1 | Route through the canonical runtime/tool API. |
 | `context-manifest` | `src/context_manifest.rs` | 5 | Retain compatibility until all callers use admitted context contracts. |
 | `personal-prompt-assembly` | `src/personal/prompt_assembly.rs` | 2 | Extract reusable prompt inputs; retire loop-specific assembly with `personal-enhanced-agent`. |
 | `console-stream-context` | `web/company-console/app/lib/agent-chat-stream-context.ts` | 3 | Limit to product projection after runtime context ownership moves server-side. |
@@ -49,6 +48,12 @@ contract can prove the path stays deleted.
 | `pi-ai` | `src/pi_ai_compat/mod.rs` | 3 | Isolate JS-style compatibility from the canonical provider transport. |
 | `dialogue-migration` | `src/company_os/dialogue_migration.rs` | 2 | Delete after canonical dialogue-store cutover evidence. |
 | `rlm-tools-bridge` | `src/company_os/rlm_tools_bridge.rs` | 6 | Fold into the strict tool/execution adapters. |
+
+## Reclassified (migration completed; row is now an adapter)
+
+| Id | Path | Evidence |
+|---|---|---|
+| `console-skill-route` | `web/company-console/app/api/skill-run/route.ts` | Verified 2026-07-22: the route delegates to the shared `dispatchSkillToWorker`, which executes via `POST /api/company/tasks/:id/execute-worker` through `companyOsServerFetch` (the canonical Company OS worker/runtime API shared with operator chat); the route file contains no provider client, executor URL, or loop ownership. Inventory decision flipped `migration-only` → `adapter`. |
 
 ## Research (isolated, never the product runtime)
 
