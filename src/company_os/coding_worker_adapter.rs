@@ -1,11 +1,11 @@
 //! Coding worker adapter core (runtime program Phase D, Task 14).
 //!
-//! Binds the typed worker protocol (`hsm_api_contract::worker_events`, Task 13)
+//! Binds the typed worker protocol (`company_os_api::worker_events`, Task 13)
 //! to Company OS run authority. An external coding worker is granted a
 //! *capability-scoped, one-time run authority* — bound to the exact
 //! company/task/run/attempt identity, a fixed capability set, and an expiry —
 //! never ambient Company OS credentials. The adapter drives the worker's frame
-//! stream through the shared [`StreamValidator`] (ordering, gap/duplicate/
+//! stream through the API-owned [`WorkerRunOrchestrator`] (ordering, gap/duplicate/
 //! after-terminal rejection, single terminal) and re-enters the ToolRegistry
 //! for every `ToolRequest` via a [`ToolReentry`] seam, with reconnect
 //! idempotency: a retransmitted `ToolRequest` returns the persisted result
@@ -33,9 +33,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use hsm_api_contract::worker_events::{
-    FrameIdentity, SequencedFrame, StreamError, StreamValidator, TerminalOutcome, WorkerFrame,
+use company_os_api::orchestration::WorkerRunOrchestrator;
+use company_os_api::worker_events::{
+    FrameIdentity, SequencedFrame, StreamError, TerminalOutcome, WorkerFrame,
 };
+use company_os_api::worker_lane::WorkerLane;
 
 /// Why a run authority refused a request. All refusals are total.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,7 +341,7 @@ fn frame_cost(frame: &WorkerFrame) -> u64 {
 /// bound counters.
 pub struct AdapterSession<R: ToolReentry> {
     authority: RunAuthority,
-    validator: StreamValidator,
+    orchestrator: WorkerRunOrchestrator,
     reentry: R,
     bounds: StreamBounds,
     /// Emitted tool-result frames keyed by `tool_call_id`, so a reconnect
@@ -363,10 +365,22 @@ struct CachedToolResult {
 impl<R: ToolReentry> AdapterSession<R> {
     #[must_use]
     pub fn new(authority: RunAuthority, reentry: R, bounds: StreamBounds) -> Self {
-        let validator = StreamValidator::new(authority.identity().clone());
+        Self::new_with_lane(authority, reentry, bounds, WorkerLane::Full)
+    }
+
+    /// Construct a production session with its Company OS lane policy bound to
+    /// the API-owned worker orchestrator.
+    #[must_use]
+    pub fn new_with_lane(
+        authority: RunAuthority,
+        reentry: R,
+        bounds: StreamBounds,
+        lane: WorkerLane,
+    ) -> Self {
+        let orchestrator = WorkerRunOrchestrator::new(authority.identity().clone(), lane);
         Self {
             authority,
-            validator,
+            orchestrator,
             reentry,
             bounds,
             results: HashMap::new(),
@@ -396,12 +410,12 @@ impl<R: ToolReentry> AdapterSession<R> {
     ) -> Result<Vec<SequencedFrame>, AdapterError> {
         let is_new = frame.sequence == self.expected_new;
         if let WorkerFrame::Hello { protocol_major, .. } = &frame.frame {
-            StreamValidator::negotiate(*protocol_major).map_err(AdapterError::Stream)?;
+            WorkerRunOrchestrator::negotiate(*protocol_major).map_err(AdapterError::Stream)?;
         }
 
         // Ordering / identity / gap / duplicate / terminal enforcement. An exact
         // retransmit of an already-accepted frame is idempotent here.
-        self.validator
+        self.orchestrator
             .accept(frame.clone())
             .map_err(AdapterError::Stream)?;
 
@@ -477,7 +491,7 @@ impl<R: ToolReentry> AdapterSession<R> {
     ///
     /// [`StreamError`] when no terminal frame was seen.
     pub fn finish(&self) -> Result<TerminalOutcome, StreamError> {
-        self.validator.finish()
+        self.orchestrator.finish()
     }
 
     /// Number of tool executions performed (cache misses), for evidence.

@@ -8,6 +8,8 @@ default-run = "hyper-stigmergy"
 [workspace]
 members = [
     ".",
+    "crates/company-os-api",
+    "crates/company-os-core",
     "external_integrations/hermes/hermes-bridge",
     "crates/hsm-agent-adapters",
     "crates/hsm-agent-cli",
@@ -30,6 +32,10 @@ exclude = ["third_party"]
 resolver = "2"
 
 [dependencies]
+# Company OS product layers sit above the reusable agent runtime. The root
+# crate remains the composition and compatibility surface during Gate 5.
+company-os-api = { path = "crates/company-os-api" }
+company-os-core = { path = "crates/company-os-core" }
 # Hermes Bridge - real tool execution via Hermes Agent
 hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source

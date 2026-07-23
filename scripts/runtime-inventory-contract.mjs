@@ -60,13 +60,19 @@ let corePackage = null;
 let adaptersPackage = null;
 let cliPackage = null;
 let runtimePackage = null;
+let companyCorePackage = null;
+let companyApiPackage = null;
+let metadataPackages = [];
 if (metadataResult.status === 0) {
   const metadata = JSON.parse(metadataResult.stdout);
+  metadataPackages = metadata.packages;
   const rootPackage = metadata.packages.find((entry) => entry.name === "hyper-stigmergy");
   corePackage = metadata.packages.find((entry) => entry.name === "hsm-agent-core");
   adaptersPackage = metadata.packages.find((entry) => entry.name === "hsm-agent-adapters");
   cliPackage = metadata.packages.find((entry) => entry.name === "hsm-agent-cli");
   runtimePackage = metadata.packages.find((entry) => entry.name === "hsm-agent-runtime");
+  companyCorePackage = metadata.packages.find((entry) => entry.name === "company-os-core");
+  companyApiPackage = metadata.packages.find((entry) => entry.name === "company-os-api");
   rustBins = metadata.packages
     .flatMap((entry) => entry.targets)
     .filter((target) => target.kind.includes("bin"))
@@ -87,6 +93,12 @@ if (!cliPackage) {
 }
 if (!runtimePackage) {
   failures.push("hsm-agent-runtime package is missing from Cargo metadata");
+}
+if (!companyCorePackage) {
+  failures.push("company-os-core package is missing from Cargo metadata");
+}
+if (!companyApiPackage) {
+  failures.push("company-os-api package is missing from Cargo metadata");
 }
 
 const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
@@ -129,6 +141,14 @@ function rustFiles(directory) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return rustFiles(path);
     return entry.isFile() && entry.name.endsWith(".rs") ? [path] : [];
+  });
+}
+
+function sourceFiles(directory, extensions) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path, extensions);
+    return entry.isFile() && extensions.some((extension) => entry.name.endsWith(extension)) ? [path] : [];
   });
 }
 
@@ -311,6 +331,178 @@ for (const file of cliSourceFiles) {
   }
 }
 
+// Gate 5: Company OS product state and orchestration must remain above the
+// reusable kernel, with an enforced one-way core -> API -> composition shape.
+const companyCoreDependencies = (companyCorePackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null)
+  .map((dependency) => dependency.name)
+  .sort();
+const expectedCompanyCoreDependencies = ["anyhow", "chrono", "sqlx", "uuid"];
+if (JSON.stringify(companyCoreDependencies) !== JSON.stringify(expectedCompanyCoreDependencies)) {
+  failures.push(
+    `company-os-core direct dependencies changed: expected ${expectedCompanyCoreDependencies.join(", ")}; got ${companyCoreDependencies.join(", ")}`,
+  );
+}
+
+const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null)
+  .map((dependency) => dependency.name)
+  .sort();
+const expectedCompanyApiDependencies = ["company-os-core", "serde", "serde_json", "uuid"];
+if (JSON.stringify(companyApiDependencies) !== JSON.stringify(expectedCompanyApiDependencies)) {
+  failures.push(
+    `company-os-api direct dependencies changed: expected ${expectedCompanyApiDependencies.join(", ")}; got ${companyApiDependencies.join(", ")}`,
+  );
+}
+
+const companyCoreSourceRoot = join(root, "crates/company-os-core/src");
+const companyCoreSourceFiles = existsSync(companyCoreSourceRoot) ? rustFiles(companyCoreSourceRoot) : [];
+const forbiddenCompanyCoreSource = [
+  /\baxum::/,
+  /\bcompany_os_api::/,
+  /\bhyper_stigmergy::/,
+  /\bConsoleState\b/,
+  /\bEnhancedPersonalAgent\b/,
+  /\bcrate::(?:personal|tools)\b/,
+];
+for (const file of companyCoreSourceFiles) {
+  const source = readFileSync(file, "utf8");
+  const match = forbiddenCompanyCoreSource.find((pattern) => pattern.test(source));
+  if (match) failures.push(`company-os-core source coupling ${match} in ${relative(root, file)}`);
+}
+
+const companyApiSourceRoot = join(root, "crates/company-os-api/src");
+const companyApiSourceFiles = existsSync(companyApiSourceRoot) ? rustFiles(companyApiSourceRoot) : [];
+const forbiddenCompanyApiSource = [
+  /\bhyper_stigmergy::/,
+  /\bConsoleState\b/,
+  /\bEnhancedPersonalAgent\b/,
+  /\bcrate::(?:personal|tools)\b/,
+];
+for (const file of companyApiSourceFiles) {
+  const source = readFileSync(file, "utf8");
+  const match = forbiddenCompanyApiSource.find((pattern) => pattern.test(source));
+  if (match) failures.push(`company-os-api source coupling ${match} in ${relative(root, file)}`);
+}
+
+for (const packageName of [
+  "hsm-agent-adapters",
+  "hsm-agent-context",
+  "hsm-agent-core",
+  "hsm-agent-runtime",
+  "hsm-agent-tools",
+  "hsm-agent-transport",
+]) {
+  const packageEntry = metadataPackages.find((entry) => entry.name === packageName);
+  const forbidden = (packageEntry?.dependencies ?? [])
+    .filter((dependency) => dependency.kind === null && dependency.name.startsWith("company-os-"))
+    .map((dependency) => dependency.name);
+  if (forbidden.length) {
+    failures.push(`${packageName} depends upward on Company OS: ${forbidden.join(", ")}`);
+  }
+}
+
+const ownershipFacades = [
+  ["src/company_os/identity.rs", /^\s*pub use company_os_core::identity::\*;\s*$/m],
+  ["src/company_os/runtime_policy.rs", /^\s*pub use company_os_core::runtime_policy::\*;\s*$/m],
+  ["src/company_os/task_admission.rs", /^\s*pub use company_os_core::task_admission::\*;\s*$/m],
+  ["src/company_os/tenant.rs", /^\s*pub use company_os_core::tenant::\*;\s*$/m],
+  ["src/company_os/worker_lane.rs", /^\s*pub use company_os_api::worker_lane::\*;\s*$/m],
+  ["crates/hsm-api-contract/src/tasks.rs", /^\s*pub use company_os_api::tasks::\*;\s*$/m],
+  ["crates/hsm-api-contract/src/worker_events.rs", /^\s*pub use company_os_api::worker_events::\*;\s*$/m],
+];
+for (const [path, delegation] of ownershipFacades) {
+  const source = existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : "";
+  if (!delegation.test(source)) failures.push(`${path} is not an executable ownership re-export`);
+}
+
+const codingWorkerAdapter = readFileSync(join(root, "src/company_os/coding_worker_adapter.rs"), "utf8");
+const codingWorkerRuntime = readFileSync(join(root, "src/company_os/coding_worker_runtime.rs"), "utf8");
+const httpWorker = readFileSync(join(root, "src/company_os/http_worker.rs"), "utf8");
+const httpApi = readFileSync(join(root, "src/company_os/http_api.rs"), "utf8");
+if (!/orchestrator:\s*WorkerRunOrchestrator/.test(codingWorkerAdapter)) {
+  failures.push("production coding-worker adapter does not own an API WorkerRunOrchestrator");
+}
+if (!/AdapterSession::new_with_lane/.test(codingWorkerRuntime)) {
+  failures.push("production coding-worker runtime does not bind lane policy through company-os-api");
+}
+if (!/ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody/.test(httpWorker)) {
+  failures.push("live execute-worker HTTP body is not owned by company-os-api");
+}
+if (!/company_os_api::http::EXECUTE_WORKER_PATH/.test(httpWorker)
+    || !/company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/.test(httpApi)) {
+  failures.push("live Company OS routers do not consume API-owned route contracts");
+}
+
+const consoleCompanyProxyPath = join(root, "web/company-console/app/api/company/[[...path]]/route.ts");
+const consoleCompanyProxy = existsSync(consoleCompanyProxyPath)
+  ? readFileSync(consoleCompanyProxyPath, "utf8")
+  : "";
+if (!consoleCompanyProxy.includes("await fetch(dest, init)")) {
+  failures.push("Company Console company route is not an HTTP API client");
+}
+
+const consoleReplyRoute = readFileSync(join(root, "web/company-console/app/api/agent-chat-reply/route.ts"), "utf8");
+const consoleStreamRoute = readFileSync(join(root, "web/company-console/app/api/agent-chat-reply/stream/route.ts"), "utf8");
+const consoleStreamServer = readFileSync(join(root, "web/company-console/app/lib/agent-chat-stream-server.ts"), "utf8");
+const consoleChatServer = readFileSync(join(root, "web/company-console/app/lib/agent-chat-server.ts"), "utf8");
+const consoleChatIntegrations = readFileSync(join(root, "web/company-console/app/lib/agent-chat-integrations.ts"), "utf8");
+const consoleChatRuntime = readFileSync(join(root, "web/company-console/app/lib/agent-chat-runtime.ts"), "utf8");
+const consoleCanonicalWorker = readFileSync(join(root, "web/company-console/app/lib/canonical-worker-dispatch.ts"), "utf8");
+const consoleSkillRoute = readFileSync(join(root, "web/company-console/app/api/skill-run/route.ts"), "utf8");
+const consoleCouncilRoute = readFileSync(join(root, "web/company-console/app/api/council/deliberate/route.ts"), "utf8");
+const consoleInteractionRoute = readFileSync(join(root, "web/company-console/app/api/agent-runs/interaction/route.ts"), "utf8");
+const consoleAppRoot = join(root, "web/company-console/app");
+const legacyContinualModule = join(consoleAppRoot, "lib/agent-chat-continual-stack.ts");
+const consoleContinualImporters = sourceFiles(consoleAppRoot, [".ts", ".tsx", ".mjs"])
+  .filter((path) => path !== legacyContinualModule)
+  .filter((path) => /agent-chat-continual-stack/.test(readFileSync(path, "utf8")))
+  .map((path) => relative(root, path));
+if (consoleContinualImporters.length > 0) {
+  failures.push(
+    `Company Console app retains import edges to the legacy continual runtime: ${consoleContinualImporters.join(", ")}`,
+  );
+}
+for (const [path, source] of [
+  ["agent-chat reply route", consoleReplyRoute],
+  ["agent-chat stream route", consoleStreamRoute],
+]) {
+  if (!/companyId, taskId, and persona required/.test(source)) {
+    failures.push(`${path} does not require Company OS scope`);
+  }
+  if (/readAgentChatBackend/.test(source)) {
+    failures.push(`${path} retains a direct provider fallback`);
+  }
+}
+if (/readAgentChatBackend\s*\(/.test(consoleStreamServer) || /process\.cwd\s*\(/.test(consoleStreamServer)) {
+  failures.push("Company Console stream server retains a provider or local-tool runtime bypass");
+}
+if ([consoleReplyRoute, consoleStreamRoute, consoleStreamServer, consoleChatServer, consoleChatIntegrations]
+    .some((source) => /finalizeAgentChatContinualStack|agent-chat-continual-stack/.test(source))) {
+  failures.push("Company Console AgentChat retains a live edge to the legacy Ax/continual runtime");
+}
+if (/executeSkillLlmFlow|tryOpenCodeEscalation|openCodeEscalationEnabled|runOperatorAxGateTurn|operatorChatAxGateEnabled/.test(consoleChatServer)
+    || /\$\{OR_BASE\}\/chat\/completions/.test(consoleChatServer)
+    || /node:child_process|execFile\s*\(|buildIntelContextPrefix|collectPersonaSidecarRunEvidence/.test(consoleChatServer)) {
+  failures.push("Company Console agent-chat server retains a direct model/agent execution loop");
+}
+if (/node:child_process|spawnSync\s*\(|company-os-persona-sidecar-dependencies/.test(consoleChatRuntime)) {
+  failures.push("Company Console runtime snapshot retains a local process probe");
+}
+if (/readOpenRouterApiKey|OPENROUTER|OR_BASE|\/chat\/completions/.test(consoleCouncilRoute)
+    && !/readCompanyRuntimeChatBackend/.test(consoleCouncilRoute)) {
+  failures.push("Company Console council route retains direct provider execution");
+}
+if (/HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|\/elicit\/respond\//.test(consoleInteractionRoute)) {
+  failures.push("Company Console interaction route calls the executor directly");
+}
+if (/HSM_EXECUTOR_URL/.test(consoleCanonicalWorker)) {
+  failures.push("Company Console probes the executor directly instead of Company OS");
+}
+if (!/dispatchSkillToWorker/.test(consoleSkillRoute) || /OPENROUTER|OLLAMA_URL|HSM_EXECUTOR_URL/.test(consoleSkillRoute)) {
+  failures.push("Company Console skill route is not isolated to the Company OS worker API client");
+}
+
 const report = {
   schema: inventory.schema,
   inventory_rows: inventoryRows,
@@ -323,6 +515,10 @@ const report = {
   adapter_public_traits: adapterPublicTraits,
   runtime_workspace_dependencies: runtimeWorkspaceDependencies,
   cli_workspace_dependencies: cliWorkspaceDependencies,
+  company_core_direct_dependencies: companyCoreDependencies,
+  company_api_direct_dependencies: companyApiDependencies,
+  company_core_source_files: companyCoreSourceFiles.length,
+  company_api_source_files: companyApiSourceFiles.length,
   failures,
   passed: failures.length === 0,
 };

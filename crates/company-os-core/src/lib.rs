@@ -1,0 +1,13 @@
+//! Company OS domain and ledger services.
+//!
+//! This crate sits above the reusable agent runtime. It deliberately owns
+//! product concepts such as tenancy, canonical operator identity, Postgres
+//! ledger bootstrap, and operator policy while remaining independent of HTTP,
+//! concrete worker transports, and the root `hyper-stigmergy` composition
+//! crate.
+
+pub mod database;
+pub mod identity;
+pub mod runtime_policy;
+pub mod task_admission;
+pub mod tenant;

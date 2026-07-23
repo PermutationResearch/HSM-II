@@ -171,7 +171,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 pub use spend::spawn_record_llm_spend;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use std::path::{Path as StdPath, PathBuf};
@@ -180,9 +179,7 @@ use uuid::Uuid;
 use self::onboarding_contracts::{
     evaluate_gate_results, find_contract, load_contracts_hot, OnboardingGateResult,
 };
-use self::runtime_policy::{
-    is_production_app_env, operator_worker_timeout_secs, shipping_verdict_present,
-};
+use self::runtime_policy::{operator_worker_timeout_secs, shipping_verdict_present};
 use self::typed_combinator_controller::apply_typed_combinator_controller;
 use crate::console::ConsoleState;
 use crate::personal::gateway::{Message, Platform};
@@ -196,72 +193,9 @@ use crate::tools::company_os_tools::with_company_tool_scope;
 /// Max size for `companies.context_markdown` (POST/PATCH body).
 const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
 
-/// Connect pool and run migrations when `HSM_COMPANY_OS_DATABASE_URL` is set and non-empty.
-pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
-    let run_migrations = !matches!(
-        std::env::var("HSM_COMPANY_OS_AUTO_MIGRATE")
-            .unwrap_or_else(|_| "1".to_string())
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "0" | "false" | "no" | "off"
-    );
-    connect_optional_with_migrations(run_migrations).await
-}
-
-/// Connect to Company OS Postgres and explicitly choose whether this process applies migrations.
-pub async fn connect_optional_with_migrations(
-    run_migrations: bool,
-) -> anyhow::Result<Option<PgPool>> {
-    connect_optional_with_options(run_migrations, None).await
-}
-
-/// Connect with the two connections SQLx migration locking/execution requires.
-pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> {
-    connect_optional_with_options(true, Some(2)).await
-}
-
-async fn connect_optional_with_options(
-    run_migrations: bool,
-    max_connections_override: Option<u32>,
-) -> anyhow::Result<Option<PgPool>> {
-    let Ok(url) = std::env::var("HSM_COMPANY_OS_DATABASE_URL") else {
-        return Ok(None);
-    };
-    let url = url.trim();
-    if url.is_empty() {
-        return Ok(None);
-    }
-    // Reject non-Postgres URLs early — SQLite silently succeeds the connect call
-    // but will fail on the first Postgres-specific query.
-    anyhow::ensure!(
-        url.starts_with("postgres://") || url.starts_with("postgresql://"),
-        "HSM_COMPANY_OS_DATABASE_URL must be a PostgreSQL URL (got: {}…). \
-         For local dev use: postgres://postgres:postgres@localhost:5432/hsm",
-        &url[..url.len().min(30)]
-    );
-    if is_production_app_env() && url.contains("sslmode=disable") {
-        anyhow::bail!(
-            "refusing to start: APP_ENV/RUST_ENV/HSM_ENV is production but \
-             HSM_COMPANY_OS_DATABASE_URL contains sslmode=disable"
-        );
-    }
-    let max_conns = max_connections_override.unwrap_or_else(|| {
-        std::env::var("HSM_COMPANY_OS_DB_MAX_CONNECTIONS")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(20)
-    });
-    let pool = PgPoolOptions::new()
-        .max_connections(max_conns)
-        .connect(url)
-        .await?;
-    if run_migrations {
-        sqlx::migrate!("./migrations").run(&pool).await?;
-    }
-    Ok(Some(pool))
-}
+pub use company_os_core::database::{
+    connect_optional, connect_optional_for_migration, connect_optional_with_migrations,
+};
 
 /// Compatibility shim for binaries that boot Company OS and expect a background
 /// Paperclip reconcile worker to exist.

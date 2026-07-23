@@ -231,7 +231,7 @@ pub fn router() -> Router<ConsoleState> {
             post(post_agent_chat),
         )
         .route(
-            "/api/company/companies/:company_id/runtime/v1/chat/completions",
+            company_os_api::http::COMPANY_RUNTIME_CHAT_PATH,
             post(post_company_runtime_chat_completion),
         )
         .layer(axum::middleware::from_fn(require_company_api_auth))

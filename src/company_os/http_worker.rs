@@ -988,38 +988,7 @@ fn normalize_task_run_status(status: &str) -> Result<&'static str, &'static str>
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
-pub struct ExecuteTaskWorkerBody {
-    #[serde(default)]
-    pub actor: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-    #[serde(default)]
-    pub skill_slug: Option<String>,
-    /// Number of Ralph Loop iterations (worker + reviewer cycles).
-    /// `0` or absent = single-shot execution (current behaviour).
-    /// `1`–`5` = enable Ralph Loop with that many max cycles.
-    #[serde(default)]
-    pub ralph_iterations: Option<u8>,
-    /// Risk level for this task — controls which preflight template is injected.
-    /// `"high"` = extended preflight with rollback + confirmation gate.
-    /// Absent or any other value = compact preflight (default).
-    /// Automatically escalates to extended when `ralph_iterations >= 1`.
-    #[serde(default)]
-    pub risk_level: Option<String>,
-    /// `rlm_repl` (executor REPL + host tools) | `native_hermes` (ReAct agent loop).
-    /// Default: `rlm_repl` when executor is up; thin/meta/planning/ralph use ReAct.
-    #[serde(default)]
-    pub backend: Option<String>,
-    /// `worker_lite` | `worker_full` — mechanical tool/budget envelope.
-    #[serde(default)]
-    pub worker_lane: Option<String>,
-    /// Explicitly request recovery of an expired native-worker lease. This is
-    /// inert until lease-gated reclaim is available; ordinary retries remain
-    /// duplicate-admission checks.
-    #[serde(default)]
-    pub resume_if_stale: bool,
-}
+pub use company_os_api::tasks::ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct ExecuteTaskRow {
@@ -1033,6 +1002,38 @@ pub(crate) struct ExecuteTaskRow {
     pub(crate) capability_refs: serde_json::Value,
     pub(crate) primary_goal_id: Option<Uuid>,
     pub(crate) parent_task_id: Option<Uuid>,
+}
+
+/// Resolve model-visible channel identity only from the canonical task
+/// assignment and active company roster. The execute-worker request actor is
+/// intentionally absent from this boundary.
+async fn resolve_admitted_channel_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<crate::tools::agent_channel_tool::AttestedAgentPrincipal>, sqlx::Error> {
+    let assignment: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT checked_out_by, owner_persona
+           FROM tasks
+           WHERE id=$1 AND company_id=$2 AND state='in_progress'"#,
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((checked_out_by, owner_persona)) = assignment else {
+        return Ok(None);
+    };
+    let profile = super::agents::resolve_run_profile_for_task(
+        pool,
+        company_id,
+        checked_out_by.as_deref().unwrap_or(""),
+        owner_persona.as_deref(),
+    )
+    .await?;
+    Ok(profile
+        .matched_agent_name
+        .and_then(crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_active_assignment))
 }
 
 #[derive(sqlx::FromRow)]
@@ -1831,7 +1832,6 @@ pub(crate) async fn execute_worker_inner_for_surface(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-
     let skill_slug = body
         .skill_slug
         .as_deref()
@@ -2032,6 +2032,21 @@ pub(crate) async fn execute_worker_inner_for_surface(
     if !recovered_dispatch {
         debug_assert_eq!(admitted_identity, candidate_identity);
     }
+    // Admission committed the authoritative task/run state. Mint channel
+    // identity only now, from the persisted assignment—not `body.actor`.
+    let channel_principal = resolve_admitted_channel_principal(pool, task.company_id, task_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                task_id = %task_id,
+                company_id = %task.company_id,
+                run_id = %run_id,
+                %error,
+                "failed to resolve admitted channel principal; channel tool withheld"
+            );
+            None
+        });
 
     // Build prompt and trace material only after the authoritative identity is
     // known, so a reclaimed worker cannot mint a second visible run/session.
@@ -2096,6 +2111,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
     let worker_lane_bg = worker_lane;
     let prompt_raw_bg = prompt_raw.clone();
     let trace_route_bg = trace_route.clone();
+    let channel_principal_bg = channel_principal.clone();
     tokio::spawn(async move {
         let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
@@ -2281,6 +2297,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
                 run_id,
                 dispatch_identity.dispatch_generation,
                 &actor,
+                channel_principal_bg.as_ref(),
                 &prompt_raw_bg,
                 worker_lane_bg,
             )
@@ -2325,6 +2342,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
                     run_id,
                     dispatch_identity.dispatch_generation,
                     &actor,
+                    channel_principal_bg.as_ref(),
                     &prompt_raw_bg,
                     workspace_root,
                     worker_lane_bg,
@@ -3291,11 +3309,11 @@ pub(crate) async fn post_execute_task_worker(
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
-            "/api/company/tasks/:task_id/execute-worker",
+            company_os_api::http::EXECUTE_WORKER_PATH,
             post(post_execute_task_worker),
         )
         .route(
-            "/api/company/tasks/:task_id/run-telemetry",
+            company_os_api::http::RUN_TELEMETRY_PATH,
             post(post_task_run_telemetry),
         )
 }
@@ -3360,6 +3378,49 @@ mod tests {
         .await
         .expect("seed native receipt task");
         (company_id, task_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_native_receipt_task(&pool, "channel-principal-canonical-assignment").await;
+        sqlx::query(
+            r#"INSERT INTO company_agents(company_id,name,role,status)
+               VALUES ($1,'canonical-worker','worker','active'),
+                      ($1,'request-actor','worker','active')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed active agents");
+        sqlx::query(
+            "UPDATE tasks SET state='in_progress', checked_out_by='canonical-worker', owner_persona='request-actor' WHERE id=$1",
+        )
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .expect("assign task");
+
+        let resolved = resolve_admitted_channel_principal(&pool, company_id, task_id)
+            .await
+            .expect("resolve assignment");
+        assert_eq!(
+            resolved.as_ref().map(|principal| principal.as_str()),
+            Some("canonical-worker")
+        );
+
+        sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("deactivate roster");
+        let inactive = resolve_admitted_channel_principal(&pool, company_id, task_id)
+            .await
+            .expect("resolve inactive assignment");
+        assert!(
+            inactive.is_none(),
+            "inactive assignments cannot mint channel identity"
+        );
     }
 
     #[test]

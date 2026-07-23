@@ -1,0 +1,14 @@
+//! Company OS HTTP contracts and worker orchestration.
+//!
+//! The root crate supplies concrete HTTP state, worker drivers, and product
+//! adapters. This crate owns the surface-neutral request/response protocol and
+//! worker lifecycle state machine above [`company_os_core`].
+
+pub mod http;
+pub mod orchestration;
+pub mod tasks;
+pub mod worker_events;
+pub mod worker_lane;
+
+pub use company_os_core as core;
+pub use tasks::*;

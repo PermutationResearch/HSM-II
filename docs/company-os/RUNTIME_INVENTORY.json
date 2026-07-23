@@ -49,7 +49,8 @@
       {"id":"console-stream-context","path":"web/company-console/app/lib/agent-chat-stream-context.ts","decision":"migration-only","owner":"company-console","migration":"Limit to product projection after runtime context ownership moves server-side."}
     ],
     "persistence_stores": [
-      {"id":"company-postgres","path":"src/company_os","decision":"canonical","owner":"company-os-core","migration":"Operational task/run/memory/governance/evidence ledger."},
+      {"id":"company-postgres","path":"crates/company-os-core","decision":"canonical","owner":"company-os-core","migration":"Operational Company OS Postgres bootstrap, tenant scope, identity, runtime-policy, and task-admission ownership."},
+      {"id":"company-postgres-compat","path":"src/company_os","decision":"migration-only","owner":"company-os-core","migration":"Compatibility facades and product adapters while remaining Postgres ledger modules move behind company-os-core contracts."},
       {"id":"local-sqlite","path":"src/persistence/mod.rs","decision":"adapter","owner":"local-runtime","migration":"Keep local-only; do not present as Company OS authority."},
       {"id":"legacy-mysql-roodb","path":"src/database.rs","decision":"retire","owner":"legacy-runtime","migration":"Replace remaining callers or require explicit legacy-roodb before Gate 7."},
       {"id":"bincode-snapshots","path":"src/embedded_graph_store.rs","decision":"adapter","owner":"local-runtime","migration":"Keep as local checkpoint format, not an operational ledger."},

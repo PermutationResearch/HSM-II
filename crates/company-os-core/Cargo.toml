@@ -1,0 +1,24 @@
+[package]
+name = "company-os-core"
+version = "0.1.0"
+edition = "2021"
+description = "Company OS domain, ledger, tenancy, identity, and operator-policy services"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+sqlx = { version = "0.8.6", features = [
+    "runtime-tokio-native-tls",
+    "postgres",
+    "migrate",
+    "uuid",
+    "chrono",
+] }
+uuid = { version = "1.6", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "time"] }
