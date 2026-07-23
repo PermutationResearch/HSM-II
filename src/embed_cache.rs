@@ -61,12 +61,16 @@ pub fn insert(text: &str, embedding: Vec<f32>) {
     let map = cache();
     let cap = capacity();
 
-    // Random eviction: just remove the first key we can grab an arbitrary ref to.
+    // Random eviction: remove the first key an iterator yields. The iterator
+    // TEMPORARY must be fully dropped before `remove` — an
+    // `if let Some(entry) = map.iter().next()` scrutinee lives to the end of
+    // the `if let`, so the shard's read lock would still be held when
+    // `remove` requests the write lock: a same-thread deadlock that fired the
+    // first time a process actually reached capacity. Binding the copied key
+    // in its own `let` ends the iterator (and its lock) first.
     if map.len() >= cap {
-        // `iter()` gives us the first shard's first entry — cheap, non-blocking.
-        if let Some(entry) = map.iter().next() {
-            let evict_key = *entry.key();
-            drop(entry); // release shard lock before remove
+        let evict_key = map.iter().next().map(|entry| *entry.key());
+        if let Some(evict_key) = evict_key {
             map.remove(&evict_key);
         }
     }
@@ -162,6 +166,18 @@ mod tests {
         insert(text, vec![1.0, 2.0]);
         // len() should be ≥ 1 after insert (other tests may have populated the cache).
         assert!(len() >= 1);
+    }
+
+    /// Regression: filling the cache past capacity must trigger eviction and
+    /// return — before the iterator-lifetime fix, the first at-capacity
+    /// insert self-deadlocked on its own shard lock and hung forever.
+    #[test]
+    fn insert_at_capacity_evicts_instead_of_deadlocking() {
+        let cap = capacity();
+        for i in 0..cap + 2 {
+            insert(&format!("__evict_fill_{i}__"), vec![i as f32]);
+        }
+        assert!(len() <= cap + 1, "eviction keeps the map near capacity");
     }
 
     #[test]
