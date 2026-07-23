@@ -55,6 +55,12 @@ pub mod tool_search;
 /// by an explicit embedder step.
 pub mod mcp_config;
 
+/// Sans-IO MCP client protocol core (nanocodex adoption Phase 6): JSON-RPC
+/// handshake, paginated discovery, and tool-call shapes with fail-closed
+/// envelope/ordering checks. The embedder supplies the governed byte
+/// transport.
+pub mod mcp_protocol;
+
 #[doc(hidden)]
 pub mod __private {
     pub use async_trait::async_trait;
