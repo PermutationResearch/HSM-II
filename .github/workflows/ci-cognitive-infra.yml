@@ -31,6 +31,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Runtime inventory and kernel dependency contract
         run: node scripts/runtime-inventory-contract.mjs
+      - name: Runtime removal ledger contract
+        run: node scripts/runtime-removal-ledger-contract.mjs
       - name: Run library tests
         run: cargo test --lib
 

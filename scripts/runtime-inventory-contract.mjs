@@ -40,7 +40,16 @@ for (const [category, rows] of Object.entries(inventory.inventories ?? {})) {
     }
     if (!row.owner?.trim()) failures.push(`${key} has no owner`);
     if (!row.migration?.trim()) failures.push(`${key} has no migration decision`);
-    if (!row.path || !existsSync(join(root, row.path))) {
+    if (row.status === "removed") {
+      // A removed row keeps its history but its path must stay deleted so a
+      // retired runtime cannot silently reappear.
+      if (row.decision !== "retire") {
+        failures.push(`${key} is removed but its decision is not retire`);
+      }
+      if (row.path && existsSync(join(root, row.path))) {
+        failures.push(`${key} is recorded removed but its path still exists: ${row.path}`);
+      }
+    } else if (!row.path || !existsSync(join(root, row.path))) {
       failures.push(`${key} path does not exist: ${row.path}`);
     }
   }
