@@ -112,7 +112,7 @@ fn ingest_semaphore() -> Arc<Semaphore> {
         .clone()
 }
 
-fn max_chunk_chars() -> usize {
+pub(crate) fn max_chunk_chars() -> usize {
     std::env::var("HSM_MEMORY_CHUNK_CHARS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -120,7 +120,7 @@ fn max_chunk_chars() -> usize {
         .unwrap_or(DEFAULT_CHUNK_CHARS)
 }
 
-fn chunk_overlap_chars() -> usize {
+pub(crate) fn chunk_overlap_chars() -> usize {
     std::env::var("HSM_MEMORY_CHUNK_OVERLAP")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -474,7 +474,11 @@ fn redact_sensitive_text(text: &str) -> (bool, Option<String>) {
     }
 }
 
-fn chunk_text(text: &str, chunk_size: usize, overlap: usize) -> Vec<(usize, usize, String)> {
+pub(crate) fn chunk_text(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+) -> Vec<(usize, usize, String)> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return Vec::new();
@@ -1819,8 +1823,12 @@ pub async fn build_memory_context_addon(
     options: &HybridSearchOptions,
     heading: &str,
 ) -> Result<MemoryContextAddon, sqlx::Error> {
-    let (matches, _meta) =
+    let (mut matches, _meta) =
         hybrid::hybrid_search_memory_debug(pool, company_id, query, options).await?;
+    // Prompt assembly is the one place the cache-aware weave belongs: group
+    // evidence by source/prefix for LLM prompt-cache reuse. The search itself
+    // returns relevance order (its ranking contract).
+    hybrid::cache_weave_matches_for_prompt(&mut matches);
     if matches.is_empty() {
         return Ok(MemoryContextAddon {
             markdown: String::new(),

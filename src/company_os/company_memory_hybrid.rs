@@ -1362,7 +1362,14 @@ pub async fn hybrid_search_memory_debug(
             latest_version_only: latest_only,
         });
     }
-    cache_weave_matches_for_prompt(&mut matches);
+    // NOTE: matches stay in fused RELEVANCE order. The cache-aware prompt
+    // weave (sort by source/prefix for LLM prompt-cache reuse) must NOT run
+    // here: this function's order IS the ranking contract for the memory
+    // search API, `hybrid_search_memory_ids_with_options`, and retrieval
+    // evals. Weaving here silently replaced relevance with an alphabetical
+    // source sort for every consumer (found by the LongMemEval full-blend
+    // benchmark: query-independent rankings at ~random recall). Prompt
+    // assembly opts in via `cache_weave_matches_for_prompt` at its own site.
     Ok((matches, meta))
 }
 
