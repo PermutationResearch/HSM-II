@@ -1,0 +1,36 @@
+defaults:
+  agent:
+    sandbox: CompanyOSSandbox
+    model: company-default
+    harness: company-os-agentchat
+
+sandboxes:
+  CompanyOSSandbox:
+    provider: company_os
+    image: local/company-os-agent:latest
+    network: policy_gated
+    workspace: temporary
+
+agents:
+  ResearchAnalyst:
+    role: research
+    tools:
+      - company_web_search
+      - company_memory_search
+      - company_context_canvas_branch
+  OperatorReviewer:
+    role: reviewer
+    tools:
+      - company_daemon_validate
+      - company_task_requires_human
+      - company_beads_insight
+
+events:
+  CustomerTicket:
+    ticket_id: str
+    subject: str
+    body: str
+    link: url
+  Company.ProofRequested:
+    task_id: str
+    prompt: str

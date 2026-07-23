@@ -23,6 +23,13 @@ Track repeated mistakes and the guardrails that prevent them.
 
 ## Latest Entry
 
+- **Date:** 2026-07-22
+- **Trigger (user correction or failure):** The user reported that the supposedly opened tldraw canvas did not open and subsequent attempts showed only a blank board.
+- **Root cause:** `open` exit code 0 and a frontmost Electron process were mistaken for document-load evidence; the legacy JSON file was rejected, and the first live API calls addressed an untitled document with the wrong identifier.
+- **Preventive rule:** Verify tldraw delivery through the live Editor API with a nonzero shape count and one screenshot. For `/api/doc/:id/exec`, use the stable internal `documentId`, not the higher-level `tldr:untitled:...` window ID.
+- **Applied in files/areas:** br/bv visualization launch workflow and `tasks/todo.md`.
+- **Verification that rule worked:** The corrected live load returned 26 shapes and 16 bindings, and its screenshot visibly showed the complete diagram.
+
 - **Date:** 2026-07-12
 - **Trigger (user correction or failure):** The task-enforcement regression reported that all 12 guarded routes still allowed anonymous mutation, even though the guard compiled and was present in every handler.
 - **Root cause:** The SQL fixture used `jsonb_set(metadata, '{work_package_policy,require_principal_token}', ..., true)` against metadata with no `work_package_policy` object. PostgreSQL does not create missing intermediate path objects, so the test never enabled the policy it claimed to exercise.

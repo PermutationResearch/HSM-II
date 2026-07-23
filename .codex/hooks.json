@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Users/cno/hyper-stigmergic-morphogenesisII/.codex/hooks/trauma_guard.py'"
+          }
+        ]
+      }
+    ]
+  }
+}
