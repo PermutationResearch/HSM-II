@@ -15,7 +15,8 @@
  *   { type: "error",      message: string }
  */
 import { NextRequest } from "next/server";
-import { OR_BASE, CHAT_MODEL, readOpenRouterApiKey } from "@/app/lib/agent-chat-server";
+import { readCompanyRuntimeChatBackend } from "@/app/lib/agent-chat-server";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import { asObject } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 
@@ -27,6 +28,7 @@ interface CouncilAgent {
 }
 
 interface RequestBody {
+  company_id: string;
   query: string;
   context?: string | null;
   /** Accumulated prior-deliberation history (may be compacted) injected by the client */
@@ -38,11 +40,13 @@ interface RequestBody {
 function parseBody(raw: unknown): RequestBody | null {
   const o = asObject(raw);
   if (!o) return null;
+  const companyId = typeof o.company_id === "string" ? o.company_id.trim() : "";
   const query = typeof o.query === "string" ? o.query.trim() : "";
-  if (!query) return null;
+  if (!companyId || !query) return null;
   const agents = Array.isArray(o.agents) ? (o.agents as CouncilAgent[]).filter((a) => a?.name) : [];
   if (agents.length === 0) return null;
   return {
+    company_id: companyId,
     query,
     context: typeof o.context === "string" ? o.context.trim() || null : null,
     prior_context: typeof o.prior_context === "string" ? o.prior_context.trim() || null : null,
@@ -51,24 +55,22 @@ function parseBody(raw: unknown): RequestBody | null {
   };
 }
 
-/** Call OpenRouter and stream tokens via the writeLine callback. Returns full content. */
+/** Call the Company OS runtime and stream tokens via the writeLine callback. */
 async function streamAgentTurn(
   systemPrompt: string,
   userMessage: string,
   agentName: string,
-  apiKey: string,
+  companyId: string,
   writeLine: (obj: Record<string, unknown>) => Promise<void>,
 ): Promise<string> {
-  const res = await fetch(`${OR_BASE}/chat/completions`, {
+  const backend = readCompanyRuntimeChatBackend(companyId);
+  const res = await companyOsServerFetch(`${backend.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": "https://hsm.ai",
-      "X-Title": "HSM Council Chamber",
     },
     body: JSON.stringify({
-      model: CHAT_MODEL,
+      model: backend.model,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userMessage },
@@ -81,7 +83,7 @@ async function streamAgentTurn(
 
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => res.statusText);
-    throw new Error(`OpenRouter ${res.status}: ${errText}`);
+    throw new Error(`Company OS runtime ${res.status}: ${errText}`);
   }
 
   let full = "";
@@ -98,18 +100,22 @@ async function streamAgentTurn(
     for (const line of lines) {
       const trimmed = line.replace(/^data:\s*/, "").trim();
       if (!trimmed || trimmed === "[DONE]") continue;
+      let evObj: Record<string, unknown> | null;
       try {
-        const ev = JSON.parse(trimmed) as unknown;
-        const evObj = asObject(ev);
-        const choices = Array.isArray(evObj?.choices) ? evObj.choices : [];
-        const delta = asObject(asObject(choices[0])?.delta);
-        const token = typeof delta?.content === "string" ? delta.content : "";
-        if (token) {
-          full += token;
-          await writeLine({ type: "token", agent: agentName, delta: token });
-        }
+        evObj = asObject(JSON.parse(trimmed) as unknown);
       } catch {
-        /* skip malformed SSE line */
+        continue;
+      }
+      const runtimeError = asObject(evObj?.error);
+      if (typeof runtimeError?.message === "string" && runtimeError.message.trim()) {
+        throw new Error(runtimeError.message.trim());
+      }
+      const choices = Array.isArray(evObj?.choices) ? evObj.choices : [];
+      const delta = asObject(asObject(choices[0])?.delta);
+      const token = typeof delta?.content === "string" ? delta.content : "";
+      if (token) {
+        full += token;
+        await writeLine({ type: "token", agent: agentName, delta: token });
       }
     }
   }
@@ -139,7 +145,7 @@ export async function POST(req: NextRequest) {
 
   if (!body) {
     void (async () => {
-      await writeLine({ type: "error", message: "query and at least one agent are required" });
+      await writeLine({ type: "error", message: "company_id, query, and at least one agent are required" });
       await writer.close();
     })();
     return new Response(readable, {
@@ -150,9 +156,6 @@ export async function POST(req: NextRequest) {
 
   void (async () => {
     try {
-      const apiKey = readOpenRouterApiKey();
-      if (!apiKey) throw new Error("OpenRouter API key not configured (OPENROUTER_API_KEY or HSM_OPENROUTER_API_KEY)");
-
       await writeLine({ type: "start" });
 
       const rosterSummary = body.agents
@@ -188,7 +191,7 @@ export async function POST(req: NextRequest) {
               : `Council deliberation — round ${round + 1}. Prior discussion:\n\n${priorTurns}\n\nReact to the discussion and build toward resolution.`;
 
           await writeLine({ type: "turn_start", agent: agent.name, role: agent.role ?? agent.title ?? "", round });
-          const content = await streamAgentTurn(systemPrompt, userMessage, agent.name, apiKey, writeLine);
+          const content = await streamAgentTurn(systemPrompt, userMessage, agent.name, body.company_id, writeLine);
           await writeLine({ type: "turn_done", agent: agent.name, content, round });
           history.push({ agent: agent.name, content, round });
         }
@@ -223,7 +226,7 @@ export async function POST(req: NextRequest) {
         consensusSystem,
         "Produce the council resolution now.",
         "council",
-        apiKey,
+        body.company_id,
         writeLine,
       );
 

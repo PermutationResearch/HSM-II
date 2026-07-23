@@ -350,6 +350,7 @@ export function CouncilChamberPanel() {
         headers: { "Content-Type": "application/json" },
         signal: abort.signal,
         body: JSON.stringify({
+          company_id: companyId,
           query: q,
           prior_context: priorCtx?.text ?? null,
           agents: activeAgents.map((a) => ({

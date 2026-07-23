@@ -10,6 +10,7 @@ import type { ExtractedHarnessTurnResult } from "@/app/lib/agent-chat-company-ha
 import type { FallbackReason } from "@/app/lib/fallback-reason";
 import type { TurnPlanV1 } from "@/app/lib/turn-plan";
 import { withFallback } from "@/app/lib/turn-plan";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/$/, "");
 
@@ -25,10 +26,10 @@ export type CanonicalWorkerStart = {
 };
 
 export async function executorReachable(): Promise<boolean> {
-  const url = (process.env.HSM_EXECUTOR_URL ?? "http://127.0.0.1:3849").replace(/\/$/, "");
-  if (process.env.HSM_EXECUTOR === "0") return false;
   try {
-    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2500) });
+    const res = await companyOsServerFetch(`${UPSTREAM}/api/company/health`, {
+      signal: AbortSignal.timeout(2500),
+    });
     return res.ok;
   } catch {
     return false;
@@ -67,7 +68,7 @@ export async function runCanonicalWorker(params: {
       harnessCompleted: false,
       directExecuteStarted: false,
       error:
-        "Executor unavailable (HSM_EXECUTOR_URL). Start company-os-up with HSM_EXECUTOR=1 or set HSM_EXECUTE_WORKER_BACKEND=native_hermes.",
+        "Company OS runtime unavailable. Start the canonical stack with scripts/company-os-up.sh.",
       errorCode: "executor_unavailable",
     };
   }
