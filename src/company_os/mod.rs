@@ -36,6 +36,7 @@ pub mod cow_workspace;
 pub mod mcp_discovery;
 pub mod mcp_transport;
 pub mod run_advisor;
+pub mod run_fork;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
