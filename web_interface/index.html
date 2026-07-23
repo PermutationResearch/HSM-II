@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AgentChat - AI Control Room for Company Work</title>
-  <meta name="description" content="AgentChat is the AI control room for company work. Talk, dictate, or call the API; Company OS turns intent into tasks, approvals, receipts, memory, and learning.">
-  <meta property="og:title" content="AgentChat - AI Control Room for Company Work">
+  <title>Company OS - AI Control Room for Company Work</title>
+  <meta name="description" content="Company OS turns chat, voice, and API intent into company work with tasks, approvals, evidence, memory, and audit-ready receipts.">
+  <meta property="og:title" content="Company OS - AI Control Room for Company Work">
   <meta property="og:description" content="Talk to your company. Company OS checks data, creates tasks, routes agents, asks for approval, records receipts, and remembers what happened.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#000000">
@@ -2352,6 +2352,7 @@
     .deploy-out { color: rgba(255,255,255,0.3); padding-left: 1.1rem; display: block; }
     .deploy-out.ok { color: #4ade80; }
     .deploy-out.info { color: rgba(255,255,255,0.45); }
+    .deploy-out.warn { color: #facc15; }
     .deploy-cursor {
       display: inline-block;
       width: 7px; height: 0.85em;
@@ -2633,7 +2634,7 @@
       .obs-mark.tc1, .obs-mark.tc2, .obs-mark.bc1, .obs-mark.bc2, .obs-mark.bc3 { display: none; }
     }
 
-    /* ── WHY HSM-II ── */
+    /* ── WHY COMPANY OS ── */
     .quotes-grid {
       display: grid;
       grid-template-columns: repeat(3,1fr);
@@ -3213,7 +3214,7 @@
       border: 1px solid var(--border);
       border-radius: var(--r-sm);
       padding: 0.2rem 0.5rem;
-      transition: all var(--duration) var(--ease);
+      transition: color var(--duration) var(--ease), border-color var(--duration) var(--ease), background-color var(--duration) var(--ease);
     }
     .copy-btn:hover { color: var(--text-secondary); border-color: var(--border-visible); }
 
@@ -3368,20 +3369,20 @@
 <!-- ── NAV ── -->
 <nav id="nav">
   <div class="nav-inner">
-    <a href="#" class="nav-logo">HSM<span>-</span>II</a>
+    <a href="#hero" class="nav-logo">Company<span> </span>OS</a>
     <ul class="nav-links">
-      <li><a href="#protocol">Agents</a></li>
-      <li><a href="#architecture">Stack</a></li>
-      <li><a href="#deploy">Deploy</a></li>
-      <li><a href="#tools">Tools</a></li>
+      <li><a href="#protocol">Product</a></li>
+      <li><a href="#architecture">Proof</a></li>
+      <li><a href="#deploy">Try</a></li>
+      <li><a href="#sales-proof">Trust</a></li>
       <li><a href="docs/">Docs</a></li>
-      <li><a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener">Repo</a></li>
+      <li><a href="#cta">Start</a></li>
     </ul>
     <button class="theme-toggle" aria-label="Toggle light / dark mode">
       <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
       <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
     </button>
-    <a href="docs/guide/operator-handbook.html" class="btn btn-ghost nav-cta">Operator Guide</a>
+    <a href="#deploy" class="btn btn-ghost nav-cta">Try path</a>
   </div>
 </nav>
 
@@ -3391,23 +3392,23 @@
   <div class="hero-fade" aria-hidden="true"></div>
 
   <!-- Giant background wordmark -->
-  <div class="hero-wordmark" data-scroll data-scroll-speed="-4">HSM·II</div>
+  <div class="hero-wordmark" data-scroll data-scroll-speed="-4">Company OS</div>
 
   <div class="hero-content container" data-scroll data-scroll-speed="-1">
     <div class="hero-pre">
       <span class="hero-pre-line"></span>
-      <span class="t-label" style="font-family:var(--font-mono);font-size:0.6rem;text-transform:uppercase;letter-spacing:0.12em;color:rgba(0,0,0,0.55)"><span class="status-dot live"></span>AgentChat + Company OS</span>
+      <span class="t-label" style="font-family:var(--font-mono);font-size:0.6rem;text-transform:uppercase;letter-spacing:0.12em;color:rgba(0,0,0,0.55)"><span class="status-dot live"></span>AI control room</span>
     </div>
     <h1 class="hero-headline">
       <span class="hero-hl-sans">Run company work</span>
-      <span class="hero-hl-serif">through AgentChat.</span>
+      <span class="hero-hl-serif">through Company OS.</span>
     </h1>
     <p class="hero-sub">
-      Ask for an outcome in chat or voice. Company OS checks the data, creates the task, routes the right agent, pauses for approval when needed, and brings back proof.
+      Ask for an outcome in chat, voice, or API. Company OS checks the data, creates the task, routes the right agent, pauses for approval when needed, and brings back receipts.
     </p>
     <div class="hero-actions">
-      <a href="docs/guide/operator-handbook.html" class="btn btn-primary">Run a proof task</a>
-      <a href="docs/" class="btn btn-ghost">See the system</a>
+      <a href="#deploy" class="btn btn-primary">Run a proof task</a>
+      <a href="docs/guide/reference/company-os-agent-chat-launch.html" class="btn btn-ghost">Read the launch path</a>
     </div>
   </div>
 
@@ -3506,8 +3507,8 @@
   <div class="signal-field-copy">
     <div class="signal-field-copy-main">
       <div class="signal-field-kicker">AI control room</div>
-      <h2 class="signal-field-title">Not a chatbot. A work system with a chat door.</h2>
-      <p class="signal-field-subtitle">AgentChat feels familiar. Underneath, Company OS gives agents memory, company data, task ownership, policy, reputation, approvals, evidence, and learning.</p>
+      <h2 class="signal-field-title">Not a chatbot. A company work system.</h2>
+      <p class="signal-field-subtitle">Company OS gives agents memory, company data, task ownership, policy, reputation, approvals, evidence, and learning without forcing people to think like prompt engineers.</p>
     </div>
     <div class="signal-field-proof" aria-label="Company OS work trail">
       <div class="signal-field-proof-row">
@@ -3612,10 +3613,10 @@
         <span class="demo-eyebrow-dot"></span>
         Demo story
       </div>
-      <h2 class="demo-headline">ChatGPT helps you think.<br>AgentChat helps your company operate.</h2>
+      <h2 class="demo-headline">ChatGPT helps you think.<br>Company OS helps the work move.</h2>
       <p class="demo-sub">Say what should happen. Company OS checks the right records, creates work beads, assigns the agent, drafts the response, and waits before anything risky goes out.</p>
       <div class="demo-actions">
-        <a href="docs/guide/operator-handbook.html" class="demo-btn-primary">Run this path <span>→</span></a>
+        <a href="#deploy" class="demo-btn-primary">Run this path <span>→</span></a>
         <a href="docs/" class="demo-btn-ghost">Inspect the docs</a>
       </div>
     </div>
@@ -3625,15 +3626,15 @@
 
       <!-- Command input bubble -->
       <div class="demo-bubble">
-        AgentChat: look at yesterday's customer complaints, find what needs action, draft responses, and ask me before anything goes out
+        Company OS: look at yesterday's customer complaints, find what needs action, draft responses, and ask me before anything goes out
       </div>
 
       <!-- Main panel -->
       <div class="demo-panel demo-panel-main">
         <div class="demo-panel-bar">
           <span class="demo-panel-logo">
-            <span class="demo-panel-logo-icon">H</span>
-            HSM·II
+            <span class="demo-panel-logo-icon">C</span>
+            Company OS
           </span>
           <span class="demo-panel-status">● Live</span>
         </div>
@@ -3680,66 +3681,66 @@
   </div>
 </section>
 
-<!-- ── ARCHITECTURE ── -->
+<!-- ── LIVE PROOF FEED ── -->
 <section id="architecture" class="section" style="padding-top:0;padding-bottom:3rem">
   <div class="container">
     <div class="section-header reveal">
       <div class="section-header-row">
-      <h2 class="t-h1">The operating layer<br>behind the chat</h2>
-      <p class="t-body-lg" style="max-width:380px">AgentChat is what people see. Company OS is what makes the work real: memory, data, task ledger, policy, security, evidence, and learning.</p>
+      <h2 class="t-h1">A live proof feed<br>for company work</h2>
+      <p class="t-body-lg" style="max-width:380px">Every serious run should leave visible receipts: what was asked, which data was used, who owns the work, what paused, and what changed.</p>
       </div>
     </div>
 
     <div class="arch-layers reveal">
       <div class="arch-layer">
-        <span class="arch-layer-num">L1</span>
+        <span class="arch-layer-num">01</span>
         <div>
-          <div class="arch-layer-title">AgentChat Front Door</div>
-          <p class="arch-layer-desc">Chat and voice capture intent in a form people already understand, then hand it to the operating layer.</p>
+          <div class="arch-layer-title">Request captured</div>
+          <p class="arch-layer-desc">A manager asks for an outcome in plain language. Company OS turns it into a structured work request with owner, scope, and risk.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">AgentChat</span>
-          <span class="tag">Work modes</span>
+          <span class="tag">Chat</span>
+          <span class="tag">Voice</span>
         </div>
       </div>
       <div class="arch-layer">
-        <span class="arch-layer-num">L2</span>
+        <span class="arch-layer-num">02</span>
         <div>
-          <div class="arch-layer-title">Task Ledger</div>
-          <p class="arch-layer-desc">Tasks, goals, beads, owners, state changes, and artifacts make work visible, ranked, assigned, and auditable.</p>
+          <div class="arch-layer-title">Company data checked</div>
+          <p class="arch-layer-desc">The run records which memory, schema, files, records, or graph context were used so the answer is not just a fluent guess.</p>
+        </div>
+        <div class="arch-layer-tags">
+          <span class="tag">Memory</span>
+          <span class="tag">Data</span>
+        </div>
+      </div>
+      <div class="arch-layer">
+        <span class="arch-layer-num">03</span>
+        <div>
+          <div class="arch-layer-title">Beads created</div>
+          <p class="arch-layer-desc">Work becomes visible in the task ledger with status, priority, dependency, comments, and the next action instead of living in a chat transcript.</p>
         </div>
         <div class="arch-layer-tags">
           <span class="tag">Tasks</span>
-          <span class="tag">Signals</span>
+          <span class="tag">Owners</span>
         </div>
       </div>
       <div class="arch-layer">
-        <span class="arch-layer-num">L3</span>
+        <span class="arch-layer-num">04</span>
         <div>
-          <div class="arch-layer-title">Company Memory and Data</div>
-          <p class="arch-layer-desc">Company memory, SQL, schemas, documents, records, and retrieval citations give agents the business context they need.</p>
+          <div class="arch-layer-title">Risk waits</div>
+          <p class="arch-layer-desc">Policy, permissions, and reputation decide whether the agent can proceed, needs a sandbox, or must pause for human approval.</p>
         </div>
         <div class="arch-layer-tags">
-          <span class="tag">Context</span>
-          <span class="tag">Memory</span>
-        </div>
-      </div>
-      <div class="arch-layer">
-        <span class="arch-layer-num">L4</span>
-        <div>
-          <div class="arch-layer-title">Policy and Approval Layer</div>
-          <p class="arch-layer-desc">Risky actions pause for review, trust can change through reputation, and policy explains why work can or cannot proceed.</p>
-        </div>
-        <div class="arch-layer-tags">
-          <span class="tag">Governance</span>
+          <span class="tag">Policy</span>
           <span class="tag">Approvals</span>
         </div>
       </div>
       <div class="arch-layer">
-        <span class="arch-layer-num">L5</span>
+        <span class="arch-layer-num">05</span>
         <div>
-          <div class="arch-layer-title">Evidence and Learning Layer</div>
-          <p class="arch-layer-desc">Run records, evals, corrections, approvals, and outcomes become proof and improve the next run.</p>
+          <div class="arch-layer-title">Receipt saved</div>
+          <p class="arch-layer-desc">The final output carries evidence, tool calls, decisions, approvals, corrections, and memory updates for the next run.</p>
         </div>
         <div class="arch-layer-tags">
           <span class="tag">Receipts</span>
@@ -3753,7 +3754,7 @@
 <!-- ── MARQUEE ── -->
 <div class="marquee-strip" aria-hidden="true">
   <div class="marquee-inner">
-    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
@@ -3761,7 +3762,7 @@
     <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
@@ -3769,7 +3770,7 @@
     <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
@@ -3777,7 +3778,7 @@
     <span class="marquee-item">Work Graph</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governance</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
-    <span class="marquee-item">AgentChat</span><span class="marquee-sep">·</span>
+    <span class="marquee-item">Company OS</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Governed</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Auditable</span><span class="marquee-sep">·</span>
     <span class="marquee-item">Rust</span><span class="marquee-sep">·</span>
@@ -3922,7 +3923,7 @@
     </div>
 
     <div class="section-header reveal">
-      <h2 class="t-h1">What operators run<br>with AgentChat</h2>
+      <h2 class="t-h1">What operators run<br>with Company OS</h2>
       <p class="company-intro-text">Goals, tasks, beads, runs, memory, policy, and approvals in one workspace. Assign work, inspect evidence, and keep consequential actions reviewable.</p>
     </div>
 
@@ -4236,27 +4237,27 @@
   <div class="container">
     <div class="section-header reveal">
       <div class="section-header-row">
-        <h2 class="t-h1">Run anywhere</h2>
-        <a href="docs/" class="btn btn-ghost btn-tech">View Docs</a>
+        <h2 class="t-h1">Try one proof task</h2>
+        <a href="docs/guide/reference/company-os-agent-chat-launch.html" class="btn btn-ghost btn-tech">Launch path</a>
       </div>
     </div>
 
     <div class="deploy-selector reveal">
       <div class="deploy-opts">
         <button class="deploy-opt active" data-panel="dp-local">
-          <span class="deploy-opt-env">Local</span>
-          <span class="deploy-opt-title">Local Development</span>
-          <span class="deploy-opt-sub">Single binary · 8 GB RAM · Any machine</span>
+          <span class="deploy-opt-env">Step 1</span>
+          <span class="deploy-opt-title">Open the control room</span>
+          <span class="deploy-opt-sub">Use the Company OS launch path</span>
         </button>
         <button class="deploy-opt" data-panel="dp-docker">
-          <span class="deploy-opt-env">Recommended</span>
-          <span class="deploy-opt-title">Docker Compose</span>
-          <span class="deploy-opt-sub">Full stack · Production parity · Minutes</span>
+          <span class="deploy-opt-env">Step 2</span>
+          <span class="deploy-opt-title">Ask for work</span>
+          <span class="deploy-opt-sub">Chat, voice, or API intent</span>
         </button>
         <button class="deploy-opt" data-panel="dp-k8s">
-          <span class="deploy-opt-env">Cluster</span>
-          <span class="deploy-opt-title">Kubernetes</span>
-          <span class="deploy-opt-sub">Helm chart · HPA · Federation</span>
+          <span class="deploy-opt-env">Step 3</span>
+          <span class="deploy-opt-title">Inspect receipts</span>
+          <span class="deploy-opt-sub">Tasks, approvals, evidence, memory</span>
         </button>
       </div>
       <div class="deploy-terminal">
@@ -4264,40 +4265,34 @@
           <span class="deploy-term-dot"></span>
           <span class="deploy-term-dot"></span>
           <span class="deploy-term-dot"></span>
-          <span class="deploy-term-name" id="deploy-term-name">company-os - local</span>
+          <span class="deploy-term-name" id="deploy-term-name">proof task</span>
         </div>
         <div class="deploy-term-body">
           <div class="deploy-term-panel active" id="dp-local">
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">cargo install hsmii</span></div>
-            <span class="deploy-out">  Compiling hsmii v2.4.1 ...</span>
-            <span class="deploy-out ok">  ✓ Installed hsmii binary</span>
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">hsmii init --local</span></div>
-            <span class="deploy-out ok">  ✓ Config written to ~/.hsmii/config.toml</span>
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">hsmii swarm agentchat --work-mode task_plan</span></div>
-            <span class="deploy-out ok">  ✓ 1 task online · Company OS ready</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">open docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md</span></div>
+            <span class="deploy-out ok">  ✓ Launch path explains the local proof run</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">start the Company OS workspace</span></div>
+            <span class="deploy-out ok">  ✓ Chat, Beads, approvals, and receipts open together</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">ask: check yesterday's customer complaints</span></div>
+            <span class="deploy-out ok">  ✓ Work request captured with owner, scope, and risk</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
           <div class="deploy-term-panel" id="dp-docker">
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">docker compose up -d</span></div>
-            <span class="deploy-out">  [+] Running ready</span>
-            <span class="deploy-out ok">   ✓ company-os-api    Started</span>
-            <span class="deploy-out ok">   ✓ redis         Started</span>
-            <span class="deploy-out ok">   ✓ prometheus    Started</span>
-            <span class="deploy-out ok">   ✓ grafana       Started</span>
-            <span class="deploy-out info">  → Grafana  http://127.0.0.1:3050</span>
-            <span class="deploy-out info">  → API      http://127.0.0.1:3847</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">say: draft replies, but ask before sending</span></div>
+            <span class="deploy-out ok">  ✓ Company data checked</span>
+            <span class="deploy-out ok">  ✓ Beads created for follow-up work</span>
+            <span class="deploy-out ok">  ✓ Support agent assigned</span>
+            <span class="deploy-out warn">  ! Sensitive reply waiting for approval</span>
+            <span class="deploy-out ok">  ✓ Evidence attached to the run</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
           <div class="deploy-term-panel" id="dp-k8s">
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">helm install hsmii ./chart</span></div>
-            <span class="deploy-out ok">  Release "hsmii" deployed.</span>
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">kubectl apply -f federation.yaml</span></div>
-            <span class="deploy-out ok">  federation.hsm.io/prod-cluster configured</span>
-            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">kubectl get pods</span></div>
-            <span class="deploy-out">  NAME             READY   STATUS</span>
-            <span class="deploy-out ok">  company-os-api-0     1/1     Running</span>
-            <span class="deploy-out ok">  company-os-api-1     1/1     Running</span>
-            <span class="deploy-out ok">  company-os-api-2     1/1     Running</span>
+            <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cmd">inspect the verified run receipt</span></div>
+            <span class="deploy-out ok">  ✓ Memory used</span>
+            <span class="deploy-out ok">  ✓ Tools called</span>
+            <span class="deploy-out ok">  ✓ Policy decision recorded</span>
+            <span class="deploy-out ok">  ✓ Human approval state visible</span>
+            <span class="deploy-out ok">  ✓ Learning saved for next time</span>
             <div class="deploy-cmd-line"><span class="deploy-prompt">$</span>&nbsp;<span class="deploy-cursor"></span></div>
           </div>
         </div>
@@ -4310,69 +4305,69 @@
 <section id="tools" class="section" style="padding-top:0">
   <div class="container">
     <div class="section-header reveal">
-      <h2 class="t-h1">Full ecosystem<br>support</h2>
+      <h2 class="t-h1">The surfaces that make<br>AI work operational</h2>
     </div>
 
     <div class="tools-grid reveal">
       <div class="tool-category">
-        <div class="t-label tool-cat-label">LLM Backends</div>
+        <div class="t-label tool-cat-label">Model lanes</div>
         <div class="tool-items">
           <span class="tool-item">Ollama</span>
           <span class="tool-item">OpenAI</span>
           <span class="tool-item">Anthropic</span>
           <span class="tool-item">Gemini</span>
-          <span class="tool-item">Mistral</span>
-          <span class="tool-item">LM Studio</span>
-          <span class="tool-item">vLLM</span>
+          <span class="tool-item">OpenRouter</span>
+          <span class="tool-item">Local models</span>
+          <span class="tool-item">Provider routing</span>
         </div>
       </div>
       <div class="tool-category">
-        <div class="t-label tool-cat-label">Orchestration</div>
+        <div class="t-label tool-cat-label">Company data</div>
         <div class="tool-items">
-          <span class="tool-item">Docker</span>
-          <span class="tool-item">Kubernetes</span>
-          <span class="tool-item">Nomad</span>
-          <span class="tool-item">Fly.io</span>
-          <span class="tool-item">Render</span>
+          <span class="tool-item">SQL</span>
+          <span class="tool-item">Schemas</span>
+          <span class="tool-item">Files</span>
+          <span class="tool-item">Graph</span>
+          <span class="tool-item">Connectors</span>
         </div>
       </div>
       <div class="tool-category">
-        <div class="t-label tool-cat-label">Observability</div>
+        <div class="t-label tool-cat-label">Trust</div>
         <div class="tool-items">
-          <span class="tool-item">Prometheus</span>
-          <span class="tool-item">Grafana</span>
-          <span class="tool-item">OpenTelemetry</span>
-          <span class="tool-item">Jaeger</span>
-          <span class="tool-item">Datadog</span>
+          <span class="tool-item">Approvals</span>
+          <span class="tool-item">Redaction</span>
+          <span class="tool-item">Policy</span>
+          <span class="tool-item">Reputation</span>
+          <span class="tool-item">Sandboxing</span>
         </div>
       </div>
       <div class="tool-category">
-        <div class="t-label tool-cat-label">Storage</div>
+        <div class="t-label tool-cat-label">Work ledger</div>
         <div class="tool-items">
-          <span class="tool-item">Redis</span>
-          <span class="tool-item">RocksDB</span>
-          <span class="tool-item">PostgreSQL</span>
-          <span class="tool-item">S3-compatible</span>
+          <span class="tool-item">Beads</span>
+          <span class="tool-item">Owners</span>
+          <span class="tool-item">Priority</span>
+          <span class="tool-item">Dependencies</span>
         </div>
       </div>
       <div class="tool-category">
-        <div class="t-label tool-cat-label">Agent Frameworks</div>
+        <div class="t-label tool-cat-label">Receipts</div>
         <div class="tool-items">
-          <span class="tool-item">LangChain</span>
-          <span class="tool-item">LlamaIndex</span>
-          <span class="tool-item">CrewAI</span>
-          <span class="tool-item">AutoGen</span>
-          <span class="tool-item">MCP Protocol</span>
+          <span class="tool-item">Run events</span>
+          <span class="tool-item">Tool calls</span>
+          <span class="tool-item">Evidence</span>
+          <span class="tool-item">Evals</span>
+          <span class="tool-item">Learning</span>
         </div>
       </div>
       <div class="tool-category">
-        <div class="t-label tool-cat-label">Languages</div>
+        <div class="t-label tool-cat-label">Interfaces</div>
         <div class="tool-items">
-          <span class="tool-item">Rust SDK</span>
-          <span class="tool-item">Python SDK</span>
-          <span class="tool-item">TypeScript SDK</span>
-          <span class="tool-item">REST API</span>
-          <span class="tool-item">gRPC</span>
+          <span class="tool-item">Chat</span>
+          <span class="tool-item">Voice</span>
+          <span class="tool-item">HTTP API</span>
+          <span class="tool-item">MCP</span>
+          <span class="tool-item">External adapters</span>
         </div>
       </div>
     </div>
@@ -4394,7 +4389,7 @@
       <div class="obs-grid">
         <!-- Card 1: Latency -->
         <div class="obs-card">
-          <div class="obs-card-index">L1 / AgentChat Layer</div>
+          <div class="obs-card-index">L1 / Company OS Run</div>
           <div class="obs-bars">
             <div class="obs-bar" style="height:38%"></div>
             <div class="obs-bar" style="height:55%"></div>
@@ -4407,8 +4402,8 @@
           <div>
             <span class="obs-value">3.2<span class="obs-unit">ms</span></span>
           </div>
-          <div class="obs-label">AgentChat run setup</div>
-          <p class="obs-desc">Evidence artifact persisted and cited in AgentChat</p>
+          <div class="obs-label">Proof run setup</div>
+          <p class="obs-desc">Evidence artifact persisted and cited in the run receipt</p>
         </div>
 
         <!-- Card 2: Uptime -->
@@ -4517,7 +4512,7 @@
         <thead>
           <tr>
             <th>What matters</th>
-            <th class="col-hsm">AgentChat + Company OS</th>
+            <th class="col-hsm">Company OS</th>
             <th>Normal AI Chat</th>
             <th>Manual Follow-Up</th>
           </tr>
@@ -4596,42 +4591,42 @@
 </section>
 
 <!-- ── PROOF LEDGER ── -->
-<section id="sales-proof" class="sales-proof-strip" aria-label="Proof that AgentChat is more than a chatbot">
+<section id="sales-proof" class="sales-proof-strip" aria-label="Company OS trust and receipts">
   <div class="container">
     <div class="sales-proof-header reveal">
       <div>
-        <p class="sales-proof-eyebrow">/ Proof, not pitch</p>
-        <h2 class="sales-proof-title">The demo leaves receipts.</h2>
+        <p class="sales-proof-eyebrow">/ Trust, not promises</p>
+        <h2 class="sales-proof-title">Agents can act. Risk stays visible.</h2>
       </div>
       <p class="sales-proof-copy">
-        Every claim points to a visible product path: AgentChat, Beads, approvals, and verified runs are backed
-        by tests, runtime checks, and operator receipts.
+        Company OS is built around receipts: what the agent saw, what it touched, what it changed, what was redacted,
+        and what waited for a human yes.
       </p>
     </div>
     <div class="sales-proof-grid reveal">
       <article class="sales-proof-cell">
-        <span class="sales-proof-label">AgentChat</span>
-        <h3 class="sales-proof-name">Say the outcome.</h3>
-        <p class="sales-proof-detail">The first-run proof sends a real task through the AgentChat worker stream and shows the outcome.</p>
-        <a class="sales-proof-link" href="docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md">Launch path</a>
+        <span class="sales-proof-label">Visibility</span>
+        <h3 class="sales-proof-name">See the whole run.</h3>
+        <p class="sales-proof-detail">Receipts expose context used, tools called, data checked, beads created, and the final result.</p>
+        <a class="sales-proof-link" href="docs/guide/reference/company-os-agent-chat-launch.html">Launch path</a>
       </article>
       <article class="sales-proof-cell">
-        <span class="sales-proof-label">Beads ledger</span>
-        <h3 class="sales-proof-name">Work has an address.</h3>
-        <p class="sales-proof-detail">Task graph, ready work, dependencies, comments, and actions live in the Workspace Beads viewer.</p>
-        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/beads">Open beads</a>
+        <span class="sales-proof-label">Redaction</span>
+        <h3 class="sales-proof-name">Keep sensitive data controlled.</h3>
+        <p class="sales-proof-detail">Private company context can be filtered, scoped, and summarized before it enters a tool or external model lane.</p>
+        <a class="sales-proof-link" href="docs/guide/reference/index.html">Product path</a>
       </article>
       <article class="sales-proof-cell">
         <span class="sales-proof-label">Approvals</span>
         <h3 class="sales-proof-name">Risk waits for a yes.</h3>
-        <p class="sales-proof-detail">Sensitive decisions route to an operator inbox instead of letting agents mutate blindly.</p>
-        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/approvals">Review inbox</a>
+        <p class="sales-proof-detail">Sensitive decisions route to an operator review path instead of letting agents mutate blindly.</p>
+        <a class="sales-proof-link" href="#deploy">Try the pause</a>
       </article>
       <article class="sales-proof-cell">
-        <span class="sales-proof-label">Receipts</span>
-        <h3 class="sales-proof-name">Proof is inspectable.</h3>
-        <p class="sales-proof-detail">Verified run surfaces expose context, tool calls, policy, reputation, evidence, and final outcome.</p>
-        <a class="sales-proof-link" href="http://127.0.0.1:3050/workspace/runs">See runs</a>
+        <span class="sales-proof-label">Audit trail</span>
+        <h3 class="sales-proof-name">Proof survives the chat.</h3>
+        <p class="sales-proof-detail">Decisions, approvals, corrections, evidence, and learning events remain reviewable after the conversation ends.</p>
+        <a class="sales-proof-link" href="docs/">Read docs</a>
       </article>
     </div>
   </div>
@@ -4642,7 +4637,7 @@
   <div class="container">
     <div class="eco-header">
       <div class="section-label">Integrations</div>
-      <h2 class="t-h1">Works with <em>every</em><br>model and framework</h2>
+      <h2 class="t-h1">Connects to the tools<br>your company already uses</h2>
     </div>
 
     <div class="eco-grid">
@@ -4656,7 +4651,7 @@
           </svg>
         </div>
         <div class="eco-name">OpenAI</div>
-        <div class="eco-desc">GPT-4o, o1, o3 - plug any model into the swarm</div>
+        <div class="eco-desc">Use OpenAI models in governed work lanes with receipts</div>
         <div class="eco-tag">LLM</div>
       </div>
 
@@ -4756,9 +4751,9 @@
         </div>
         <div>
           <div class="eco-name" style="font-size:0.85rem;margin-bottom:0.3rem">Open API - bring your own tools</div>
-          <div class="eco-desc" style="max-width:600px">Company OS exposes HTTP, SDK, and MCP surfaces so AgentChat, workers, and external tools can create work, attach evidence, and update policy state.</div>
+          <div class="eco-desc" style="max-width:600px">Company OS exposes HTTP, MCP, and adapter surfaces so operators, workers, and external tools can create work, attach evidence, and update policy state.</div>
         </div>
-        <div class="eco-tag" style="margin-top:0;margin-left:auto;white-space:nowrap">REST · gRPC · WebSocket</div>
+        <div class="eco-tag" style="margin-top:0;margin-left:auto;white-space:nowrap">HTTP · MCP · Webhooks</div>
       </div>
 
     </div><!-- /.eco-grid -->
@@ -4808,17 +4803,17 @@
 
     <div class="footer-top">
       <div class="footer-brand-col">
-        <span class="footer-logo">HSM<span>-</span>II</span>
-        <p class="footer-tagline">AgentChat is the front door. Company OS is the operating layer: memory, tasks, data, policy, security, evidence, and learning behind every run.</p>
-        <span class="footer-mit">MIT License · v2.4.1</span>
+        <span class="footer-logo">Company<span> </span>OS</span>
+        <p class="footer-tagline">Company OS is the operating layer for AI work: memory, tasks, data, policy, security, evidence, and learning behind every run.</p>
+        <span class="footer-mit">Open operating layer for verified AI work</span>
       </div>
       <div>
         <span class="footer-col-title">Protocol</span>
         <ul class="footer-links">
-          <li><a href="#">Specification</a></li>
-          <li><a href="#">Operator Guide</a></li>
-          <li><a href="#">Governance API</a></li>
-          <li><a href="#">AgentChat Reference</a></li>
+          <li><a href="docs/">Documentation</a></li>
+          <li><a href="docs/guide/operator-handbook.html">Operator guide</a></li>
+          <li><a href="#sales-proof">Trust receipts</a></li>
+          <li><a href="docs/guide/reference/company-os-agent-chat-launch.html">Launch path</a></li>
         </ul>
       </div>
       <div>
@@ -4827,35 +4822,35 @@
           <li><a href="docs/">Documentation</a></li>
           <li><a href="docs/guide/operator-handbook.html">Operator handbook</a></li>
           <li><a href="docs/guide/reference/index.html">Reference</a></li>
-          <li><a href="#" class="ext">Changelog</a></li>
+          <li><a href="#architecture">Live proof feed</a></li>
         </ul>
       </div>
       <div>
         <span class="footer-col-title">Community</span>
         <ul class="footer-links">
-          <li><a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener" class="ext">GitHub</a></li>
-          <li><a href="#" class="ext">Discord</a></li>
-          <li><a href="#" class="ext">Contributing</a></li>
-          <li><a href="#">Security</a></li>
+          <li><a href="#deploy">Try path</a></li>
+          <li><a href="#sales-proof">Approvals</a></li>
+          <li><a href="#sales-proof">Redaction</a></li>
+          <li><a href="#sales-proof">Audit trail</a></li>
         </ul>
       </div>
       <div>
-        <span class="footer-col-title">SDKs</span>
+        <span class="footer-col-title">Developer paths</span>
         <ul class="footer-links">
-          <li><a href="#" class="ext">Rust SDK</a></li>
-          <li><a href="#" class="ext">Python SDK</a></li>
-          <li><a href="#" class="ext">TypeScript SDK</a></li>
-          <li><a href="#">REST API</a></li>
+          <li><a href="#tools">Tool adapters</a></li>
+          <li><a href="#capabilities">Memory and context</a></li>
+          <li><a href="#architecture">Receipts</a></li>
+          <li><a href="docs/guide/reference/index.html">Product path</a></li>
         </ul>
       </div>
     </div>
 
     <div class="footer-bottom">
-      <span class="footer-copy">HSM-II - MIT License - 2024&ndash;2026</span>
+      <span class="footer-copy">Company OS - verified AI work - 2024&ndash;2026</span>
       <div class="footer-meta">
-        <a href="#">Privacy</a>
-        <a href="#">Terms</a>
-        <a href="https://github.com/PermutationResearch/HSM-II" target="_blank" rel="noopener">Source</a>
+        <a href="#sales-proof">Trust</a>
+        <a href="docs/guide/reference/company-os-agent-chat-launch.html">Launch</a>
+        <a href="docs/">Docs</a>
       </div>
     </div>
 
@@ -4865,8 +4860,8 @@
 </div><!-- /data-scroll-container -->
 
 <!-- ── SCROLL TO TOP ── -->
-<button id="scroll-top" aria-label="Scroll to top" id="scroll-top-btn">
-  <svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>
+<button id="scroll-top" type="button" aria-label="Scroll to top">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
 </button>
 
 <!-- ── LOCOMOTIVE SCROLL ── -->
@@ -5535,7 +5530,7 @@
 (function () {
   var opts = document.querySelectorAll('.deploy-opt');
   var nameEl = document.getElementById('deploy-term-name');
-  var names = ['company-os - local', 'hsmii - docker', 'hsmii - kubernetes'];
+  var names = ['proof task', 'work request', 'receipt review'];
   opts.forEach(function (opt, i) {
     opt.addEventListener('click', function () {
       var panelId = opt.getAttribute('data-panel');

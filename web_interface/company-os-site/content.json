@@ -1,0 +1,152 @@
+{
+  "schema": "company_os.marketing_home.v1",
+  "publicName": "Company OS",
+  "meta": {
+    "title": "Company OS - AI Control Room for Verified Work",
+    "description": "Company OS turns chat, voice, and API intent into tasks, approvals, evidence, memory, and audit-ready work receipts.",
+    "themeColor": "#090907"
+  },
+  "nav": [
+    { "label": "Proof", "href": "#proof" },
+    { "label": "Trust", "href": "#trust" },
+    { "label": "Channels", "href": "#channels" },
+    { "label": "Docs", "href": "docs/" }
+  ],
+  "hero": {
+    "eyebrow": "AI control room for company work",
+    "headline": "Company OS",
+    "lede": "Talk, dictate, or call the API. Company OS turns intent into tasks, approvals, evidence, memory, and audit-ready work receipts.",
+    "primaryCta": { "label": "Run a proof task", "href": "docs/guide/reference/company-os-agent-chat-launch.html" },
+    "secondaryCta": { "label": "See live receipts", "href": "#proof" },
+    "command": "Look at yesterday's customer complaints, find what needs action, draft replies, and ask me before anything goes out.",
+    "receipt": [
+      { "key": "Data", "text": "Support tickets and customer records checked", "status": "cited" },
+      { "key": "Tasks", "text": "3 beads created with owners and due work", "status": "linked" },
+      { "key": "Risk", "text": "Sensitive reply paused for approval", "status": "waiting" },
+      { "key": "Memory", "text": "Escalation pattern saved for next time", "status": "learned" }
+    ]
+  },
+  "operatingPath": [
+    { "code": "Chat / Voice / API", "label": "Say the outcome" },
+    { "code": "Task ledger", "label": "Work gets owned" },
+    { "code": "Approval gates", "label": "Risk waits for a yes" },
+    { "code": "Receipts", "label": "Evidence comes back" }
+  ],
+  "proof": {
+    "eyebrow": "Proof feed",
+    "headline": "Work you can inspect, not just answers you hope are right.",
+    "intro": "The first product artifact should feel like a live operating feed. Every row shows the request, the system action, the proof object, and what is waiting on a human.",
+    "feed": [
+      {
+        "title": "Customer complaint triaged",
+        "description": "Support data checked, account history cited, escalation bead created.",
+        "tag": "Evidence",
+        "tone": "green",
+        "status": "complete"
+      },
+      {
+        "title": "Sensitive reply waiting",
+        "description": "Draft prepared, reputation and policy gate require operator approval.",
+        "tag": "Approval",
+        "tone": "amber",
+        "status": "waiting"
+      },
+      {
+        "title": "Invoice issue detected",
+        "description": "Finance record mismatch found and routed to the right owner.",
+        "tag": "Bead",
+        "tone": "blue",
+        "status": "assigned"
+      },
+      {
+        "title": "Forecast scenario created",
+        "description": "Assumptions, data used, simulated timeline, and recommendations saved.",
+        "tag": "Scenario",
+        "tone": "neutral",
+        "status": "review"
+      }
+    ],
+    "selectedReceipt": [
+      { "key": "Agent used", "value": "Support analyst routed with company context" },
+      { "key": "Data checked", "value": "Tickets, customer tier, order history, prior approvals" },
+      { "key": "Policy", "value": "Customer-impacting message requires human approval" },
+      { "key": "Tasks", "value": "Beads created for reply, refund review, and follow-up" },
+      { "key": "Learning", "value": "Correction pattern saved to company memory after review" }
+    ]
+  },
+  "trust": {
+    "eyebrow": "Safe delegation",
+    "headline": "Agents can act. Risk waits.",
+    "intro": "The trust story has to be visible. Company OS should show what was private, what was redacted, what needed approval, and what entered the audit trail.",
+    "items": [
+      {
+        "index": "01 / Visibility",
+        "title": "Every run has a receipt.",
+        "text": "Operators can inspect context used, tools called, data touched, policy decision, evidence produced, and tasks created."
+      },
+      {
+        "index": "02 / Redaction",
+        "title": "Company data stays intentional.",
+        "text": "Private context is scoped, sensitive values are redacted from receipts, and external tools receive only the slice they need."
+      },
+      {
+        "index": "03 / Approval",
+        "title": "Consequential work pauses.",
+        "text": "Finance, customer, legal, HR, security, and infrastructure actions can require a human yes before mutation."
+      },
+      {
+        "index": "04 / Audit",
+        "title": "The company remembers.",
+        "text": "Approvals, rejections, corrections, rollbacks, and outcomes become memory and reputation signals for the next run."
+      }
+    ]
+  },
+  "comparison": {
+    "eyebrow": "Category difference",
+    "headline": "Not a chatbot with extra buttons.",
+    "intro": "The marketing needs to make the difference obvious to non-technical people before explaining the deeper system.",
+    "columns": [
+      {
+        "title": "Normal AI chat",
+        "items": [
+          "Answers questions, then the user manages follow-up.",
+          "Depends on pasted context or uploaded files.",
+          "Risk and approval live outside the conversation.",
+          "Accountability is mostly a transcript."
+        ]
+      },
+      {
+        "title": "Company OS",
+        "items": [
+          "Turns requests into tasks, owners, agents, approvals, and receipts.",
+          "Uses company data, memory, files, graph context, and policy.",
+          "Pauses risky actions and shows why.",
+          "Learns from outcomes, corrections, approvals, and rollbacks."
+        ]
+      }
+    ]
+  },
+  "channels": {
+    "eyebrow": "Work entry points",
+    "headline": "Use the door your team already has open.",
+    "intro": "Chat is the familiar front door. The operating layer should also accept voice, API calls, workflow triggers, and team channels.",
+    "items": [
+      { "title": "Chat", "text": "Ask for outcomes in plain language." },
+      { "title": "Voice", "text": "Dictate intent into structured work." },
+      { "title": "API", "text": "Create tasks and receipts from systems." },
+      { "title": "Team channels", "text": "Route approvals and status through Slack, Discord, or Telegram." },
+      { "title": "CLI", "text": "Run local proofs and developer workflows." },
+      { "title": "Automations", "text": "Trigger routines, checks, and handoffs." }
+    ]
+  },
+  "try": {
+    "headline": "Run one proof task.",
+    "copy": "The first conversion goal is simple: open the proof path, send one request through Company OS, and see tasks, approvals, evidence, and memory come back as receipts.",
+    "primaryCta": { "label": "Open proof path", "href": "docs/guide/reference/company-os-agent-chat-launch.html" },
+    "secondaryCta": { "label": "Inspect docs", "href": "docs/" }
+  },
+  "footer": {
+    "left": "Company OS - AI work with memory, control, and proof",
+    "right": "Docs / Receipts / Approvals / Audit Trail"
+  }
+}

@@ -1,0 +1,1402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhysicHeroMaker</title>
+  <meta name="description" content="A reusable Company OS physics hero workbench for raymarched forms, lighting, palettes, camera views, and CRT dot formats.">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #020203;
+      --ink: rgba(248, 248, 242, 0.94);
+      --muted: rgba(248, 248, 242, 0.62);
+      --quiet: rgba(248, 248, 242, 0.42);
+      --line: rgba(248, 248, 242, 0.14);
+      --panel: rgba(10, 12, 14, 0.84);
+      --panel-strong: rgba(17, 20, 23, 0.94);
+      --signal: #d8c58a;
+      --signal-2: #8fd0bd;
+      --danger: #d36f5d;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    main {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 410px;
+    }
+
+    .stage {
+      position: sticky;
+      top: 0;
+      align-self: start;
+      height: 100vh;
+      min-height: 100vh;
+      overflow: hidden;
+      background: #020203;
+    }
+
+    .stage::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      z-index: 1;
+      height: 48%;
+      pointer-events: none;
+      background: linear-gradient(to top, #020203 0%, rgba(2, 2, 3, 0.86) 36%, transparent 100%);
+    }
+
+    #physic-hero-stage,
+    #physic-hero-stage canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #physic-hero-stage canvas {
+      display: block;
+    }
+
+    .stage-copy {
+      position: absolute;
+      left: 64px;
+      right: 64px;
+      bottom: 58px;
+      z-index: 2;
+      max-width: 690px;
+    }
+
+    .eyebrow {
+      margin: 0 0 16px;
+      color: var(--signal-2);
+      font: 700 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      max-width: 720px;
+      font-size: 4.9rem;
+      line-height: 0.94;
+      letter-spacing: 0;
+      text-wrap: balance;
+      text-shadow: 0 2px 28px rgba(0, 0, 0, 0.65);
+    }
+
+    .stage-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: 620px;
+      margin: 17px 0 0;
+    }
+
+    .stage-meta span {
+      min-height: 26px;
+      padding: 6px 9px;
+      border: 1px solid rgba(248, 248, 242, 0.16);
+      border-radius: 999px;
+      background: rgba(2, 2, 3, 0.56);
+      color: rgba(248, 248, 242, 0.78);
+      font: 800 0.68rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      backdrop-filter: blur(10px);
+    }
+
+    .stage-copy p:not(.eyebrow) {
+      max-width: 590px;
+      margin: 18px 0 0;
+      color: rgba(248, 248, 242, 0.76);
+      font-size: 1rem;
+      line-height: 1.54;
+      text-shadow: 0 2px 22px rgba(0, 0, 0, 0.72);
+    }
+
+    .stage-copy[data-typing="caret"] h1::after {
+      content: "";
+      display: inline-block;
+      width: 0.08em;
+      height: 0.78em;
+      margin-left: 0.12em;
+      border-radius: 99px;
+      background: var(--signal-2);
+      animation: caretBlink 900ms steps(2, end) infinite;
+      vertical-align: -0.02em;
+    }
+
+    .stage-copy[data-typing="reveal"] h1,
+    .stage-copy[data-typing="reveal"] #stage-copy {
+      overflow: hidden;
+      animation: typeReveal 720ms steps(18, end) both;
+    }
+
+    .stage-copy[data-typing="scan"] h1 {
+      color: transparent;
+      background: linear-gradient(180deg, #fff 0%, #d8f5ee 42%, #8fd0bd 47%, #fff 54%, #f8f8f2 100%);
+      background-clip: text;
+      -webkit-background-clip: text;
+      animation: scanType 2.8s linear infinite;
+    }
+
+    .stage-copy[data-typing="phase"] h1 {
+      animation: phaseText 3.4s ease-in-out infinite;
+    }
+
+    @keyframes caretBlink {
+      50% { opacity: 0; }
+    }
+
+    @keyframes typeReveal {
+      from {
+        clip-path: inset(0 100% 0 0);
+        filter: blur(2px);
+      }
+      to {
+        clip-path: inset(0 0 0 0);
+        filter: blur(0);
+      }
+    }
+
+    @keyframes scanType {
+      from { filter: brightness(0.92) contrast(1.04); }
+      50% { filter: brightness(1.18) contrast(1.12); }
+      to { filter: brightness(0.92) contrast(1.04); }
+    }
+
+    @keyframes phaseText {
+      0%, 100% { text-shadow: 0 2px 28px rgba(0, 0, 0, 0.65); }
+      50% { text-shadow: 0 2px 28px rgba(0, 0, 0, 0.65), 0 0 24px rgba(143, 208, 189, 0.24); }
+    }
+
+    .rail {
+      position: relative;
+      z-index: 4;
+      height: 100vh;
+      min-height: 100vh;
+      overflow-y: auto;
+      padding: 22px;
+      border-left: 1px solid var(--line);
+      background:
+        linear-gradient(180deg, rgba(248, 248, 242, 0.075), transparent 260px),
+        rgba(5, 6, 7, 0.96);
+    }
+
+    .rail-header {
+      display: grid;
+      gap: 10px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .rail h2,
+    .rail h3,
+    .rail p {
+      margin: 0;
+      letter-spacing: 0;
+    }
+
+    .rail h2 {
+      font-size: 1.2rem;
+      line-height: 1.2;
+    }
+
+    .rail p {
+      color: var(--muted);
+      font-size: 0.92rem;
+      line-height: 1.55;
+    }
+
+    .section {
+      padding: 18px 0;
+      border-bottom: 1px solid rgba(248, 248, 242, 0.1);
+    }
+
+    .section h3 {
+      margin-bottom: 10px;
+      color: rgba(248, 248, 242, 0.76);
+      font: 800 0.76rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+    }
+
+    button {
+      appearance: none;
+      min-height: 40px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(248, 248, 242, 0.045);
+      color: rgba(248, 248, 242, 0.82);
+      font: 750 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.04em;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+      transition: border-color 160ms ease, background 160ms ease, color 160ms ease, transform 160ms ease;
+    }
+
+    button:hover {
+      border-color: rgba(216, 197, 138, 0.52);
+      background: rgba(216, 197, 138, 0.1);
+      color: var(--ink);
+      transform: translateY(-1px);
+    }
+
+    button[aria-pressed="true"] {
+      border-color: rgba(143, 208, 189, 0.8);
+      background: rgba(143, 208, 189, 0.16);
+      color: var(--ink);
+    }
+
+    .primary-action {
+      display: grid;
+      place-items: center;
+      min-height: 48px;
+      border-color: rgba(216, 197, 138, 0.7);
+      background: rgba(216, 197, 138, 0.14);
+      color: var(--ink);
+      text-align: center;
+    }
+
+    .control-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .seed-label {
+      display: block;
+      margin-bottom: 7px;
+      color: rgba(248, 248, 242, 0.68);
+      font: 800 0.68rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .control-hint {
+      margin: 8px 0 0;
+      color: rgba(248, 248, 242, 0.52);
+      font-size: 0.78rem;
+      line-height: 1.45;
+    }
+
+    .range-shell {
+      display: grid;
+      gap: 9px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(248, 248, 242, 0.045);
+    }
+
+    .range-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      color: rgba(248, 248, 242, 0.72);
+      font: 800 0.72rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .range-label output {
+      color: var(--signal-2);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--signal-2);
+    }
+
+    .seed-input {
+      width: 100%;
+      min-height: 40px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(248, 248, 242, 0.045);
+      color: var(--ink);
+      padding: 0 11px;
+      font: 700 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.03em;
+    }
+
+    .seed-input:focus-visible,
+    button:focus-visible {
+      outline: 2px solid rgba(143, 208, 189, 0.9);
+      outline-offset: 2px;
+    }
+
+    .mini-action {
+      min-width: 88px;
+      padding: 0 10px;
+    }
+
+    .button-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .button-grid.three {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .button-grid.four {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .button-grid button {
+      display: grid;
+      gap: 4px;
+      align-content: start;
+      justify-items: start;
+      min-height: 58px;
+      padding: 11px 12px;
+      text-align: left;
+    }
+
+    .button-grid button:not(:has(small)) {
+      align-content: center;
+      justify-items: center;
+      min-height: 42px;
+      text-align: center;
+      text-transform: capitalize;
+    }
+
+    .option-title {
+      display: block;
+      max-width: 100%;
+      color: rgba(248, 248, 242, 0.9);
+      font: 800 13px/1.15 ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow-wrap: normal;
+      word-break: normal;
+    }
+
+    .option-detail {
+      display: block;
+      max-width: 100%;
+      color: rgba(248, 248, 242, 0.56);
+      font: 500 12px/1.38 ui-sans-serif, system-ui, sans-serif;
+      letter-spacing: 0;
+      overflow-wrap: normal;
+    }
+
+    .card-list {
+      display: grid;
+      gap: 8px;
+      max-height: 310px;
+      overflow: auto;
+      padding-right: 4px;
+    }
+
+    .preset-button,
+    .idea-button {
+      display: grid;
+      gap: 6px;
+      min-height: 72px;
+      padding: 11px 12px;
+      text-align: left;
+    }
+
+    .preset-button small,
+    .idea-button small {
+      color: var(--quiet);
+      font: 500 12px/1.42 ui-sans-serif, system-ui, sans-serif;
+      letter-spacing: 0;
+    }
+
+    .palette-button {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr);
+      align-items: center;
+      gap: 10px;
+      padding: 8px;
+      text-align: left;
+    }
+
+    .swatch {
+      width: 42px;
+      height: 22px;
+      border: 1px solid rgba(248, 248, 242, 0.18);
+      border-radius: 6px;
+      background: linear-gradient(90deg, var(--a), var(--b), var(--c));
+    }
+
+    .readout,
+    .recipe,
+    .structure {
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      color: rgba(248, 248, 242, 0.68);
+      font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+    }
+
+    .recipe {
+      background: var(--panel-strong);
+      color: rgba(248, 248, 242, 0.82);
+      overflow-x: auto;
+    }
+
+    .structure {
+      display: grid;
+      gap: 8px;
+      white-space: normal;
+    }
+
+    .structure div {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    .structure strong {
+      color: rgba(248, 248, 242, 0.9);
+      font-weight: 800;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+      }
+
+      button {
+        transition-duration: 0.01ms !important;
+      }
+    }
+
+    @media (max-width: 1100px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+
+      .stage {
+        position: relative;
+        height: auto;
+        min-height: 74vh;
+      }
+
+      .rail {
+        height: auto;
+        min-height: auto;
+        border-left: 0;
+        border-top: 1px solid var(--line);
+      }
+    }
+
+    @media (max-width: 720px) {
+      .stage {
+        min-height: 68vh;
+      }
+
+      .stage-copy {
+        left: 22px;
+        right: 22px;
+        bottom: 34px;
+      }
+
+      h1 {
+        font-size: 4.3rem;
+      }
+
+      .button-grid.four {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="PhysicHeroMaker preview">
+      <div id="physic-hero-stage"></div>
+      <div class="stage-copy">
+        <p class="eyebrow" id="stage-kicker">Company OS visual engine</p>
+        <h1 id="stage-title">PhysicHeroMaker</h1>
+        <div class="stage-meta" id="stage-meta" aria-label="Current hero settings"></div>
+        <p id="stage-copy">
+          A reusable shader library for fast website heroes: raymarched forms,
+          live lighting, camera views, palettes, and CRT dot post-processing.
+        </p>
+      </div>
+    </section>
+
+    <aside class="rail" aria-label="PhysicHeroMaker controls">
+      <div class="rail-header">
+        <h2>Hero Library</h2>
+        <p>One renderer. Many visual systems. Pick a direction or let the workbench mutate one.</p>
+        <button id="random-button" class="primary-action" type="button">Random Hero</button>
+        <label class="seed-label" for="seed-input">Recipe seed</label>
+        <div class="control-row">
+          <input id="seed-input" class="seed-input" value="company-os-proof" aria-label="Recipe seed">
+          <button id="seed-button" class="mini-action" type="button">Apply</button>
+        </div>
+        <p class="control-hint">Same seed repeats a hero. New seed explores a different path.</p>
+        <div class="control-row">
+          <button id="new-seed-button" type="button">Generate Seed</button>
+          <button id="copy-recipe-button" type="button">Copy Recipe</button>
+        </div>
+        <div id="recipe-tab-list" class="button-grid three" role="radiogroup" aria-label="Recipe output mode">
+          <button type="button" data-value="code" aria-pressed="true">Code</button>
+          <button type="button" data-value="url" aria-pressed="false">URL</button>
+          <button type="button" data-value="json" aria-pressed="false">JSON</button>
+        </div>
+        <label class="seed-label" for="recipe-import-input">Import recipe</label>
+        <div class="control-row">
+          <input id="recipe-import-input" class="seed-input" placeholder="phr1..." aria-label="Recipe URL or encoded recipe">
+          <button id="import-recipe-button" class="mini-action" type="button">Import</button>
+        </div>
+      </div>
+
+      <section class="section">
+        <h3>Mutation Mode</h3>
+        <div id="mutation-list" class="button-grid four"></div>
+      </section>
+
+      <section class="section">
+        <h3>Motion</h3>
+        <div class="range-shell">
+          <label class="range-label" for="speed-control">
+            <span>Animation speed</span>
+            <output id="speed-readout" for="speed-control">1.00x</output>
+          </label>
+          <input id="speed-control" type="range" min="0" max="2.5" step="0.05" value="1" aria-label="Animation speed">
+          <p class="control-hint">Changes shader time itself, so waves, interference, lighting pulses, and post effects move faster or slower together.</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3>Pointer Effect</h3>
+        <div id="pointer-list" class="button-grid three"></div>
+        <div class="range-shell">
+          <label class="range-label" for="pointer-strength">
+            <span>Pointer strength</span>
+            <output id="pointer-readout" for="pointer-strength">1.00</output>
+          </label>
+          <input id="pointer-strength" type="range" min="0" max="2" step="0.05" value="1" aria-label="Pointer effect strength">
+        </div>
+      </section>
+
+      <section class="section">
+        <h3>Type Feel</h3>
+        <div id="typing-list" class="button-grid four"></div>
+      </section>
+
+      <section class="section">
+        <h3>Idea Seeds</h3>
+        <div id="idea-list" class="card-list"></div>
+      </section>
+
+      <section class="section">
+        <h3>Shader Family</h3>
+        <div id="preset-list" class="card-list"></div>
+      </section>
+
+      <section class="section">
+        <h3>View Lens</h3>
+        <div id="view-list" class="button-grid"></div>
+      </section>
+
+      <section class="section">
+        <h3>Dot Format</h3>
+        <div id="dot-list" class="button-grid four"></div>
+      </section>
+
+      <section class="section">
+        <h3>Palette</h3>
+        <div id="palette-list" class="button-grid"></div>
+      </section>
+
+      <section class="section">
+        <h3>Structure</h3>
+        <div id="structure" class="structure"></div>
+      </section>
+
+      <section class="section">
+        <h3>Quality</h3>
+        <div id="quality-list" class="button-grid three"></div>
+      </section>
+
+      <section class="section">
+        <h3>Runtime</h3>
+        <div id="status" class="readout" aria-live="polite">booting renderer...</div>
+      </section>
+
+      <section class="section">
+        <h3>Recipe</h3>
+        <div id="recipe" class="recipe"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script type="module">
+    import {
+      DOT_MODES,
+      MOUSE_EFFECTS,
+      QUALITY_TIERS,
+      createPhysicHero,
+      createSeededRandom,
+      listPresets,
+    } from "./physicheromaker.js";
+    import {
+      DESIGN_IDEAS as designIdeas,
+      MUTATION_MODES as mutationModes,
+      MUTATION_RANGES,
+      PALETTES as palettes,
+      POINTER_EFFECTS as pointerEffects,
+      PRESET_POOLS,
+      TYPING_MODES as typingModes,
+      VIEWS as views,
+    } from "./data.js";
+
+    const status = document.getElementById("status");
+    const recipe = document.getElementById("recipe");
+    const structure = document.getElementById("structure");
+    const seedInput = document.getElementById("seed-input");
+    const speedControl = document.getElementById("speed-control");
+    const speedReadout = document.getElementById("speed-readout");
+    const pointerStrength = document.getElementById("pointer-strength");
+    const pointerReadout = document.getElementById("pointer-readout");
+    const stageKicker = document.getElementById("stage-kicker");
+    const stageTitle = document.getElementById("stage-title");
+    const stageMeta = document.getElementById("stage-meta");
+    const stageCopy = document.getElementById("stage-copy");
+    const stagePanel = document.querySelector(".stage-copy");
+    const recipeTabList = document.getElementById("recipe-tab-list");
+    const recipeImportInput = document.getElementById("recipe-import-input");
+    let recipeMode = "js";
+
+    const startupRecipe = {
+      idea: "",
+      preset: "reactionBands",
+      quality: "low",
+      dot: "hex",
+      palette: "pearl",
+      view: "orbit",
+      mutation: "calm",
+      seed: "company-os-proof",
+      seedStep: 77,
+      speed: 0.5750813781330362,
+      pointer: "spark",
+      pointerStrength: 0.41048888822086155,
+      typing: "steady",
+      generatedPalette: {
+        label: "Proof Calm / generated",
+        a: [1, 0.9885405708570033, 0.8817103250324727],
+        b: [0.7697464576363564, 0.9532644864544273, 0.9766158667113632],
+        c: [1, 0.9200173379015177, 0.7287292273528875],
+      },
+      generatedView: {
+        label: "Orbit / generated",
+        viewMode: 1,
+        viewScale: 0.9357079894095659,
+        cameraDistance: 5.131952916774899,
+        cameraOrbit: 0.13344504408538344,
+      },
+      tuning: {
+        seed: 0.12587766512297094,
+        warp: 0.10226135360472835,
+        twist: 0.0923723489139229,
+        fieldScale: 0.8507794800098054,
+      },
+    };
+
+    const active = {
+      ...startupRecipe,
+    };
+    seedInput.value = active.seed;
+    speedControl.value = String(active.speed);
+    speedReadout.textContent = `${active.speed.toFixed(2)}x`;
+    pointerStrength.value = String(active.pointerStrength);
+    pointerReadout.textContent = active.pointerStrength.toFixed(2);
+
+    let hero;
+    hero = createPhysicHero({
+      mount: "#physic-hero-stage",
+      preset: active.preset,
+      quality: active.quality,
+      seed: `${active.seed}:${active.mutation}:${active.seedStep}`,
+      speed: active.speed,
+      mouseEffect: active.pointer,
+      mouseStrength: active.pointerStrength,
+      onStateChange: updateStatus,
+      onReady: updateStatus,
+    });
+
+    function updateStatus(state = hero?.getState() || {}) {
+      active.preset = state.preset || active.preset;
+      active.quality = state.quality || active.quality;
+      active.dot = state.dotMode || active.dot;
+      active.speed = state.motionSpeed ?? active.speed;
+      const tuning = state.tuning || active.tuning;
+      const interaction = state.interaction || { effect: MOUSE_EFFECTS[active.pointer], strength: active.pointerStrength };
+      const syncedPointer = pointerKeyFromEffect(interaction.effect);
+      if (syncedPointer in pointerEffects) active.pointer = syncedPointer;
+      active.pointerStrength = clamp(Number(interaction.strength), 0, 2);
+      pointerStrength.value = String(active.pointerStrength);
+      pointerReadout.textContent = active.pointerStrength.toFixed(2);
+      const pointerListElement = document.getElementById("pointer-list");
+      if (pointerListElement?.children.length) paintButtons(pointerListElement, active.pointer);
+      const dotListElement = document.getElementById("dot-list");
+      if (dotListElement?.children.length) paintButtons(dotListElement, active.dot);
+      status.textContent = [
+        `preset: ${active.preset}`,
+        `quality: ${state.quality}`,
+        `dot: ${active.dot}`,
+        `view: ${active.view} (${state.viewMode})`,
+        `speed: ${Number(state.motionSpeed ?? active.speed).toFixed(2)}x`,
+        `pointer: ${active.pointer} strength=${Number(interaction.strength).toFixed(2)}`,
+        `typing: ${active.typing}`,
+        `pixelRatio: ${state.pixelRatio}`,
+        `seed: ${active.seed}:${active.mutation}:${active.seedStep}`,
+        `math: warp=${Number(tuning.warp).toFixed(2)}, twist=${Number(tuning.twist).toFixed(2)}, field=${Number(tuning.fieldScale).toFixed(2)}`,
+        `simulation: ${state.simulation?.width ?? 0}x${state.simulation?.height ?? 0} ${state.simulation?.initialized ? "feedback" : "primed"}`,
+        `shaderCache: ${state.shaderCacheSize ?? 0}`,
+        `running: ${state.running}`,
+        `reason: ${state.reason || "ready"}`,
+      ].join("\n");
+      updateRecipe();
+    }
+
+    function updateRecipe() {
+      if (!hero) return;
+      const palette = active.generatedPalette || palettes[active.palette];
+      const view = active.generatedView || views[active.view];
+      const exported = hero.exportRecipe();
+      const recipeUrl = hero.exportRecipeUrl();
+      if (recipeMode === "url") {
+        recipe.textContent = recipeUrl;
+        return;
+      }
+      if (recipeMode === "json") {
+        recipe.textContent = JSON.stringify(exported, null, 2);
+        return;
+      }
+      recipe.textContent = [
+        "import { createPhysicHero } from './physicheromaker.js';",
+        "",
+        "const hero = createPhysicHero({",
+        "  mount: '#hero',",
+        `  preset: '${active.preset}',`,
+        "  quality: 'auto',",
+        `  seed: '${active.seed}:${active.mutation}:${active.seedStep}',`,
+        "});",
+        "",
+        `hero.setDotMode('${active.dot}');`,
+        `hero.setPalette(${JSON.stringify({ a: palette.a, b: palette.b, c: palette.c })});`,
+        `hero.setView(${JSON.stringify(view)});`,
+        `hero.setTuning(${JSON.stringify(exported.tuning)});`,
+        `hero.setSpeed(${JSON.stringify(exported.motionSpeed ?? active.speed)});`,
+        `hero.setInteraction(${JSON.stringify(exported.interaction || { effect: active.pointer, strength: active.pointerStrength })});`,
+        `// text effect: ${active.typing}`,
+        "",
+        `// march=${exported.performance.marchSteps}, ao=${exported.performance.aoSteps}, shadow=${exported.performance.shadowSteps}`,
+      ].join("\n");
+    }
+
+    function applyImportedRecipe(raw) {
+      const applied = hero.applyRecipe(raw.trim());
+      if (!applied) {
+        status.textContent = "recipe import failed: paste a valid phr1 recipe URL, hash, or encoded string";
+        return;
+      }
+      active.idea = "";
+      active.preset = applied.preset;
+      active.quality = applied.quality === "auto" ? active.quality : applied.quality;
+      active.dot = applied.dots;
+      active.seed = applied.seed;
+      active.seedStep = 0;
+      active.generatedPalette = {
+        label: "Imported / recipe",
+        a: applied.palette.a,
+        b: applied.palette.b,
+        c: applied.palette.c,
+      };
+      active.generatedView = {
+        label: "Imported / recipe",
+        viewMode: applied.view.mode,
+        viewScale: applied.view.scale,
+        cameraDistance: applied.view.distance,
+        cameraOrbit: applied.view.orbit,
+      };
+      active.tuning = applied.tuning;
+      active.speed = applied.motion.speed;
+      active.pointer = applied.motion.pointer;
+      active.pointerStrength = applied.motion.strength;
+      seedInput.value = active.seed;
+      speedControl.value = String(active.speed);
+      speedReadout.textContent = `${active.speed.toFixed(2)}x`;
+      pointerStrength.value = String(active.pointerStrength);
+      pointerReadout.textContent = active.pointerStrength.toFixed(2);
+      renderStructure();
+      paintAll();
+      updateStatus();
+    }
+
+    function paintButtons(container, current) {
+      Array.from(container.querySelectorAll("button")).forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.value === current));
+      });
+    }
+
+    function rgbCss(color) {
+      return `rgb(${color.map((v) => Math.round(v * 255)).join(" ")})`;
+    }
+
+    function buttonText(button, label, detail) {
+      const name = document.createElement("span");
+      const small = document.createElement("small");
+      name.className = "option-title";
+      small.className = "option-detail";
+      name.textContent = label;
+      small.textContent = detail;
+      button.append(name, small);
+    }
+
+    function cryptoSeed() {
+      const value = new Uint32Array(1);
+      crypto.getRandomValues(value);
+      return `hero-${value[0].toString(36).padStart(7, "0")}`;
+    }
+
+    function currentIdea() {
+      return designIdeas.find((idea) => idea.id === active.idea)
+        || designIdeas.find((idea) => idea.preset === active.preset)
+        || designIdeas[0];
+    }
+
+    function currentPresetMeta() {
+      return listPresets().find((preset) => preset.id === active.preset) || listPresets()[0];
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function jitter(value, rng, amount) {
+      return value + (rng.value() * 2 - 1) * amount;
+    }
+
+    function mutatePalette(base, rng, mode) {
+      const amount = mode === "enterprise" ? 0.045 : mode === "calm" ? 0.06 : 0.11;
+      const mutate = (color) => color.map((channel) => clamp(jitter(channel, rng, amount), 0.05, 1));
+      return {
+        label: `${base.label} / generated`,
+        a: mutate(base.a),
+        b: mutate(base.b),
+        c: mutate(base.c),
+      };
+    }
+
+    function mutateView(base, rng, mode) {
+      const scaleSpread = mode === "kinetic" ? 0.18 : mode === "strange" ? 0.15 : 0.08;
+      const orbitSpread = mode === "calm" ? 0.16 : 0.45;
+      return {
+        ...base,
+        label: `${base.label} / generated`,
+        viewScale: clamp(jitter(base.viewScale, rng, scaleSpread), 0.72, 1.42),
+        cameraDistance: clamp(jitter(base.cameraDistance, rng, 0.38), 4.2, 6.1),
+        cameraOrbit: jitter(base.cameraOrbit, rng, orbitSpread),
+      };
+    }
+
+    function composeGeneratedView(view, key) {
+      if (key !== "macro") return view;
+      return {
+        ...view,
+        label: "Close Detail / generated",
+        viewScale: Math.min(view.viewScale, 1.08),
+        cameraDistance: Math.max(view.cameraDistance, 4.85),
+      };
+    }
+
+    function setStageMeta(items) {
+      stageMeta.replaceChildren(...items.filter(Boolean).slice(0, 4).map((item) => {
+        const pill = document.createElement("span");
+        pill.textContent = item;
+        return pill;
+      }));
+    }
+
+    function presentLabel(label = "") {
+      return label.replace(/\s*\/\s*generated$/i, "");
+    }
+
+    function pointerLabel(key = active.pointer) {
+      return pointerEffects[key]?.label || key;
+    }
+
+    function pointerKeyFromEffect(effect) {
+      if (effect === 2) return "bend";
+      const match = Object.entries(MOUSE_EFFECTS).find(([key, value]) => key in pointerEffects && value === effect);
+      return match?.[0] || active.pointer;
+    }
+
+    function applySpeed(value) {
+      active.speed = clamp(Number(value), 0, 2.5);
+      speedControl.value = String(active.speed);
+      speedReadout.textContent = `${active.speed.toFixed(2)}x`;
+      hero.setSpeed(active.speed);
+    }
+
+    function applyPointer(effect = active.pointer, strength = active.pointerStrength) {
+      if (!(effect in pointerEffects)) return;
+      active.pointer = effect;
+      active.pointerStrength = clamp(Number(strength), 0, 2);
+      pointerStrength.value = String(active.pointerStrength);
+      pointerReadout.textContent = active.pointerStrength.toFixed(2);
+      hero.setInteraction({ effect, strength: active.pointerStrength });
+    }
+
+    function applyTyping(mode = active.typing) {
+      if (!(mode in typingModes)) return;
+      active.typing = mode;
+      stagePanel.style.setProperty("--title-steps", String(Math.max(8, stageTitle.textContent.length)));
+      stagePanel.dataset.typing = "";
+      void stagePanel.offsetWidth;
+      stagePanel.dataset.typing = mode;
+    }
+
+    function makeTuning(rng, mode) {
+      const ranges = {
+        enterprise: { warp: 0.18, twist: 0.24, field: [0.85, 1.35] },
+        calm: { warp: 0.22, twist: 0.18, field: [0.7, 1.25] },
+        kinetic: { warp: 0.48, twist: 0.7, field: [1.05, 2.2] },
+        strange: { warp: 0.58, twist: 0.92, field: [1.2, 2.6] },
+      }[mode] || { warp: 0.28, twist: 0.36, field: [0.8, 1.6] };
+      return {
+        seed: rng.value(),
+        warp: ranges.warp * (0.35 + rng.value() * 0.65),
+        twist: (rng.value() * 2 - 1) * ranges.twist,
+        fieldScale: ranges.field[0] + rng.value() * (ranges.field[1] - ranges.field[0]),
+      };
+    }
+
+    function makeSpeed(rng, mode) {
+      const ranges = {
+        enterprise: [0.72, 1.18],
+        calm: [0.22, 0.72],
+        kinetic: [1.16, 2.15],
+        strange: [0.58, 1.72],
+      }[mode] || [0.5, 1.5];
+      return ranges[0] + rng.value() * (ranges[1] - ranges[0]);
+    }
+
+    function makePointerStrength(rng, mode) {
+      const ranges = {
+        enterprise: [0.38, 0.9],
+        calm: [0.18, 0.68],
+        kinetic: [0.86, 1.65],
+        strange: [0.72, 1.9],
+      }[mode] || [0.35, 1.2];
+      return ranges[0] + rng.value() * (ranges[1] - ranges[0]);
+    }
+
+    function renderStructure(idea = currentIdea()) {
+      const tuning = active.tuning;
+      const rows = [
+        ["physics", idea.physics || "Shared SDF raymarch path"],
+        ["structure", idea.structure || "Bounded hero object"],
+        ["energy", idea.energy || "enterprise"],
+        ["mutation", `warp ${tuning.warp.toFixed(2)}, twist ${tuning.twist.toFixed(2)}, field ${tuning.fieldScale.toFixed(2)}`],
+        ["motion", `${active.speed.toFixed(2)}x animation time, ${typingModes[active.typing]?.label || active.typing} type`],
+        ["pointer", `${pointerLabel(active.pointer)} at ${active.pointerStrength.toFixed(2)} strength`],
+        ["copy", idea.textSafety || "Keep copy in the lower-left safe zone"],
+      ];
+      structure.replaceChildren(...rows.map(([label, value]) => {
+        const row = document.createElement("div");
+        const key = document.createElement("strong");
+        const detail = document.createElement("span");
+        key.textContent = label;
+        detail.textContent = value;
+        row.append(key, detail);
+        return row;
+      }));
+    }
+
+    function applyIdea(idea) {
+      active.idea = idea.id;
+      active.preset = idea.preset;
+      active.dot = idea.dot;
+      active.palette = idea.palette;
+      active.view = idea.view;
+      active.generatedPalette = null;
+      active.generatedView = null;
+      active.tuning = { seed: 0, warp: 0, twist: 0, fieldScale: 1 };
+
+      hero.setPreset(active.preset);
+      hero.setDotMode(active.dot);
+      hero.setPalette(palettes[active.palette]);
+      hero.setView(views[active.view]);
+      hero.setTuning(active.tuning);
+
+      stageKicker.textContent = "Physic hero idea";
+      stageTitle.textContent = idea.label;
+      stageCopy.textContent = idea.copy;
+      applyTyping(active.typing);
+      setStageMeta([idea.physics, views[idea.view]?.label, pointerLabel(active.pointer), `${active.speed.toFixed(2)}x`]);
+      renderStructure(idea);
+      paintAll();
+      updateStatus();
+    }
+
+    function applyStartupRecipe() {
+      const presetMeta = currentPresetMeta();
+      const baseIdea = currentIdea();
+      const view = active.generatedView || views[active.view];
+      const palette = active.generatedPalette || palettes[active.palette];
+
+      hero.setQuality(active.quality);
+      hero.setSeed(`${active.seed}:${active.mutation}:${active.seedStep}`);
+      hero.setPreset(active.preset);
+      hero.setDotMode(active.dot);
+      hero.setPalette(palette);
+      hero.setView(view);
+      hero.setTuning(active.tuning);
+      applySpeed(active.speed);
+      applyPointer(active.pointer, active.pointerStrength);
+
+      stageKicker.textContent = "Startup recipe";
+      stageTitle.textContent = presetMeta.label;
+      stageCopy.textContent = presetMeta.description;
+      applyTyping(active.typing);
+      setStageMeta([
+        baseIdea.physics || presetMeta.description,
+        presentLabel(view.label),
+        `${pointerLabel(active.pointer)} pointer`,
+        `${active.speed.toFixed(2)}x`,
+      ]);
+      renderStructure({
+        ...baseIdea,
+        physics: baseIdea.physics || "Analytical reaction-band iso-surface",
+        structure: `${baseIdea.structure || "Organic contour shell"} / ${presentLabel(view.label)}`,
+        energy: active.mutation,
+        textSafety: baseIdea.textSafety || "Good for editorial/product pages",
+      });
+      paintAll();
+      updateStatus();
+    }
+
+    function randomizeIdea() {
+      active.seedStep += 1;
+      const rng = createSeededRandom(`${active.seed}:${active.mutation}:${active.seedStep}`);
+      const ideasForMode = designIdeas.filter((idea) => idea.energy === active.mutation);
+      const ideaPool = ideasForMode.length ? ideasForMode : designIdeas;
+      const allPresets = listPresets();
+      const presetPool = active.mutation === "strange"
+        ? allPresets.filter((preset) => /gyroid|lorenz|wave|kaleido|reaction|knot|horizon|vortex/i.test(preset.id))
+        : active.mutation === "enterprise"
+          ? allPresets.filter((preset) => /bead|circuit|topo|prism|crystal|gyroid|voronoi|knot/i.test(preset.id))
+          : allPresets;
+      const availablePresets = presetPool.length ? presetPool : allPresets;
+      const presetMeta = rng.pick(availablePresets);
+      const baseIdea = designIdeas.find((idea) => idea.preset === presetMeta.id) || rng.pick(ideaPool);
+      const dotModes = Object.keys(DOT_MODES);
+      const paletteKeys = Object.keys(palettes);
+      const viewKeys = Object.keys(views);
+      const nextDot = rng.pick(dotModes);
+      const nextPaletteKey = rng.pick(paletteKeys);
+      const nextViewKey = rng.pick(viewKeys);
+      const nextPalette = mutatePalette(palettes[nextPaletteKey], rng, active.mutation);
+      const nextView = composeGeneratedView(mutateView(views[nextViewKey], rng, active.mutation), nextViewKey);
+      const nextTuning = makeTuning(rng, active.mutation);
+      const pointerKeys = Object.keys(pointerEffects);
+      const typingKeys = Object.keys(typingModes);
+      const nextPointer = rng.pick(pointerKeys);
+      const nextTyping = rng.pick(typingKeys);
+      const nextSpeed = makeSpeed(rng, active.mutation);
+      const nextPointerStrength = makePointerStrength(rng, active.mutation);
+      const warm = rng.pick(availablePresets);
+
+      active.idea = "";
+      active.preset = presetMeta.id;
+      active.dot = nextDot;
+      active.palette = nextPaletteKey;
+      active.view = nextViewKey;
+      active.speed = nextSpeed;
+      active.pointer = nextPointer;
+      active.pointerStrength = nextPointerStrength;
+      active.typing = nextTyping;
+      active.generatedPalette = nextPalette;
+      active.generatedView = nextView;
+      active.tuning = nextTuning;
+
+      hero.warmVariant(warm.id);
+      hero.setSeed(`${active.seed}:${active.mutation}:${active.seedStep}`);
+      hero.setPreset(presetMeta.id);
+      hero.setDotMode(nextDot);
+      hero.setPalette(nextPalette);
+      hero.setView(nextView);
+      hero.setTuning(nextTuning);
+      applySpeed(nextSpeed);
+      applyPointer(nextPointer, nextPointerStrength);
+
+      stageKicker.textContent = `Generated / ${mutationModes[active.mutation].label}`;
+      stageTitle.textContent = presetMeta.label;
+      stageCopy.textContent = presetMeta.description;
+      applyTyping(nextTyping);
+      setStageMeta([
+        `${mutationModes[active.mutation].label} mode`,
+        presentLabel(nextView.label),
+        `${pointerLabel(nextPointer)} pointer`,
+        `${nextSpeed.toFixed(2)}x`,
+      ]);
+      renderStructure({
+        ...baseIdea,
+        physics: `${baseIdea.physics || presetMeta.description}; seeded domain warp/twist/field`,
+        structure: `${baseIdea.structure || "Generated bounded hero"} with ${nextView.label}`,
+        textSafety: baseIdea.textSafety || "Generated within bounded camera and palette ranges",
+      });
+      paintAll();
+      updateStatus();
+    }
+
+    function paintAll() {
+      paintButtons(document.getElementById("idea-list"), active.idea);
+      paintButtons(document.getElementById("preset-list"), active.preset);
+      paintButtons(document.getElementById("dot-list"), active.dot);
+      paintButtons(document.getElementById("palette-list"), active.palette);
+      paintButtons(document.getElementById("quality-list"), active.quality);
+      paintButtons(document.getElementById("view-list"), active.view);
+      paintButtons(document.getElementById("mutation-list"), active.mutation);
+      paintButtons(document.getElementById("pointer-list"), active.pointer);
+      paintButtons(document.getElementById("typing-list"), active.typing);
+    }
+
+    const mutationList = document.getElementById("mutation-list");
+    Object.entries(mutationModes).forEach(([key, mode]) => {
+      const button = document.createElement("button");
+      button.dataset.value = key;
+      buttonText(button, mode.label, mode.detail);
+      button.addEventListener("click", () => {
+        active.mutation = key;
+        active.seedStep = 0;
+        hero.setSeed(`${active.seed}:${active.mutation}:0`);
+        paintAll();
+        updateStatus();
+      });
+      mutationList.appendChild(button);
+    });
+
+    const pointerList = document.getElementById("pointer-list");
+    Object.entries(pointerEffects).forEach(([key, effect]) => {
+      const button = document.createElement("button");
+      button.dataset.value = key;
+      buttonText(button, effect.label, effect.detail);
+      button.addEventListener("click", () => {
+        applyPointer(key, active.pointerStrength);
+        renderStructure();
+        paintAll();
+        updateStatus();
+      });
+      pointerList.appendChild(button);
+    });
+
+    const typingList = document.getElementById("typing-list");
+    Object.entries(typingModes).forEach(([key, mode]) => {
+      const button = document.createElement("button");
+      button.dataset.value = key;
+      buttonText(button, mode.label, mode.detail);
+      button.addEventListener("click", () => {
+        applyTyping(key);
+        renderStructure();
+        paintAll();
+        updateStatus();
+      });
+      typingList.appendChild(button);
+    });
+
+    const ideaList = document.getElementById("idea-list");
+    designIdeas.forEach((idea) => {
+      const button = document.createElement("button");
+      button.className = "idea-button";
+      button.dataset.value = idea.id;
+      buttonText(button, idea.label, idea.copy);
+      button.addEventListener("click", () => applyIdea(idea));
+      ideaList.appendChild(button);
+    });
+
+    const presetList = document.getElementById("preset-list");
+    listPresets().forEach((preset) => {
+      const button = document.createElement("button");
+      button.className = "preset-button";
+      button.dataset.value = preset.id;
+      buttonText(button, preset.label, preset.description);
+      button.addEventListener("click", () => {
+        active.idea = "";
+        active.preset = preset.id;
+        active.generatedPalette = null;
+        active.generatedView = null;
+        active.tuning = { seed: 0, warp: 0, twist: 0, fieldScale: 1 };
+        hero.setPreset(active.preset);
+        hero.setDotMode(active.dot);
+        hero.setPalette(palettes[active.palette]);
+        hero.setView(views[active.view]);
+        hero.setTuning(active.tuning);
+        stageKicker.textContent = "Shader family";
+        stageTitle.textContent = preset.label;
+        stageCopy.textContent = preset.description;
+        applyTyping(active.typing);
+        setStageMeta(["Manual shader family", views[active.view]?.label, pointerLabel(active.pointer), `${active.speed.toFixed(2)}x`]);
+        renderStructure();
+        paintAll();
+        updateStatus();
+      });
+      presetList.appendChild(button);
+    });
+
+    const viewList = document.getElementById("view-list");
+    Object.entries(views).forEach(([key, view]) => {
+      const button = document.createElement("button");
+      button.dataset.value = key;
+      button.textContent = view.label;
+      button.addEventListener("click", () => {
+        active.idea = "";
+        active.view = key;
+        active.generatedView = null;
+        hero.setView(view);
+        paintAll();
+        updateStatus();
+      });
+      viewList.appendChild(button);
+    });
+
+    const dotList = document.getElementById("dot-list");
+    Object.keys(DOT_MODES).forEach((dot) => {
+      const button = document.createElement("button");
+      button.dataset.value = dot;
+      button.textContent = dot;
+      button.addEventListener("click", () => {
+        active.idea = "";
+        active.dot = dot;
+        hero.setDotMode(dot);
+        paintAll();
+        updateStatus();
+      });
+      dotList.appendChild(button);
+    });
+
+    const paletteList = document.getElementById("palette-list");
+    Object.entries(palettes).forEach(([key, palette]) => {
+      const button = document.createElement("button");
+      button.className = "palette-button";
+      button.dataset.value = key;
+      const swatch = document.createElement("span");
+      const label = document.createElement("span");
+      swatch.className = "swatch";
+      swatch.style.setProperty("--a", rgbCss(palette.a));
+      swatch.style.setProperty("--b", rgbCss(palette.b));
+      swatch.style.setProperty("--c", rgbCss(palette.c));
+      label.textContent = palette.label;
+      button.append(swatch, label);
+      button.addEventListener("click", () => {
+        active.idea = "";
+        active.palette = key;
+        active.generatedPalette = null;
+        hero.setPalette(palette);
+        paintAll();
+        updateStatus();
+      });
+      paletteList.appendChild(button);
+    });
+
+    const qualityList = document.getElementById("quality-list");
+    Object.keys(QUALITY_TIERS).forEach((quality) => {
+      const button = document.createElement("button");
+      button.dataset.value = quality;
+      button.textContent = quality;
+      button.addEventListener("click", () => {
+        active.quality = quality;
+        hero.setQuality(quality);
+        paintAll();
+        updateStatus();
+      });
+      qualityList.appendChild(button);
+    });
+
+    document.getElementById("seed-button").addEventListener("click", () => {
+      active.seed = seedInput.value.trim() || "company-os-proof";
+      active.seedStep = 0;
+      hero.setSeed(`${active.seed}:${active.mutation}:0`);
+      paintAll();
+      updateStatus();
+    });
+
+    document.getElementById("new-seed-button").addEventListener("click", () => {
+      active.seed = cryptoSeed();
+      active.seedStep = 0;
+      seedInput.value = active.seed;
+      hero.setSeed(`${active.seed}:${active.mutation}:0`);
+      paintAll();
+      updateStatus();
+    });
+
+    speedControl.addEventListener("input", () => {
+      applySpeed(speedControl.value);
+      renderStructure();
+      updateStatus();
+    });
+
+    pointerStrength.addEventListener("input", () => {
+      applyPointer(active.pointer, pointerStrength.value);
+      renderStructure();
+      updateStatus();
+    });
+
+    document.getElementById("copy-recipe-button").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(recipe.textContent);
+      } catch (error) {
+        console.warn("Recipe copy failed", error);
+      }
+    });
+
+    recipeTabList.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-value]");
+      if (!button || !recipeTabList.contains(button)) return;
+      recipeMode = button.dataset.value;
+      paintButtons(recipeTabList, recipeMode);
+      updateRecipe();
+    });
+
+    document.getElementById("import-recipe-button").addEventListener("click", () => {
+      applyImportedRecipe(recipeImportInput.value);
+    });
+
+    document.getElementById("random-button").addEventListener("click", randomizeIdea);
+
+    applyStartupRecipe();
+    window.physicHero = hero;
+  </script>
+</body>
+</html>

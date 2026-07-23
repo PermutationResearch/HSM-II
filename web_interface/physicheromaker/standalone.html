@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PhysicHero — standalone element demo</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #05070a;
+      color: rgba(255, 255, 255, 0.92);
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+    header.hero {
+      position: relative;
+      min-height: 78vh;
+      display: grid;
+      align-items: end;
+    }
+    header.hero physic-hero {
+      position: absolute;
+      inset: 0;
+      min-height: 0;
+    }
+    .hero-copy {
+      position: relative;
+      z-index: 1;
+      padding: 48px clamp(24px, 6vw, 72px) 64px;
+      max-width: 720px;
+      pointer-events: none;
+    }
+    .hero-copy .kicker {
+      font: 600 12px/1 ui-monospace, Menlo, monospace;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: #7fe8c6;
+    }
+    .hero-copy h1 {
+      font-size: clamp(2.2rem, 5.5vw, 4rem);
+      line-height: 1.05;
+      margin: 12px 0;
+      letter-spacing: -0.02em;
+    }
+    .hero-copy p { color: rgba(255, 255, 255, 0.72); max-width: 52ch; }
+    main {
+      padding: 48px clamp(24px, 6vw, 72px) 96px;
+      display: grid;
+      gap: 24px;
+    }
+    main h2 { font-size: 1.2rem; margin: 0; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #05070a;
+    }
+    .card physic-hero { min-height: 240px; }
+    .card figcaption {
+      padding: 12px 16px;
+      font: 12px/1.5 ui-monospace, Menlo, monospace;
+      color: rgba(255, 255, 255, 0.6);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .card figure { margin: 0; }
+    code { color: #7fe8c6; }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <physic-hero id="main-hero" preset="gyroidField" seed="standalone-proof" palette="aurora" dots="hex" pointer="spark"></physic-hero>
+    <div class="hero-copy">
+      <span class="kicker">physic-hero · zero dependencies</span>
+      <h1>One tag. One shader. No framework.</h1>
+      <p>This page loads no three.js and no CDN. The raymarch engine, the CRT pass, and the
+        wave/reaction simulations run through raw WebGL in a single ES module, driven by the
+        same presets and recipes as the workbench.</p>
+    </div>
+  </header>
+
+  <main>
+    <h2>Multiple instances, one module</h2>
+    <div class="grid">
+      <figure class="card">
+        <physic-hero preset="lorenzThreads" seed="attractor-proof" palette="violetHeat" dots="diamond" quality="low"></physic-hero>
+        <figcaption>&lt;physic-hero preset="lorenzThreads"&gt; — real Lorenz ODE, integrated on the CPU</figcaption>
+      </figure>
+      <figure class="card">
+        <physic-hero preset="reactionBands" seed="turing-proof" palette="biological" dots="cross" quality="low"></physic-hero>
+        <figcaption>&lt;physic-hero preset="reactionBands"&gt; — live Gray-Scott reaction-diffusion</figcaption>
+      </figure>
+      <figure class="card">
+        <physic-hero preset="voronoiCells" seed="cells-proof" palette="oxide" dots="square" quality="low"></physic-hero>
+        <figcaption>&lt;physic-hero preset="voronoiCells"&gt; — true F2&minus;F1 Voronoi walls</figcaption>
+      </figure>
+    </div>
+
+    <h2>Recipe round-trip</h2>
+    <p>The main hero's exact configuration as a shareable string:
+      <code id="recipe-url" style="word-break: break-all;"></code></p>
+  </main>
+
+  <script type="module">
+    import "./physic-hero.js";
+    customElements.whenDefined("physic-hero").then(() => {
+      requestAnimationFrame(() => {
+        const hero = document.getElementById("main-hero");
+        const url = hero.recipeUrl;
+        if (url) document.getElementById("recipe-url").textContent = url;
+      });
+    });
+  </script>
+</body>
+</html>
