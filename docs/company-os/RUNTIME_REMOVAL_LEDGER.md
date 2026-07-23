@@ -72,7 +72,7 @@ happens in later slices; rows here are the measured 2026-07-22 baseline.
 
 | Path | LOC | Split direction |
 |---|---|---|
-| `src/main.rs` | 15,096 | Legacy multi-binary main; shrink via A8 binary consolidation, not in-place growth. |
+| `src/main.rs` | 15,106 | Legacy multi-binary main; shrink via A8 binary consolidation, not in-place growth. (Rebaselined +10 on 2026-07-23: the Gate 6 root-API isolation rewired its ouroboros imports to module paths, post-rustfmt — no behavior change.) |
 | `src/company_os/vcs_broker.rs` | 11,651 | Security boundary — split only with broker-programme review; candidate seams: wire protocol / capability ledger / backend dispatch. |
 | `src/tools/registry.rs` | 8,200 | Governed dispatch vs tool catalog vs policy/reputation seams. |
 | `src/company_os/http_api.rs` | 7,281 | Router assembly vs per-surface handler modules (Gate 5 path constants already extracted). |

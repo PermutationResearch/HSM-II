@@ -77,25 +77,35 @@ use hyper_stigmergy::skill::{
 };
 use hyper_stigmergy::vault;
 use hyper_stigmergy::{
-    calculate_dks_stability, confidence_to_phase, default_tool_registry, evaluate_runtime_slos,
-    evaluate_synthesis, kuramoto_build_adjacency,
+    calculate_dks_stability, confidence_to_phase, default_tool_registry, evaluate_synthesis,
+    kuramoto_build_adjacency,
     lcm::{
         storage::{LcmStorage, MemoryStorage},
         CompactionResult, LcmContext, NodeType,
     },
     optimize_anything::{OptimizationConfig, OptimizationMode, OptimizationSession},
     session_from_json, Action, BidConfig, CodeNavigator, CommunicationConfig, CommunicationHub,
-    ConstitutionConfig, ContextSnapshot as CassContextSnapshot, Council, CouncilBridge,
-    CouncilBridgeConfig, CouncilMember, CouncilMode, DKSConfig, DKSSystem, DKSTickResult,
-    DataSensitivity, Decision, EdgeScope, EvalResult, EvidenceBundle, EvidenceContract,
-    EvidenceRequirements, FederationClient, FederationConfig, FederationServer, HybridMemory,
-    HyperStigmergicMorphogenesis, HyperedgeInjectionRequest, KuramotoEngine, KuramotoSnapshot,
-    LLMDeliberationConfig, Message, MessageType, MetaGraph, ModeConfig, ModeSelectionReport,
-    ModeSwitcher, ModelServer, PolicyContext, PolicyDecision, PolicyEngine, PromiseStatus,
-    Proposal, ProposedAction, Provenance, RecordAgentDeliveryParams,
-    RecordToolExecutionEvidenceParams, ReleaseState, ResolveAgentPromiseParams, RiskGate,
-    RiskGateConfig, Role, RuntimeSnapshot, RuntimeThresholds, SkillBank, StigmergicCouncilContext,
-    SubscriptionFilter, Target, ToolExecutor, ToolRegistry, VaultEmbeddingRow, CASS,
+    ContextSnapshot as CassContextSnapshot, Council, CouncilMember, CouncilMode, DKSConfig,
+    DKSSystem, DKSTickResult, DataSensitivity, Decision, EdgeScope, EvalResult, FederationClient,
+    FederationConfig, FederationServer, HybridMemory, HyperStigmergicMorphogenesis,
+    HyperedgeInjectionRequest, KuramotoEngine, KuramotoSnapshot, LLMDeliberationConfig, Message,
+    MessageType, MetaGraph, ModeConfig, ModeSelectionReport, ModeSwitcher, ModelServer,
+    PromiseStatus, Proposal, Provenance, RecordAgentDeliveryParams,
+    RecordToolExecutionEvidenceParams, ResolveAgentPromiseParams, Role, SkillBank,
+    StigmergicCouncilContext, SubscriptionFilter, Target, ToolExecutor, ToolRegistry,
+    VaultEmbeddingRow, CASS,
+};
+// Gate 6 (hsm-th1.7): the retire-bound ouroboros shim is reached by module
+// path only; the root re-export is gone.
+use hyper_stigmergy::ouroboros_compat::{
+    phase1_policy::{
+        ConstitutionConfig, PolicyContext, PolicyDecision, PolicyEngine, ReleaseState,
+    },
+    phase2_risk_gate::{RiskGate, RiskGateConfig},
+    phase3_council_bridge::{CouncilBridge, CouncilBridgeConfig},
+    phase4_evidence_contract::{EvidenceBundle, EvidenceContract, EvidenceRequirements},
+    phase5_ops_memory::{evaluate_runtime_slos, RuntimeSnapshot, RuntimeThresholds},
+    ProposedAction,
 };
 use snapshots::{
     AgentSnapshot, BeliefSnapshot, CASSSnapshot, ChatBroadcast, ChatContextSnapshot,
@@ -1417,7 +1427,7 @@ impl App {
             description: "Persist world state to local storage and optional RooDB snapshot"
                 .to_string(),
             actor_id: requested_by.to_string(),
-            kind: hyper_stigmergy::OuroborosActionKind::ExternalWrite,
+            kind: hyper_stigmergy::ouroboros_compat::ActionKind::ExternalWrite,
             target_path: Some("world_state.ladybug.bincode".to_string()),
             target_peer: None,
             metadata: HashMap::from([
@@ -1760,7 +1770,7 @@ impl App {
                 self.federation_peers.len()
             ),
             actor_id: "operator".to_string(),
-            kind: hyper_stigmergy::OuroborosActionKind::FederationSync,
+            kind: hyper_stigmergy::ouroboros_compat::ActionKind::FederationSync,
             target_path: None,
             target_peer: Some(self.federation_peers.join(",")),
             metadata: HashMap::from([("touches_external_system".to_string(), "true".to_string())]),

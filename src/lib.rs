@@ -394,23 +394,10 @@ pub use external_connectors::{
 pub use graph_runtime::{GraphActionPlan, GraphActionResult, GraphRuntime, GraphToolKind};
 pub use hnsw_index::HnswLikeIndex;
 
-pub use ouroboros_compat::{
-    phase1_policy::{
-        ConstitutionConfig, PolicyContext, PolicyDecision, PolicyEngine, PolicyVerdict,
-        ReleaseState,
-    },
-    phase2_risk_gate::{RiskAssessment, RiskGate, RiskGateConfig, RiskLevel},
-    phase3_council_bridge::{CouncilBridge, CouncilBridgeConfig, CouncilGatePlan},
-    phase4_evidence_contract::{
-        EvidenceBundle, EvidenceContract, EvidenceRequirements, EvidenceValidation,
-    },
-    phase5_ops_memory::{
-        default_trust_policy, evaluate_full_mesh, evaluate_runtime_slos, EventSourcedMemory,
-        ExportCadence, ExportScheduler, MemoryEvent, MemoryEventKind, MeshHealth,
-        MutableMemoryCache, RuntimeSloReport, RuntimeSnapshot, RuntimeThresholds,
-    },
-    ActionKind as OuroborosActionKind, ProposedAction,
-};
+// Gate 6 (hsm-th1.7): the retire-bound ouroboros compatibility shim is no
+// longer advertised at the crate root. Its remaining callers (the
+// ouroboros_gate ops binary and coder_assistant tools) reach it by module
+// path until they migrate; deletion follows in Gate 7.
 
 // Pi Agent coding tools integration
 pub use pi_tools::{
@@ -428,12 +415,10 @@ pub use coder_assistant::{
     ToolRegistry as CoderToolRegistry, ToolResult as CoderToolResult, ToolSchema, WasmCapability,
 };
 
-// Pi-AI Compatible API (JavaScript-style API for Ollama)
-pub use pi_ai_compat::{
-    complete, complete_streaming, getModel, prelude as pi_ai_prelude, CompleteOptions,
-    Context as PiContext, Message as PiMessage, Model as PiModel, PiAiError,
-    Response as PiResponse, Role as PiRole, ToolDef as PiToolDef, Usage as PiUsage,
-};
+// Gate 6 (hsm-th1.7): the isolate-bound pi-ai JS-style compatibility shim is
+// no longer advertised at the crate root. Internal callers and the
+// model-resolution canary test reach it by module path; full isolation lands
+// with the coder-assistant/personal-agent retirements in Gate 7.
 
 // AutoContext — Closed-loop learning (Competitor → Analyst → Coach → Curator)
 pub mod autocontext;
