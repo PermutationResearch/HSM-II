@@ -32,6 +32,7 @@ pub mod coding_worker_adapter;
 pub mod coding_worker_runtime;
 pub mod colgrep_bridge;
 mod company_memory;
+pub mod cow_workspace;
 pub mod mcp_discovery;
 pub mod mcp_transport;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
