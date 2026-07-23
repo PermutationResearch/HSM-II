@@ -72,6 +72,7 @@ pub mod company_work_package_tools;
 pub mod firecrawl_tool;
 pub mod web_ingest;
 pub mod web_run;
+pub mod web_run_transport;
 pub mod web_search;
 
 // New comprehensive tool modules
