@@ -23,17 +23,87 @@ use hsm_agent_context::{ContextConfig, ContextManager, MessageRole, OutputPart, 
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
+use hsm_agent_tools::{ToolContext, ToolExecution, ToolInput, Tools};
+use std::sync::Arc;
 use tower::{retry::Retry, Service, ServiceExt};
 
 use crate::{
     attempt::{
-        BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, TransportError,
+        BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
+        TransportError,
     },
     retry::{ProviderRetryPolicy, RecoveryCapability},
 };
 
 /// Default attempt budget per model call, matching upstream's max attempts.
 const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+const DEFAULT_MAX_MODEL_CALLS: u32 = 32;
+const MAX_TOOL_CALLS_PER_RESPONSE: usize = 64;
+const MAX_PROMPT_BYTES: usize = 1024 * 1024;
+
+/// Durable high-water mark for provider model-call ids in one session.
+///
+/// Callers reconstructing an executor for an existing session must load the
+/// last allocated turn from their durable dispatch journal and pass it to
+/// [`ProviderTurnExecutor::new`]. A fresh durable session uses [`Self::fresh`].
+/// The next provider call is allocated `last + 1`.
+///
+/// The wrapper makes the recovery boundary explicit at construction sites;
+/// it does not itself persist. Persistence must happen before the provider
+/// boundary is crossed (the Company OS adapter does this in its dispatch
+/// journal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DurableTurnCursor {
+    last_allocated: u64,
+}
+
+/// Durable decision returned before a registered tool may execute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolAdmission {
+    /// The journal durably claimed this fresh call; execution may begin.
+    Execute,
+    /// A durable result already exists; replay it without re-executing.
+    Replay(ToolExecution),
+    /// A prior claim has no durable result and cannot be proven safe to replay.
+    ReconciliationRequired(String),
+}
+
+/// Crash-safe journal binding for model-requested registered tools.
+///
+/// `admit` must durably record/resolve the call before returning `Execute`.
+/// `complete` must durably persist the exact result after execution. A failure
+/// in either method stops the model loop; an effect is never silently retried.
+#[async_trait::async_trait]
+pub trait ToolExecutionJournal: Send + Sync {
+    async fn admit(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+    ) -> Result<ToolAdmission, String>;
+
+    async fn complete(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+        result: &ToolExecution,
+    ) -> Result<(), String>;
+}
+
+impl DurableTurnCursor {
+    /// Cursor for a new session whose durable journal contains no calls.
+    #[must_use]
+    pub const fn fresh() -> Self {
+        Self { last_allocated: 0 }
+    }
+
+    /// Restores the high-water mark read from a durable dispatch journal.
+    #[must_use]
+    pub const fn from_last_allocated(last_allocated: u64) -> Self {
+        Self { last_allocated }
+    }
+}
 
 /// Turn executor dispatching through a capability-gated Tower retry stack.
 ///
@@ -48,8 +118,12 @@ where
     service: Retry<ProviderRetryPolicy, S>,
     system_prompt: Option<String>,
     context: ContextManager,
+    tools: Tools,
+    tool_journal: Option<Arc<dyn ToolExecutionJournal>>,
     turn: u64,
     max_attempts: u32,
+    max_model_calls: u32,
+    recovery_capability: RecoveryCapability,
 }
 
 impl<S> ProviderTurnExecutor<S>
@@ -60,18 +134,29 @@ where
         + 'static,
     S::Future: Send,
 {
-    /// Wraps `service` in the retry stack gated on `capability`.
+    /// Wraps `service` in the retry stack gated on `capability`, restoring the
+    /// session's mandatory durable provider-call cursor.
     ///
     /// `capability` must come from trusted provider configuration — never
     /// from a model or tool argument (tool_cycle_resume contract).
     #[must_use]
-    pub fn new(service: S, capability: RecoveryCapability) -> Self {
+    pub fn new(
+        service: S,
+        capability: RecoveryCapability,
+        durable_cursor: DurableTurnCursor,
+    ) -> Self {
         Self {
             service: Retry::new(ProviderRetryPolicy::new(capability), service),
             system_prompt: None,
             context: ContextManager::new(ContextConfig::default()),
-            turn: 0,
+            tools: Tools::builder()
+                .build()
+                .expect("an empty tool registry is valid"),
+            tool_journal: None,
+            turn: durable_cursor.last_allocated,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
+            max_model_calls: DEFAULT_MAX_MODEL_CALLS,
+            recovery_capability: capability,
         }
     }
 
@@ -94,6 +179,24 @@ where
         self
     }
 
+    /// Installs the validated heterogeneous registry used for model-requested
+    /// function calls. Unknown calls become failed tool results returned to the
+    /// model; they never bypass registry validation.
+    #[must_use]
+    pub fn tools(mut self, tools: Tools) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// Installs the mandatory durable admission/result journal for registered
+    /// tool execution. Exposing registered tools without this seam fails
+    /// before the provider is called.
+    #[must_use]
+    pub fn tool_journal(mut self, journal: Arc<dyn ToolExecutionJournal>) -> Self {
+        self.tool_journal = Some(journal);
+        self
+    }
+
     /// Overrides the per-call attempt budget.
     #[must_use]
     pub fn max_attempts(mut self, max_attempts: u32) -> Self {
@@ -101,63 +204,76 @@ where
         self
     }
 
-    fn messages_for(&self, instruction: &str) -> Vec<ChatMessage> {
+    /// Bounds model → tool → model continuation so a provider cannot create an
+    /// unending tool loop inside one accepted turn.
+    #[must_use]
+    pub fn max_model_calls(mut self, max_model_calls: u32) -> Self {
+        self.max_model_calls = max_model_calls.max(1);
+        self
+    }
+
+    fn messages_for(&self, pending: &[ChatMessage]) -> Vec<ChatMessage> {
         let items = self.context.prompt_items();
-        let mut messages = Vec::with_capacity(items.len() + 2);
+        let mut messages = Vec::with_capacity(items.len() + pending.len() + 1);
         if let Some(system) = &self.system_prompt {
-            messages.push(ChatMessage {
-                role: ChatRole::System,
-                content: system.clone(),
-            });
+            messages.push(ChatMessage::text(ChatRole::System, system));
         }
-        messages.extend(items.iter().filter_map(chat_message));
-        messages.push(ChatMessage {
-            role: ChatRole::User,
-            content: instruction.to_owned(),
-        });
+        append_transcript_messages(&mut messages, &items);
+        messages.extend_from_slice(pending);
         messages
     }
 }
 
-/// Provider-facing rendering of one transcript item. Tool calls/outputs and
-/// installed compaction summaries render as plain-text turns until the tool
-/// loop lands; the mapping is total so nothing silently drops.
-fn chat_message(item: &TranscriptItem) -> Option<ChatMessage> {
-    match item {
-        TranscriptItem::Message { role, content } => Some(ChatMessage {
-            role: match role {
-                MessageRole::System => ChatRole::System,
-                MessageRole::User => ChatRole::User,
-                MessageRole::Assistant => ChatRole::Assistant,
-            },
-            content: content.clone(),
-        }),
-        TranscriptItem::Compaction { summary } => Some(ChatMessage {
-            role: ChatRole::Assistant,
-            content: format!("[conversation summary] {summary}"),
-        }),
-        TranscriptItem::ToolCall {
-            call_id,
-            name,
-            arguments,
-        } => Some(ChatMessage {
-            role: ChatRole::Assistant,
-            content: format!("[tool call {call_id}] {name}({arguments})"),
-        }),
-        TranscriptItem::ToolOutput { call_id, parts } => {
-            let text: String = parts
-                .iter()
-                .filter_map(|part| match part {
-                    OutputPart::Text { text } => Some(text.as_str()),
-                    OutputPart::Image { .. } | OutputPart::Encrypted { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Some(ChatMessage {
-                role: ChatRole::User,
-                content: format!("[tool result {call_id}] {text}"),
-            })
+/// Provider-facing rendering of committed transcript history. Consecutive tool
+/// calls are reconstructed as one assistant call batch so subsequent `tool`
+/// messages remain valid OpenAI-compatible chat history.
+fn append_transcript_messages(messages: &mut Vec<ChatMessage>, items: &[TranscriptItem]) {
+    let mut index = 0;
+    while index < items.len() {
+        match &items[index] {
+            TranscriptItem::Message { role, content } => messages.push(ChatMessage::text(
+                match role {
+                    MessageRole::System => ChatRole::System,
+                    MessageRole::User => ChatRole::User,
+                    MessageRole::Assistant => ChatRole::Assistant,
+                },
+                content,
+            )),
+            TranscriptItem::Compaction { summary } => messages.push(ChatMessage::text(
+                ChatRole::Assistant,
+                format!("[conversation summary] {summary}"),
+            )),
+            TranscriptItem::ToolCall { .. } => {
+                let mut calls = Vec::new();
+                while let Some(TranscriptItem::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                }) = items.get(index)
+                {
+                    calls.push(ProviderToolCall {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    });
+                    index += 1;
+                }
+                messages.push(ChatMessage::assistant_tool_calls("", calls));
+                continue;
+            }
+            TranscriptItem::ToolOutput { call_id, parts } => {
+                let text = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        OutputPart::Text { text } => Some(text.as_str()),
+                        OutputPart::Image { .. } | OutputPart::Encrypted { .. } => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                messages.push(ChatMessage::tool_result(call_id, text));
+            }
         }
+        index += 1;
     }
 }
 
@@ -173,71 +289,212 @@ where
         &mut self,
         prompt: Prompt,
         events: &EventSink,
-        _cancellation: TurnCancellation,
+        cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
-        self.turn += 1;
-        // Budgeting governs the live turn: over-window trailing tool outputs
-        // are rewritten (receipted) before this dispatch is assembled.
-        let trimmed = self.context.trim_tool_outputs_to_fit_window();
-        if trimmed > 0 {
+        if !self.tools.definitions().is_empty() && self.tool_journal.is_none() {
+            return Err(AgentError::Turn(
+                "registered provider tools require a durable execution journal".to_owned(),
+            ));
+        }
+        if prompt.instruction.len() > MAX_PROMPT_BYTES {
+            return Err(AgentError::Turn(format!(
+                "prompt exceeds {MAX_PROMPT_BYTES} bytes"
+            )));
+        }
+        let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
+        let mut pending_transcript = vec![TranscriptItem::user(prompt.instruction)];
+
+        for model_call in 1..=self.max_model_calls {
+            if cancellation.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            self.turn += 1;
+            // Budgeting governs the committed history. Pending calls/results
+            // belong to this atomic turn and are never rewritten before the
+            // provider has consumed them.
+            let trimmed = self.context.trim_tool_outputs_to_fit_window();
+            if trimmed > 0 {
+                drop(events.emit(
+                    AgentEventKind::ModelCallStarted,
+                    serde_json::json!({
+                        "turn": self.turn,
+                        "note": "context trim",
+                        "tool_outputs_rewritten": trimmed,
+                    }),
+                ));
+            }
+            let attempt = ProviderAttempt {
+                messages: self.messages_for(&pending_messages),
+                tools: self.tools.definitions(),
+                recovery_capability: self.recovery_capability,
+                idempotency_key: format!("{}:{}", events.session_id(), self.turn),
+                attempt: 1,
+                max_attempts: self.max_attempts,
+                events: events.clone(),
+            };
             drop(events.emit(
                 AgentEventKind::ModelCallStarted,
                 serde_json::json!({
                     "turn": self.turn,
-                    "note": "context trim",
-                    "tool_outputs_rewritten": trimmed,
+                    "model_call": model_call,
+                    "max_attempts": self.max_attempts
                 }),
             ));
-        }
-        // CycleKey::as_idempotency_key format; stable for this (session, turn)
-        // and therefore identical across every retry of this call.
-        let idempotency_key = format!("{}:{}", events.session_id(), self.turn);
-        let attempt = ProviderAttempt {
-            messages: self.messages_for(&prompt.instruction),
-            idempotency_key,
-            attempt: 1,
-            max_attempts: self.max_attempts,
-            events: events.clone(),
-        };
-        drop(events.emit(
-            AgentEventKind::ModelCallStarted,
-            serde_json::json!({ "turn": self.turn, "max_attempts": self.max_attempts }),
-        ));
-        let outcome = self
-            .service
-            .ready()
-            .await
-            .map_err(map_transport_error)?
-            .call(attempt)
-            .await;
-        match outcome {
-            Ok(response) => {
-                drop(events.emit(
-                    AgentEventKind::ModelCallCompleted,
-                    serde_json::json!({ "turn": self.turn }),
-                ));
-                // History advances only on success: a failed turn leaves no
-                // half-recorded exchange for the next turn to build on.
-                self.context.record_items([
-                    TranscriptItem::user(prompt.instruction),
-                    TranscriptItem::assistant(response.message.clone()),
-                ]);
-                self.context.update_reported_tokens(response.total_tokens);
-                Ok(response.message)
+            let outcome = self
+                .service
+                .ready()
+                .await
+                .map_err(map_transport_error)?
+                .call(attempt)
+                .await;
+            let response = match outcome {
+                Ok(response) => response,
+                Err(error) => {
+                    drop(events.emit(
+                        AgentEventKind::ModelCallFailed,
+                        serde_json::json!({
+                            "turn": self.turn,
+                            "model_call": model_call,
+                            "error": error.message,
+                            "reconciliation_required":
+                                matches!(error.boundary, BoundaryOutcome::Ambiguous),
+                        }),
+                    ));
+                    return Err(map_transport_error(error));
+                }
+            };
+            drop(events.emit(
+                AgentEventKind::ModelCallCompleted,
+                serde_json::json!({ "turn": self.turn, "model_call": model_call }),
+            ));
+            self.context.update_reported_tokens(response.total_tokens);
+
+            if response.tool_calls.is_empty() {
+                if response.message.is_empty() {
+                    return Err(AgentError::Turn(
+                        "provider returned neither assistant content nor tool calls".to_owned(),
+                    ));
+                }
+                pending_transcript.push(TranscriptItem::assistant(response.message.clone()));
+                // History advances only after a final response. Any provider or
+                // tool-loop failure leaves no half-recorded exchange behind.
+                self.context.record_items(pending_transcript);
+                return Ok(response.message);
             }
-            Err(error) => {
+            if response.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+                return Err(AgentError::Turn(format!(
+                    "provider requested {} tools in one response; limit is {MAX_TOOL_CALLS_PER_RESPONSE}",
+                    response.tool_calls.len()
+                )));
+            }
+
+            let calls = response.tool_calls;
+            pending_messages.push(ChatMessage::assistant_tool_calls(
+                response.message.clone(),
+                calls.clone(),
+            ));
+            if !response.message.is_empty() {
+                pending_transcript.push(TranscriptItem::assistant(response.message));
+            }
+            for call in calls {
+                if cancellation.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
                 drop(events.emit(
-                    AgentEventKind::ModelCallFailed,
+                    AgentEventKind::ToolCall,
                     serde_json::json!({
-                        "turn": self.turn,
-                        "error": error.message,
-                        "reconciliation_required":
-                            matches!(error.boundary, BoundaryOutcome::Ambiguous),
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": call.arguments,
                     }),
                 ));
-                Err(map_transport_error(error))
+                pending_transcript.push(TranscriptItem::ToolCall {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                });
+
+                let execution = if let Some(tool) = self.tools.get(&call.name) {
+                    match serde_json::from_str(&call.arguments) {
+                        Ok(arguments) => match ToolInput::function(&arguments) {
+                            Ok(input) => match self
+                                .tool_journal
+                                .as_ref()
+                                .expect("registered tools checked above")
+                                .admit(events.session_id(), self.turn, &call)
+                                .await
+                                .map_err(|error| {
+                                    AgentError::Turn(format!(
+                                        "tool admission could not be journaled: {error}"
+                                    ))
+                                })? {
+                                ToolAdmission::Execute => {
+                                    let result = tool
+                                        .execute(
+                                            input,
+                                            ToolContext {
+                                                session_id: events.session_id(),
+                                                call_id: &call.id,
+                                            },
+                                        )
+                                        .await;
+                                    self.tool_journal
+                                        .as_ref()
+                                        .expect("registered tools checked above")
+                                        .complete(events.session_id(), self.turn, &call, &result)
+                                        .await
+                                        .map_err(|error| {
+                                            AgentError::ReconciliationRequired(format!(
+                                                "tool result could not be journaled after execution: {error}"
+                                            ))
+                                        })?;
+                                    result
+                                }
+                                ToolAdmission::Replay(result) => result,
+                                ToolAdmission::ReconciliationRequired(reason) => {
+                                    return Err(AgentError::ReconciliationRequired(reason));
+                                }
+                            },
+                            Err(error) => hsm_agent_tools::ToolExecution::error(format!(
+                                "invalid tool arguments: {error}"
+                            )),
+                        },
+                        Err(error) => hsm_agent_tools::ToolExecution::error(format!(
+                            "invalid tool arguments: {error}"
+                        )),
+                    }
+                } else {
+                    hsm_agent_tools::ToolExecution::error(format!(
+                        "tool `{}` is not registered",
+                        call.name
+                    ))
+                };
+                let status = if execution.success {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                drop(events.emit(
+                    AgentEventKind::ToolResult,
+                    serde_json::json!({
+                        "call_id": call.id,
+                        "name": call.name,
+                        "status": status,
+                        "result": execution.output,
+                    }),
+                ));
+                pending_transcript.push(TranscriptItem::tool_output_text(
+                    call.id.clone(),
+                    execution.output.clone(),
+                ));
+                pending_messages.push(ChatMessage::tool_result(call.id, execution.output));
             }
         }
+
+        Err(AgentError::Turn(format!(
+            "model/tool loop exceeded {} model calls",
+            self.max_model_calls
+        )))
     }
 }
 

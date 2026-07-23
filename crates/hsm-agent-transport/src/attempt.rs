@@ -28,13 +28,56 @@
 use std::time::Duration;
 
 use hsm_agent_core::EventSink;
+use hsm_agent_tools::ToolDefinition;
 use serde::{Deserialize, Serialize};
+
+use crate::retry::RecoveryCapability;
 
 /// One chat message in provider-agnostic form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
+    /// Function calls requested by an assistant message. Empty for ordinary
+    /// text and tool-result messages.
+    pub tool_calls: Vec<ProviderToolCall>,
+    /// Correlation id on a `tool` role result.
+    pub tool_call_id: Option<String>,
+}
+
+impl ChatMessage {
+    #[must_use]
+    pub fn text(role: ChatRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn assistant_tool_calls(
+        content: impl Into<String>,
+        tool_calls: Vec<ProviderToolCall>,
+    ) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call_id.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,12 +86,27 @@ pub enum ChatRole {
     System,
     User,
     Assistant,
+    Tool,
+}
+
+/// One provider-requested function call in provider-agnostic form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderToolCall {
+    pub id: String,
+    pub name: String,
+    /// Raw JSON arguments. Keeping the original string preserves the exact
+    /// provider payload across retries and lets invalid JSON become a failed
+    /// tool result rather than a transport panic.
+    pub arguments: String,
 }
 
 /// Final provider response for one model call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatResponse {
     pub message: String,
+    /// Empty for a terminal assistant response. Non-empty requests one or more
+    /// registered tool calls and requires another model call with results.
+    pub tool_calls: Vec<ProviderToolCall>,
     /// Provider-reported total token usage for this call, when available.
     /// Feeds the context manager's accounting; `None` falls back to local
     /// estimates.
@@ -64,6 +122,12 @@ pub struct ProviderAttempt {
     /// Full conversation for this call; the transport is stateless across
     /// calls, the executor owns history.
     pub messages: Vec<ChatMessage>,
+    /// Model-visible function definitions for this call.
+    pub tools: Vec<ToolDefinition>,
+    /// Trusted recovery capability selected by the executor. The journal
+    /// persists this exact value so retry authority and recovery evidence
+    /// cannot be configured independently.
+    pub recovery_capability: RecoveryCapability,
     /// Stable per-(session, turn) key in `CycleKey` format. REUSED on retry.
     pub idempotency_key: String,
     /// 1-based attempt counter.

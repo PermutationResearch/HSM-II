@@ -31,6 +31,8 @@ use tower::retry::Policy;
 
 use crate::attempt::{BoundaryOutcome, ChatResponse, ProviderAttempt, TransportError};
 
+const MAX_SERVER_RETRY_DELAY: Duration = Duration::from_secs(120);
+
 /// Recovery capability attested for a transport by trusted configuration.
 ///
 /// Mirrors `ProviderRecoveryCapability` in
@@ -96,6 +98,7 @@ impl Policy<ProviderAttempt, ChatResponse, TransportError> for ProviderRetryPoli
         }
         let delay = failure
             .server_delay
+            .map(|delay| delay.min(MAX_SERVER_RETRY_DELAY))
             .unwrap_or_else(|| retry_delay(request.attempt));
         // Emission failure is a payload-serialization bug, not a transport
         // failure; it must not convert a retryable error into a terminal one.
@@ -137,7 +140,10 @@ fn retry_delay(attempt: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{retry_delay, BoundaryOutcome, ProviderRetryPolicy, RecoveryCapability};
+    use super::{
+        retry_delay, BoundaryOutcome, ProviderRetryPolicy, RecoveryCapability,
+        MAX_SERVER_RETRY_DELAY,
+    };
 
     #[test]
     fn local_retry_delay_is_bounded_and_exponential() {
@@ -176,5 +182,10 @@ mod tests {
             serde_json::to_string(&RecoveryCapability::IdempotencyAndRetrieval).unwrap(),
             "\"idempotency_and_retrieval\""
         );
+    }
+
+    #[test]
+    fn server_retry_delay_has_a_finite_ceiling() {
+        assert_eq!(MAX_SERVER_RETRY_DELAY, std::time::Duration::from_secs(120));
     }
 }

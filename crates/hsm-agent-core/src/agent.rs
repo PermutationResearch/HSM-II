@@ -333,10 +333,16 @@ async fn drive<E: TurnExecutor>(
                 crate::events::AgentEventKind::RunCompleted,
                 serde_json::json!({ "turn": turn_index, "final_message": turn.final_message }),
             )),
-            Err(error) => drop(events.emit_lifecycle(
-                crate::events::AgentEventKind::RunFailed,
-                serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
-            )),
+            Err(error) => {
+                drop(events.emit_lifecycle(
+                    crate::events::AgentEventKind::RunError,
+                    serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
+                ));
+                drop(events.emit_lifecycle(
+                    crate::events::AgentEventKind::RunFailed,
+                    serde_json::json!({ "turn": turn_index, "error": error.to_string() }),
+                ));
+            }
         }
         // The caller may have dropped its Turn; that must not stop the driver.
         drop(result.send(outcome));
@@ -445,6 +451,25 @@ mod tests {
         // Driver must still accept the next prompt after a failed turn.
         let turn = agent.prompt("y").await.unwrap();
         assert!(matches!(turn.result().await, Err(AgentError::Turn(_))));
+    }
+
+    #[tokio::test]
+    async fn failed_turn_emits_run_error_before_the_failed_terminal() {
+        let (agent, mut events) = Agent::new(Failing).unwrap();
+        assert!(agent.prompt("fail").await.unwrap().result().await.is_err());
+        let kinds = [
+            events.recv().await.unwrap().kind,
+            events.recv().await.unwrap().kind,
+            events.recv().await.unwrap().kind,
+        ];
+        assert_eq!(
+            kinds,
+            [
+                AgentEventKind::RunStarted,
+                AgentEventKind::RunError,
+                AgentEventKind::RunFailed,
+            ]
+        );
     }
 
     #[tokio::test]

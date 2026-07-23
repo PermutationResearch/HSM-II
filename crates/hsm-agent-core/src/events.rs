@@ -77,6 +77,8 @@ pub enum AgentEventKind {
     RunCompleted,
     #[serde(rename = "run.failed")]
     RunFailed,
+    #[serde(rename = "run.error")]
+    RunError,
     #[serde(rename = "assistant.delta")]
     AssistantDelta,
     #[serde(rename = "assistant.message")]
@@ -103,7 +105,7 @@ impl AgentEventKind {
     pub const fn is_lifecycle(self) -> bool {
         matches!(
             self,
-            Self::RunStarted | Self::RunCompleted | Self::RunFailed
+            Self::RunStarted | Self::RunCompleted | Self::RunFailed | Self::RunError
         )
     }
 
@@ -248,6 +250,7 @@ mod tests {
             (AgentEventKind::RunStarted, "\"run.started\""),
             (AgentEventKind::RunCompleted, "\"run.completed\""),
             (AgentEventKind::RunFailed, "\"run.failed\""),
+            (AgentEventKind::RunError, "\"run.error\""),
             (AgentEventKind::AssistantDelta, "\"assistant.delta\""),
             (AgentEventKind::AssistantMessage, "\"assistant.message\""),
             (
@@ -275,6 +278,7 @@ mod tests {
     fn only_run_completed_and_run_failed_are_terminal() {
         for kind in [
             AgentEventKind::RunStarted,
+            AgentEventKind::RunError,
             AgentEventKind::AssistantDelta,
             AgentEventKind::AssistantMessage,
             AgentEventKind::ReasoningSummaryDelta,
@@ -298,6 +302,7 @@ mod tests {
             AgentEventKind::RunStarted,
             AgentEventKind::RunCompleted,
             AgentEventKind::RunFailed,
+            AgentEventKind::RunError,
         ] {
             assert!(matches!(
                 sink.emit(kind, json!({})),

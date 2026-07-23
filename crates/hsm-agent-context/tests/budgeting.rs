@@ -82,6 +82,32 @@ fn over_window_history_rewrites_trailing_tool_outputs() {
 }
 
 #[test]
+fn over_window_trim_stops_at_the_first_non_tool_item() {
+    let mut manager = ContextManager::new(ContextConfig {
+        context_window_tokens: 1_000,
+        tool_output_token_limit: 100_000,
+        ..ContextConfig::default()
+    });
+    manager.record_items([
+        TranscriptItem::tool_output_text("old", "o".repeat(8_000)),
+        TranscriptItem::user("new turn"),
+        TranscriptItem::tool_output_text("new", "n".repeat(8_000)),
+    ]);
+
+    assert_eq!(manager.trim_tool_outputs_to_fit_window(), 1);
+    assert!(matches!(
+        &manager.items()[0],
+        TranscriptItem::ToolOutput { parts, .. }
+            if matches!(&parts[0], OutputPart::Text { text } if text.starts_with('o'))
+    ));
+    assert!(matches!(
+        &manager.items()[2],
+        TranscriptItem::ToolOutput { parts, .. }
+            if matches!(&parts[0], OutputPart::Text { text } if text == CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE)
+    ));
+}
+
+#[test]
 fn prompt_repair_synthesizes_aborted_outputs_and_drops_orphans() {
     let mut manager = manager();
     manager.record_items([
@@ -299,7 +325,7 @@ fn should_compact_triggers_at_the_configured_percentage() {
     manager.update_reported_tokens(Some(899));
     manager.record_items([TranscriptItem::assistant("boundary")]);
     assert!(!manager.should_compact());
-    manager.update_reported_tokens(Some(901));
+    manager.update_reported_tokens(Some(900));
     assert!(manager.should_compact());
 }
 

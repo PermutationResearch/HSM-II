@@ -9,8 +9,10 @@ use std::{
 };
 
 use hsm_agent_core::{Agent, AgentError, AgentEventKind};
+use hsm_agent_tools::{tool, ToolExecution, Tools};
 use hsm_agent_transport::{
-    ChatResponse, ProviderAttempt, ProviderTurnExecutor, RecoveryCapability, TransportError,
+    ChatResponse, ChatRole, DurableTurnCursor, ProviderAttempt, ProviderToolCall,
+    ProviderTurnExecutor, RecoveryCapability, ToolAdmission, ToolExecutionJournal, TransportError,
 };
 use tower::Service;
 
@@ -19,7 +21,7 @@ use tower::Service;
 #[derive(Clone)]
 struct ScriptedProvider {
     script: Arc<Mutex<VecDeque<Result<ChatResponse, TransportError>>>>,
-    seen: Arc<Mutex<Vec<(String, u32, usize)>>>,
+    seen: Arc<Mutex<Vec<(String, u32, Vec<hsm_agent_transport::ChatMessage>)>>>,
 }
 
 impl ScriptedProvider {
@@ -30,7 +32,7 @@ impl ScriptedProvider {
         }
     }
 
-    fn seen(&self) -> Vec<(String, u32, usize)> {
+    fn seen(&self) -> Vec<(String, u32, Vec<hsm_agent_transport::ChatMessage>)> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -48,7 +50,7 @@ impl Service<ProviderAttempt> for ScriptedProvider {
         self.seen.lock().unwrap().push((
             attempt.idempotency_key.clone(),
             attempt.attempt,
-            attempt.messages.len(),
+            attempt.messages,
         ));
         let result = self
             .script
@@ -63,8 +65,81 @@ impl Service<ProviderAttempt> for ScriptedProvider {
 fn ok(message: &str) -> Result<ChatResponse, TransportError> {
     Ok(ChatResponse {
         message: message.to_owned(),
+        tool_calls: Vec::new(),
         total_tokens: None,
     })
+}
+
+fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, TransportError> {
+    Ok(ChatResponse {
+        message: String::new(),
+        tool_calls: vec![ProviderToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        }],
+        total_tokens: None,
+    })
+}
+
+#[tool(description = "Doubles an integer.")]
+async fn double(value: i64) -> Result<i64, String> {
+    Ok(value * 2)
+}
+
+fn executor(
+    provider: ScriptedProvider,
+    capability: RecoveryCapability,
+) -> ProviderTurnExecutor<ScriptedProvider> {
+    ProviderTurnExecutor::new(provider, capability, DurableTurnCursor::fresh())
+}
+
+#[derive(Default)]
+struct RecordingToolJournal {
+    admissions: Mutex<Vec<(String, u64, String)>>,
+    completions: Mutex<Vec<(String, u64, String, ToolExecution)>>,
+    next_admission: Mutex<Option<ToolAdmission>>,
+    fail_complete: bool,
+}
+
+#[async_trait::async_trait]
+impl ToolExecutionJournal for RecordingToolJournal {
+    async fn admit(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+    ) -> Result<ToolAdmission, String> {
+        self.admissions
+            .lock()
+            .unwrap()
+            .push((session_id.to_owned(), turn, call.id.clone()));
+        Ok(self
+            .next_admission
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(ToolAdmission::Execute))
+    }
+
+    async fn complete(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+        result: &ToolExecution,
+    ) -> Result<(), String> {
+        if self.fail_complete {
+            return Err("durable result store unavailable".to_owned());
+        }
+        self.completions.lock().unwrap().push((
+            session_id.to_owned(),
+            turn,
+            call.id.clone(),
+            result.clone(),
+        ));
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -73,7 +148,7 @@ async fn pre_dispatch_failures_retry_even_for_reconcile_only() {
         Err(TransportError::not_dispatched("connect refused")),
         ok("recovered"),
     ]);
-    let executor = ProviderTurnExecutor::new(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
     let (agent, _events) = Agent::new(executor).unwrap();
     let result = agent.prompt("hi").await.unwrap().result().await.unwrap();
     assert_eq!(result.final_message, "recovered");
@@ -89,7 +164,7 @@ async fn ambiguous_failure_fails_closed_for_reconcile_only() {
     let provider = ScriptedProvider::new(vec![Err(TransportError::ambiguous(
         "stream ended without finish marker",
     ))]);
-    let executor = ProviderTurnExecutor::new(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
     let (agent, _events) = Agent::new(executor).unwrap();
     let outcome = agent.prompt("hi").await.unwrap().result().await;
     // Typed fail-closed error — NOT a retryable Turn error.
@@ -107,7 +182,7 @@ async fn ambiguous_failure_retries_with_same_key_for_idempotency_capable() {
         Err(TransportError::ambiguous("send interrupted")),
         ok("deduplicated"),
     ]);
-    let executor = ProviderTurnExecutor::new(
+    let executor = executor(
         provider.clone(),
         RecoveryCapability::IdempotencyAndRetrieval,
     );
@@ -126,7 +201,7 @@ async fn permanent_rejection_is_never_retried() {
         "401 invalid api key",
         true,
     ))]);
-    let executor = ProviderTurnExecutor::new(
+    let executor = executor(
         provider.clone(),
         RecoveryCapability::IdempotencyAndRetrieval,
     );
@@ -137,14 +212,48 @@ async fn permanent_rejection_is_never_retried() {
 }
 
 #[tokio::test]
+async fn durable_cursor_prevents_key_reuse_after_same_session_restart() {
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+
+    let provider = ScriptedProvider::new(vec![ok("before restart"), ok("after restart")]);
+    let (events, _stream) = EventSink::channel("durable-session".to_owned());
+
+    let mut first = ProviderTurnExecutor::new(
+        provider.clone(),
+        RecoveryCapability::IdempotencyAndRetrieval,
+        DurableTurnCursor::from_last_allocated(40),
+    );
+    first
+        .execute(Prompt::from("one"), &events, TurnCancellation::new())
+        .await
+        .unwrap();
+
+    // Reconstruct the executor for the same session using the high-water mark
+    // loaded from durable dispatch evidence written by the first execution.
+    let mut restarted = ProviderTurnExecutor::new(
+        provider.clone(),
+        RecoveryCapability::IdempotencyAndRetrieval,
+        DurableTurnCursor::from_last_allocated(41),
+    );
+    restarted
+        .execute(Prompt::from("two"), &events, TurnCancellation::new())
+        .await
+        .unwrap();
+
+    let seen = provider.seen();
+    assert_eq!(seen[0].0, "durable-session:41");
+    assert_eq!(seen[1].0, "durable-session:42");
+    assert_ne!(seen[0].0, seen[1].0);
+}
+
+#[tokio::test]
 async fn attempt_budget_is_exhausted_then_surfaced() {
     let provider = ScriptedProvider::new(vec![
         Err(TransportError::provider_rejected("500", false)),
         Err(TransportError::provider_rejected("500", false)),
         Err(TransportError::provider_rejected("500", false)),
     ]);
-    let executor = ProviderTurnExecutor::new(provider.clone(), RecoveryCapability::ReconcileOnly)
-        .max_attempts(3);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly).max_attempts(3);
     let (agent, _events) = Agent::new(executor).unwrap();
     let outcome = agent.prompt("hi").await.unwrap().result().await;
     assert!(matches!(outcome, Err(AgentError::Turn(_))));
@@ -158,8 +267,8 @@ async fn history_accumulates_across_turns_and_skips_failed_turns() {
         Err(TransportError::provider_rejected("401", true)),
         ok("second answer"),
     ]);
-    let executor = ProviderTurnExecutor::new(provider.clone(), RecoveryCapability::ReconcileOnly)
-        .system_prompt("be brief");
+    let executor =
+        executor(provider.clone(), RecoveryCapability::ReconcileOnly).system_prompt("be brief");
     let (agent, _events) = Agent::new(executor).unwrap();
 
     let first = agent.prompt("one").await.unwrap().result().await.unwrap();
@@ -174,7 +283,9 @@ async fn history_accumulates_across_turns_and_skips_failed_turns() {
     // Turn 2: system + 2 history + user = 4 messages.
     // Turn 3: still 4 — the failed turn must leave no history residue.
     assert_eq!(
-        seen.iter().map(|(_, _, count)| *count).collect::<Vec<_>>(),
+        seen.iter()
+            .map(|(_, _, messages)| messages.len())
+            .collect::<Vec<_>>(),
         vec![2, 4, 4]
     );
     // Distinct turns use distinct idempotency keys (session:turn format).
@@ -190,7 +301,7 @@ async fn retry_and_call_lifecycle_events_are_emitted_in_order() {
         Err(TransportError::provider_rejected("503", false)),
         ok("done"),
     ]);
-    let executor = ProviderTurnExecutor::new(provider, RecoveryCapability::ReconcileOnly);
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly);
     let (agent, mut events) = Agent::new(executor).unwrap();
     agent.prompt("hi").await.unwrap().result().await.unwrap();
     let mut kinds = Vec::new();
@@ -219,15 +330,16 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
     let provider = ScriptedProvider::new(vec![
         Ok(ChatResponse {
             message: "first".to_owned(),
+            tool_calls: Vec::new(),
             total_tokens: Some(1_234),
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
+            tool_calls: Vec::new(),
             total_tokens: None,
         }),
     ]);
-    let mut executor =
-        ProviderTurnExecutor::new(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
     let (events, _stream) = EventSink::channel("ctx-session".to_owned());
 
     executor
@@ -249,5 +361,178 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
     // The dispatched second call contained the first exchange (history len 3:
     // user one, assistant first, user two — no system prompt configured).
     let seen = provider.seen();
-    assert_eq!(seen[1].2, 3);
+    assert_eq!(seen[1].2.len(), 3);
+}
+
+#[tokio::test]
+async fn registered_tool_result_is_correlated_into_the_continuation_request() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("call-1", "double", r#"{"value":21}"#),
+        ok("the result is 42"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone());
+    let (agent, mut events) = Agent::new(executor).unwrap();
+
+    let result = agent
+        .prompt("double 21")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.final_message, "the result is 42");
+
+    let mut kinds = Vec::new();
+    let mut tool_result = None;
+    while let Some(event) = events.recv().await {
+        if event.kind == AgentEventKind::ToolResult {
+            tool_result = Some(event.decode_payload::<serde_json::Value>().unwrap());
+        }
+        let terminal = event.kind.is_terminal();
+        kinds.push(event.kind);
+        if terminal {
+            break;
+        }
+    }
+    assert_eq!(
+        kinds,
+        vec![
+            AgentEventKind::RunStarted,
+            AgentEventKind::ModelCallStarted,
+            AgentEventKind::ModelCallCompleted,
+            AgentEventKind::ToolCall,
+            AgentEventKind::ToolResult,
+            AgentEventKind::ModelCallStarted,
+            AgentEventKind::ModelCallCompleted,
+            AgentEventKind::RunCompleted,
+        ]
+    );
+    assert_eq!(tool_result.unwrap()["call_id"], "call-1");
+
+    let seen = provider.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].2.len(), 3);
+    assert_eq!(seen[1].2[1].role, ChatRole::Assistant);
+    assert_eq!(seen[1].2[1].tool_calls[0].id, "call-1");
+    assert_eq!(seen[1].2[2].role, ChatRole::Tool);
+    assert_eq!(seen[1].2[2].tool_call_id.as_deref(), Some("call-1"));
+    assert_eq!(seen[1].2[2].content, "42");
+    assert_eq!(journal.admissions.lock().unwrap().len(), 1);
+    assert_eq!(journal.completions.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn registered_tools_fail_before_provider_dispatch_without_durable_journal() {
+    let provider = ScriptedProvider::new(vec![ok("must remain unused")]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly).tools(tools);
+    let (agent, _events) = Agent::new(executor).unwrap();
+
+    let outcome = agent.prompt("double 21").await.unwrap().result().await;
+    assert!(
+        matches!(outcome, Err(AgentError::Turn(message)) if message.contains("durable execution journal"))
+    );
+    assert!(provider.seen().is_empty());
+}
+
+#[tokio::test]
+async fn durable_tool_result_replays_without_reexecuting_or_recompleting() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("call-replay", "double", r#"{"value":21}"#),
+        ok("used replay"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal {
+        next_admission: Mutex::new(Some(ToolAdmission::Replay(ToolExecution::text("84")))),
+        ..RecordingToolJournal::default()
+    });
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone());
+    let (agent, _events) = Agent::new(executor).unwrap();
+
+    let result = agent
+        .prompt("double")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.final_message, "used replay");
+    assert_eq!(provider.seen()[1].2[2].content, "84");
+    assert!(journal.completions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tool_effect_with_unjournaled_result_requires_reconciliation() {
+    let provider = ScriptedProvider::new(vec![tool_call(
+        "call-ambiguous",
+        "double",
+        r#"{"value":21}"#,
+    )]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal {
+        fail_complete: true,
+        ..RecordingToolJournal::default()
+    });
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal);
+    let (agent, _events) = Agent::new(executor).unwrap();
+
+    let outcome = agent.prompt("double").await.unwrap().result().await;
+    assert!(
+        matches!(outcome, Err(AgentError::ReconciliationRequired(message)) if message.contains("could not be journaled"))
+    );
+    assert_eq!(
+        provider.seen().len(),
+        1,
+        "provider continuation must not run"
+    );
+}
+
+#[tokio::test]
+async fn unsupported_tool_becomes_a_failed_result_and_the_turn_can_continue() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("missing-1", "not_registered", "{}"),
+        ok("continued after refusal"),
+    ]);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let (agent, _events) = Agent::new(executor).unwrap();
+
+    let result = agent
+        .prompt("try it")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.final_message, "continued after refusal");
+    let seen = provider.seen();
+    assert_eq!(seen[1].2[2].role, ChatRole::Tool);
+    assert!(seen[1].2[2].content.contains("is not registered"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_requested_delay_precedes_retry_and_clone_is_value_identical() {
+    let provider = ScriptedProvider::new(vec![
+        Err(TransportError::provider_rejected("429", false)
+            .with_server_delay(std::time::Duration::from_secs(30))),
+        ok("after delay"),
+    ]);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let (agent, _events) = Agent::new(executor).unwrap();
+    let started = tokio::time::Instant::now();
+
+    let result = agent.prompt("wait").await.unwrap().result().await.unwrap();
+    assert_eq!(result.final_message, "after delay");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(30));
+    let seen = provider.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, seen[1].0);
+    assert_eq!(seen[0].2, seen[1].2);
 }

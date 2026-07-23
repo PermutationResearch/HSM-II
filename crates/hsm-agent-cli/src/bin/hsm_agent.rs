@@ -1,4 +1,4 @@
-use std::{io, process::ExitCode, time::Duration};
+use std::{io, path::PathBuf, process::ExitCode, time::Duration};
 
 use clap::{error::ErrorKind, Parser, ValueEnum};
 use hsm_agent_cli::{run_streaming_json, write_synthetic_failure, HeadlessConfig};
@@ -23,6 +23,9 @@ struct Args {
     api_key_env: Option<String>,
     #[arg(long)]
     session_id: Option<String>,
+    /// Append-only durable provider evidence journal for this session.
+    #[arg(long)]
+    journal_path: PathBuf,
     #[arg(long)]
     system_prompt: Option<String>,
     #[arg(long, default_value_t = 120)]
@@ -72,6 +75,7 @@ async fn main() -> ExitCode {
                 request_timeout: Duration::from_secs(args.timeout_seconds.max(1)),
                 max_attempts: args.max_attempts,
                 system_prompt: args.system_prompt,
+                journal_path: args.journal_path,
             },
             args.prompt,
             session_id.clone(),

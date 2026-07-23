@@ -228,7 +228,7 @@ impl ContextManager {
     }
 
     pub fn should_compact(&self) -> bool {
-        self.active_context_tokens() > self.config.auto_compact_token_limit()
+        self.active_context_tokens() >= self.config.auto_compact_token_limit()
     }
 
     /// Rewrites trailing tool outputs (newest first) with an explicit
@@ -243,8 +243,11 @@ impl ContextManager {
             if estimated <= window {
                 break;
             }
+            // Match upstream's trailing-output rule: once a non-tool item is
+            // reached, older outputs belong to an earlier turn and must not be
+            // rewritten to make the current tail fit.
             if !matches!(item, TranscriptItem::ToolOutput { .. }) {
-                continue;
+                break;
             }
             let before = estimate_item_tokens(item);
             if let TranscriptItem::ToolOutput { parts, .. } = item {

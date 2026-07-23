@@ -9,8 +9,10 @@ license = "MIT"
 path = "src/lib.rs"
 
 [dependencies]
+async-trait = "0.1"
 hsm-agent-core = { path = "../hsm-agent-core" }
 hsm-agent-context = { path = "../hsm-agent-context" }
+hsm-agent-tools = { path = "../hsm-agent-tools" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "1.0"

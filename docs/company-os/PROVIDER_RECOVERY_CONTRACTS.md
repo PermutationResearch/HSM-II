@@ -33,18 +33,89 @@ needed for a future, separately configured adapter:
   output configuration, and an `InProgress`, `Completed`, or `Failed` status.
 
 The repository contains a non-promoted, trait-backed candidate transport for
-this protocol. Its credential-free harness proves idempotent resubmission,
-durable persistence of the provider-generated replacement invocation ARN,
-retrieval-after-restart, status refusal, and exact matching of the pre-bound S3
-output destination. It is not a production approval: the asynchronous API
-publishes output through its configured data destination, so an installed
-adapter must additionally prove authenticated, generation-bound readback of
-the completed output object before returning text to a recovered agent. It must
-use a dedicated credential boundary, fixed regional endpoint and model policy,
-bounded encrypted payload/output handling, and a test harness that demonstrates
-retry-after-lost-response, retrieval-after-restart, failed status, object
-mutation/substitution resistance, tenant isolation, and public-metadata
-redaction.
+this protocol. Its credential-free harness proves exact resubmission of the
+token/model/body/output tuple when no provider-generated ARN was durably
+recorded, durable persistence of the returned ARN, retrieval-after-restart,
+status refusal, strict text-output decoding, and exact matching of the pre-bound
+S3 output destination. It does not model `GetAsyncInvoke` returning “missing” as
+proof that an earlier request did not execute; once an ARN is known, lookup
+failure remains ambiguous and fails closed.
+
+This is not a production approval. The asynchronous API publishes output
+through its configured data destination, and a pre-bound S3 URI does not detect
+same-key object mutation. An installed adapter must additionally prove
+authenticated readback bound to immutable/versioned object evidence before
+returning text to a recovered agent. It must use a dedicated credential
+boundary, fixed regional endpoint and model policy, bounded encrypted
+payload/output handling, and a test harness that demonstrates retry after a
+lost `StartAsyncInvoke` response, retrieval after restart, failed status,
+same-key object mutation and destination-substitution resistance, tenant
+isolation, and public-metadata redaction.
 
 Until that adapter and its evidence exist, no current LLM route may advertise
 `idempotency_and_retrieval`.
+
+There is an additional promotion gate for Task 12C: the configured asynchronous
+model must be documented to produce the text response consumed by the native
+agent loop. The generic API reference describes an opaque JSON `modelInput` and
+S3 output destination, but the official AWS code examples currently found for
+`StartAsyncInvoke` exercise media generation (for example, Nova Reel video),
+not an agent text turn. That is insufficient evidence for a text-provider
+promotion. The scaffold therefore remains useful protocol test code but is not
+an eligible production Task 12C route until AWS documents and an installed test
+proves a fixed text model, response schema, and authenticated output readback.
+
+The candidate also verifies the returned invocation ARN, client request token,
+model ARN, and S3 destination before readback. Matching only the S3 URI is not
+enough: a substituted control-plane result must fail before any object fetch.
+
+## Evaluated candidate: OpenAI Responses background mode
+
+The official background-mode guide documents asynchronous creation and
+authenticated retrieval of a response by its response ID. That satisfies the
+retrieval half of the contract after the ID has been durably recorded. The
+current official Responses API reference and background-mode guide reviewed for
+this task do not document an idempotent create token that lets a caller recover
+the response ID when the create request completed but its HTTP response was
+lost. Without that first-boundary guarantee, a broker cannot safely resubmit an
+ambiguous create, so this route also remains `reconcile_only`.
+
+## Evaluated broker candidate: AWS Step Functions Standard + Bedrock InvokeModel
+
+An AWS-managed Standard workflow is a stronger candidate than calling an
+asynchronous model API directly:
+
+- [`StartExecution`](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html)
+  is documented as idempotent for a Standard workflow when the execution name
+  and input match a running execution. It returns the same response; after the
+  execution closes, the name remains reserved for 90 days and a repeated start
+  returns `ExecutionAlreadyExists`. Express workflows do not have this property.
+- [Standard workflow execution semantics](https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html)
+  are documented as exactly once: tasks and states are not run more than once
+  unless the state machine explicitly specifies `Retry` behavior. Standard
+  execution state is durable and its history remains queryable.
+- [`DescribeExecution`](https://docs.aws.amazon.com/step-functions/latest/apireference/API_DescribeExecution.html)
+  retrieves the execution input, version ARN, status, and successful JSON
+  output. Its results are explicitly eventually consistent, so a recent
+  not-found or nonterminal observation is never proof that a start failed.
+- The [optimized Step Functions Bedrock integration](https://docs.aws.amazon.com/step-functions/latest/dg/connect-bedrock.html)
+  officially documents `bedrock:invokeModel` for text models and gives a direct
+  LLM example. A direct bounded JSON result avoids the mutable S3-output problem
+  in the asynchronous-inference candidate.
+
+Any implementation must use a version ARN, never an unqualified state machine
+or mutable alias; derive and persist a deterministic execution name and exact
+canonical input before dispatch; use a Standard workflow with no `Retry` or
+operator redrive path; call one fixed text model through the optimized
+`bedrock:invokeModel` integration; enforce a strict bounded output schema; and
+bind partition, region, account, state-machine version, execution identity, and
+tenant. Recovery must treat eventual-consistency gaps as pending/ambiguous and
+must never start a differently named execution. A closed-name
+`ExecutionAlreadyExists` response is not itself the result: recovery still has
+to retrieve and verify the pre-bound execution identity.
+
+This broker is an evaluated design direction, not an installed provider. The
+repository has no credentialed version-pinned state machine, least-privilege
+execution role, deterministic execution-ARN harness, lost-response/fast-close
+test, version and tenant substitution test, or verified model-output fixture.
+No runtime selector may advertise it until those installed gates pass.

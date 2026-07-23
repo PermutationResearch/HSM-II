@@ -254,12 +254,20 @@ pub enum BedrockAsyncStatus {
 
 /// The configured output destination of a completed asynchronous invocation
 /// (for example an S3 URI). It is opaque to this module; the reader resolves it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BedrockOutputLocation(pub String);
 
 /// A single asynchronous invocation as returned by `GetAsyncInvoke`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BedrockInvocation {
+    /// Provider-returned identity. It must match the ARN used for lookup.
+    pub invocation_arn: String,
+    /// Provider-returned idempotency identity. Recovery refuses a missing or
+    /// different token instead of trusting only the lookup URL.
+    pub client_request_token: Option<String>,
+    /// Provider-returned model ARN. It must identify the exact configured
+    /// model ID (or equal an explicitly configured model ARN).
+    pub model_arn: String,
     pub status: BedrockAsyncStatus,
     /// Present only when `status` is `Completed`.
     pub output_location: Option<BedrockOutputLocation>,
@@ -271,10 +279,10 @@ pub struct BedrockInvocation {
 /// regional endpoint, and model policy.
 #[async_trait]
 pub trait BedrockAsyncInvokeApi: Send + Sync {
-    /// Retrieve an invocation by ARN. `Ok(None)` means the provider has no record
-    /// of the ARN, which — for a token that was durably persisted before dispatch
-    /// — indicates the original `StartAsyncInvoke` never reached the provider.
-    async fn get_async_invoke(&self, invocation_arn: &str) -> Result<Option<BedrockInvocation>>;
+    /// Retrieve an invocation by its already persisted ARN. A lookup failure is
+    /// ambiguous and must remain an error; AWS does not document "not found" as
+    /// proof that a prior invocation did not execute.
+    async fn get_async_invoke(&self, invocation_arn: &str) -> Result<BedrockInvocation>;
 
     /// Idempotently (re)submit under the exact private `client_request_token`.
     /// The documented token guarantees the provider does not duplicate the
@@ -288,9 +296,11 @@ pub trait BedrockAsyncInvokeApi: Send + Sync {
     ) -> Result<String>;
 }
 
-/// Authenticated, generation-bound reader for the completed output object. It is
-/// separate from the control API because the asynchronous result is published to
-/// a data destination, and reading it must be authenticated in its own right.
+/// Authenticated reader for the completed output object. It is separate from the
+/// control API because the asynchronous result is published to a data destination,
+/// and reading it must be authenticated in its own right. A production adapter
+/// must additionally bind this read to immutable/versioned object evidence; the
+/// pre-bound URI alone cannot detect mutation at the same key.
 #[async_trait]
 pub trait BedrockOutputReader: Send + Sync {
     async fn read_completed_output(&self, location: &BedrockOutputLocation) -> Result<Vec<u8>>;
@@ -303,7 +313,12 @@ pub trait BedrockOutputReader: Send + Sync {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BedrockRecoveryDescriptor {
-    invocation_arn: String,
+    /// Absent whenever the provider-generated ARN has not been durably recorded,
+    /// including both pre-dispatch and a lost `StartAsyncInvoke` response. Recovery
+    /// must resubmit the exact tuple under the stable token; it cannot invent an ARN
+    /// to query. Once returned, recovery persists the ARN before any lookup.
+    #[serde(default)]
+    invocation_arn: Option<String>,
     model_id: String,
     request_body: String,
     expected_output_location: String,
@@ -313,7 +328,10 @@ impl BedrockRecoveryDescriptor {
     fn parse(recovery_payload: &str) -> Result<Self> {
         let descriptor: BedrockRecoveryDescriptor = serde_json::from_str(recovery_payload)
             .map_err(|error| anyhow!("bedrock recovery descriptor is invalid: {error}"))?;
-        if descriptor.invocation_arn.is_empty()
+        if descriptor
+            .invocation_arn
+            .as_deref()
+            .is_some_and(|arn| arn.is_empty() || !valid_bedrock_invocation_arn(arn))
             || descriptor.model_id.is_empty()
             || descriptor.request_body.is_empty()
             || descriptor.expected_output_location.is_empty()
@@ -325,6 +343,13 @@ impl BedrockRecoveryDescriptor {
         if descriptor.request_body.len() > BEDROCK_MAX_OUTPUT_BYTES {
             return Err(anyhow!(
                 "bedrock recovery request body exceeds the bounded size"
+            ));
+        }
+        let request_body = serde_json::from_str::<serde_json::Value>(&descriptor.request_body)
+            .map_err(|_| anyhow!("bedrock recovery request body is not valid JSON"))?;
+        if !request_body.is_object() {
+            return Err(anyhow!(
+                "bedrock recovery request body is not a JSON object"
             ));
         }
         let output = url::Url::parse(&descriptor.expected_output_location)
@@ -343,16 +368,74 @@ impl BedrockRecoveryDescriptor {
     }
 }
 
+fn aws_arn_parts(value: &str) -> Option<[&str; 6]> {
+    let mut parts = value.splitn(6, ':');
+    let parsed = [
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    ];
+    (parsed[0] == "arn"
+        && !parsed[1].is_empty()
+        && !parsed[2].is_empty()
+        && !parsed[3].is_empty()
+        && !parsed[5].is_empty())
+    .then_some(parsed)
+}
+
+fn valid_bedrock_invocation_arn(value: &str) -> bool {
+    aws_arn_parts(value).is_some_and(|parts| {
+        parts[2] == "bedrock"
+            && parts[4].len() == 12
+            && parts[4].bytes().all(|byte| byte.is_ascii_digit())
+            && parts[5].strip_prefix("async-invoke/").is_some_and(|id| {
+                !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+    })
+}
+
+fn bedrock_model_identity_matches(model_id: &str, model_arn: &str, invocation_arn: &str) -> bool {
+    let Some(model) = aws_arn_parts(model_arn) else {
+        return false;
+    };
+    let Some(invocation) = aws_arn_parts(invocation_arn) else {
+        return false;
+    };
+    let identity_is_bound = model[1] == invocation[1]
+        && model[2] == "bedrock"
+        && model[3] == invocation[3]
+        && model[5]
+            .strip_prefix("foundation-model/")
+            .is_some_and(|id| !id.is_empty());
+    if !identity_is_bound {
+        return false;
+    }
+    if model_id.starts_with("arn:") {
+        model_id == model_arn
+    } else {
+        model[5] == format!("foundation-model/{model_id}")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BedrockTextOutputEnvelope {
+    assistant_text: String,
+}
+
 /// Candidate provider-recovery transport for Amazon Bedrock asynchronous
 /// inference, following `docs/company-os/PROVIDER_RECOVERY_CONTRACTS.md`.
 ///
 /// It attests `IdempotencyAndRetrieval` because it can both idempotently resubmit
 /// under the private `clientRequestToken` and retrieve a completed invocation's
-/// authenticated output. Recovery returns text only when the invocation is
-/// `Completed` and the read-back output matches the generation-bound digest;
-/// a missing record triggers an idempotent resubmission and remains
-/// reconciliation-pending, and `InProgress` / `Failed` / oversized / tampered
-/// output all fail closed without returning a response.
+/// authenticated output. Recovery with no persisted provider-generated ARN
+/// resubmits the exact request tuple under the stable token and persists the
+/// returned ARN before lookup. Once an ARN exists, lookup failure remains
+/// ambiguous and fails closed. `InProgress` / `Failed` / oversized / malformed
+/// output also fail closed without returning a response.
 ///
 /// NOT PROMOTED: this type is intentionally not referenced by any runtime
 /// provider selector. Wiring it as a live route requires a dedicated credential
@@ -394,45 +477,58 @@ where
     ) -> Result<ProviderRecoveryTransportOutcome> {
         let descriptor = BedrockRecoveryDescriptor::parse(operation.recovery_payload())?;
         let client_request_token = operation.provider_idempotency_key();
-        let invocation = match self
-            .api
-            .get_async_invoke(&descriptor.invocation_arn)
-            .await?
-        {
-            Some(invocation) => invocation,
-            None => {
-                // The token was durably persisted before dispatch, yet the
-                // provider has no record: the original submission was lost.
-                // Resubmit idempotently under the same token; completion is not
-                // yet observable, so recovery stays reconciliation-pending and
-                // the durable intent lets the next attempt retrieve it.
-                let arn = self
-                    .api
-                    .start_async_invoke(
-                        client_request_token,
-                        &descriptor.model_id,
-                        &descriptor.request_body,
-                        &BedrockOutputLocation(descriptor.expected_output_location.clone()),
-                    )
-                    .await?;
-                let recovery_payload = serde_json::to_string(&BedrockRecoveryDescriptor {
-                    invocation_arn: arn,
-                    model_id: descriptor.model_id,
-                    request_body: descriptor.request_body,
-                    expected_output_location: descriptor.expected_output_location,
-                })
-                .map_err(|error| anyhow!("bedrock continuation descriptor failed: {error}"))?;
-                return Ok(ProviderRecoveryTransportOutcome::Pending { recovery_payload });
+        let Some(invocation_arn) = descriptor.invocation_arn.as_deref() else {
+            let arn = self
+                .api
+                .start_async_invoke(
+                    client_request_token,
+                    &descriptor.model_id,
+                    &descriptor.request_body,
+                    &BedrockOutputLocation(descriptor.expected_output_location.clone()),
+                )
+                .await?;
+            if !valid_bedrock_invocation_arn(&arn) {
+                return Err(anyhow!(
+                    "bedrock start returned an invalid invocation identity"
+                ));
             }
+            let recovery_payload = serde_json::to_string(&BedrockRecoveryDescriptor {
+                invocation_arn: Some(arn),
+                model_id: descriptor.model_id,
+                request_body: descriptor.request_body,
+                expected_output_location: descriptor.expected_output_location,
+            })
+            .map_err(|error| anyhow!("bedrock continuation descriptor failed: {error}"))?;
+            return Ok(ProviderRecoveryTransportOutcome::Pending { recovery_payload });
         };
+        let invocation = self.api.get_async_invoke(invocation_arn).await?;
+        if invocation.invocation_arn != invocation_arn {
+            return Err(anyhow!(
+                "bedrock lookup returned a different invocation identity"
+            ));
+        }
+        if invocation.client_request_token.as_deref() != Some(client_request_token) {
+            return Err(anyhow!(
+                "bedrock lookup returned a missing or different client request token"
+            ));
+        }
+        if !bedrock_model_identity_matches(
+            &descriptor.model_id,
+            &invocation.model_arn,
+            invocation_arn,
+        ) {
+            return Err(anyhow!(
+                "bedrock lookup returned a different model identity"
+            ));
+        }
         match invocation.status {
             BedrockAsyncStatus::InProgress => Err(anyhow!(
                 "bedrock async invoke {} is still in progress",
-                descriptor.invocation_arn
+                invocation_arn
             )),
             BedrockAsyncStatus::Failed => Err(anyhow!(
                 "bedrock async invoke {} reported a failed status",
-                descriptor.invocation_arn
+                invocation_arn
             )),
             BedrockAsyncStatus::Completed => {
                 let location = invocation.output_location.ok_or_else(|| {
@@ -449,9 +545,18 @@ where
                         "bedrock completed output is empty or exceeds the bound"
                     ));
                 }
-                String::from_utf8(output)
-                    .map(ProviderRecoveryTransportOutcome::AcceptedResponse)
-                    .map_err(|_| anyhow!("bedrock completed output is not valid UTF-8"))
+                let output: BedrockTextOutputEnvelope = serde_json::from_slice(&output)
+                    .map_err(|_| anyhow!("bedrock completed output schema is invalid"))?;
+                if output.assistant_text.is_empty()
+                    || output.assistant_text.len() > BEDROCK_MAX_OUTPUT_BYTES
+                {
+                    return Err(anyhow!(
+                        "bedrock completed assistant text is empty or exceeds the bound"
+                    ));
+                }
+                Ok(ProviderRecoveryTransportOutcome::AcceptedResponse(
+                    output.assistant_text,
+                ))
             }
         }
     }
@@ -464,6 +569,14 @@ mod bedrock_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    const INVOCATION_ARN: &str = "arn:aws:bedrock:us-east-1:123456789012:async-invoke/abc";
+    const RESUBMITTED_ARN: &str = "arn:aws:bedrock:us-east-1:123456789012:async-invoke/resubmitted";
+    const MODEL_ID: &str = "provider.test-text-model-v1:0";
+    const MODEL_ARN: &str =
+        "arn:aws:bedrock:us-east-1:123456789012:foundation-model/provider.test-text-model-v1:0";
+    const REQUEST_BODY: &str = r#"{"prompt":"exact private request"}"#;
+    const OUTPUT_LOCATION: &str = "s3://bucket/output";
+
     fn operation(payload: &str) -> PrivateProviderOperation {
         PrivateProviderOperation {
             operation_id: "bedrock-op".into(),
@@ -473,27 +586,47 @@ mod bedrock_tests {
     }
 
     fn descriptor() -> String {
+        descriptor_for(Some(INVOCATION_ARN))
+    }
+
+    fn descriptor_for(invocation_arn: Option<&str>) -> String {
         serde_json::json!({
-            "invocation_arn": "arn:aws:bedrock:us-east-1:acct:async-invoke/abc",
-            "model_id": "anthropic.claude-fable-5",
-            "request_body": "{\"prompt\":\"exact private request\"}",
-            "expected_output_location": "s3://bucket/output",
+            "invocation_arn": invocation_arn,
+            "model_id": MODEL_ID,
+            "request_body": REQUEST_BODY,
+            "expected_output_location": OUTPUT_LOCATION,
         })
         .to_string()
     }
 
+    fn output(text: &str) -> Vec<u8> {
+        serde_json::json!({"assistant_text": text})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct StartCall {
+        client_request_token: String,
+        model_id: String,
+        request_body: String,
+        output_location: BedrockOutputLocation,
+    }
+
     struct ScriptedApi {
         // Sequence of results for successive get_async_invoke calls.
-        gets: Mutex<Vec<Option<BedrockInvocation>>>,
-        started: Arc<Mutex<Vec<String>>>,
+        gets: Mutex<Vec<BedrockInvocation>>,
+        get_arns: Arc<Mutex<Vec<String>>>,
+        started: Arc<Mutex<Vec<StartCall>>>,
     }
 
     #[async_trait]
     impl BedrockAsyncInvokeApi for ScriptedApi {
-        async fn get_async_invoke(
-            &self,
-            _invocation_arn: &str,
-        ) -> Result<Option<BedrockInvocation>> {
+        async fn get_async_invoke(&self, invocation_arn: &str) -> Result<BedrockInvocation> {
+            self.get_arns
+                .lock()
+                .unwrap()
+                .push(invocation_arn.to_string());
             let mut gets = self.gets.lock().unwrap();
             if gets.is_empty() {
                 return Err(anyhow!("unexpected extra get_async_invoke call"));
@@ -504,15 +637,17 @@ mod bedrock_tests {
         async fn start_async_invoke(
             &self,
             client_request_token: &str,
-            _model_id: &str,
-            _request_body: &str,
-            _output_location: &BedrockOutputLocation,
+            model_id: &str,
+            request_body: &str,
+            output_location: &BedrockOutputLocation,
         ) -> Result<String> {
-            self.started
-                .lock()
-                .unwrap()
-                .push(client_request_token.to_string());
-            Ok("arn:aws:bedrock:us-east-1:acct:async-invoke/resubmitted".into())
+            self.started.lock().unwrap().push(StartCall {
+                client_request_token: client_request_token.to_string(),
+                model_id: model_id.to_string(),
+                request_body: request_body.to_string(),
+                output_location: output_location.clone(),
+            });
+            Ok(RESUBMITTED_ARN.into())
         }
     }
 
@@ -532,20 +667,32 @@ mod bedrock_tests {
         }
     }
 
-    fn completed() -> BedrockInvocation {
+    fn completed_for(invocation_arn: &str) -> BedrockInvocation {
         BedrockInvocation {
+            invocation_arn: invocation_arn.into(),
+            client_request_token: Some("client-request-token-9".into()),
+            model_arn: MODEL_ARN.into(),
             status: BedrockAsyncStatus::Completed,
-            output_location: Some(BedrockOutputLocation("s3://bucket/output".into())),
+            output_location: Some(BedrockOutputLocation(OUTPUT_LOCATION.into())),
+        }
+    }
+
+    fn completed() -> BedrockInvocation {
+        completed_for(INVOCATION_ARN)
+    }
+
+    fn scripted_api(gets: Vec<BedrockInvocation>) -> ScriptedApi {
+        ScriptedApi {
+            gets: Mutex::new(gets),
+            get_arns: Arc::new(Mutex::new(vec![])),
+            started: Arc::new(Mutex::new(vec![])),
         }
     }
 
     #[tokio::test]
     async fn attests_idempotency_and_retrieval() {
         let transport = BedrockProviderRecoveryTransport::new(
-            ScriptedApi {
-                gets: Mutex::new(vec![]),
-                started: Arc::new(Mutex::new(vec![])),
-            },
+            scripted_api(vec![]),
             FixedReader {
                 bytes: vec![],
                 reads: Arc::new(AtomicUsize::new(0)),
@@ -559,15 +706,11 @@ mod bedrock_tests {
 
     #[tokio::test]
     async fn retrieval_after_restart_returns_the_completed_output() {
-        let body = b"recovered assistant answer".to_vec();
         let reads = Arc::new(AtomicUsize::new(0));
         let transport = BedrockProviderRecoveryTransport::new(
-            ScriptedApi {
-                gets: Mutex::new(vec![Some(completed())]),
-                started: Arc::new(Mutex::new(vec![])),
-            },
+            scripted_api(vec![completed()]),
             FixedReader {
-                bytes: body.clone(),
+                bytes: output("recovered assistant answer"),
                 reads: reads.clone(),
             },
         );
@@ -584,43 +727,47 @@ mod bedrock_tests {
     }
 
     #[tokio::test]
-    async fn lost_submission_resubmits_idempotently_then_retrieves() {
-        let body = b"eventual answer".to_vec();
+    async fn unknown_arn_resubmits_exact_tuple_then_retrieves_by_returned_arn() {
         let started = Arc::new(Mutex::new(vec![]));
-        // First get: no record (lost). Second get: completed.
+        let get_arns = Arc::new(Mutex::new(vec![]));
         let transport = BedrockProviderRecoveryTransport::new(
             ScriptedApi {
-                gets: Mutex::new(vec![None, Some(completed())]),
+                gets: Mutex::new(vec![completed_for(RESUBMITTED_ARN)]),
+                get_arns: get_arns.clone(),
                 started: started.clone(),
             },
             FixedReader {
-                bytes: body.clone(),
+                bytes: output("eventual answer"),
                 reads: Arc::new(AtomicUsize::new(0)),
             },
         );
-        let payload = descriptor();
-        // First recovery attempt: lost record → idempotent resubmit, not yet complete.
+        let payload = descriptor_for(None);
+        // With no provider-generated ARN, querying would be fictional. Submit the
+        // exact durable tuple under the stable token and persist the returned ARN.
         let first = transport
             .retrieve_or_retry(operation(&payload))
             .await
-            .expect("lost submission returns durable continuation state");
+            .expect("unknown ARN returns durable continuation state");
         let updated_payload = match first {
             ProviderRecoveryTransportOutcome::Pending { recovery_payload } => recovery_payload,
             ProviderRecoveryTransportOutcome::AcceptedResponse(_) => {
-                panic!("lost submission cannot already have an accepted response")
+                panic!("unknown ARN cannot already have an accepted response")
             }
         };
         let updated = BedrockRecoveryDescriptor::parse(&updated_payload)
             .expect("returned invocation identity must be persistable");
-        assert_eq!(
-            updated.invocation_arn,
-            "arn:aws:bedrock:us-east-1:acct:async-invoke/resubmitted"
-        );
+        assert_eq!(updated.invocation_arn, Some(RESUBMITTED_ARN.to_string()));
         assert_eq!(
             started.lock().unwrap().as_slice(),
-            &["client-request-token-9".to_string()],
-            "resubmission must reuse the exact private client request token"
+            &[StartCall {
+                client_request_token: "client-request-token-9".into(),
+                model_id: MODEL_ID.into(),
+                request_body: REQUEST_BODY.into(),
+                output_location: BedrockOutputLocation(OUTPUT_LOCATION.into()),
+            }],
+            "resubmission must reuse the exact token/model/body/output tuple"
         );
+        assert!(get_arns.lock().unwrap().is_empty());
         // Second attempt: the invocation is now completed and retrievable.
         let second = transport
             .retrieve_or_retry(operation(&updated_payload))
@@ -633,6 +780,31 @@ mod bedrock_tests {
         ));
         // No second resubmission occurred.
         assert_eq!(started.lock().unwrap().len(), 1);
+        assert_eq!(get_arns.lock().unwrap().as_slice(), &[RESUBMITTED_ARN]);
+    }
+
+    #[tokio::test]
+    async fn known_arn_lookup_failure_never_resubmits() {
+        let started = Arc::new(Mutex::new(vec![]));
+        let get_arns = Arc::new(Mutex::new(vec![]));
+        let transport = BedrockProviderRecoveryTransport::new(
+            ScriptedApi {
+                gets: Mutex::new(vec![]),
+                get_arns: get_arns.clone(),
+                started: started.clone(),
+            },
+            FixedReader {
+                bytes: output("must not be read"),
+                reads: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
+        assert_eq!(get_arns.lock().unwrap().as_slice(), &[INVOCATION_ARN]);
+        assert!(started.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -640,10 +812,14 @@ mod bedrock_tests {
         for status in [BedrockAsyncStatus::InProgress, BedrockAsyncStatus::Failed] {
             let transport = BedrockProviderRecoveryTransport::new(
                 ScriptedApi {
-                    gets: Mutex::new(vec![Some(BedrockInvocation {
+                    gets: Mutex::new(vec![BedrockInvocation {
+                        invocation_arn: INVOCATION_ARN.into(),
+                        client_request_token: Some("client-request-token-9".into()),
+                        model_arn: MODEL_ARN.into(),
                         status,
                         output_location: None,
-                    })]),
+                    }]),
+                    get_arns: Arc::new(Mutex::new(vec![])),
                     started: Arc::new(Mutex::new(vec![])),
                 },
                 FixedReader {
@@ -663,12 +839,16 @@ mod bedrock_tests {
         let reads = Arc::new(AtomicUsize::new(0));
         let transport = BedrockProviderRecoveryTransport::new(
             ScriptedApi {
-                gets: Mutex::new(vec![Some(BedrockInvocation {
+                gets: Mutex::new(vec![BedrockInvocation {
+                    invocation_arn: INVOCATION_ARN.into(),
+                    client_request_token: Some("client-request-token-9".into()),
+                    model_arn: MODEL_ARN.into(),
                     status: BedrockAsyncStatus::Completed,
                     output_location: Some(BedrockOutputLocation(
                         "s3://attacker/substituted".into(),
                     )),
-                })]),
+                }]),
+                get_arns: Arc::new(Mutex::new(vec![])),
                 started: Arc::new(Mutex::new(vec![])),
             },
             FixedReader {
@@ -687,12 +867,85 @@ mod bedrock_tests {
     }
 
     #[tokio::test]
+    async fn substituted_invocation_token_or_model_is_rejected_before_readback() {
+        let substitutions = [
+            BedrockInvocation {
+                invocation_arn:
+                    "arn:aws:bedrock:us-east-1:123456789012:async-invoke/other".into(),
+                ..completed()
+            },
+            BedrockInvocation {
+                client_request_token: Some("different-token".into()),
+                ..completed()
+            },
+            BedrockInvocation {
+                model_arn:
+                    "arn:aws:bedrock:us-east-1:123456789012:foundation-model/provider.other-model-v1:0".into(),
+                ..completed()
+            },
+            BedrockInvocation {
+                model_arn: "arn:aws-cn:bedrock:us-east-1:123456789012:foundation-model/provider.test-text-model-v1:0".into(),
+                ..completed()
+            },
+            BedrockInvocation {
+                model_arn: "arn:aws:bedrock:us-west-2:123456789012:foundation-model/provider.test-text-model-v1:0".into(),
+                ..completed()
+            },
+            BedrockInvocation {
+                model_arn: "arn:aws:bedrock:us-east-1:123456789012:custom-model/provider.test-text-model-v1:0".into(),
+                ..completed()
+            },
+        ];
+        for substituted in substitutions {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let transport = BedrockProviderRecoveryTransport::new(
+                ScriptedApi {
+                    gets: Mutex::new(vec![substituted]),
+                    get_arns: Arc::new(Mutex::new(vec![])),
+                    started: Arc::new(Mutex::new(vec![])),
+                },
+                FixedReader {
+                    bytes: b"substituted output".to_vec(),
+                    reads: reads.clone(),
+                },
+            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
+            assert_eq!(reads.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_or_extended_output_schema_is_rejected() {
+        for bytes in [
+            b"raw provider bytes".to_vec(),
+            serde_json::json!({
+                "assistant_text": "answer",
+                "untrusted_extension": "must not be silently accepted"
+            })
+            .to_string()
+            .into_bytes(),
+        ] {
+            let transport = BedrockProviderRecoveryTransport::new(
+                scripted_api(vec![completed()]),
+                FixedReader {
+                    bytes,
+                    reads: Arc::new(AtomicUsize::new(0)),
+                },
+            );
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn malformed_recovery_descriptor_fails_closed() {
         let transport = BedrockProviderRecoveryTransport::new(
-            ScriptedApi {
-                gets: Mutex::new(vec![]),
-                started: Arc::new(Mutex::new(vec![])),
-            },
+            scripted_api(vec![]),
             FixedReader {
                 bytes: vec![],
                 reads: Arc::new(AtomicUsize::new(0)),
@@ -707,11 +960,23 @@ mod bedrock_tests {
         let bad = serde_json::json!({
             "invocation_arn": "arn:x",
             "model_id": "m",
-            "request_body": "b",
+            "request_body": "{}",
             "expected_output_location": "https://attacker.invalid/output",
         })
         .to_string();
         assert!(transport.retrieve_or_retry(operation(&bad)).await.is_err());
+
+        let non_object_body = serde_json::json!({
+            "invocation_arn": INVOCATION_ARN,
+            "model_id": MODEL_ID,
+            "request_body": "[]",
+            "expected_output_location": OUTPUT_LOCATION,
+        })
+        .to_string();
+        assert!(transport
+            .retrieve_or_retry(operation(&non_object_body))
+            .await
+            .is_err());
     }
 }
 

@@ -20,6 +20,7 @@ hsm-agent-runtime = { path = "../hsm-agent-runtime" }
 hsm-agent-transport = { path = "../hsm-agent-transport" }
 reqwest = { version = "0.12", features = ["json"] }
 serde_json = "1.0"
+sha2 = "0.10"
 tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "time"] }
 
 [dev-dependencies]

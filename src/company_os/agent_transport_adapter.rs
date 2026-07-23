@@ -34,14 +34,20 @@ use std::{
 
 use async_trait::async_trait;
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ProviderAttempt, RecoveryCapability, TransportError,
+    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, RecoveryCapability,
+    TransportError,
 };
 use serde_json::json;
 
 use crate::company_os::{
     provider_recovery::persist_provider_dispatch_intent,
-    tool_cycle_journal::ToolCycleJournalRunScope, tool_cycle_resume::ProviderRecoveryCapability,
+    tool_cycle_journal::ToolCycleJournalRunScope,
+    tool_cycle_resume::{CheckpointRecord, ProviderRecoveryCapability},
 };
+
+const MAX_PROVIDER_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
 
 /// Maps the transport crate's capability to the journal contract's. The two
 /// enums are deliberately duplicated (crate deps point monolith → crates);
@@ -68,20 +74,30 @@ pub trait DispatchIntentJournal: Send + Sync {
         operation_id: &str,
         idempotency_key: &str,
         recovery_payload: &str,
+        capability: RecoveryCapability,
     ) -> anyhow::Result<()>;
+
+    async fn persist_accepted_response(
+        &self,
+        session_id: &str,
+        turn: u64,
+        operation_id: &str,
+        response: &str,
+    ) -> anyhow::Result<()>;
+
+    async fn persist_finish(&self, session_id: &str, turn: u64) -> anyhow::Result<()>;
 }
 
 /// Production journal binding: persists through the run scope's encrypted
-/// `ProviderDispatchIntent` records. Capability is attested from transport
-/// configuration at construction — never from a model or tool argument.
+/// `ProviderDispatchIntent` records. Capability arrives on the trusted
+/// executor attempt so retry authority and journal evidence cannot diverge.
 pub struct RunScopeDispatchJournal {
     run: ToolCycleJournalRunScope,
-    capability: ProviderRecoveryCapability,
 }
 
 impl RunScopeDispatchJournal {
-    pub fn new(run: ToolCycleJournalRunScope, capability: ProviderRecoveryCapability) -> Self {
-        Self { run, capability }
+    pub fn new(run: ToolCycleJournalRunScope) -> Self {
+        Self { run }
     }
 }
 
@@ -94,6 +110,7 @@ impl DispatchIntentJournal for RunScopeDispatchJournal {
         operation_id: &str,
         idempotency_key: &str,
         recovery_payload: &str,
+        capability: RecoveryCapability,
     ) -> anyhow::Result<()> {
         let scope = self.run.call(turn);
         if scope.key().session_id != session_id {
@@ -106,9 +123,43 @@ impl DispatchIntentJournal for RunScopeDispatchJournal {
             operation_id,
             idempotency_key,
             recovery_payload,
-            self.capability,
+            to_journal_capability(capability),
         )
         .await
+    }
+
+    async fn persist_accepted_response(
+        &self,
+        session_id: &str,
+        turn: u64,
+        operation_id: &str,
+        response: &str,
+    ) -> anyhow::Result<()> {
+        let scope = self.run.call(turn);
+        if scope.key().session_id != session_id {
+            anyhow::bail!("accepted response session mismatch");
+        }
+        scope
+            .append(&CheckpointRecord::ProviderAcceptedResponse {
+                key: scope.key().clone(),
+                operation_id: operation_id.to_owned(),
+                response: response.to_owned(),
+            })
+            .await
+            .map(|_| ())
+    }
+
+    async fn persist_finish(&self, session_id: &str, turn: u64) -> anyhow::Result<()> {
+        let scope = self.run.call(turn);
+        if scope.key().session_id != session_id {
+            anyhow::bail!("provider finish session mismatch");
+        }
+        scope
+            .append(&CheckpointRecord::ProviderFinish {
+                key: scope.key().clone(),
+            })
+            .await
+            .map(|_| ())
     }
 }
 
@@ -168,10 +219,11 @@ pub struct HttpChatService {
 impl HttpChatService {
     /// `journal: None` is for tests and non-governed development only;
     /// production construction goes through [`Self::with_journal`].
+    #[cfg(test)]
     pub fn new(config: ChatTransportConfig) -> Self {
         Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http: provider_http_client(),
                 config,
                 journal: None,
             }),
@@ -184,12 +236,21 @@ impl HttpChatService {
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http: provider_http_client(),
                 config,
                 journal: Some(journal),
             }),
         }
     }
+}
+
+fn provider_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        // A redirect after journal-before-dispatch creates a second boundary
+        // crossing with different authority and can forward request material.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("static provider HTTP client configuration must build")
 }
 
 /// Splits a `{session_id}:{turn}` idempotency key (CycleKey format). The
@@ -222,33 +283,42 @@ async fn dispatch(
         "messages": attempt
             .messages
             .iter()
-            .map(|message| {
-                json!({
-                    "role": match message.role {
-                        hsm_agent_transport::ChatRole::System => "system",
-                        hsm_agent_transport::ChatRole::User => "user",
-                        hsm_agent_transport::ChatRole::Assistant => "assistant",
-                    },
-                    "content": message.content,
-                })
-            })
+            .map(openai_message)
             .collect::<Vec<_>>(),
+        "tools": attempt.tools.iter().map(|tool| json!({
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            }
+        })).collect::<Vec<_>>(),
         "stream": false,
     });
 
     // 1. Journal-before-dispatch. A failure here means the request never
     //    left: NotDispatched, safely retryable by any capability.
+    let payload = serde_json::to_vec(&body).map_err(|error| {
+        TransportError::not_dispatched(format!("provider request could not be encoded: {error}"))
+    })?;
+    if payload.len() > MAX_PROVIDER_REQUEST_BODY_BYTES {
+        return Err(TransportError::not_dispatched(format!(
+            "provider request body exceeds {MAX_PROVIDER_REQUEST_BODY_BYTES} bytes"
+        )));
+    }
+    let cycle = split_cycle_key(&attempt.idempotency_key)?;
+    let operation_id = format!("chat:{}:a{}", attempt.idempotency_key, attempt.attempt);
     if let Some(journal) = &inner.journal {
-        let (session_id, turn) = split_cycle_key(&attempt.idempotency_key)?;
-        let operation_id = format!("chat:{}:a{}", attempt.idempotency_key, attempt.attempt);
-        let payload = body.to_string();
+        let (session_id, turn) = cycle;
+        let recovery_payload = String::from_utf8_lossy(&payload);
         journal
             .persist_intent(
                 session_id,
                 turn,
                 &operation_id,
                 &attempt.idempotency_key,
-                &payload,
+                &recovery_payload,
+                attempt.recovery_capability,
             )
             .await
             .map_err(|error| {
@@ -268,7 +338,8 @@ async fn dispatch(
         .post(&url)
         .timeout(inner.config.request_timeout)
         .header("Idempotency-Key", &attempt.idempotency_key)
-        .json(&body);
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload);
     if let Some(api_key) = &inner.config.api_key {
         request = request.bearer_auth(api_key);
     }
@@ -286,20 +357,53 @@ async fn dispatch(
     // 3. Classify the provider's answer.
     let status = response.status();
     if status.is_success() {
-        let parsed: serde_json::Value = response.json().await.map_err(|error| {
-            // The provider ACCEPTED and answered; we just cannot read it.
-            // Retrying would re-run an operation that already succeeded.
+        let bytes = read_response_limited(response, MAX_PROVIDER_RESPONSE_BODY_BYTES)
+            .await
+            .map_err(|error| {
+                // The provider ACCEPTED and answered; we just cannot read it.
+                // Retrying would re-run an operation that already succeeded.
+                TransportError::ambiguous(format!(
+                    "provider accepted the request but the response was unreadable: {error}"
+                ))
+            })?;
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
             TransportError::ambiguous(format!(
                 "provider accepted the request but the response was unreadable: {error}"
             ))
         })?;
-        let Some(message) = parsed["choices"][0]["message"]["content"].as_str() else {
+        let message = parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let tool_calls = parse_provider_tool_calls(&parsed)?;
+        if message.is_empty() && tool_calls.is_empty() {
             return Err(TransportError::ambiguous(
-                "provider accepted the request but returned no message content",
+                "provider accepted the request but returned neither message content nor tool calls",
             ));
-        };
+        }
+        if let Some(journal) = &inner.journal {
+            let (session_id, turn) = cycle;
+            let response_payload = String::from_utf8_lossy(&bytes);
+            journal
+                .persist_accepted_response(session_id, turn, &operation_id, &response_payload)
+                .await
+                .map_err(|error| {
+                    TransportError::ambiguous(format!(
+                        "provider response was accepted but durable response evidence failed: {error:#}"
+                    ))
+                })?;
+            journal
+                .persist_finish(session_id, turn)
+                .await
+                .map_err(|error| {
+                    TransportError::ambiguous(format!(
+                        "provider response was accepted but durable finish evidence failed: {error:#}"
+                    ))
+                })?;
+        }
         return Ok(ChatResponse {
-            message: message.to_owned(),
+            message,
+            tool_calls,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
         });
     }
@@ -310,22 +414,124 @@ async fn dispatch(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_secs);
-    let preview: String = response
-        .text()
-        .await
-        .unwrap_or_default()
-        .chars()
-        .take(512)
-        .collect();
-    let transient = status.as_u16() == 408 || status.as_u16() == 429 || status.is_server_error();
-    let mut error = TransportError::provider_rejected(
-        format!("provider rejected request: {status}: {preview}"),
-        !transient,
-    );
+    let preview = read_response_preview(response, MAX_PROVIDER_ERROR_PREVIEW_BYTES).await;
+    let message = format!("provider rejected request: {status}: {preview}");
+    // Only a rate-limit response proves a retryable rejection generically.
+    // A timeout or 5xx may have been emitted by a proxy after the provider
+    // accepted the turn, so classify it Ambiguous and let recovery capability
+    // decide whether replay is allowed.
+    let mut error = if status.as_u16() == 429 {
+        TransportError::provider_rejected(message, false)
+    } else if status.is_client_error() && status.as_u16() != 408 {
+        TransportError::provider_rejected(message, true)
+    } else {
+        TransportError::ambiguous(message)
+    };
     if let Some(delay) = retry_after {
         error = error.with_server_delay(delay);
     }
     Err(error)
+}
+
+async fn read_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("response exceeds {max_bytes} bytes"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response exceeds {max_bytes} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_response_preview(mut response: reqwest::Response, max_bytes: usize) -> String {
+    let mut bytes = Vec::new();
+    while bytes.len() < max_bytes {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        let remaining = max_bytes - bytes.len();
+        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if chunk.len() > remaining {
+            bytes.extend_from_slice(b"\n[truncated]");
+            break;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn openai_message(message: &hsm_agent_transport::ChatMessage) -> serde_json::Value {
+    if message.role == ChatRole::Tool {
+        return json!({
+            "role": "tool",
+            "tool_call_id": message.tool_call_id,
+            "content": message.content,
+        });
+    }
+    if !message.tool_calls.is_empty() {
+        return json!({
+            "role": "assistant",
+            "content": if message.content.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(message.content.clone())
+            },
+            "tool_calls": message.tool_calls.iter().map(|call| json!({
+                "id": call.id,
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": call.arguments,
+                }
+            })).collect::<Vec<_>>(),
+        });
+    }
+    json!({
+        "role": match message.role {
+            ChatRole::System => "system",
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+            ChatRole::Tool => unreachable!("tool handled above"),
+        },
+        "content": message.content,
+    })
+}
+
+fn parse_provider_tool_calls(
+    parsed: &serde_json::Value,
+) -> Result<Vec<ProviderToolCall>, TransportError> {
+    let Some(calls) = parsed["choices"][0]["message"]["tool_calls"].as_array() else {
+        return Ok(Vec::new());
+    };
+    calls
+        .iter()
+        .map(|call| {
+            let id = call["id"].as_str();
+            let name = call["function"]["name"].as_str();
+            let arguments = call["function"]["arguments"].as_str();
+            match (id, name, arguments) {
+                (Some(id), Some(name), Some(arguments)) if !id.is_empty() && !name.is_empty() => {
+                    Ok(ProviderToolCall {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                        arguments: arguments.to_owned(),
+                    })
+                }
+                _ => Err(TransportError::ambiguous(
+                    "provider accepted the request but returned a malformed tool call",
+                )),
+            }
+        })
+        .collect()
 }
 
 impl Service<ProviderAttempt> for HttpChatService {
@@ -358,6 +564,7 @@ mod tests {
     struct FakeJournal {
         log: Arc<Mutex<Vec<String>>>,
         fail: bool,
+        fail_completion: bool,
     }
 
     #[async_trait]
@@ -369,13 +576,41 @@ mod tests {
             operation_id: &str,
             idempotency_key: &str,
             _recovery_payload: &str,
+            capability: RecoveryCapability,
         ) -> anyhow::Result<()> {
             if self.fail {
                 anyhow::bail!("journal unavailable");
             }
             self.log.lock().unwrap().push(format!(
-                "intent session={session_id} turn={turn} op={operation_id} key={idempotency_key}"
+                "intent session={session_id} turn={turn} op={operation_id} key={idempotency_key} capability={capability:?}"
             ));
+            Ok(())
+        }
+
+        async fn persist_accepted_response(
+            &self,
+            session_id: &str,
+            turn: u64,
+            operation_id: &str,
+            _response: &str,
+        ) -> anyhow::Result<()> {
+            if self.fail || self.fail_completion {
+                anyhow::bail!("journal unavailable");
+            }
+            self.log.lock().unwrap().push(format!(
+                "accepted session={session_id} turn={turn} op={operation_id}"
+            ));
+            Ok(())
+        }
+
+        async fn persist_finish(&self, session_id: &str, turn: u64) -> anyhow::Result<()> {
+            if self.fail {
+                anyhow::bail!("journal unavailable");
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("finish session={session_id} turn={turn}"));
             Ok(())
         }
     }
@@ -383,10 +618,9 @@ mod tests {
     fn attempt(key: &str) -> ProviderAttempt {
         let (events, _stream) = EventSink::channel("test-session".to_owned());
         ProviderAttempt {
-            messages: vec![ChatMessage {
-                role: ChatRole::User,
-                content: "hello".to_owned(),
-            }],
+            messages: vec![ChatMessage::text(ChatRole::User, "hello")],
+            tools: Vec::new(),
+            recovery_capability: RecoveryCapability::ReconcileOnly,
             idempotency_key: key.to_owned(),
             attempt: 1,
             max_attempts: 3,
@@ -441,17 +675,20 @@ mod tests {
         let journal = Arc::new(FakeJournal {
             log: Arc::clone(&log),
             fail: false,
+            fail_completion: false,
         });
         let service = HttpChatService::with_journal(config(base_url), journal);
         let response = call(&service, "sess:4").await.unwrap();
         assert_eq!(response.message, "hi there");
         let entries = log.lock().unwrap().clone();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 4);
         assert!(
             entries[0].starts_with("intent session=sess turn=4 op=chat:sess:4:a1"),
             "journal must precede dispatch: {entries:?}"
         );
         assert_eq!(entries[1], "http");
+        assert!(entries[2].starts_with("accepted session=sess turn=4 op=chat:sess:4:a1"));
+        assert_eq!(entries[3], "finish session=sess turn=4");
     }
 
     #[tokio::test]
@@ -462,12 +699,37 @@ mod tests {
         let journal = Arc::new(FakeJournal {
             log: Arc::clone(&log),
             fail: true,
+            fail_completion: false,
         });
         let service = HttpChatService::with_journal(config(base_url), journal);
         let error = call(&service, "sess:1").await.unwrap_err();
         assert_eq!(error.boundary, BoundaryOutcome::NotDispatched);
         // No HTTP request was made at all.
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn accepted_response_without_durable_completion_fails_ambiguous() {
+        let (base_url, log) =
+            serve(Router::new().route("/v1/chat/completions", post(|| async { ok_completion() })))
+                .await;
+        let journal = Arc::new(FakeJournal {
+            log: Arc::clone(&log),
+            fail: false,
+            fail_completion: true,
+        });
+        let service = HttpChatService::with_journal(config(base_url), journal);
+        let error = call(&service, "sess:9").await.unwrap_err();
+        assert_eq!(error.boundary, BoundaryOutcome::Ambiguous);
+        assert!(error.message.contains("durable response evidence failed"));
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| *entry == "http")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -497,7 +759,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_error_is_permanent_server_error_is_transient() {
+    async fn client_error_is_permanent_server_error_is_ambiguous() {
         let (base_url, _log) = serve(Router::new().route(
             "/v1/chat/completions",
             post(|body: String| async move {
@@ -516,10 +778,7 @@ mod tests {
         let error = dispatch(Arc::clone(&service.inner), transient)
             .await
             .unwrap_err();
-        assert_eq!(
-            error.boundary,
-            BoundaryOutcome::ProviderRejected { permanent: false }
-        );
+        assert_eq!(error.boundary, BoundaryOutcome::Ambiguous);
 
         let mut permanent = attempt("sess:2");
         permanent.messages[0].content = "permanent".to_owned();
@@ -574,6 +833,7 @@ mod tests {
         let journal = Arc::new(FakeJournal {
             log: Arc::clone(&log),
             fail: false,
+            fail_completion: false,
         });
         let service = HttpChatService::with_journal(config(base_url), journal);
         for bad in ["no-colon", "sess:", ":7", "sess:notanumber"] {
@@ -584,7 +844,7 @@ mod tests {
     }
 
     /// Full stack over real HTTP: executor → capability-gated retry → this
-    /// service → axum server. A 500-then-200 script must succeed after one
+    /// service → axum server. A 429-then-200 script must succeed after one
     /// retry, with a fresh dispatch intent journaled per crossing.
     #[tokio::test]
     async fn full_stack_retries_transient_failures_over_real_http() {
@@ -598,7 +858,7 @@ mod tests {
                     let mut count = hits.lock().unwrap();
                     *count += 1;
                     if *count == 1 {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "first fails").into_response()
+                        (StatusCode::TOO_MANY_REQUESTS, "first rate limited").into_response()
                     } else {
                         ok_completion().into_response()
                     }
@@ -609,9 +869,14 @@ mod tests {
         let journal = Arc::new(FakeJournal {
             log: Arc::clone(&log),
             fail: false,
+            fail_completion: false,
         });
         let service = HttpChatService::with_journal(config(base_url), journal);
-        let executor = ProviderTurnExecutor::new(service, RecoveryCapability::ReconcileOnly);
+        let executor = ProviderTurnExecutor::new(
+            service,
+            RecoveryCapability::ReconcileOnly,
+            hsm_agent_transport::DurableTurnCursor::fresh(),
+        );
         let (agent, _events) = Agent::builder(executor)
             .session_id("stack-session")
             .build()
@@ -620,8 +885,8 @@ mod tests {
         assert_eq!(result.final_message, "hi there");
         assert_eq!(*hits.lock().unwrap(), 2);
         let entries = log.lock().unwrap().clone();
-        // intent, http (500), intent, http (200) — one durable intent per
-        // boundary crossing, same idempotency key, distinct attempt ids.
+        // intent, http (429), intent, http (200), accepted, finish — one
+        // durable intent per crossing and durable completion after success.
         let intents: Vec<&String> = entries
             .iter()
             .filter(|entry| entry.starts_with("intent"))
@@ -653,7 +918,11 @@ mod tests {
         ))
         .await;
         let service = HttpChatService::new(config(base_url));
-        let executor = ProviderTurnExecutor::new(service, RecoveryCapability::ReconcileOnly);
+        let executor = ProviderTurnExecutor::new(
+            service,
+            RecoveryCapability::ReconcileOnly,
+            hsm_agent_transport::DurableTurnCursor::fresh(),
+        );
         let (agent, _events) = Agent::new(executor).unwrap();
         let outcome = agent.prompt("hello").await.unwrap().result().await;
         assert!(matches!(

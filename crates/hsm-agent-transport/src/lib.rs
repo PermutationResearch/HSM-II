@@ -41,7 +41,8 @@ pub mod retry;
 pub use tower;
 
 pub use attempt::{
-    BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, TransportError,
+    BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
+    TransportError,
 };
-pub use executor::ProviderTurnExecutor;
+pub use executor::{DurableTurnCursor, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal};
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};
