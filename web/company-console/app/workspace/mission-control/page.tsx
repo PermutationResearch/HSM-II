@@ -16,6 +16,8 @@ import type {
 } from "@/app/lib/hsm-api-types";
 import {
   useAdmissionControl,
+  useAdmissionCoordinationEvidence,
+  useAdmissionLeaseConflicts,
   useConfirmAdmissionPolicy,
   usePreviewAdmissionPolicy,
 } from "@/app/lib/hsm-queries";
@@ -95,6 +97,8 @@ export default function WorkspaceMissionControlPage() {
   const { apiBase, companyId } = useWorkspace();
   const [agentRef, setAgentRef] = useState("codex");
   const admission = useAdmissionControl(apiBase, companyId, agentRef);
+  const leaseEvidence = useAdmissionLeaseConflicts(apiBase, companyId);
+  const coordinationEvidence = useAdmissionCoordinationEvidence(apiBase, companyId);
   const preview = usePreviewAdmissionPolicy(apiBase, companyId ?? "");
   const confirm = useConfirmAdmissionPolicy(apiBase, companyId ?? "");
   const [autonomyEnabled, setAutonomyEnabled] = useState(false);
@@ -320,6 +324,127 @@ export default function WorkspaceMissionControlPage() {
             ) : null}
           </CardContent>
         </Card>
+      </section>
+
+      <section aria-labelledby="parallel-safety-title" className="space-y-4" data-testid="admission-parallel-safety">
+        <div>
+          <h2 id="parallel-safety-title" className="text-lg font-semibold">Parallel-safety evidence</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Broker-backed file leases and coordination acknowledgements are the evidence for widening parallel work.
+            Chat and presence never grant authority; these views change nothing.
+          </p>
+        </div>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card className="border-admin-border bg-card/80" data-testid="admission-lease-evidence">
+            <CardHeader>
+              <CardTitle className="text-base">File leases</CardTitle>
+              <CardDescription>
+                Exclusive holds right now and acquisition conflicts from the last 24 hours.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm">
+              {leaseEvidence.isLoading ? <p className="text-muted-foreground">Checking the lease ledger…</p> : null}
+              {leaseEvidence.error ? (
+                <p role="alert" className="text-destructive">
+                  {leaseEvidence.error instanceof Error ? leaseEvidence.error.message : String(leaseEvidence.error)}
+                </p>
+              ) : null}
+              {leaseEvidence.data ? (
+                <>
+                  {leaseEvidence.data.truncated ? <Badge variant="outline">Truncated list</Badge> : null}
+                  <div>
+                    <h3 className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">
+                      Active exclusive holds · {leaseEvidence.data.active_exclusive.length}
+                    </h3>
+                    {leaseEvidence.data.active_exclusive.length ? (
+                      <ul className="mt-2 space-y-1">
+                        {leaseEvidence.data.active_exclusive.map((lease) => (
+                          <li key={`${lease.agent_id}:${lease.path}`} className="flex flex-wrap items-baseline gap-x-2">
+                            <span className="break-all font-mono text-xs">{lease.path}</span>
+                            <span className="text-xs text-muted-foreground">
+                              held by {lease.agent_id} until {new Date(lease.expires_at).toLocaleTimeString()}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-muted-foreground">No file is exclusively held right now.</p>
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">
+                      Recent conflicts · {leaseEvidence.data.recent_conflicts.length}
+                    </h3>
+                    {leaseEvidence.data.recent_conflicts.length ? (
+                      <ul className="mt-2 space-y-1">
+                        {leaseEvidence.data.recent_conflicts.map((conflict, index) => (
+                          <li key={`${conflict.agent_id}:${conflict.path}:${index}`} className="flex flex-wrap items-baseline gap-x-2">
+                            <span className="break-all font-mono text-xs">{conflict.path}</span>
+                            <span className="text-xs text-muted-foreground">
+                              refused for {conflict.agent_id} at {new Date(conflict.at).toLocaleTimeString()}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-muted-foreground">No lease conflicts in the last 24 hours.</p>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card className="border-admin-border bg-card/80" data-testid="admission-coordination-evidence">
+            <CardHeader>
+              <CardTitle className="text-base">Coordination health</CardTitle>
+              <CardDescription>
+                {coordinationEvidence.data
+                  ? `Delivery and acknowledgement evidence per active channel, last ${coordinationEvidence.data.window_hours} hours. Overdue means unacknowledged past ${coordinationEvidence.data.ack_deadline_minutes} minutes.`
+                  : "Delivery and acknowledgement evidence per active channel."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm">
+              {coordinationEvidence.isLoading ? <p className="text-muted-foreground">Checking channel evidence…</p> : null}
+              {coordinationEvidence.error ? (
+                <p role="alert" className="text-destructive">
+                  {coordinationEvidence.error instanceof Error
+                    ? coordinationEvidence.error.message
+                    : String(coordinationEvidence.error)}
+                </p>
+              ) : null}
+              {coordinationEvidence.data ? (
+                coordinationEvidence.data.channels.length ? (
+                  <>
+                  {coordinationEvidence.data.truncated ? <Badge variant="outline">Truncated list</Badge> : null}
+                  <ul className="space-y-3">
+                    {coordinationEvidence.data.channels.map((channel) => (
+                      <li key={channel.channel_id} className="space-y-1 border-t border-admin-border pt-3 first:border-t-0 first:pt-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{channel.name ?? channel.bead_id ?? channel.kind}</span>
+                          <Badge variant="outline">{channel.kind}</Badge>
+                          {channel.unacked_overdue > 0 ? (
+                            <Badge variant="destructive">{channel.unacked_overdue} overdue</Badge>
+                          ) : null}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {channel.messages} message{channel.messages === 1 ? "" : "s"} from {channel.distinct_senders} sender
+                          {channel.distinct_senders === 1 ? "" : "s"} · {channel.acked_messages} acknowledged
+                          {channel.max_delivery_lag != null && channel.max_delivery_lag > 0
+                            ? ` · worst delivery lag ${channel.max_delivery_lag}`
+                            : ""}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">No channel activity in the window.</p>
+                )
+              ) : null}
+            </CardContent>
+          </Card>
+        </div>
       </section>
 
       {admission.data ? (

@@ -38,6 +38,8 @@ import type {
   HsmTaskRow,
   HsmMissionControlSummary,
   HsmAdmissionControl,
+  HsmAdmissionCoordination,
+  HsmAdmissionLeaseConflicts,
   HsmAdmissionPolicyInput,
   HsmAdmissionPolicyPreview,
   HsmCompanyHealth,
@@ -664,6 +666,38 @@ export function useAdmissionControl(apiBase: string, companyId: string | null, a
       return j as HsmAdmissionControl;
     },
     enabled: !!companyId && !!agentRef.trim(),
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionLeaseConflicts(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-lease-conflicts", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/lease-conflicts`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission lease-conflicts ${r.status}`));
+      return j as HsmAdmissionLeaseConflicts;
+    },
+    enabled: !!companyId,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionCoordinationEvidence(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-coordination-evidence", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/coordination-evidence`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission coordination-evidence ${r.status}`));
+      return j as HsmAdmissionCoordination;
+    },
+    enabled: !!companyId,
     refetchInterval: 10_000,
   });
 }

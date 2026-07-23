@@ -401,6 +401,38 @@ export type HsmAdmissionPolicyPreview = {
   note: string;
 };
 
+/** `GET /api/company/companies/:id/admission-control/lease-conflicts` */
+export type HsmAdmissionLeaseConflicts = {
+  schema: "company_os.admission_lease_conflicts.v1";
+  active_exclusive: { path: string; agent_id: string; mode: string; expires_at: string }[];
+  recent_conflicts: { path: string; agent_id: string; detail: Record<string, unknown>; at: string }[];
+  truncated: boolean;
+};
+
+/** `GET /api/company/companies/:id/admission-control/coordination-evidence` */
+export type HsmAdmissionCoordinationChannel = {
+  channel_id: string;
+  kind: string;
+  name: string | null;
+  bead_id: string | null;
+  messages: number;
+  distinct_senders: number;
+  head_sequence: number;
+  last_message_at: string;
+  acked_messages: number;
+  unacked_overdue: number;
+  delivery_cursors: number;
+  max_delivery_lag: number | null;
+};
+
+export type HsmAdmissionCoordination = {
+  schema: "company_os.admission_coordination.v1";
+  window_hours: number;
+  ack_deadline_minutes: number;
+  truncated: boolean;
+  channels: HsmAdmissionCoordinationChannel[];
+};
+
 /** `GET /api/company/companies/:id/spend/summary` */
 export type HsmSpendSummaryRow = {
   company_id: string;
