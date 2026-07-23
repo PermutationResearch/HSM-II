@@ -1028,3 +1028,52 @@ mod tests {
         drop(McpBuilder::default());
     }
 }
+
+#[cfg(test)]
+mod real_server_interop {
+    use super::*;
+    use hsm_agent_tools::mcp_config::McpServer;
+    use serde_json::{Map, Value};
+    use std::time::Duration;
+
+    /// Installed real-world interop evidence for bead
+    /// `hsm-nanocodex-mcp-tool-search-ls8`: the governed stdio transport
+    /// against the official `@modelcontextprotocol/server-sequential-thinking`
+    /// reference server (side-effect-free tool), launched through npx from
+    /// the local cache. The pinned protocol version `2024-11-05` is what the
+    /// installed server empirically echoes — the explicit-version posture
+    /// means this pin is recorded evidence, not a baked default.
+    #[tokio::test]
+    #[ignore = "requires the npx-cached official reference MCP server; run with --ignored"]
+    async fn official_reference_server_handshake_discovery_and_call() {
+        let config = McpServer::stdio("npx")
+            .args(["-y", "@modelcontextprotocol/server-sequential-thinking"])
+            .startup_timeout(Duration::from_secs(60))
+            .tool_timeout(Duration::from_secs(30));
+        let (entries, connection) = connect_stdio("seq", &config, "2024-11-05")
+            .await
+            .expect("real-server stdio connect");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.canonical_name == "mcp__seq__sequentialthinking"),
+            "discovered: {:?}",
+            entries
+                .iter()
+                .map(|entry| entry.canonical_name.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let mut arguments = Map::new();
+        arguments.insert("thought".into(), Value::String("interop probe".into()));
+        arguments.insert("nextThoughtNeeded".into(), Value::Bool(false));
+        arguments.insert("thoughtNumber".into(), Value::from(1));
+        arguments.insert("totalThoughts".into(), Value::from(1));
+        let result = connection
+            .call_tool("sequentialthinking", arguments)
+            .await
+            .expect("real-server tool call");
+        assert!(!result.is_error, "{}", result.text);
+        assert!(!result.content.is_empty());
+    }
+}
