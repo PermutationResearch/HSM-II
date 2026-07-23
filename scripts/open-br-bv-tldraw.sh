@@ -102,6 +102,20 @@ else
   printf '%s\n' 'Company OS is unavailable; opening the cached br/bv board instead.'
 fi
 
+# Window raising is cosmetic. Exact-window AXRaise needs macOS Accessibility
+# for the process running osascript; when that grant is absent, fall back to
+# app-level activation (no assistive access required) instead of failing the
+# whole run after the canvas has already been rendered.
+raise_map_window() {
+  local window_index="$1"
+  if ! osascript \
+    -e "tell application \"System Events\" to tell process \"tldraw offline\" to perform action \"AXRaise\" of window ${window_index}" \
+    -e 'tell application "System Events" to tell process "tldraw offline" to set frontmost to true' >/dev/null 2>&1; then
+    open -a "$app_path"
+    printf '%s\n' "note: exact-window raise needs Accessibility access for this process; activated the app instead (window ${window_index} may not be frontmost)." >&2
+  fi
+}
+
 read_server() {
   [[ -f "$server_json" ]] || return 1
   canvas_port=$(jq -r '.port // empty' "$server_json")
@@ -231,9 +245,7 @@ if [[ "$degraded_mode" -eq 1 ]]; then
   focus_order=$(printf '%s' "$focus_doc" | jq -r '.result.focusOrder // empty')
   [[ "$focus_order" =~ ^[0-9]+$ ]] || { printf '%s\n' 'tldraw could not resolve the cached BR/BV window' >&2; exit 1; }
   window_index=$((focus_order + 1))
-  osascript \
-    -e "tell application \"System Events\" to tell process \"tldraw offline\" to perform action \"AXRaise\" of window ${window_index}" \
-    -e 'tell application "System Events" to tell process "tldraw offline" to set frontmost to true' >/dev/null
+  raise_map_window "$window_index"
   read -r final_processes final_renderers final_rss_kb < <(tldraw_process_stats)
   final_rss_mb=$(((final_rss_kb + 1023) / 1024))
   printf 'cached br/bv tldraw opened: window=%s · processes=%s · renderers=%s · rss≈%sMB\n' \
@@ -255,9 +267,7 @@ focus_doc=$(search_api "const docs = await api.getDocs(); return docs.find(doc =
 focus_order=$(printf '%s' "$focus_doc" | jq -r '.result.focusOrder // empty')
 [[ "$focus_order" =~ ^[0-9]+$ ]] || { printf '%s\n' 'tldraw could not resolve the populated document window' >&2; exit 1; }
 window_index=$((focus_order + 1))
-osascript \
-  -e "tell application \"System Events\" to tell process \"tldraw offline\" to perform action \"AXRaise\" of window ${window_index}" \
-  -e 'tell application "System Events" to tell process "tldraw offline" to set frontmost to true' >/dev/null
+raise_map_window "$window_index"
 read -r final_processes final_renderers final_rss_kb < <(tldraw_process_stats)
 final_rss_mb=$(((final_rss_kb + 1023) / 1024))
 printf 'br/bv tldraw opened: %s · window=%s · processes=%s · renderers=%s · rss≈%sMB\n' \
