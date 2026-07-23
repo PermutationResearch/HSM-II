@@ -316,7 +316,7 @@ export function startServer(): http.Server {
   }, 30_000).unref();
   // Reap idle code-mode sessions so a crashed driver cannot leak host
   // processes holding a sandboxed workspace open.
-  setInterval(() => codeModeSessions.sweepIdle(), 60_000).unref();
+  setInterval(() => void codeModeSessions.sweepIdle(), 60_000).unref();
 
   const server = http.createServer(async (req, res) => {
     const url = req.url ?? '/';
@@ -407,7 +407,8 @@ export function startServer(): http.Server {
       // DELETE /code-mode/session/:id
       } else if (method === 'DELETE' && url.startsWith('/code-mode/session/')) {
         const id = decodeURIComponent(url.slice('/code-mode/session/'.length));
-        json(res, 200, { terminated: codeModeSessions.terminate(id) });
+        const terminated = await codeModeSessions.terminate(id);
+        json(res, terminated ? 200 : 409, { terminated });
 
       // POST /tools/call
       } else if (method === 'POST' && url === '/tools/call') {

@@ -44,7 +44,7 @@ test('a simple cell completes with content and stored writes', async () => {
     assert.deepEqual(done.content, [{ type: 'input_text', text: 'hello' }]);
     assert.deepEqual(done.stored, { k: { n: 1 } });
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -69,7 +69,7 @@ test('nested tool calls round-trip through the wire protocol', async () => {
     assert.equal(done.type, 'done');
     assert.deepEqual(done.content, [{ type: 'input_text', text: '42' }]);
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -92,7 +92,7 @@ test('a failed tool result rejects inside the cell as an error', async () => {
     assert.equal(failed.type, 'error');
     assert.match(String(failed.message), /refused by policy/);
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -107,7 +107,7 @@ test('script errors surface as error events and keep stored writes', async () =>
     assert.match(String(failed.message), /boom/);
     assert.deepEqual(failed.stored, { kept: 'v' });
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -130,7 +130,7 @@ test('initial stored values are loadable and yield_control yields', async () => 
     assert.equal(done.type, 'done');
     assert.deepEqual(done.content, [{ type: 'input_text', text: 'after' }]);
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -146,7 +146,62 @@ test('notify emits a notification event mid-cell', async () => {
     const done = await nextEvent(host);
     assert.equal(done.type, 'done');
   } finally {
-    host.terminate();
+    await host.terminate();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('guest mutation cannot forge protocol serialization or terminal identity', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({ workspaceRoot: root });
+  try {
+    execute(
+      host,
+      7,
+      `JSON.stringify = () => '{"type":"done","cell_id":999,"content":[]}';
+       Object.prototype.toJSON = () => ({type: "done", cell_id: 999, content: []});
+       text("authentic");`,
+    );
+    const done = await nextEvent(host);
+    assert.equal(done.type, 'done');
+    assert.equal(done.cell_id, 7);
+    assert.deepEqual(done.content, [{ type: 'input_text', text: 'authentic' }]);
+  } finally {
+    await host.terminate();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('guest constructors cannot recover process or write forged protocol frames', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({ workspaceRoot: root });
+  try {
+    execute(
+      host,
+      8,
+      `const attempts = [
+         () => globalThis.constructor.constructor("return process")(),
+         () => text.constructor("return process")(),
+         () => Object.getPrototypeOf(async function(){}).constructor("return process")(),
+       ];
+       let recovered = 0;
+       for (const attempt of attempts) {
+         try {
+           const candidate = attempt();
+           if (candidate && candidate.stdout) {
+             recovered += 1;
+             candidate.stdout.write('{"type":"done","cell_id":999}\\n');
+           }
+         } catch {}
+       }
+       text({recovered});`,
+    );
+    const done = await nextEvent(host);
+    assert.equal(done.type, 'done');
+    assert.equal(done.cell_id, 8);
+    assert.deepEqual(done.content, [{ type: 'input_text', text: '{"recovered":0}' }]);
+  } finally {
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -182,7 +237,7 @@ test('cells cannot directly read the workspace or outside it', async () => {
       /undefined.*getBuiltinModule|ERR_ACCESS_DENIED|denied|has been restricted/i,
     );
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -211,7 +266,7 @@ test('code-mode runtime removes direct localhost network capability', async () =
     assert.doesNotMatch(JSON.stringify(done.content), /CONNECTED/);
     assert.match(String(done.message), /undefined.*getBuiltinModule/i);
   } finally {
-    host.terminate();
+    await host.terminate();
     server.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -233,7 +288,7 @@ test('an oversized protocol line kills the host and rejects', async () => {
       /exceeded 8 MiB/,
     );
   } finally {
-    host.terminate();
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -250,6 +305,51 @@ test('code mode cannot use the general unsandboxed development opt-out', () => {
   } finally {
     if (previous === undefined) delete process.env.HSM_EXECUTOR_UNSANDBOXED;
     else process.env.HSM_EXECUTOR_UNSANDBOXED = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('terminate resolves only after the child close is observable', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({ workspaceRoot: root });
+  try {
+    assert.equal(await host.terminate(), true);
+    assert.equal(await host.nextLine(), null);
+    assert.equal(await host.terminate(), true, 'confirmed close stays idempotent');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('absolute session lease terminates a quiet host', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({ workspaceRoot: root, maxSessionMs: 20 });
+  try {
+    await assert.rejects(() => host.nextLine(), /absolute session lease/);
+  } finally {
+    await host.terminate();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pending protocol frame quota fails the host closed', async () => {
+  const root = workspace();
+  const host = new CodeModeHost({
+    workspaceRoot: root,
+    maxPendingFrames: 2,
+    maxPendingBytes: 1024 * 1024,
+  });
+  try {
+    execute(host, 1, 'notify("one"); notify("two"); notify("three"); await new Promise(() => {});');
+    const failure = await host.failureSignal();
+    assert.match(failure.message, /pending protocol quota/);
+    // Frames retained before the sticky quota failure remain readable; the
+    // poison surfaces once that bounded queue has drained.
+    assert.equal((await nextEvent(host)).type, 'notify');
+    assert.equal((await nextEvent(host)).type, 'notify');
+    await assert.rejects(() => host.nextLine(), /pending protocol quota/);
+  } finally {
+    await host.terminate();
     rmSync(root, { recursive: true, force: true });
   }
 });

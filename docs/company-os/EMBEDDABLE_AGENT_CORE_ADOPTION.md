@@ -1,6 +1,6 @@
 # Embeddable Agent Core — nanocodex adoption plan and status
 
-Plan drafted: 2026-07-19. This document version: 2026-07-20.
+Plan drafted: 2026-07-19. This document version: 2026-07-22.
 Upstream: <https://github.com/gakonst/nanocodex> — **`MIT OR Apache-2.0`**
 (dual-licensed; the plan's first draft said "Apache-2.0" only, corrected per
 `third_party/nanocodex/PROVENANCE.md`, which also records why we comply with
@@ -39,10 +39,10 @@ typed `Turn`), (b) token-budgeted context management, (c) code mode, (d) the
 | 2 | `crates/hsm-agent-transport`: Tower `Retry` stack, capability-gated retry (`BoundaryOutcome` × `RecoveryCapability`), `AgentError::ReconciliationRequired`; monolith `HttpChatService` (OpenRouter/Ollama) with journal-before-dispatch (`company_os::agent_transport_adapter`) | **Done 2026-07-19/20** |
 | 3 | `crates/hsm-agent-context` under the LCM admission gate (`lcm::agent_context_gate::LcmCompactionGate`); executor wired onto `ContextManager` (bead `hsm-agent-executor-context-wiring-6nc`, closed) | **Done 2026-07-20** |
 | 4 | `crates/hsm-agent-tools-macros` (`#[tool]`) + `crates/hsm-agent-tools` (trait, validated registry) + `src/tools/agent_tools_facade.rs` (byte-identical schema pass-through over the existing registry) | **Done 2026-07-20** (bead `hsm-nanocodex-tool-macro-fpv`) |
-| 5 | Governed code mode (executor sandbox, per-call capability checks) | Open — bead `hsm-nanocodex-governed-code-mode-b5l`, blocked on Phase 4 (done) + `hsm-executor-kernel-sandbox-cp1` |
+| 5 | Governed code mode (executor sandbox, per-call capability checks) | **Done for macOS 2026-07-22** — bead `hsm-nanocodex-governed-code-mode-b5l`; Linux remains fail-closed until a Landlock/seccomp launcher is implemented |
 | 6 | Deferred MCP activation + BM25 `tool_search` | Open — bead `hsm-nanocodex-mcp-tool-search-ls8` |
 | 7 | Python/Node/WASM bindings over the agent handle | Open — bead `hsm-nanocodex-bindings-e5n` |
-| 8 | Parity evals + independent security review before default-on | Open |
+| 8 | Parity evals + independent security review before default-on | **In progress 2026-07-22** — bead `hsm-nanocodex-evals-review-ik2`; reproducible gate and matrix in `NANOCODEX_PARITY_AND_SECURITY_REVIEW.md` |
 
 Related same-day work sharing the fail-closed pattern: hashline protocol core
 (`crates/hsm-hashline`, bead `hsm-io9`) + file leases

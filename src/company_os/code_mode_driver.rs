@@ -51,6 +51,10 @@ use std::sync::Arc;
 /// Upstream `INITIAL_YIELD` (non-test) and `DEFAULT_WAIT_YIELD`.
 const INITIAL_YIELD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT_YIELD: Duration = Duration::from_secs(10);
+const MAX_OBSERVATION_YIELD: Duration = Duration::from_secs(60);
+const MAX_CELL_NESTED_CALLS: usize = 256;
+const MAX_NOTIFICATIONS_PER_OBSERVATION: usize = 256;
+const MAX_NOTIFICATION_BYTES_PER_OBSERVATION: usize = 1024 * 1024;
 /// Cell output budget applied before anything reaches the model.
 const OUTPUT_TOKEN_BUDGET: usize = hsm_agent_tools::code_mode::DEFAULT_MAX_OUTPUT_TOKENS;
 
@@ -66,7 +70,7 @@ pub trait CodeModeHostTransport: Send {
     async fn recv_line(&mut self) -> Result<Option<Vec<u8>>, String>;
     /// Hard-terminates the host (upstream kills the child process). The
     /// governed host maps this to sandbox teardown.
-    async fn terminate(&mut self);
+    async fn terminate(&mut self) -> Result<(), String>;
 }
 
 /// What the governed dispatch path decided about one nested tool call.
@@ -129,6 +133,7 @@ pub struct CodeModeOutcome {
 
 struct LiveCell {
     session: CellSession,
+    nested_calls_total: usize,
 }
 
 /// Drives governed code-mode cells over an injected host transport, routing
@@ -262,10 +267,15 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         }
         self.live = Some(LiveCell {
             session: CellSession::new(cell_id),
+            nested_calls_total: 0,
         });
         let yield_after = parsed
             .yield_time_ms
             .map_or(INITIAL_YIELD, Duration::from_millis);
+        if yield_after > MAX_OBSERVATION_YIELD {
+            self.fail_host().await;
+            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
+        }
         self.observe(started_at, yield_after).await
     }
 
@@ -285,7 +295,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             return failed(started_at, &format!("exec cell {cell_id} was not found"));
         }
         if arguments.terminate {
-            self.transport.terminate().await;
+            if let Err(error) = self.transport.terminate().await {
+                return failed(
+                    started_at,
+                    &format!("code-mode termination could not be confirmed: {error}"),
+                );
+            }
             self.live = None;
             return CodeModeOutcome {
                 output: format!(
@@ -301,6 +316,9 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         let yield_after = arguments
             .yield_time_ms
             .map_or(DEFAULT_WAIT_YIELD, Duration::from_millis);
+        if yield_after > MAX_OBSERVATION_YIELD {
+            return failed(started_at, "yield_time_ms exceeds the 60000 ms host limit");
+        }
         self.observe(started_at, yield_after).await
     }
 
@@ -363,6 +381,14 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             };
             match action {
                 CellAction::DispatchNestedCall { id, name, input } => {
+                    let Some(live) = self.live.as_mut() else {
+                        return failed(started_at, "no live code-mode cell");
+                    };
+                    live.nested_calls_total += 1;
+                    if live.nested_calls_total > MAX_CELL_NESTED_CALLS {
+                        self.fail_host().await;
+                        return failed(started_at, "code-mode cell exceeded its nested-tool limit");
+                    }
                     nested_calls += 1;
                     let response = self.dispatch_nested(cell_id, id, &name, input).await;
                     let line = match encode_protocol_line(&response) {
@@ -380,7 +406,19 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                         );
                     }
                 }
-                CellAction::Notify { text } => notifications.push(text),
+                CellAction::Notify { text } => {
+                    let bytes = notifications.iter().map(String::len).sum::<usize>() + text.len();
+                    if notifications.len() >= MAX_NOTIFICATIONS_PER_OBSERVATION
+                        || bytes > MAX_NOTIFICATION_BYTES_PER_OBSERVATION
+                    {
+                        self.fail_host().await;
+                        return failed(
+                            started_at,
+                            "code-mode cell exceeded its notification output limit",
+                        );
+                    }
+                    notifications.push(text);
+                }
                 CellAction::Yielded { content } => {
                     return CodeModeOutcome {
                         output: with_status(
@@ -585,7 +623,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         {
             return evidence_failure(cell_id, call_id, &error);
         }
-        let nested_call_id = format!("code-{call_id}");
+        let nested_call_id = format!("code-{cell_id}-{call_id}");
         let execution = tool
             .execute(
                 tool_input,
@@ -618,7 +656,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
     /// Host-level failure: terminate the transport and drop the live cell so
     /// a poisoned host is never reused (upstream discards an unhealthy host).
     async fn fail_host(&mut self) {
-        self.transport.terminate().await;
+        drop(self.transport.terminate().await);
         self.live = None;
     }
 }
@@ -757,6 +795,7 @@ mod tests {
         /// When true, `recv_line` on an empty queue pends forever (so the
         /// observation deadline fires) instead of reporting EOF.
         pend_when_empty: bool,
+        terminate_error: Option<String>,
     }
 
     impl FakeHost {
@@ -769,6 +808,7 @@ mod tests {
                 outbound: Vec::new(),
                 terminated: false,
                 pend_when_empty: false,
+                terminate_error: None,
             }
         }
     }
@@ -794,8 +834,12 @@ mod tests {
             }
         }
 
-        async fn terminate(&mut self) {
+        async fn terminate(&mut self) -> Result<(), String> {
+            if let Some(error) = &self.terminate_error {
+                return Err(error.clone());
+            }
             self.terminated = true;
+            Ok(())
         }
     }
 
@@ -812,6 +856,25 @@ mod tests {
         async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
             self.0.fetch_add(1, Ordering::SeqCst);
             ToolExecution::text(r#"{"bytes": 42}"#)
+        }
+    }
+
+    struct RecordingCallIdTool(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl Tool for RecordingCallIdTool {
+        fn name(&self) -> &str {
+            "read"
+        }
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::function("read", "Reads a file", json!({"type": "object"}))
+        }
+        async fn execute(&self, _input: ToolInput, context: ToolContext<'_>) -> ToolExecution {
+            self.0
+                .lock()
+                .expect("call-id mutex")
+                .push(context.call_id.to_owned());
+            ToolExecution::text("ok")
         }
     }
 
@@ -934,6 +997,37 @@ mod tests {
         drop(driver);
         assert_eq!(host.outbound[1]["type"], "execute");
         assert_eq!(host.outbound[1]["stored"], json!({"k": "v"}));
+    }
+
+    #[tokio::test]
+    async fn sequential_cells_use_distinct_downstream_tool_call_ids() {
+        let seen_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let registry = Arc::new(
+            Tools::builder()
+                .tool(RecordingCallIdTool(Arc::clone(&seen_ids)))
+                .build()
+                .unwrap(),
+        );
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+            json!({"type": "tool_call", "cell_id": 2, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 2}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            registry,
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+
+        assert!(driver.exec("one()").await.success);
+        assert!(driver.exec("two()").await.success);
+        assert_eq!(
+            *seen_ids.lock().expect("call-id mutex"),
+            vec!["code-1-1".to_owned(), "code-2-1".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -1115,6 +1209,35 @@ mod tests {
         assert!(outcome.output.contains("was not found"));
         drop(driver);
         assert!(host.terminated, "terminate must reach the transport");
+    }
+
+    #[tokio::test]
+    async fn wait_terminate_keeps_the_cell_live_when_teardown_is_unconfirmed() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[]);
+        host.pend_when_empty = true;
+        host.terminate_error = Some("executor did not confirm SIGKILL".to_owned());
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            DeferredCatalog::new(0),
+            "session-1",
+        );
+        let outcome = driver
+            .exec("// @exec: {\"yield_time_ms\": 20}\nspin()")
+            .await;
+        assert_eq!(outcome.running_cell, Some(1));
+
+        let outcome = driver.wait(r#"{"cell_id":"1","terminate":true}"#).await;
+        assert!(!outcome.success);
+        assert!(outcome
+            .output
+            .contains("termination could not be confirmed"));
+        assert_eq!(
+            driver.live.as_ref().map(|live| live.session.cell_id()),
+            Some(1)
+        );
     }
 
     #[tokio::test]

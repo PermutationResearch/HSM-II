@@ -29,12 +29,23 @@ import {
 
 /** Protocol line-content cap, matching the Rust core's MAX_PROTOCOL_LINE_BYTES. */
 export const MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024;
+export const MAX_PENDING_PROTOCOL_FRAMES = 1024;
+export const MAX_PENDING_PROTOCOL_BYTES = 16 * 1024 * 1024;
+export const MAX_CODE_MODE_SESSION_MS = 10 * 60 * 1000;
+export const CODE_MODE_TERMINATION_TIMEOUT_MS = 2_000;
 
 export interface CodeModeHostOptions {
   nodeBin?: string;
   workspaceRoot: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** Test seam; production always uses the exported hard limit. */
+  maxSessionMs?: number;
+  /** Test seams for proving queued-frame limits without producing 1,000 frames. */
+  maxPendingFrames?: number;
+  maxPendingBytes?: number;
+  /** Test seam; production waits up to the exported teardown bound. */
+  terminationTimeoutMs?: number;
 }
 
 export class CodeModeHostError extends Error {}
@@ -45,15 +56,31 @@ export class CodeModeHost {
   readonly sandboxAttestation: KernelSandboxDecision['attestation'];
   private buffer: Buffer = Buffer.alloc(0);
   private readonly pendingLines: Buffer[] = [];
+  private pendingBytes = 0;
   private readonly waiters: Array<{
     resolve: (line: Buffer | null) => void;
     reject: (error: Error) => void;
   }> = [];
+  private readonly failureWaiters: Array<(error: Error) => void> = [];
   private failure: Error | null = null;
   private ended = false;
+  private readonly leaseTimer: NodeJS.Timeout;
+  private readonly maxPendingFrames: number;
+  private readonly maxPendingBytes: number;
+  private readonly terminationTimeoutMs: number;
+  private readonly closed: Promise<void>;
+  private resolveClosed!: () => void;
+  private termination: Promise<boolean> | null = null;
 
   constructor(options: CodeModeHostOptions) {
     const nodeBin = options.nodeBin ?? process.execPath;
+    this.maxPendingFrames = options.maxPendingFrames ?? MAX_PENDING_PROTOCOL_FRAMES;
+    this.maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_PROTOCOL_BYTES;
+    this.terminationTimeoutMs =
+      options.terminationTimeoutMs ?? CODE_MODE_TERMINATION_TIMEOUT_MS;
+    this.closed = new Promise<void>((resolve) => {
+      this.resolveClosed = resolve;
+    });
     const runtimeFile = realpathSync(
       fileURLToPath(new URL('./code-mode-runtime.mjs', import.meta.url)),
     );
@@ -61,6 +88,7 @@ export class CodeModeHost {
     const workerArgs = [
       '--permission',
       '--no-addons',
+      '--max-old-space-size=256',
       // NOTE: no --disallow-code-generation-from-strings — see module header.
       `--allow-fs-read=${runtimeFile}`,
       runtimeFile,
@@ -92,6 +120,11 @@ export class CodeModeHost {
     this.child.stderr?.on('data', () => {});
     this.child.on('error', (error) => this.fail(new CodeModeHostError(`host spawn failed: ${error.message}`)));
     this.child.on('close', () => this.onClose());
+    this.leaseTimer = setTimeout(() => {
+      this.fail(new CodeModeHostError('code-mode host exceeded its absolute session lease'));
+      void this.terminate();
+    }, options.maxSessionMs ?? MAX_CODE_MODE_SESSION_MS);
+    this.leaseTimer.unref();
   }
 
   /** Sends one protocol message as an NDJSON line. */
@@ -108,7 +141,9 @@ export class CodeModeHost {
    */
   nextLine(): Promise<Buffer | null> {
     if (this.pendingLines.length > 0) {
-      return Promise.resolve(this.pendingLines.shift() ?? null);
+      const line = this.pendingLines.shift() ?? null;
+      if (line) this.pendingBytes = Math.max(0, this.pendingBytes - line.length);
+      return Promise.resolve(line);
     }
     if (this.failure) return Promise.reject(this.failure);
     if (this.ended) return Promise.resolve(null);
@@ -117,9 +152,40 @@ export class CodeModeHost {
     });
   }
 
-  /** Hard-terminates the host (SIGKILL), the transport `terminate` mapping. */
-  terminate(): void {
-    this.child.kill('SIGKILL');
+  /** Resolves when the host enters its sticky failed state. Test/monitor seam. */
+  failureSignal(): Promise<Error> {
+    if (this.failure) return Promise.resolve(this.failure);
+    return new Promise((resolve) => this.failureWaiters.push(resolve));
+  }
+
+  /**
+   * Hard-terminates the host and confirms its `close` event before success.
+   * Signal delivery alone is not teardown evidence; a timed-out close remains
+   * unconfirmed so the owning registry can retain reconciliation state.
+   */
+  async terminate(): Promise<boolean> {
+    clearTimeout(this.leaseTimer);
+    if (this.ended) return true;
+    if (this.termination) return this.termination;
+    const termination = this.killAndConfirmClose();
+    this.termination = termination;
+    const result = await termination;
+    if (!result && this.termination === termination) this.termination = null;
+    return result;
+  }
+
+  private async killAndConfirmClose(): Promise<boolean> {
+    if (!this.child.kill('SIGKILL') && !this.ended) return false;
+    if (this.ended) return true;
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), this.terminationTimeoutMs);
+      timer.unref();
+    });
+    const confirmed = this.closed.then(() => true as const);
+    const result = await Promise.race([confirmed, timedOut]);
+    if (timer) clearTimeout(timer);
+    return result;
   }
 
   private onData(chunk: Buffer): void {
@@ -130,25 +196,39 @@ export class CodeModeHost {
       if (newline < 0) {
         if (this.buffer.length >= MAX_PROTOCOL_LINE_BYTES) {
           this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
-          this.terminate();
+          void this.terminate();
         }
         return;
       }
       if (newline >= MAX_PROTOCOL_LINE_BYTES) {
         this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
-        this.terminate();
+        void this.terminate();
         return;
       }
       const line = this.buffer.subarray(0, newline);
       this.buffer = this.buffer.subarray(newline + 1);
       const waiter = this.waiters.shift();
       if (waiter) waiter.resolve(Buffer.from(line));
-      else this.pendingLines.push(Buffer.from(line));
+      else {
+        if (
+          this.pendingLines.length >= this.maxPendingFrames ||
+          this.pendingBytes + line.length > this.maxPendingBytes
+        ) {
+          this.fail(new CodeModeHostError('code-mode host exceeded its pending protocol quota'));
+          void this.terminate();
+          return;
+        }
+        const retained = Buffer.from(line);
+        this.pendingLines.push(retained);
+        this.pendingBytes += retained.length;
+      }
     }
   }
 
   private onClose(): void {
+    clearTimeout(this.leaseTimer);
     this.ended = true;
+    this.resolveClosed();
     // Leftover bytes without a newline mirror the Rust decoder's
     // ended-mid-line failure; a clean end resolves null (EOF).
     if (!this.failure && this.buffer.length > 0) {
@@ -162,5 +242,6 @@ export class CodeModeHost {
     if (this.failure) return;
     this.failure = error;
     for (const waiter of this.waiters.splice(0)) waiter.reject(error);
+    for (const resolve of this.failureWaiters.splice(0)) resolve(error);
   }
 }

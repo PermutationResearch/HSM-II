@@ -86,6 +86,39 @@ struct NextFrame {
     evidence: Option<FinishedCodeModeEvidence>,
 }
 
+#[derive(Debug, Deserialize)]
+struct TerminationReply {
+    terminated: bool,
+}
+
+fn validate_terminal_evidence(
+    session_id: &str,
+    active_cell: Option<u64>,
+    observed_tool_results: usize,
+    line: &serde_json::Value,
+    evidence: Option<FinishedCodeModeEvidence>,
+) -> Result<FinishedCodeModeEvidence, String> {
+    let cell_id = line
+        .get("cell_id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "terminal code-mode frame lacks a numeric cell id".to_owned())?;
+    if active_cell != Some(cell_id) {
+        return Err("terminal code-mode frame does not match the active cell".to_owned());
+    }
+    let evidence = evidence
+        .ok_or_else(|| "terminal code-mode frame lacks mandatory finished evidence".to_owned())?;
+    let expected_id = format!("code-mode:{session_id}:{cell_id}");
+    if evidence.execution_id != expected_id
+        || evidence.status != "finished"
+        || evidence.tool_result_count != observed_tool_results
+    {
+        return Err(format!(
+            "terminal code-mode evidence mismatch: expected id={expected_id}, status=finished, tool_results={observed_tool_results}"
+        ));
+    }
+    Ok(evidence)
+}
+
 /// A live code-mode session on the executor.
 pub struct HttpCodeModeTransport {
     client: reqwest::Client,
@@ -95,6 +128,8 @@ pub struct HttpCodeModeTransport {
     sandbox: CodeModeSandboxAttestation,
     evidence_boundary: String,
     last_evidence: Option<FinishedCodeModeEvidence>,
+    active_cell: Option<u64>,
+    observed_tool_results: usize,
 }
 
 impl HttpCodeModeTransport {
@@ -147,6 +182,8 @@ impl HttpCodeModeTransport {
             sandbox: created.sandbox,
             evidence_boundary: created.evidence_boundary,
             last_evidence: None,
+            active_cell: None,
+            observed_tool_results: 0,
         })
     }
 
@@ -199,6 +236,29 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
             .await
             .map_err(|error| format!("code-mode send failed: {error}"))?;
         if response.status().is_success() {
+            match message.get("type").and_then(serde_json::Value::as_str) {
+                Some("execute") => {
+                    let cell_id = message
+                        .get("cell_id")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| {
+                            "outbound execute is missing a numeric cell id".to_owned()
+                        })?;
+                    self.active_cell = Some(cell_id);
+                    self.observed_tool_results = 0;
+                    self.last_evidence = None;
+                }
+                Some("tool_result") => {
+                    let cell_id = message.get("cell_id").and_then(serde_json::Value::as_u64);
+                    if cell_id != self.active_cell {
+                        return Err(
+                            "outbound tool result does not match the active cell".to_owned()
+                        );
+                    }
+                    self.observed_tool_results = self.observed_tool_results.saturating_add(1);
+                }
+                _ => {}
+            }
             Ok(())
         } else {
             let status = response.status();
@@ -226,13 +286,27 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
                 .json()
                 .await
                 .map_err(|error| format!("code-mode frame is invalid: {error}"))?;
-            if let Some(evidence) = frame.evidence {
-                self.last_evidence = Some(evidence);
-            }
             if frame.eof {
                 return Ok(None);
             }
             if let Some(line) = frame.line {
+                let terminal = matches!(
+                    line.get("type").and_then(serde_json::Value::as_str),
+                    Some("done" | "error")
+                );
+                if terminal {
+                    let evidence = validate_terminal_evidence(
+                        &self.session_id,
+                        self.active_cell,
+                        self.observed_tool_results,
+                        &line,
+                        frame.evidence,
+                    )?;
+                    self.last_evidence = Some(evidence);
+                    self.active_cell = None;
+                } else if frame.evidence.is_some() {
+                    return Err("non-terminal code-mode frame carried terminal evidence".to_owned());
+                }
                 return serde_json::to_vec(&line)
                     .map(Some)
                     .map_err(|error| format!("code-mode frame cannot be re-encoded: {error}"));
@@ -243,14 +317,29 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
         }
     }
 
-    async fn terminate(&mut self) {
-        let _ = self
+    async fn terminate(&mut self) -> Result<(), String> {
+        let response = self
             .authorized(self.client.delete(format!(
                 "{}/code-mode/session/{}",
                 self.base, self.session_id
             )))
             .send()
-            .await;
+            .await
+            .map_err(|error| format!("code-mode termination request failed: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("code-mode termination rejected ({status}): {body}"));
+        }
+        let reply: TerminationReply = response
+            .json()
+            .await
+            .map_err(|error| format!("code-mode termination reply is invalid: {error}"))?;
+        if !reply.terminated {
+            return Err("code-mode termination was not confirmed by the executor".to_owned());
+        }
+        self.active_cell = None;
+        Ok(())
     }
 }
 
@@ -303,6 +392,45 @@ mod tests {
         assert_eq!(created.session_id, "abc");
         assert!(created.sandbox.enforced);
         assert_eq!(created.evidence_boundary, "per_cell");
+    }
+
+    #[test]
+    fn terminal_frame_requires_matching_finished_evidence() {
+        let line = json!({"type": "done", "cell_id": 7});
+        let missing = validate_terminal_evidence("s", Some(7), 1, &line, None).unwrap_err();
+        assert!(missing.contains("lacks mandatory finished evidence"));
+
+        for evidence in [
+            FinishedCodeModeEvidence {
+                execution_id: "code-mode:s:8".to_owned(),
+                status: "finished".to_owned(),
+                tool_result_count: 1,
+            },
+            FinishedCodeModeEvidence {
+                execution_id: "code-mode:s:7".to_owned(),
+                status: "aborted".to_owned(),
+                tool_result_count: 1,
+            },
+            FinishedCodeModeEvidence {
+                execution_id: "code-mode:s:7".to_owned(),
+                status: "finished".to_owned(),
+                tool_result_count: 2,
+            },
+        ] {
+            let error =
+                validate_terminal_evidence("s", Some(7), 1, &line, Some(evidence)).unwrap_err();
+            assert!(error.contains("evidence mismatch"));
+        }
+
+        let valid = FinishedCodeModeEvidence {
+            execution_id: "code-mode:s:7".to_owned(),
+            status: "finished".to_owned(),
+            tool_result_count: 1,
+        };
+        assert_eq!(
+            validate_terminal_evidence("s", Some(7), 1, &line, Some(valid.clone())).unwrap(),
+            valid
+        );
     }
 
     struct LiveReadTool(Arc<AtomicUsize>);

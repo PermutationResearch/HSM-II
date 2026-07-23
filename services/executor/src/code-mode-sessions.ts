@@ -11,7 +11,7 @@
 //   create()      -> spawn a host under the sandbox hardening lane
 //   send(line)    -> write one protocol line to the host's stdin
 //   next()        -> the next protocol line from the host, or null at EOF
-//   terminate()   -> SIGKILL the host and drop the session
+//   terminate()   -> SIGKILL the host, await close, then drop the session
 //
 // `next()` resolves as soon as a line is available; the HTTP layer applies its
 // own wait budget so a quiet cell returns `pending` instead of holding the
@@ -19,7 +19,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { CodeModeHost } from './code-mode-host.js';
+import { CodeModeHost, MAX_CODE_MODE_SESSION_MS } from './code-mode-host.js';
 import {
   abortExecutionBoundary,
   beginExecutionBoundary,
@@ -37,6 +37,7 @@ interface Session {
   host: CodeModeHost;
   workspaceRoot: string;
   lastUsed: number;
+  createdAt: number;
   execution?: {
     boundary: ActiveExecutionBoundary;
     cellId: number;
@@ -61,13 +62,18 @@ export class CodeModeSessionError extends Error {}
 export class CodeModeSessionRegistry {
   private readonly sessions = new Map<string, Session>();
 
-  constructor(private readonly evidence = new ExecutionEvidenceStore()) {}
+  constructor(
+    private readonly evidence = new ExecutionEvidenceStore(),
+    private readonly hostFactory: (workspaceRoot: string) => CodeModeHost =
+      (workspaceRoot) => new CodeModeHost({ workspaceRoot }),
+  ) {}
 
   /** Spawns a sandboxed host and returns its session id. */
   create(workspaceRoot: string): CreatedCodeModeSession {
     const id = randomUUID();
-    const host = new CodeModeHost({ workspaceRoot });
-    this.sessions.set(id, { id, host, workspaceRoot, lastUsed: Date.now() });
+    const host = this.hostFactory(workspaceRoot);
+    const now = Date.now();
+    this.sessions.set(id, { id, host, workspaceRoot, lastUsed: now, createdAt: now });
     return {
       sessionId: id,
       sandbox: host.sandboxAttestation,
@@ -208,7 +214,7 @@ export class CodeModeSessionRegistry {
       }
       return { line };
     } catch (error) {
-      this.abortSession(id);
+      await this.abortSession(id);
       throw new CodeModeSessionError(
         error instanceof Error ? error.message : String(error),
       );
@@ -218,26 +224,28 @@ export class CodeModeSessionRegistry {
     }
   }
 
-  /** Kills the host and forgets the session. Idempotent. */
-  terminate(id: string): boolean {
+  /** Kills the host and forgets the session only after confirmed child close. */
+  async terminate(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
     if (!session) return false;
+    if (!(await session.host.terminate())) return false;
     if (session.execution) {
       abortExecutionBoundary(session.execution.boundary, this.evidence);
       session.execution = undefined;
     }
-    session.host.terminate();
     this.sessions.delete(id);
     return true;
   }
 
   /** Reaps sessions idle past the budget; returns how many were killed. */
-  sweepIdle(now = Date.now()): number {
+  async sweepIdle(now = Date.now()): Promise<number> {
     let reaped = 0;
     for (const [id, session] of this.sessions) {
-      if (now - session.lastUsed > SESSION_IDLE_MS) {
-        this.abortSession(id);
-        reaped += 1;
+      if (
+        now - session.lastUsed > SESSION_IDLE_MS ||
+        now - session.createdAt > MAX_CODE_MODE_SESSION_MS
+      ) {
+        if (await this.abortSession(id)) reaped += 1;
       }
     }
     return reaped;
@@ -250,19 +258,24 @@ export class CodeModeSessionRegistry {
   private require(id: string): Session {
     const session = this.sessions.get(id);
     if (!session) throw new CodeModeSessionError(`unknown code-mode session: ${id}`);
+    if (Date.now() - session.createdAt > MAX_CODE_MODE_SESSION_MS) {
+      void this.abortSession(id);
+      throw new CodeModeSessionError(`code-mode session exceeded its absolute lease: ${id}`);
+    }
     session.lastUsed = Date.now();
     return session;
   }
 
-  private abortSession(id: string): void {
+  private async abortSession(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
-    if (!session) return;
+    if (!session) return false;
+    if (!(await session.host.terminate())) return false;
     if (session.execution) {
       abortExecutionBoundary(session.execution.boundary, this.evidence);
       session.execution = undefined;
     }
-    session.host.terminate();
     this.sessions.delete(id);
+    return true;
   }
 }
 

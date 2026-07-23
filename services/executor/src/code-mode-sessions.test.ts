@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import type { CodeModeHost } from './code-mode-host.js';
 import { CodeModeSessionRegistry } from './code-mode-sessions.js';
 import { ExecutionEvidenceStore } from './execution-evidence.js';
 import { routeRequiresExecutorControl } from './executor-control.js';
@@ -79,7 +80,7 @@ test('a session drives a real cell to completion over the registry', async () =>
     });
     assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
   } finally {
-    registry.terminate(id);
+    await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -113,7 +114,7 @@ test('execute source is validated before a cell evidence scope or host write', a
     const outcome = await completed(registry, id);
     assert.equal((outcome.line as Frame).type, 'done');
   } finally {
-    registry.terminate(id);
+    await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -135,17 +136,18 @@ test('the former arguments[10] require escape has no module or network authority
     });
     const outcome = await completed(registry, id);
     assert.equal((outcome.line as Frame).type, 'error');
-    assert.deepEqual((outcome.line as Frame).content, [
-      { type: 'input_text', text: 'undefined' },
-    ]);
-    assert.match(String((outcome.line as Frame).message), /r is not a function/);
+    assert.deepEqual((outcome.line as Frame).content, []);
+    assert.match(
+      String((outcome.line as Frame).message),
+      /arguments is not defined|constructor|Code generation from strings disallowed/,
+    );
   } finally {
-    registry.terminate(id);
+    await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('termination aborts an active evidence boundary and stray frames fail closed', () => {
+test('termination confirms child close before aborting active evidence', async () => {
   const root = workspace();
   const evidence = new ExecutionEvidenceStore();
   const registry = new CodeModeSessionRegistry(evidence);
@@ -163,8 +165,36 @@ test('termination aborts an active evidence boundary and stray frames fail close
       stored: {},
     });
     assert.equal(evidence.isActive(`code-mode:${id}:1`), true);
-    assert.equal(registry.terminate(id), true);
+    assert.equal(await registry.terminate(id), true);
     assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('unconfirmed termination retains the session and active evidence', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const host = {
+    sandboxAttestation: {},
+    sendLine: () => {},
+    nextLine: async () => null,
+    terminate: async () => false,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const id = registry.create(root).sessionId;
+  try {
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'await tools.read({path: "f"});',
+      tools: [],
+      stored: {},
+    });
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), true);
+    assert.equal(await registry.terminate(id), false);
+    assert.equal(registry.size(), 1, 'unconfirmed host must remain reconcilable');
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -197,7 +227,7 @@ test('a nested tool call round-trips through send/next', async () => {
     assert.equal(done.type, 'done');
     assert.deepEqual(done.content, [{ type: 'input_text', text: '7' }]);
   } finally {
-    registry.terminate(id);
+    await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -212,7 +242,7 @@ test('a quiet cell reports pending rather than holding the caller', async () => 
     assert.equal(outcome.pending, true);
     assert.ok(Date.now() - started < 5000, 'pending must return promptly');
   } finally {
-    registry.terminate(id);
+    await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -223,8 +253,8 @@ test('terminate is idempotent and unknown sessions are rejected', async () => {
   const id = create(registry, root);
   try {
     assert.equal(registry.size(), 1);
-    assert.equal(registry.terminate(id), true);
-    assert.equal(registry.terminate(id), false, 'terminate must be idempotent');
+    assert.equal(await registry.terminate(id), true);
+    assert.equal(await registry.terminate(id), false, 'terminate must be idempotent');
     assert.equal(registry.size(), 0);
     assert.throws(() => registry.send(id, { type: 'execute' }), /unknown code-mode session/);
     await assert.rejects(() => registry.next(id, 100), /unknown code-mode session/);
@@ -238,9 +268,9 @@ test('idle sessions are reaped so hosts cannot leak', async () => {
   const registry = new CodeModeSessionRegistry();
   create(registry, root);
   try {
-    assert.equal(registry.sweepIdle(Date.now()), 0, 'a fresh session survives');
+    assert.equal(await registry.sweepIdle(Date.now()), 0, 'a fresh session survives');
     // Far past the idle budget.
-    assert.equal(registry.sweepIdle(Date.now() + 60 * 60 * 1000), 1);
+    assert.equal(await registry.sweepIdle(Date.now() + 60 * 60 * 1000), 1);
     assert.equal(registry.size(), 0);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -1045,6 +1045,135 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/execute",
             axum::routing::post(post_controlled_execute),
         )
+        .route(
+            company_os_api::http::EXECUTOR_ELICITATION_RESPONSE_PATH,
+            axum::routing::post(post_executor_elicitation_response),
+        )
+}
+
+async fn post_executor_elicitation_response(
+    State(st): State<ConsoleState>,
+    Path((company_id, run_id, resume_token)): Path<(Uuid, Uuid, String)>,
+    Json(body): Json<company_os_api::ExecutorElicitationResponseRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let meta = sqlx::query_scalar::<_, Value>(
+        "SELECT meta FROM agent_runs WHERE id = $1 AND company_id = $2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("agent run lookup failed: {error}") })),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent run not found" })),
+        )
+    })?;
+    let token_is_pending = meta
+        .get("pending_interactions")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("resume_token").and_then(Value::as_str) == Some(resume_token.as_str())
+            })
+        });
+    if !token_is_pending {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "elicitation is not pending for this company run" })),
+        ));
+    }
+
+    let control_token = std::env::var("HSM_EXECUTOR_CONTROL_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "executor control is not configured" })),
+            )
+        })?;
+    let base_raw =
+        std::env::var("HSM_EXECUTOR_URL").unwrap_or_else(|_| "http://127.0.0.1:3849".to_string());
+    let mut endpoint =
+        Url::parse(&format!("{}/", base_raw.trim_end_matches('/'))).map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "executor URL configuration is invalid" })),
+            )
+        })?;
+    if !matches!(endpoint.scheme(), "http" | "https")
+        || endpoint.host_str().is_none()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "executor URL configuration is invalid" })),
+        ));
+    }
+    endpoint
+        .path_segments_mut()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "executor URL cannot accept a path" })),
+            )
+        })?
+        .extend(["elicit", "respond", resume_token.as_str()]);
+
+    let action = match body.action {
+        company_os_api::ExecutorElicitationAction::Accept => "accept",
+        company_os_api::ExecutorElicitationAction::Decline => "decline",
+    };
+    let mut payload = json!({ "action": action });
+    if let Some(text) = body.response_text.map(|value| value.trim().to_string()) {
+        if !text.is_empty() {
+            payload["content"] = json!({ "text": text });
+        }
+    }
+    let response = reqwest::Client::new()
+        .post(endpoint)
+        .bearer_auth(control_token)
+        .json(&payload)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "hsm.execution_controller",
+                company_id = %company_id,
+                run_id = %run_id,
+                error = %error,
+                "executor elicitation response failed"
+            );
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "executor elicitation response failed" })),
+            )
+        })?;
+    if !response.status().is_success() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "executor rejected elicitation response",
+                "executor_status": response.status().as_u16(),
+            })),
+        ));
+    }
+    Ok(Json(json!({ "ok": true, "run_id": run_id })))
 }
 
 async fn get_execution_registry(

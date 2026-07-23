@@ -3,6 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { parseRunLoopState } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { UPSTREAM } from "@/app/lib/agent-chat-server";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+
+const fetch = companyOsServerFetch;
 
 type Body = {
   companyId?: string;
@@ -91,24 +94,16 @@ export async function POST(req: NextRequest) {
         }, "approval decision");
       }
     } else if (kind === "elicitation") {
-      // Proxy through executor elicitation endpoint used by claude-harness.
-      const executorBase = process.env.HSM_EXECUTOR_URL?.trim() || "http://127.0.0.1:3849";
-      const executorControlToken = process.env.HSM_EXECUTOR_CONTROL_TOKEN?.trim();
-      if (!executorControlToken) {
-        throw new Error("HSM_EXECUTOR_CONTROL_TOKEN not configured");
-      }
       const elicitationAction = action === "reject" ? "decline" : "accept";
-      const payload: Record<string, unknown> = { action: elicitationAction };
-      if (action === "respond" || responseText.trim()) {
-        payload.content = { text: responseText.trim() };
-      }
-      await fetchExpectOk(`${executorBase.replace(/\/$/, "")}/elicit/respond/${encodeURIComponent(resumeToken)}`, {
+      await fetchExpectOk(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(resumeToken)}/respond`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${executorControlToken}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          action: elicitationAction,
+          response_text: action === "respond" || responseText.trim() ? responseText.trim() : null,
+        }),
       }, "elicitation response");
     }
   } catch (e) {

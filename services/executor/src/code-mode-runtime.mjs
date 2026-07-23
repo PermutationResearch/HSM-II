@@ -17,8 +17,8 @@
 //   helpers (text/image/generatedImage/notify/store/load/yield_control/exit),
 //   the tools proxy, and error shapes are upstream's.
 
-import { Console } from "node:console";
 import readline from "node:readline";
+import vm from "node:vm";
 
 // Capture host capabilities in module lexical bindings, then remove them from
 // the global realm before any AsyncFunction receives model-authored source.
@@ -41,7 +41,7 @@ let wakeExecution;
 let currentCell;
 
 function send(value) {
-  hostProcess.stdout.write(`${JSON.stringify(value)}\n`);
+  hostProcess.stdout.write(`${jsonStringify(value)}\n`);
 }
 
 function enqueueExecution(message) {
@@ -84,9 +84,9 @@ lines.on("line", (line) => {
   if (!entry) return;
   currentCell.pending.delete(message.id);
   if (message.success) {
-    entry.resolve(message.value);
+    entry.resolve(isolatedValue(message.value));
   } else {
-    entry.reject(message.value);
+    entry.reject(stringify(message.value));
   }
 });
 
@@ -121,20 +121,30 @@ function storedValue(key, value) {
   return jsonParse(encoded);
 }
 
-const scriptConsole = new Console({ stdout: hostProcess.stderr, stderr: hostProcess.stderr });
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const cloneValue = typeof globalThis.structuredClone === "function"
-  ? globalThis.structuredClone
-  : (value) => value === undefined
-    ? undefined
-    : JSON.parse(JSON.stringify(value));
+function hardenCallable(callable) {
+  Object.setPrototypeOf(callable, null);
+  return Object.freeze(callable);
+}
 
-for (const name of ["process", "fetch", "WebSocket", "EventSource"]) {
-  Object.defineProperty(globalThis, name, {
-    value: undefined,
-    writable: false,
-    configurable: false,
-  });
+// Values crossing from the broker into the guest must not retain host-realm
+// prototypes. A guest that can reach any host Function constructor can recover
+// `process` even when the context global omits it.
+function isolatedValue(value) {
+  if (value === undefined) return undefined;
+  const cloned = jsonParse(jsonStringify(value));
+  const strip = (item) => {
+    if (!item || typeof item !== "object") return item;
+    for (const child of Object.values(item)) strip(child);
+    Object.setPrototypeOf(item, null);
+    return Object.freeze(item);
+  };
+  return strip(cloned);
+}
+
+function safeThenable(register) {
+  const value = Object.create(null);
+  value.then = hardenCallable((resolve, reject) => register(resolve, reject));
+  return Object.freeze(value);
 }
 
 async function runCell(init) {
@@ -142,11 +152,13 @@ async function runCell(init) {
   const content = [];
   const stored = new Map(Object.entries(init.stored));
   const storedWrites = new Map();
+  const timers = new Map();
   let nextId = 1;
+  let nextTimerId = 1;
   currentCell = { cellId: init.cell_id, pending };
 
   const declaredTools = Object.create(null);
-  const invokeTool = (name, input) => new Promise((resolve, reject) => {
+  const invokeTool = hardenCallable((name, input) => safeThenable((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
     send({
@@ -154,25 +166,27 @@ async function runCell(init) {
       cell_id: init.cell_id,
       id,
       name,
-      input,
+      input: storedValue("tool input", input),
     });
-  });
+  }));
   for (const definition of init.tools) {
-    declaredTools[definition.name] = (input) => invokeTool(definition.name, input);
+    declaredTools[definition.name] = hardenCallable(
+      (input) => invokeTool(definition.name, input),
+    );
   }
   const tools = new Proxy(declaredTools, {
     get(target, property) {
       if (typeof property !== "string") return Reflect.get(target, property);
-      return target[property] || ((input) => invokeTool(property, input));
+      return target[property] || hardenCallable((input) => invokeTool(property, input));
     },
   });
   Object.freeze(tools);
 
-  function text(value) {
+  const text = hardenCallable((value) => {
     content.push({ type: "input_text", text: stringify(value) });
-  }
+  });
 
-  function notify(value) {
+  const notify = hardenCallable((value) => {
     const notification = stringify(value);
     if (!notification.trim()) throw "notify expects non-empty text";
     send({
@@ -180,9 +194,9 @@ async function runCell(init) {
       cell_id: init.cell_id,
       text: notification,
     });
-  }
+  });
 
-  function image(value, detail) {
+  const image = hardenCallable((value, detail) => {
     let imageUrl;
     let embeddedDetail;
     if (typeof value === "string") {
@@ -232,9 +246,9 @@ async function runCell(init) {
       image_url: imageUrl,
       detail: normalizedDetail,
     });
-  }
+  });
 
-  function generatedImage(value) {
+  const generatedImage = hardenCallable((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw "generatedImage expects an image generation result object";
     }
@@ -246,23 +260,23 @@ async function runCell(init) {
     if (outputHint !== undefined) {
       content.push({ type: "input_text", text: outputHint });
     }
-  }
+  });
 
-  function store(key, value) {
+  const store = hardenCallable((key, value) => {
     const normalizedKey = storageKey(key, "store");
     const normalizedValue = storedValue(normalizedKey, value);
     stored.set(normalizedKey, normalizedValue);
     storedWrites.set(normalizedKey, normalizedValue);
-  }
+  });
 
-  function load(key) {
+  const load = hardenCallable((key) => {
     const normalizedKey = storageKey(key, "load");
-    return stored.has(normalizedKey) ? cloneValue(stored.get(normalizedKey)) : undefined;
-  }
+    return stored.has(normalizedKey) ? isolatedValue(stored.get(normalizedKey)) : undefined;
+  });
 
-  async function yield_control() {
+  const yield_control = hardenCallable(() => {
     if (pending.size) {
-      throw new Error("yield_control() cannot run while nested tool calls are pending");
+      throw "yield_control() cannot run while nested tool calls are pending";
     }
     send({
       type: "yielded",
@@ -270,42 +284,74 @@ async function runCell(init) {
       content: content.splice(0),
       stored: Object.fromEntries(stored),
     });
-    await Promise.resolve();
-  }
+    return safeThenable((resolve) => queueMicrotask(() => resolve(undefined)));
+  });
 
   const EXIT = Symbol("exit");
-  function exit() { throw EXIT; }
+  const exit = hardenCallable(() => { throw EXIT; });
+  const schedule = (repeat, callback, delay, args) => {
+    if (typeof callback !== "function") throw "timer callback must be a function";
+    const id = nextTimerId++;
+    const fire = () => {
+      if (!repeat) timers.delete(id);
+      try { callback(...args); } catch (error) { hostProcess.stderr.write(`${errorText(error)}\n`); }
+    };
+    const handle = repeat ? setInterval(fire, delay) : setTimeout(fire, delay);
+    timers.set(id, { repeat, handle });
+    return id;
+  };
+  const safeSetTimeout = hardenCallable((callback, delay = 0, ...args) =>
+    schedule(false, callback, delay, args));
+  const safeSetInterval = hardenCallable((callback, delay = 0, ...args) =>
+    schedule(true, callback, delay, args));
+  const clearTimer = hardenCallable((id) => {
+    const timer = timers.get(id);
+    if (!timer) return;
+    timers.delete(id);
+    if (timer.repeat) clearInterval(timer.handle);
+    else clearTimeout(timer.handle);
+  });
+  const scriptConsole = Object.create(null);
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    scriptConsole[level] = hardenCallable((...values) => {
+      hostProcess.stderr.write(`${values.map(stringify).join(" ")}\n`);
+    });
+  }
+  Object.freeze(scriptConsole);
 
-  const allTools = Object.freeze(init.tools.map((tool) => Object.freeze({ ...tool })));
+  const guestGlobal = Object.create(null);
+  Object.assign(guestGlobal, {
+    tools,
+    ALL_TOOLS: isolatedValue(init.tools),
+    text,
+    image,
+    generatedImage,
+    notify,
+    store,
+    load,
+    yield_control,
+    exit,
+    console: scriptConsole,
+    setTimeout: safeSetTimeout,
+    clearTimeout: clearTimer,
+    setInterval: safeSetInterval,
+    clearInterval: clearTimer,
+    process: undefined,
+    fetch: undefined,
+    WebSocket: undefined,
+    EventSource: undefined,
+    constructor: undefined,
+  });
+  const context = vm.createContext(guestGlobal, {
+    name: `code-mode-cell-${init.cell_id}`,
+    codeGeneration: { strings: false, wasm: false },
+  });
   try {
-    const script = new AsyncFunction(
-      "tools",
-      "ALL_TOOLS",
-      "text",
-      "image",
-      "generatedImage",
-      "notify",
-      "store",
-      "load",
-      "yield_control",
-      "exit",
-      "console",
-      init.source,
-    );
+    const script = new vm.Script(`"use strict"; (async () => {\n${init.source}\n})()`, {
+      filename: `code-mode-cell-${init.cell_id}.js`,
+    });
     try {
-      await script(
-        tools,
-        allTools,
-        text,
-        image,
-        generatedImage,
-        notify,
-        store,
-        load,
-        yield_control,
-        exit,
-        scriptConsole,
-      );
+      await script.runInContext(context);
     } catch (error) {
       if (error !== EXIT) throw error;
     }
@@ -325,6 +371,10 @@ async function runCell(init) {
       stored: Object.fromEntries(storedWrites),
     });
   } finally {
+    for (const timer of timers.values()) {
+      if (timer.repeat) clearInterval(timer.handle);
+      else clearTimeout(timer.handle);
+    }
     currentCell = undefined;
   }
 }
