@@ -151,12 +151,11 @@ test('network is denied under the kernel profile', { skip: !darwin }, () => {
 });
 
 test('localhost TCP egress is permitted while external egress is denied', { skip: !darwin }, async () => {
-  // net.connect (not http.get): the property under test is that the kernel
-  // profile PERMITS a loopback TCP connection. Node's HTTP client hangs under
-  // sandbox-exec even with full network access — an orthogonal Node/Seatbelt
-  // integration quirk (tracked as a promotion follow-up), not a network-rule
-  // issue — so a raw socket is the clean proof. Test 6 proves external egress
-  // is denied.
+  // Raw-socket proof that the kernel profile PERMITS loopback TCP. The
+  // HTTP-layer proof (fetch under the full worker flag set) is the separate
+  // promotion test below; the historical "Node HTTP hangs under sandbox-exec"
+  // quirk no longer reproduces now the profile grants the mDNSResponder
+  // mach-lookup getaddrinfo needs.
   const { createServer } = await import('node:net');
   const server = createServer((socket) => socket.end());
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -178,6 +177,63 @@ test('localhost TCP egress is permitted while external egress is denied', { skip
     const result = spawnSync(decision.command, decision.args, { encoding: 'utf8' });
     assert.equal(result.error, undefined, `sandbox-exec must be spawnable: ${result.error?.message}`);
     assert.equal(result.status, 0, `localhost TCP egress must be permitted: ${result.stderr}`);
+  } finally {
+    server.close();
+  }
+});
+
+test('HTTP over loopback works under the kernel profile with full worker flags', { skip: !darwin }, async () => {
+  // Promotion evidence (bead hsm-executor-kernel-sandbox-http-linux-nk0,
+  // macOS half): the preamble's real HTTP client (fetch/undici) completes a
+  // loopback request under the exact production posture — the kernel profile
+  // plus Node's --permission flag set. This retires the historical
+  // "HTTP-under-Seatbelt" caveat with a pinned proof instead of a note.
+  //
+  // MUST use async spawn: spawnSync blocks this process's event loop, so an
+  // in-process HTTP server could never send its response — which mimics a
+  // sandbox hang and is very likely the origin of the old quirk report (raw
+  // net.connect "passed" only because the TCP handshake completes in the
+  // kernel's listen backlog without userspace).
+  const { createServer } = await import('node:http');
+  const server = createServer((_req, res) => res.end('kernel-http-ok'));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    const ws = workspace();
+    const probe = join(ws.root, 'fetch-probe.mjs');
+    writeFileSync(
+      probe,
+      `const res = await fetch('http://127.0.0.1:${port}/', { signal: AbortSignal.timeout(5000) });
+` +
+        `const body = await res.text();
+` +
+        `if (!res.ok || body !== 'kernel-http-ok') process.exit(9);
+`,
+    );
+    const decision = resolveKernelSandbox({
+      nodeBin: NODE_BIN,
+      workerArgs: [
+        '--permission',
+        '--no-addons',
+        '--disallow-code-generation-from-strings',
+        `--allow-fs-read=${probe}`,
+        probe,
+      ],
+      workspaceRoot: ws.root,
+      entryFile: probe,
+      profile: 'read-only',
+      platform: 'darwin',
+    });
+    const { spawn } = await import('node:child_process');
+    const child = spawn(decision.command, decision.args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    const status = await new Promise<number | null>((resolve) => {
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(-1); }, 15_000);
+      child.on('exit', (code) => { clearTimeout(timer); resolve(code); });
+    });
+    assert.equal(status, 0, `loopback HTTP must complete under the kernel profile: ${stderr}`);
   } finally {
     server.close();
   }
