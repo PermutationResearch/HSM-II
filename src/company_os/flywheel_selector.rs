@@ -101,6 +101,8 @@ struct CandidateRow {
     id: Uuid,
     title: String,
     owner_persona: Option<String>,
+    owner_capabilities: Option<String>,
+    owner_adapter_config: Option<SqlxJson<Value>>,
     priority: i32,
     due_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
@@ -439,7 +441,7 @@ pub(crate) async fn rank_ready_tasks(
     agent_ref: Option<&str>,
     limit: i64,
 ) -> Result<Vec<FlywheelRecommendation>, sqlx::Error> {
-    let agent_skills = match agent_ref.map(str::trim).filter(|value| !value.is_empty()) {
+    let explicit_agent_skills = match agent_ref.map(str::trim).filter(|value| !value.is_empty()) {
         Some(agent) => match load_agent_skills(pool, company_id, agent).await? {
             Some(skills) => Some(skills),
             None => return Ok(Vec::new()),
@@ -447,7 +449,10 @@ pub(crate) async fn rank_ready_tasks(
         None => None,
     };
     let sql = format!(
-        r#"SELECT t.id,t.title,t.owner_persona,t.priority,t.due_at,t.created_at,t.capability_refs,
+        r#"SELECT t.id,t.title,t.owner_persona,
+                  (SELECT a.capabilities FROM company_agents a WHERE a.company_id=t.company_id AND a.status='active' AND lower(a.name)=lower(t.owner_persona) LIMIT 1) AS owner_capabilities,
+                  (SELECT a.adapter_config FROM company_agents a WHERE a.company_id=t.company_id AND a.status='active' AND lower(a.name)=lower(t.owner_persona) LIMIT 1) AS owner_adapter_config,
+                  t.priority,t.due_at,t.created_at,t.capability_refs,
                   (SELECT count(*)::bigint FROM task_dependencies d WHERE d.company_id=t.company_id AND d.depends_on_task_id=t.id) AS downstream_dependents,
                   (SELECT count(*)::bigint FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='error') AS failed_attempts,
                   (SELECT count(*)::bigint FROM tasks active_task
@@ -498,7 +503,23 @@ pub(crate) async fn rank_ready_tasks(
     let evaluated_at = Utc::now();
     let mut ranked: Vec<_> = rows
         .iter()
-        .filter_map(|row| score_candidate(row, agent_ref, agent_skills.as_ref(), evaluated_at))
+        .filter_map(|row| {
+            let owner_skills = match (
+                row.owner_capabilities.as_deref(),
+                row.owner_adapter_config.as_ref(),
+            ) {
+                (capabilities, Some(adapter_config)) => {
+                    Some(agent_skills(capabilities, &adapter_config.0))
+                }
+                _ => None,
+            };
+            score_candidate(
+                row,
+                agent_ref,
+                explicit_agent_skills.as_ref().or(owner_skills.as_ref()),
+                evaluated_at,
+            )
+        })
         .collect();
     ranked.sort_by(|left, right| {
         right
@@ -1428,6 +1449,46 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn selector_evaluates_the_assigned_active_agents_capabilities_by_default(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('flywheel-owner-fit','Flywheel Owner Fit') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,capabilities,adapter_config) VALUES($1,'rust-agent','rust','{\"paperclip\":{\"skills\":[\"sql\"]}}')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let exact: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona,capability_refs) VALUES($1,'Exact','open',1,'rust-agent','[{\"kind\":\"skill\",\"ref\":\"sql\"}]') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let missing: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona,capability_refs) VALUES($1,'Missing','open',2,'rust-agent','[{\"kind\":\"skill\",\"ref\":\"python\"}]') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let ranked = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap();
+        let exact = ranked.iter().find(|row| row.task_id == exact).unwrap();
+        assert_eq!(exact.agent_ref.as_deref(), Some("rust-agent"));
+        assert_eq!(exact.capability_fit, "exact");
+        assert_eq!(exact.matched_skills, vec!["sql"]);
+        let missing = ranked.iter().find(|row| row.task_id == missing).unwrap();
+        assert_eq!(missing.agent_ref.as_deref(), Some("rust-agent"));
+        assert_eq!(missing.capability_fit, "missing_required_skill");
     }
 
     #[sqlx::test(migrations = "./migrations")]

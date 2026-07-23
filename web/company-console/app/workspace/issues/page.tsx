@@ -19,6 +19,7 @@ import {
 import { KanbanBoardPanel } from "@/app/components/console/KanbanBoardPanel";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { WorkspaceNewIssueForm } from "@/app/components/console/WorkspaceNewIssueForm";
+import { FlywheelClaimHandoff } from "@/app/components/workspace/FlywheelClaimHandoff";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { capabilityRefsFromTask, workspaceAttachmentPathsFromTask } from "@/app/components/TaskListPanel";
 import { taskToPcIssue } from "@/app/lib/hsm-api-adapter";
@@ -491,7 +492,7 @@ function matchesLocalFilter(task: HsmTaskRow, filter: FilterId): boolean {
 function IssuesContent() {
   const searchParams = useSearchParams();
   const qc = useQueryClient();
-  const { apiBase, companyId, companies, setPropertiesSelection, propertiesSelection } = useWorkspace();
+  const { apiBase, companyId, setCompanyId, companies, setPropertiesSelection, propertiesSelection } = useWorkspace();
   const company = companies.find((c) => c.id === companyId);
   const prefix = (company?.issue_key_prefix ?? "HSM").toUpperCase();
 
@@ -501,6 +502,17 @@ function IssuesContent() {
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [localFilter, setLocalFilter] = useState<FilterId>("all");
   const [showCreateForm, setShowCreateForm] = useState(false);
+
+  const requestedCompanyId = searchParams.get("company");
+  const handoffIntent = searchParams.get("intent");
+  const handoffBeadId = searchParams.get("bead");
+  const handoffId = searchParams.get("handoff");
+  const handoffTaskId = searchParams.get("focus");
+
+  useEffect(() => {
+    if (!requestedCompanyId || requestedCompanyId === companyId) return;
+    if (companies.some((candidate) => candidate.id === requestedCompanyId)) setCompanyId(requestedCompanyId);
+  }, [requestedCompanyId, companyId, companies, setCompanyId]);
 
   const activeAgents = useMemo(
     () =>
@@ -617,6 +629,16 @@ function IssuesContent() {
 
   return (
     <div className="space-y-5">
+      {handoffIntent === "prepare-claim" && requestedCompanyId && handoffTaskId && handoffBeadId && handoffId && companyId ? (
+        <FlywheelClaimHandoff
+          apiBase={apiBase}
+          companyId={companyId}
+          requestedCompanyId={requestedCompanyId}
+          taskId={handoffTaskId}
+          beadId={handoffBeadId}
+          handoffId={handoffId}
+        />
+      ) : null}
       {/* Page header */}
       <div className="flex items-start justify-between">
         <div>

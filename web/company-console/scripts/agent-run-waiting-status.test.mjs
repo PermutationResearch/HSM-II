@@ -126,13 +126,20 @@ test("all AgentChat worker consumers preserve waiting loop state", () => {
   }
 });
 
-test("operator elicitation responses use the executor action vocabulary and control bearer", () => {
+test("operator elicitation responses use Company OS while Rust owns executor control", () => {
   const route = readFileSync(
     resolve(ROOT, "app/api/agent-runs/interaction/route.ts"),
     "utf8",
   );
+  const controller = readFileSync(
+    resolve(ROOT, "../../src/company_os/execution_controller.rs"),
+    "utf8",
+  );
   assert.match(route, /action === "reject" \? "decline" : "accept"/);
   assert.doesNotMatch(route, /\? "reject"\s*:\s*action === "respond" \? "respond"/);
-  assert.match(route, /HSM_EXECUTOR_CONTROL_TOKEN/);
-  assert.match(route, /Authorization:\s*`Bearer \$\{executorControlToken\}`/);
+  assert.match(route, /companyOsServerFetch/);
+  assert.doesNotMatch(route, /HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|Authorization:\s*`Bearer/);
+  assert.match(controller, /HSM_EXECUTOR_CONTROL_TOKEN/);
+  assert.match(controller, /bearer_auth\(control_token\)/);
+  assert.match(controller, /elicitation is not pending for this company run/);
 });

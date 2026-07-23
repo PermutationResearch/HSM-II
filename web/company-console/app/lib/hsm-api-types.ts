@@ -306,6 +306,101 @@ export type HsmMissionControlSummary = {
   }>;
 };
 
+export type HsmAdmissionState =
+  | "ready"
+  | "needs_setup"
+  | "running"
+  | "needs_human"
+  | "blocked"
+  | "reconcile";
+
+export type HsmAdmissionPolicy = {
+  configured: boolean;
+  autonomyEnabled: boolean;
+  killSwitch: boolean;
+  maxConcurrentRuns: number | null;
+  dailyBudgetCents: number | null;
+  activeCompanyRuns: number;
+  dailySpendCents: number;
+  agentRef: string;
+  agentExists: boolean;
+  agentMonthlyBudgetCents: number | null;
+  agentMonthlySpendCents: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+};
+
+export type HsmAdmissionDecision = {
+  taskId: string;
+  beadId: string | null;
+  title: string;
+  priority: number;
+  taskState: string;
+  agentRef: string | null;
+  state: HsmAdmissionState;
+  primaryReasonCode: string;
+  nextAction: { kind: string; label: string };
+  recommendation: {
+    score: number;
+    capabilityFit: string;
+    requiredSkills: string[];
+    matchedSkills: string[];
+    evidenceStatus: string;
+    evaluatedAt: string;
+  } | null;
+  identity: {
+    taskId: string;
+    beadId: string | null;
+    selectionDecisionId: string | null;
+    runId: string | null;
+    receiptId: string | null;
+  };
+  execution: {
+    runStatus: string | null;
+    outboxStatus: string | null;
+  };
+};
+
+export type HsmAdmissionControl = {
+  schema: "company_os.admission_control.v1";
+  companyId: string;
+  generatedAt: string;
+  agentRef: string;
+  authority: string;
+  policy: HsmAdmissionPolicy;
+  summary: {
+    total: number;
+    executableNow: number;
+    counts: Record<HsmAdmissionState, number>;
+  };
+  decisions: HsmAdmissionDecision[];
+};
+
+export type HsmAdmissionPolicyInput = {
+  agent_ref: string;
+  autonomy_enabled: boolean;
+  kill_switch: boolean;
+  max_concurrent_runs: number;
+  daily_budget_cents: number;
+  agent_monthly_budget_cents: number;
+};
+
+export type HsmAdmissionPolicyPreview = {
+  schema: "company_os.admission_policy_preview.v1";
+  advisoryOnly: true;
+  recommendationsEvaluated: number;
+  receiptAndGateReady: number;
+  before: { executableNow: number; blockingReason: string | null };
+  after: {
+    executableNow: number;
+    availableRunSlots: number;
+    blockingReason: string | null;
+    taskIds: string[];
+  };
+  stillBlocked: number;
+  note: string;
+};
+
 /** `GET /api/company/companies/:id/spend/summary` */
 export type HsmSpendSummaryRow = {
   company_id: string;

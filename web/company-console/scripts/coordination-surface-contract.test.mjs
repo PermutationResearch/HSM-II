@@ -15,6 +15,11 @@ test("durable coordination Console uses only receipt-backed channel controls", (
   assert.match(page, /data-testid="coordination-moderation-ledger"/);
   assert.match(page, /agent-channel-messages.*\/ack/);
   assert.match(page, /\/presence/);
+  assert.match(page, /payload\.presence/, "live roster must consume timestamped presence details");
+  assert.match(page, /Live roster · advisory presence/);
+  assert.match(page, /since heartbeat/);
+  assert.match(page, /expires in/);
+  assert.match(page, /stale/);
   assert.match(page, /agent-channel-messages.*\/moderation/);
   assert.match(page, /maxLength=\{512\}/, "moderation reasons stay bounded client-side");
   assert.match(page, /crypto\.randomUUID\(\)/, "durable sends carry an idempotency key");

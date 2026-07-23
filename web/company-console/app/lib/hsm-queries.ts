@@ -37,6 +37,9 @@ import type {
   HsmSpendSummaryRow,
   HsmTaskRow,
   HsmMissionControlSummary,
+  HsmAdmissionControl,
+  HsmAdmissionPolicyInput,
+  HsmAdmissionPolicyPreview,
   HsmCompanyHealth,
 } from "./hsm-api-types";
 
@@ -645,6 +648,63 @@ export function useMissionControl(apiBase: string, companyId: string | null) {
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionControl(apiBase: string, companyId: string | null, agentRef = "codex") {
+  return useQuery({
+    queryKey: ["hsm", "admission-control", apiBase, companyId, agentRef],
+    queryFn: async () => {
+      const query = new URLSearchParams({ agent_ref: agentRef });
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control?${query.toString()}`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission-control ${r.status}`));
+      return j as HsmAdmissionControl;
+    },
+    enabled: !!companyId && !!agentRef.trim(),
+    refetchInterval: 10_000,
+  });
+}
+
+export function usePreviewAdmissionPolicy(apiBase: string, companyId: string) {
+  return useMutation({
+    mutationFn: async (body: HsmAdmissionPolicyInput) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/policy/preview`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission policy preview ${r.status}`));
+      return j as HsmAdmissionPolicyPreview;
+    },
+  });
+}
+
+export function useConfirmAdmissionPolicy(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: HsmAdmissionPolicyInput) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/policy/confirm`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission policy confirm ${r.status}`));
+      return j as { receiptId: string; policy: HsmAdmissionControl["policy"]; impact: HsmAdmissionPolicyPreview };
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["hsm", "admission-control", apiBase, companyId] });
+    },
   });
 }
 

@@ -39,10 +39,16 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     /forceWorkerDispatch:\s*forceWorkerDispatch === true/,
     "stream worker dispatch must preserve forceWorkerDispatch into the canonical turn plan",
   );
+  const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
   assert.match(
-    read("web/company-console/app/lib/agent-chat-stream-server.ts"),
-    /looksLikePureAnswerRequest[\s\S]*const pureAnswerRequest = looksLikePureAnswerRequest\(lastOperatorText\);[\s\S]*!pureAnswerRequest[\s\S]*workerRouteReason = ["']ollama_worker_only_no_chat_tools["']/,
-    "stream Ollama fallback must keep pure answer requests on chat instead of worker dispatch",
+    streamServer,
+    /const pureAnswerRequest = looksLikePureAnswerRequest\(lastOperatorText\);[\s\S]*const chatBackend = readCompanyRuntimeChatBackend\(companyId\);[\s\S]*if \(pureAnswerRequest\)/,
+    "pure answer requests must stay on the conversational Company OS runtime path",
+  );
+  assert.doesNotMatch(
+    streamServer,
+    /readAgentChatBackend\s*\(|ollama_worker_only_no_chat_tools/,
+    "stream chat must not restore a direct provider fallback",
   );
   const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
   assert.match(
@@ -87,6 +93,11 @@ test("first-run onboarding exposes stable golden-path browser anchors", () => {
     integrations,
     /looksLikeSubstantiveWorkerWork\(skillSlug, prompt\)[\s\S]*return ["']rlm_repl["']/,
     "substantive repo/workspace/tool work must default to RLM REPL evidence mode",
+  );
+  assert.doesNotMatch(
+    integrations,
+    /agent-chat-continual-stack|resolveExecuteWorkerBackendForPrompt/,
+    "worker backend policy must not transitively restore the legacy continual runtime",
   );
 });
 
@@ -471,7 +482,7 @@ test("agent chat harness response reads stay bounded", () => {
   });
 });
 
-test("AgentChat observability turns past runs into reviewable prompt and skill proposals", () => {
+test("legacy AgentChat observability remains review-gated and unreachable from the live stream", () => {
   const continual = read("web/company-console/app/lib/agent-chat-continual-stack.ts");
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
   const runtime = read("web/company-console/app/lib/agent-chat-runtime.ts");
@@ -486,11 +497,13 @@ test("AgentChat observability turns past runs into reviewable prompt and skill p
   assert.match(continual, /review_required/, "analysis outputs must remain review-gated");
   assert.match(continual, /agent_chat_observability\.v1/, "analysis artifacts must have a stable schema");
   assert.match(continual, /observability:/, "Fil One payload must persist observability receipts");
-  assert.match(streamServer, /observability:\s*stack\.observability/, "stream finalizer must surface observability receipts");
-  assert.match(streamServer, /agent_observability/, "stream NDJSON must emit an agent_observability event");
-  assert.match(runtime, /observability/, "runtime snapshot must expose observability status");
-  assert.match(runtime, /agent_chat_observability\.v1/, "runtime snapshot must name the observability schema");
-  assert.match(runtimeBadge, /observability/, "runtime badge must show observability wiring");
+  assert.doesNotMatch(
+    streamServer,
+    /finalizeAgentChatContinualStack|agent-chat-continual-stack|agent_observability/,
+    "live AgentChat must not invoke the legacy Console-authored observability loop",
+  );
+  assert.doesNotMatch(runtime, /agent_chat_observability|HSM_CONTINUAL_HARNESS_LIVE/);
+  assert.doesNotMatch(runtimeBadge, /past-run introspection|prompt\/skill proposals/);
 });
 
 test("agent chat intel context subprocess output stays bounded", () => {
@@ -869,17 +882,14 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(generator, /source: brReadyTasks\.length > 0 \? "beads_rust\.br_ready" : "local_endpoint_report"/);
   assert.match(generator, /beadsViewerNext/);
   assert.match(generator, /beadsViewerTriage/);
-  assert.match(runtime, /readSidecarRuntimeSnapshot/);
-  assert.match(runtime, /company-os-persona-sidecar-dependencies\.mjs/);
+  assert.doesNotMatch(runtime, /node:child_process|spawnSync|readSidecarRuntimeSnapshot|company-os-persona-sidecar-dependencies\.mjs/);
   assert.match(sidecarDependencies, /effectiveStatusJson/, "cass probe must prefer verified proof status when live CLI is sandbox-limited");
   assert.match(sidecarDependencies, /degraded: !searchOk \|\| messageCount <= 0/, "cass probe must not mark proof-backed search as degraded");
   assert.match(runtime, /summarizeSidecarRuntimeSnapshot/);
-  assert.match(runtime, /const sidecars = readSidecarRuntimeSnapshot\(\)/);
-  assert.match(runtime, /const sidecarSummary = summarizeSidecarRuntimeSnapshot\(sidecars\)/);
+  assert.match(runtime, /const sidecars = null/);
+  assert.match(runtime, /const sidecarSummary = null/);
   assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
-  assert.match(agentChatServer, /company_os\.persona_sidecar_run_evidence\.v1/);
-  assert.match(agentChatServer, /collectPersonaSidecarRunEvidence/);
-  assert.match(agentChatServer, /persona_sidecar_dependency_status/);
+  assert.doesNotMatch(agentChatServer, /node:child_process|execFile\s*\(|collectPersonaSidecarRunEvidence/);
   assert.match(agentChatServer, /company_persona_sidecar_status/);
   assert.match(worker, /company_persona_sidecar_status/);
   assert.match(worker, /call this before claiming those sidecars are ready, degraded, linked, or unavailable/);

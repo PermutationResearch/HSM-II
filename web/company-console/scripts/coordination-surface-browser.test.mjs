@@ -109,7 +109,18 @@ test("browser smoke: durable coordination uses keyboard-native bounded receipt c
     }
     if (method === "POST" && pathname === `${base}/${channelId}/cursor`) return json(route, { advanced: true });
     if (method === "GET" && pathname === `${base}/${channelId}/presence`) {
-      return json(route, { present: presence ? ["operator"] : [] });
+      const observedAt = new Date();
+      const heartbeatAt = new Date(observedAt.getTime() - 5_000);
+      const expiresAt = new Date(observedAt.getTime() + 55_000);
+      return json(route, {
+        present: presence ? ["operator"] : [],
+        presence: presence ? [{
+          principal: "operator",
+          last_heartbeat: heartbeatAt.toISOString(),
+          expires_at: expiresAt.toISOString(),
+        }] : [],
+        observed_at: observedAt.toISOString(),
+      });
     }
     if (method === "POST" && pathname === `${base}/${channelId}/presence`) {
       presence = true;
@@ -167,6 +178,7 @@ test("browser smoke: durable coordination uses keyboard-native bounded receipt c
     await activateWithKeyboard(page.getByRole("button", { name: "I am present" }));
     await page.getByText("Presence refreshed for 60 seconds").waitFor();
     assert.ok(await page.getByText("operator", { exact: true }).count());
+    await page.getByText(/since heartbeat · expires in/).waitFor();
 
     await activateWithKeyboard(page.getByRole("button", { name: "Acknowledge" }));
     await page.getByText("Acknowledgement recorded for sequence 7.").waitFor();

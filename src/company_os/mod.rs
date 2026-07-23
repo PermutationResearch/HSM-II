@@ -7,6 +7,7 @@
 //!
 //! Enable with `HSM_COMPANY_OS_DATABASE_URL=postgres://...`. Migrations in `migrations/` run on startup.
 
+mod admission_control;
 pub mod agent_channel;
 pub mod agent_definitions;
 pub mod agent_file_leases;
@@ -63,6 +64,7 @@ pub mod extension_host_dispatch;
 pub mod extension_trust;
 pub mod external_adapter;
 mod flat_intake;
+pub(crate) mod flywheel_calibration;
 pub(crate) mod flywheel_context;
 pub(crate) mod flywheel_selector;
 mod gepa_service;

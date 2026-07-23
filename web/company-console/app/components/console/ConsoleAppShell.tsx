@@ -94,7 +94,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/workflows", label: "Daemon flows", title: "Multi-step compiled pipelines" },
       { href: "/workspace/routines", label: "Daemon runs", title: "Runs, env, and coalescing" },
       { href: "/workspace/automations", label: "One-click tasks", title: "Reports, triage, quality scans" },
-      { href: "/workspace/mission-control", label: "Guardrails", title: "When daemons run — limits and concurrency" },
+      { href: "/workspace/mission-control", label: "Admission", title: "What can start now — decisions, limits, budgets, and receipts" },
       { href: "/workspace/playbooks", label: "SOPs", title: "Author procedures and implement them as tasks" },
       { href: "/workspace/context-canvas", label: "Context canvas", title: "Branch from documents, receipts, and tasks" },
     ],
@@ -250,7 +250,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   }
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
   if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
-  if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Guardrails", href: null }];
+  if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Admission", href: null }];
   if (pathname.startsWith("/workspace/operate")) return [root, { label: "Operate", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Work", href: null }];
   if (pathname.startsWith("/workspace/beads")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Ledger", href: null }];

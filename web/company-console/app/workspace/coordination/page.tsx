@@ -19,6 +19,12 @@ type Message = {
   created_at?: string;
 };
 
+type Presence = {
+  principal: string;
+  last_heartbeat?: string;
+  expires_at?: string;
+};
+
 type ModerationEntry = {
   message_id: string;
   message_sequence: number;
@@ -43,6 +49,16 @@ function stamp(value?: string) {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString();
 }
 
+function presenceFreshness(entry: Presence, now: number) {
+  const heartbeat = entry.last_heartbeat ? Date.parse(entry.last_heartbeat) : Number.NaN;
+  const expiry = entry.expires_at ? Date.parse(entry.expires_at) : Number.NaN;
+  if (!Number.isFinite(heartbeat) || !Number.isFinite(expiry)) return "freshness unavailable";
+  const ageSeconds = Math.max(0, Math.floor((now - heartbeat) / 1000));
+  if (expiry <= now) return `stale · ${ageSeconds}s since heartbeat`;
+  const remainingSeconds = Math.ceil((expiry - now) / 1000);
+  return `${ageSeconds}s since heartbeat · expires in ${remainingSeconds}s`;
+}
+
 async function jsonOrError(response: Response) {
   const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (!response.ok) {
@@ -56,7 +72,8 @@ export default function CoordinationPage() {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [active, setActive] = useState<Channel | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [presence, setPresence] = useState<string[]>([]);
+  const [presence, setPresence] = useState<Presence[]>([]);
+  const [rosterNow, setRosterNow] = useState(() => Date.now());
   const [moderationLedger, setModerationLedger] = useState<ModerationEntry[]>([]);
   const [body, setBody] = useState("");
   const [moderationReason, setModerationReason] = useState("");
@@ -73,7 +90,15 @@ export default function CoordinationPage() {
   const refreshPresence = useCallback(async (channel: Channel) => {
     if (!base) return;
     const payload = await request(`${base}/${channel.id}/presence`);
-    setPresence(Array.isArray(payload.present) ? payload.present.filter((item): item is string => typeof item === "string") : []);
+    if (Array.isArray(payload.presence)) {
+      setPresence(payload.presence.filter((item): item is Presence => {
+        return typeof item === "object" && item !== null && typeof (item as Presence).principal === "string";
+      }));
+      return;
+    }
+    setPresence(Array.isArray(payload.present)
+      ? payload.present.filter((item): item is string => typeof item === "string").map((principal) => ({ principal }))
+      : []);
   }, [base, request]);
 
   const refreshModerationLedger = useCallback(async (channel: Channel, silent = false) => {
@@ -128,6 +153,10 @@ export default function CoordinationPage() {
   }, [base, request]);
 
   useEffect(() => { void refreshChannels(); }, [refreshChannels]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setRosterNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     if (active) void load(active);
   }, [active?.id]); // A new selected channel is an explicit durable read boundary.
@@ -261,7 +290,7 @@ export default function CoordinationPage() {
               <div className="flex flex-wrap gap-2"><button type="button" onClick={() => void announcePresence()} disabled={busy === "presence"} className="border border-white/15 px-3 py-2 text-xs font-medium hover:border-white/35 disabled:opacity-50">{busy === "presence" ? "Refreshing…" : "I am present"}</button><button type="button" onClick={() => void load(active)} disabled={busy === "load"} className="border border-white/15 px-3 py-2 text-xs font-medium hover:border-white/35 disabled:opacity-50">{busy === "load" ? "Reading…" : "Refresh stream"}</button></div>
             </div>
 
-            <section aria-labelledby="presence-heading" className="border-b border-white/10 py-4"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><h3 id="presence-heading" className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#89898f]">Advisory presence</h3><p className="text-xs text-[#aaaab0]">{presence.length ? presence.join(" · ") : "No unexpired heartbeat"}</p></div><p className="mt-1 text-xs text-[#77777f]">Presence never grants work, mutation, or scheduling authority.</p></section>
+            <section aria-labelledby="presence-heading" className="border-b border-white/10 py-4"><h3 id="presence-heading" className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#89898f]">Live roster · advisory presence</h3><div className="mt-2 flex flex-wrap gap-2">{presence.map((entry) => <span key={entry.principal} className="border border-white/10 px-2 py-1 text-xs text-[#aaaab0]"><strong className="font-medium text-[#e8e8e8]">{entry.principal}</strong><span className="ml-2 text-[#77777f]">{presenceFreshness(entry, rosterNow)}</span></span>)}{presence.length === 0 ? <p className="text-xs text-[#77777f]">No unexpired heartbeat</p> : null}</div><p className="mt-2 text-xs text-[#77777f]">Presence never grants work, mutation, or scheduling authority.</p></section>
 
             <div data-testid="coordination-message-stream" className="divide-y divide-white/10">
               {messages.map((message) => <article key={message.id} className="py-5"><div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><div><span className="font-medium">{message.sender}</span><span className="ml-2 font-mono text-[10px] text-[#77777f]">SEQ {message.sequence}</span></div><time className="text-xs text-[#77777f]">{stamp(message.created_at)}</time></div><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#e8e8e8]">{message.body}</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void acknowledge(message)} disabled={busy === `ack-${message.id}`} className="text-xs text-[#79b8ff] hover:text-white disabled:opacity-50">{busy === `ack-${message.id}` ? "Acknowledging…" : "Acknowledge"}</button><button type="button" onClick={() => { setModeratingMessageId(moderatingMessageId === message.id ? null : message.id); setModerationReason(""); }} className="text-xs text-[#aaaab0] hover:text-white">Moderate visibility</button></div>{moderatingMessageId === message.id ? <form onSubmit={(event) => { event.preventDefault(); void moderate(message.id, "hide"); }} className="mt-3 border-l border-amber-300/50 pl-3"><label htmlFor={`moderation-reason-${message.id}`} className="block text-xs font-medium text-amber-100">Visibility fact (owner/admin principal session required)</label><textarea id={`moderation-reason-${message.id}`} value={moderationReason} onChange={(event) => setModerationReason(event.target.value)} maxLength={512} required className="mt-2 min-h-20 w-full border border-white/15 bg-black/20 p-2 text-sm" placeholder="Why this visibility action is needed"/><div className="mt-2 flex flex-wrap gap-2"><button type="submit" disabled={!moderationReason.trim() || busy === `moderation-${message.id}`} className="border border-amber-300/40 px-3 py-1.5 text-xs text-amber-100 disabled:opacity-50">Hide from ordinary delivery</button><button type="button" onClick={() => void moderate(message.id, "expire")} disabled={!moderationReason.trim() || busy === `moderation-${message.id}`} className="border border-white/15 px-3 py-1.5 text-xs disabled:opacity-50">Expire by retention</button></div></form> : null}</article>)}
