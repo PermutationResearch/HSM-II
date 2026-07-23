@@ -61,6 +61,13 @@ pub mod mcp_config;
 /// transport.
 pub mod mcp_protocol;
 
+/// Batched multi-vertical web-search wire core (nanocodex web.run adoption,
+/// bead aua). Sans-transport and sans-history: typed commands, batch policy,
+/// sports fan-out, token budgeting, and citation-count anti-omission
+/// verification; the governed HTTP transport and any consent-gated
+/// conversation context land in later, policy-bound slices.
+pub mod web_search_wire;
+
 #[doc(hidden)]
 pub mod __private {
     pub use async_trait::async_trait;
