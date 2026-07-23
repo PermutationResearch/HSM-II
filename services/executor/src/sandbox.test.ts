@@ -10,6 +10,7 @@ import {
   buildSandboxEnvironment,
   executeCode,
   executorTempFile,
+  resolveWorkspaceProfile,
   runSubprocess,
   validateSandboxUserCode,
 } from './sandbox.js';
@@ -230,4 +231,27 @@ test('SmolVM shell execution stays fail-closed until VM ownership is provable', 
   assert.match(body, /ok: false/);
   assert.match(body, /disabled until VM ownership and termination are guaranteed/);
   assert.doesNotMatch(source, /action == "create_vm"|action == "run_command"/);
+});
+
+// bead hsm-executor-sandbox-readonly-writes-1pn: the production worker keeps
+// the workspace kernel-READ-ONLY by default so a direct node:fs write cannot
+// bypass the governed lease+hashline tool path; the boundary proof that the
+// read-only PROFILE denies writes at the kernel layer (with the application
+// permission layer weakened) lives in kernel-sandbox.test.ts.
+test('production worker defaults to a read-only workspace kernel profile', () => {
+  assert.equal(resolveWorkspaceProfile({}), 'read-only');
+  assert.equal(
+    resolveWorkspaceProfile({ HSM_EXECUTOR_WORKSPACE_WRITABLE: '0' }),
+    'read-only',
+  );
+  assert.equal(
+    resolveWorkspaceProfile({ HSM_EXECUTOR_WORKSPACE_WRITABLE: ' 1 ' }),
+    'workspace',
+    'the writable opt-out restores the old posture for rollback',
+  );
+  assert.equal(
+    resolveWorkspaceProfile({ HSM_EXECUTOR_WORKSPACE_WRITABLE: 'true' }),
+    'read-only',
+    'only an explicit 1 opts back in',
+  );
 });

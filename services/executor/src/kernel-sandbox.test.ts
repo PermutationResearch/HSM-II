@@ -118,7 +118,19 @@ test('read-only profile denies writing into the workspace', { skip: !darwin }, (
   const result = spawnSync(decision.command, decision.args, { encoding: 'utf8' });
   assert.equal(result.error, undefined, `sandbox-exec must be spawnable: ${result.error?.message}`);
   assert.notEqual(result.status, 0, 'read-only profile must deny workspace writes');
+  // A genuine Seatbelt write denial, not an unrelated crash (mirrors the
+  // read-denial test's assertion for symmetry).
+  assert.match(result.stderr ?? '', /not permitted|EPERM|deny/i, `expected a sandbox denial, got: ${result.stderr}`);
+  assert.equal(existsSyncFor(target), false, 'the ungoverned file must not exist');
 });
+
+function existsSyncFor(path: string): boolean {
+  try {
+    return realpathSync(path).length > 0;
+  } catch {
+    return false;
+  }
+}
 
 test('network is denied under the kernel profile', { skip: !darwin }, () => {
   const ws = workspace();

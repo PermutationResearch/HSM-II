@@ -317,6 +317,23 @@ export async function reapSmolVmShellSessions(): Promise<number> {
   return 0;
 }
 
+/**
+ * Kernel workspace posture for the ordinary executor worker. Defaults to
+ * `read-only` so a direct `node:fs` write cannot bypass the governed
+ * lease+hashline tool path (bead hsm-executor-sandbox-readonly-writes-1pn);
+ * the worker's only sanctioned mutation is the tool API over localhost, whose
+ * write runs in the host, not the sandbox. `HSM_EXECUTOR_WORKSPACE_WRITABLE=1`
+ * restores the old writable posture as a rollback escape hatch — it re-opens
+ * the ungoverned direct-write bypass and is for local development only.
+ */
+export function resolveWorkspaceProfile(
+  env: NodeJS.ProcessEnv,
+): 'workspace' | 'read-only' {
+  return (env['HSM_EXECUTOR_WORKSPACE_WRITABLE'] ?? '').trim() === '1'
+    ? 'workspace'
+    : 'read-only';
+}
+
 export async function runSubprocess(
   nodeBin: string,
   tempFile: string,
@@ -337,12 +354,22 @@ export async function runSubprocess(
     // All model-authored executor code requires the kernel layer. Unsupported
     // platforms fail closed; the general development opt-out cannot weaken
     // this route or its resume path.
+    //
+    // The worker's ONLY sanctioned write path is the governed tool API over
+    // localhost (the host performs the lease+hashline write, not the sandbox),
+    // and Node's `--permission` layer already grants no fs-write. The kernel
+    // workspace stays READ-ONLY too, so a direct `node:fs` write cannot bypass
+    // hashline collision/lease governance even if the application layer is
+    // weakened (bead hsm-executor-sandbox-readonly-writes-1pn). Operators may
+    // restore the old writable posture for rollback with
+    // HSM_EXECUTOR_WORKSPACE_WRITABLE=1 — that re-opens the ungoverned
+    // direct-write bypass and is intended only as an escape hatch.
     const decision = resolveKernelSandbox({
       nodeBin,
       workerArgs,
       workspaceRoot: cwd,
       entryFile: executableFile,
-      profile: 'workspace',
+      profile: resolveWorkspaceProfile(process.env),
       unsandboxedOptOut: false,
     });
     const command = decision.command;
