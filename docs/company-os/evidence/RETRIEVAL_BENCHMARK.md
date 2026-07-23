@@ -107,3 +107,20 @@ not a benchmark change). `/dream` consolidation is likewise unmeasured.
 So the honest state is: the dumb-hybrid family is fully characterized, HSM-II's
 fusion has been isolated and compared, and the *full* blend head-to-head still
 requires the ingestion adapter.
+
+## Decision (2026-07-23, closes the benchmark bead)
+
+**Hybridize, keyword-dominant:** adopt the 30/70 (keyword/semantic) MIN-MAX
+hybrid — the only measured arm that beats BM25 alone on this task — and reject
+semantic-only, semantic-heavy weights, and RRF for this two-channel
+configuration (slower and never better here; see the fusion caveat above for
+why this does not indict RRF inside the full many-channel blend).
+
+Follow-ups filed per the acceptance criteria:
+
+- `hsm-adopt-minmax-hybrid-retrieval-mfp` — adopt the 30/70 min-max default in
+  the recipe surface (BM25-only stays as the zero-cost fallback).
+- `hsm-full-blend-retrieval-ingestion-oe3` — the ingestion arc measuring the
+  full Postgres-coupled HSM-II blend and the `/dream` consolidation pass on
+  the identical corpus, which this benchmark could not reach and explicitly
+  leaves open.
