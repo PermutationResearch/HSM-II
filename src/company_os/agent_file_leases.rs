@@ -17,7 +17,8 @@
 //! - The `fence` is a successor-safe token: release/renew require the exact
 //!   fence, so a stale owner cannot release or extend a successor's lease.
 //! - Every exclusive acquisition bumps the per-(company, path) `generation`;
-//!   hashline snapshots taken under an older lease fail `GenerationDrift`
+//!   hashline snapshots taken under an older lease fail `LeaseGenerationDrift`
+//!   (or `LeaseFenceDrift` when a successor fence replaced the reviewed one)
 //!   even if file content matches (the ABA case).
 //! - Expiry is lazy: an active row past `expires_at` is treated as inactive
 //!   by every check, and the next mutation on that path receipts the expiry.
@@ -594,6 +595,22 @@ pub async fn active_lease(
     agent_id: &str,
     path: &str,
 ) -> Result<Option<Lease>> {
+    let mut conn = pool.acquire().await?;
+    active_lease_tx(&mut conn, company_id, agent_id, path).await
+}
+
+/// Transaction-aware variant of [`active_lease`] for callers that must
+/// revalidate lease authority inside their own mutation transaction. This is a
+/// plain snapshot read (no `FOR UPDATE`, deliberately, to add no lock-order
+/// edge): it proves the lease was live at check time within the transaction,
+/// not that it survives until commit — a release committing in that window is
+/// not observed.
+pub async fn active_lease_tx(
+    conn: &mut sqlx::PgConnection,
+    company_id: Uuid,
+    agent_id: &str,
+    path: &str,
+) -> Result<Option<Lease>> {
     let key = path_key(path);
     let row: Option<(Uuid, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, mode, fence, generation, expires_at
@@ -605,7 +622,7 @@ pub async fn active_lease(
     .bind(company_id)
     .bind(&key)
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await?;
     Ok(row.map(|(id, mode, fence, generation, expires_at)| Lease {
         id,

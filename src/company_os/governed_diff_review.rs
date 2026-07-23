@@ -3,10 +3,12 @@
 //! A reviewer looking at a broker-produced patch may attach a comment to a
 //! selected line range. This module makes that annotation *governed*: it is
 //! bound to the exact Company OS provenance the patch was produced under
-//! (workspace generation, backend, commit/change identity, and full-file
-//! content digest) and its selected range is converted to a **collision-safe
-//! Hashline anchor backed by the full-file snapshot digest**. Any later drift —
-//! stale content digest, generation drift, tenant mismatch, a moved/rewritten
+//! (broker workspace generation, file-lease generation and fence fingerprint,
+//! backend, commit/change identity, and full-file content digest) and its
+//! selected range is converted to a **collision-safe Hashline anchor backed by
+//! the full-file snapshot digest**. Any later drift —
+//! stale content digest, lease generation or fence (ABA) drift, tenant
+//! mismatch, a moved/rewritten
 //! line whose anchor no longer resolves uniquely, or a missing file — fails
 //! closed with reconciliation evidence (what changed / what to refresh to)
 //! rather than silently pointing a comment at the wrong code.
@@ -37,7 +39,27 @@
 //! default).
 
 use hsm_hashline::{AnchorRef, Snapshot};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// Domain separator for [`file_lease_fence_digest`], so the fingerprint cannot
+/// be confused with any other SHA-256 use of the same bytes.
+const FENCE_DIGEST_DOMAIN: &str = "hsm-file-lease-fence-v1:";
+
+/// Non-authoritative SHA-256 fingerprint of a file-lease fence.
+///
+/// The raw fence is a capability: `agent_file_leases` accepts it as authority
+/// for renew and release. Review provenance must therefore never carry, persist,
+/// or receipt the raw fence — only this one-way fingerprint, which is enough to
+/// prove the reviewed snapshot was taken under the same lease incarnation and
+/// to fail closed on successor-fence ABA drift.
+#[must_use]
+pub fn file_lease_fence_digest(fence: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(FENCE_DIGEST_DOMAIN.as_bytes());
+    hasher.update(fence.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
 
 /// Bounded scope every annotation is tagged with. Comments never cross these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +78,17 @@ pub struct ReviewScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewProvenance {
     pub scope: ReviewScope,
+    /// Broker VCS workspace generation the patch was produced under. This is
+    /// independent of the path-scoped file-lease generation below and is NOT
+    /// validated against the Hashline snapshot — its authority lives in the
+    /// broker workspace ledger and is checked by the live-authority boundary.
     pub workspace_generation: u64,
+    /// Path-scoped file-lease generation the reviewed snapshot was taken under
+    /// (equals [`Snapshot::generation`]).
+    pub file_lease_generation: u64,
+    /// Non-authoritative fingerprint of the lease fence the snapshot was taken
+    /// under — see [`file_lease_fence_digest`]. Never the raw fence.
+    pub file_lease_fence_digest: String,
     /// VCS backend label (e.g. "git", "jj") the broker produced the patch under.
     pub backend: String,
     pub vcs_commit_id: String,
@@ -92,13 +124,45 @@ impl Default for AnnotationBounds {
 /// file content; `provenance` binds it to the broker revision and tenant scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernedAnnotation {
-    pub provenance: ReviewProvenance,
-    pub path: String,
+    pub(super) provenance: ReviewProvenance,
+    pub(super) path: String,
     /// Full-file snapshot digest the anchors are backed by (== provenance.content_digest).
-    pub file_digest: String,
-    pub start: AnchorRef,
-    pub end: AnchorRef,
-    pub comment: String,
+    pub(super) file_digest: String,
+    pub(super) start: AnchorRef,
+    pub(super) end: AnchorRef,
+    pub(super) comment: String,
+}
+
+impl GovernedAnnotation {
+    /// Exact review provenance accepted by the binding gate.
+    pub fn provenance(&self) -> &ReviewProvenance {
+        &self.provenance
+    }
+
+    /// Repository-relative path whose snapshot was bound.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Full-file digest backing both endpoint anchors.
+    pub fn file_digest(&self) -> &str {
+        &self.file_digest
+    }
+
+    /// Inclusive start endpoint.
+    pub fn start(&self) -> &AnchorRef {
+        &self.start
+    }
+
+    /// Inclusive end endpoint.
+    pub fn end(&self) -> &AnchorRef {
+        &self.end
+    }
+
+    /// Reviewer comment as accepted by binding (the store redacts before persistence).
+    pub fn comment(&self) -> &str {
+        &self.comment
+    }
 }
 
 /// Every way an annotation can fail to bind or revalidate. Each variant is the
@@ -110,8 +174,16 @@ pub enum AnnotationRefusal {
     TenantMismatch { expected: Uuid, actual: Uuid },
     /// The live content digest differs from the reviewed one — refresh to `actual`.
     StaleProof { expected: String, actual: String },
-    /// Workspace generation drifted — the patch is from an older revision.
-    GenerationDrift { expected: u64, actual: u64 },
+    /// File-lease generation drifted — the snapshot is from another lease
+    /// incarnation of this path.
+    LeaseGenerationDrift { expected: u64, actual: u64 },
+    /// The snapshot's lease fence fingerprint differs from the reviewed one —
+    /// a successor lease replaced the reviewed one (ABA drift), even if the
+    /// generation counter matches.
+    LeaseFenceDrift {
+        expected_digest: String,
+        actual_digest: String,
+    },
     /// The reviewed file is absent from the live snapshot (path mismatch).
     MissingArtifact { path: String },
     /// The selected range is empty, inverted, or past the end of the file.
@@ -144,8 +216,20 @@ impl std::fmt::Display for AnnotationRefusal {
                     "stale proof: reviewed {expected}, live {actual}; refresh required"
                 )
             }
-            Self::GenerationDrift { expected, actual } => {
-                write!(f, "generation drift: reviewed {expected}, live {actual}")
+            Self::LeaseGenerationDrift { expected, actual } => {
+                write!(
+                    f,
+                    "file-lease generation drift: reviewed {expected}, live {actual}"
+                )
+            }
+            Self::LeaseFenceDrift {
+                expected_digest,
+                actual_digest,
+            } => {
+                write!(
+                    f,
+                    "file-lease fence drift: reviewed fingerprint {expected_digest}, live {actual_digest}; a successor lease replaced the reviewed one"
+                )
             }
             Self::MissingArtifact { path } => write!(f, "missing artifact: {path}"),
             Self::OutOfRange {
@@ -180,12 +264,15 @@ fn anchor_multiplicity(snapshot: &Snapshot, anchor: &str) -> usize {
 }
 
 /// Verifies the provenance binds to `snapshot`: same file, same content digest,
-/// same generation. This is the shared fail-closed gate for both binding and
-/// revalidation.
+/// same file-lease generation, and same lease-fence fingerprint. This is the
+/// shared fail-closed gate for both binding and revalidation. Broker workspace
+/// generation is deliberately absent — the snapshot carries no evidence about
+/// it, so it is validated only by the live-authority boundary.
 fn check_provenance_against_snapshot(
     path: &str,
     content_digest: &str,
-    workspace_generation: u64,
+    file_lease_generation: u64,
+    lease_fence_digest: &str,
     snapshot: &Snapshot,
 ) -> Result<(), AnnotationRefusal> {
     if snapshot.path != path {
@@ -199,10 +286,17 @@ fn check_provenance_against_snapshot(
             actual: snapshot.file_digest.clone(),
         });
     }
-    if workspace_generation != snapshot.generation {
-        return Err(AnnotationRefusal::GenerationDrift {
-            expected: workspace_generation,
+    if file_lease_generation != snapshot.generation {
+        return Err(AnnotationRefusal::LeaseGenerationDrift {
+            expected: file_lease_generation,
             actual: snapshot.generation,
+        });
+    }
+    let live_fence_digest = file_lease_fence_digest(&snapshot.fence);
+    if lease_fence_digest != live_fence_digest {
+        return Err(AnnotationRefusal::LeaseFenceDrift {
+            expected_digest: lease_fence_digest.to_owned(),
+            actual_digest: live_fence_digest,
         });
     }
     Ok(())
@@ -226,7 +320,8 @@ pub fn bind_annotation(
     check_provenance_against_snapshot(
         target.path,
         &provenance.content_digest,
-        provenance.workspace_generation,
+        provenance.file_lease_generation,
+        &provenance.file_lease_fence_digest,
         snapshot,
     )?;
 
@@ -301,7 +396,8 @@ pub fn revalidate(
     check_provenance_against_snapshot(
         &annotation.path,
         &annotation.file_digest,
-        annotation.provenance.workspace_generation,
+        annotation.provenance.file_lease_generation,
+        &annotation.provenance.file_lease_fence_digest,
         current,
     )?;
 
@@ -362,7 +458,11 @@ mod tests {
     fn provenance_for(snapshot: &Snapshot, company: Uuid) -> ReviewProvenance {
         ReviewProvenance {
             scope: scope(company),
-            workspace_generation: snapshot.generation,
+            // Broker workspace generation is independent of the path lease
+            // generation carried by the Hashline snapshot.
+            workspace_generation: 41,
+            file_lease_generation: snapshot.generation,
+            file_lease_fence_digest: file_lease_fence_digest(&snapshot.fence),
             backend: "git".to_owned(),
             vcs_commit_id: "commit-1".to_owned(),
             vcs_change_id: None,
@@ -395,6 +495,58 @@ mod tests {
     }
 
     #[test]
+    fn broker_workspace_generation_is_distinct_from_file_lease_generation() {
+        let company = Uuid::from_u128(1);
+        let snap = snapshot_of("src/f.rs", "fn a() {}\n", 7);
+        let prov = provenance_for(&snap, company);
+
+        assert_eq!(prov.workspace_generation, 41);
+        assert_eq!(prov.file_lease_generation, 7);
+        assert_eq!(prov.file_lease_fence_digest.len(), 64);
+        assert_ne!(prov.file_lease_fence_digest, snap.fence);
+        bind_annotation(
+            &prov,
+            &snap,
+            AnnotationTarget {
+                path: "src/f.rs",
+                start_line: 1,
+                end_line: 1,
+            },
+            "comment",
+            AnnotationBounds::default(),
+        )
+        .expect("independent broker and file-lease generations must bind");
+    }
+
+    #[test]
+    fn successor_file_lease_fence_is_aba_drift() {
+        let company = Uuid::from_u128(1);
+        let snap = snapshot_of("src/f.rs", "fn a() {}\n", 7);
+        let mut prov = provenance_for(&snap, company);
+        prov.file_lease_fence_digest = file_lease_fence_digest("replaced-fence");
+
+        let error = bind_annotation(
+            &prov,
+            &snap,
+            AnnotationTarget {
+                path: "src/f.rs",
+                start_line: 1,
+                end_line: 1,
+            },
+            "comment",
+            AnnotationBounds::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            AnnotationRefusal::LeaseFenceDrift {
+                expected_digest: file_lease_fence_digest("replaced-fence"),
+                actual_digest: file_lease_fence_digest("fence-abc"),
+            }
+        );
+    }
+
+    #[test]
     fn a_digest_mismatch_is_stale_proof() {
         let company = Uuid::from_u128(1);
         let snap = snapshot_of("src/f.rs", "fn a() {}\n", 1);
@@ -420,7 +572,7 @@ mod tests {
         let company = Uuid::from_u128(1);
         let snap = snapshot_of("src/f.rs", "fn a() {}\n", 5);
         let mut prov = provenance_for(&snap, company);
-        prov.workspace_generation = 4;
+        prov.file_lease_generation = 4;
         let err = bind_annotation(
             &prov,
             &snap,
@@ -435,7 +587,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            AnnotationRefusal::GenerationDrift {
+            AnnotationRefusal::LeaseGenerationDrift {
                 expected: 4,
                 actual: 5
             }
