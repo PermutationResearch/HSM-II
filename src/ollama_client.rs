@@ -352,7 +352,11 @@ pub fn is_cloud_model_pub(model: &str) -> bool {
 
 fn is_cloud_model(model: &str) -> bool {
     let m = model.to_lowercase();
-    m.contains(":cloud")
+    // `:free` is an OpenRouter-only tier suffix; no local Ollama tag uses it.
+    // A bare `/` is NOT sufficient — locally installed Ollama models can be
+    // registry-namespaced (e.g. `dengcao/Qwen3-Reranker-0.6B:Q8_0`).
+    m.ends_with(":free")
+        || m.contains(":cloud")
         || m.contains("-cloud")
         || m == "qwencoder:480b-cloud"
         || m == "qwen3-coder:480b-cloud"
@@ -362,6 +366,9 @@ fn is_cloud_model(model: &str) -> bool {
         || m.starts_with("google/")
         || m.starts_with("meta-llama/")
         || m.starts_with("mistralai/")
+        || m.starts_with("nvidia/")
+        || m.starts_with("deepseek/")
+        || m.starts_with("x-ai/")
 }
 
 fn get_cloud_config(model: &str) -> Option<CloudConfig> {
@@ -1202,6 +1209,30 @@ impl CouncilPromptBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OpenRouter `:free` ids must route to the cloud path, never to local
+    /// Ollama — while registry-namespaced local tags stay local even though
+    /// they contain a `/`.
+    #[test]
+    fn openrouter_free_ids_are_cloud_and_local_namespaced_tags_are_not() {
+        for cloud in [
+            "nvidia/nemotron-3-super-120b-a12b:free",
+            "qwen/qwen3-235b:free",
+            "deepseek/deepseek-chat",
+            "x-ai/grok-4",
+            "openrouter/elephant-alpha",
+        ] {
+            assert!(is_cloud_model(cloud), "{cloud} must be cloud-routed");
+        }
+        for local in [
+            "qwen2.5:1.5b",
+            "qwen3-embedding:0.6b",
+            "dengcao/Qwen3-Reranker-0.6B:Q8_0",
+            "frob/unlimited-ocr:Q8_0",
+        ] {
+            assert!(!is_cloud_model(local), "{local} must stay local");
+        }
+    }
 
     #[test]
     fn test_parse_mode() {
