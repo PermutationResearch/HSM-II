@@ -43,7 +43,9 @@ use hsm_agent_tools::code_mode::{
     encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellRegistry,
     CellSession, ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
 };
-use hsm_agent_tools::tool_search::{DeferredCatalog, SearchInput, TOOL_SEARCH_NAME};
+use hsm_agent_tools::tool_search::{SearchInput, TOOL_SEARCH_NAME};
+
+use super::mcp_discovery::McpDiscovery;
 use hsm_agent_tools::{ToolContext, ToolDefinition, ToolInput, Tools};
 use serde_json::Value;
 use std::sync::Arc;
@@ -89,8 +91,12 @@ pub enum DispatchDecision {
     RefusedByPolicy { reason: String },
     /// An `mcp__` tool was called before any `tool_search` activated it.
     RefusedNotActivated,
-    /// Activated, but the remote MCP call transport is not wired yet.
+    /// Activated, but the server has no registered governed transport.
     RefusedNoTransport,
+    /// Admitted and dispatched, but the transport failed or timed out — the
+    /// remote execution outcome is UNKNOWN, which is different from an
+    /// executed-and-failed tool.
+    TransportFailed,
     /// The name is not in the registry.
     UnknownTool,
     /// Arguments could not be decoded for the tool.
@@ -143,7 +149,7 @@ pub struct CodeModeDriver<T: CodeModeHostTransport, P: NestedCallPolicy + Send +
     transport: T,
     policy: P,
     tools: Arc<Tools>,
-    catalog: DeferredCatalog,
+    discovery: Arc<McpDiscovery>,
     registry: CellRegistry,
     stored: HashMap<String, Value>,
     session_id: String,
@@ -158,7 +164,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         transport: T,
         policy: P,
         tools: Arc<Tools>,
-        catalog: DeferredCatalog,
+        discovery: Arc<McpDiscovery>,
         session_id: impl Into<String>,
         receipts: Arc<dyn DispatchReceipts>,
     ) -> Self {
@@ -166,7 +172,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             transport,
             policy,
             tools,
-            catalog,
+            discovery,
             registry: CellRegistry::new(),
             stored: HashMap::new(),
             session_id: session_id.into(),
@@ -218,7 +224,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
     /// Definitions of deferred tools a search has activated.
     #[must_use]
     pub fn activated_definitions(&self) -> Vec<ToolDefinition> {
-        self.catalog.available_definitions()
+        self.discovery.available_definitions()
     }
 
     /// Starts a cell from raw `exec` source (optionally pragma-led) and
@@ -241,7 +247,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             .tools
             .definitions()
             .into_iter()
-            .chain(self.catalog.available_definitions())
+            .chain(self.discovery.available_definitions())
         {
             match serde_json::to_value(&definition) {
                 Ok(value) => tool_metadata.push(value),
@@ -518,7 +524,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             {
                 return evidence_failure(cell_id, call_id, &error);
             }
-            let message = match self.catalog.search(&search.query, search.limit) {
+            let message = match self.discovery.search(&search.query, search.limit).await {
                 Ok(response) => match serde_json::to_value(&response) {
                     Ok(value) => ToolResultMessage::new(cell_id, call_id, value, true),
                     Err(error) => ToolResultMessage::new(
@@ -550,7 +556,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
 
         if name.starts_with("mcp__") {
             // Deferred contract: only a search-activated tool may be called.
-            if self.catalog.active_entry(name).is_none() {
+            let Some(entry) = self.discovery.active_entry(name) else {
                 if let Err(error) = self
                     .receipt(
                         cell_id,
@@ -567,23 +573,72 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     call_id,
                     &format!("deferred MCP tool {name} was not activated by tool_search"),
                 );
-            }
-            // Activated, but the remote MCP call transport is a later `ls8`
-            // arc. Fail closed and say so — never pretend the call ran.
+            };
+            // Activated, but the server has no registered governed transport
+            // (its discovery failed, or none was configured). Fail closed and
+            // say so — never pretend the call ran.
+            let Some(caller) = self.discovery.caller_for(&entry.server_name) else {
+                if let Err(error) = self
+                    .receipt(cell_id, call_id, name, DispatchDecision::RefusedNoTransport)
+                    .await
+                {
+                    return evidence_failure(cell_id, call_id, &error);
+                }
+                return ToolResultMessage::new(
+                    cell_id,
+                    call_id,
+                    Value::String(format!(
+                        "MCP tool {name} is activated but its server has no governed transport"
+                    )),
+                    false,
+                );
+            };
+            let Value::Object(arguments) = input else {
+                if let Err(error) = self
+                    .receipt(cell_id, call_id, name, DispatchDecision::InvalidArguments)
+                    .await
+                {
+                    return evidence_failure(cell_id, call_id, &error);
+                }
+                return ToolResultMessage::new(
+                    cell_id,
+                    call_id,
+                    Value::String(format!("MCP tool {name} requires an object argument")),
+                    false,
+                );
+            };
             if let Err(error) = self
-                .receipt(cell_id, call_id, name, DispatchDecision::RefusedNoTransport)
+                .receipt(cell_id, call_id, name, DispatchDecision::Admitted)
                 .await
             {
                 return evidence_failure(cell_id, call_id, &error);
             }
-            return ToolResultMessage::new(
-                cell_id,
-                call_id,
-                Value::String(format!(
-                    "MCP tool {name} is activated but the MCP call transport is not wired yet"
-                )),
-                false,
-            );
+            let (value, success, decision) =
+                match caller.call_tool(&entry.remote_name, arguments).await {
+                    Ok(result) => {
+                        let success = !result.is_error;
+                        (
+                            serde_json::json!({
+                                "content": result.content,
+                                "structuredContent": result.structured_content,
+                                "isError": result.is_error,
+                            }),
+                            success,
+                            DispatchDecision::Executed { success },
+                        )
+                    }
+                    // The remote outcome is unknown: never receipt this as
+                    // "executed" (independent-review N3).
+                    Err(error) => (
+                        Value::String(format!("MCP tool {name} transport failure: {error}")),
+                        false,
+                        DispatchDecision::TransportFailed,
+                    ),
+                };
+            if let Err(error) = self.receipt(cell_id, call_id, name, decision).await {
+                return evidence_failure(cell_id, call_id, &error);
+            }
+            return ToolResultMessage::new(cell_id, call_id, value, success);
         }
 
         let Some(tool) = self.tools.get(name).cloned() else {
@@ -912,7 +967,7 @@ mod tests {
         transport: T,
         policy: P,
         tools: Arc<Tools>,
-        catalog: DeferredCatalog,
+        discovery: Arc<McpDiscovery>,
         session_id: impl Into<String>,
     ) -> CodeModeDriver<T, P>
     where
@@ -923,28 +978,86 @@ mod tests {
             transport,
             policy,
             tools,
-            catalog,
+            discovery,
             session_id,
             Arc::new(RecordingReceipts::default()),
         )
     }
 
-    fn catalog_with_drive() -> DeferredCatalog {
-        let mut catalog = DeferredCatalog::new(1);
+    fn drive_entry() -> DeferredToolEntry {
         let mut schema = Map::new();
         schema.insert("type".to_owned(), json!("object"));
-        catalog.complete_server(
+        DeferredToolEntry::new(
             "drive",
-            Ok(vec![DeferredToolEntry::new(
-                "drive",
-                "files_search",
-                None,
-                "Search files in Google Drive",
-                &schema,
-                None,
-            )]),
+            "files_search",
+            None,
+            "Search files in Google Drive",
+            &schema,
+            None,
+        )
+    }
+
+    /// Discovery with the drive server completed but NO transport registered
+    /// — the fail-closed no-transport posture.
+    fn catalog_with_drive() -> Arc<McpDiscovery> {
+        let discovery = McpDiscovery::new(1, Duration::from_secs(5));
+        discovery.complete_server_metadata_only("drive", vec![drive_entry()]);
+        discovery
+    }
+
+    /// Discovery with the drive server connected through a scripted caller.
+    fn catalog_with_connected_drive(is_error: bool) -> Arc<McpDiscovery> {
+        connected_drive(ScriptedOutcome::Result { is_error })
+    }
+
+    fn catalog_with_failing_transport() -> Arc<McpDiscovery> {
+        connected_drive(ScriptedOutcome::TransportError)
+    }
+
+    #[derive(Clone, Copy)]
+    enum ScriptedOutcome {
+        Result { is_error: bool },
+        TransportError,
+    }
+
+    fn connected_drive(outcome: ScriptedOutcome) -> Arc<McpDiscovery> {
+        struct ScriptedCaller {
+            outcome: ScriptedOutcome,
+        }
+        #[async_trait::async_trait]
+        impl super::super::mcp_discovery::McpToolCaller for ScriptedCaller {
+            async fn call_tool(
+                &self,
+                remote_name: &str,
+                arguments: Map<String, Value>,
+            ) -> Result<hsm_agent_tools::mcp_protocol::McpToolCallResult, String> {
+                let is_error = match self.outcome {
+                    ScriptedOutcome::Result { is_error } => is_error,
+                    ScriptedOutcome::TransportError => {
+                        return Err("scripted transport failure".to_owned())
+                    }
+                };
+                Ok(hsm_agent_tools::mcp_protocol::McpToolCallResult {
+                    content: vec![json!({
+                        "type": "text",
+                        "text": format!(
+                            "remote:{remote_name}:{}",
+                            arguments.get("q").and_then(Value::as_str).unwrap_or("")
+                        ),
+                    })],
+                    structured_content: None,
+                    is_error,
+                    text: String::new(),
+                })
+            }
+        }
+        let discovery = McpDiscovery::new(1, Duration::from_secs(5));
+        discovery.complete_server_connected(
+            "drive",
+            vec![drive_entry()],
+            Arc::new(ScriptedCaller { outcome }),
         );
-        catalog
+        discovery
     }
 
     #[tokio::test]
@@ -959,7 +1072,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver.exec("console.log(1)").await;
@@ -989,7 +1102,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         assert!(driver.exec("one()").await.success);
@@ -1018,7 +1131,7 @@ mod tests {
             &mut host,
             allow_all,
             registry,
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
 
@@ -1046,7 +1159,7 @@ mod tests {
             &mut host,
             deny,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver.exec("x()").await;
@@ -1109,7 +1222,126 @@ mod tests {
         assert!(gated["value"]
             .as_str()
             .unwrap()
-            .contains("transport is not wired yet"));
+            .contains("has no governed transport"));
+    }
+
+    #[tokio::test]
+    async fn an_activated_tool_executes_through_its_governed_transport() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "mcp__drive__files_search", "input": {"q": "quarterly"}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            catalog_with_connected_drive(false),
+            "session-1",
+        );
+        let outcome = driver.exec("search()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        drop(driver);
+
+        let call = &host.outbound[2];
+        assert_eq!(call["success"], json!(true));
+        assert_eq!(call["value"]["isError"], json!(false));
+        assert_eq!(
+            call["value"]["content"][0]["text"],
+            json!("remote:files_search:quarterly"),
+            "the remote name and cell arguments must reach the transport"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_reported_tool_failure_is_surfaced_as_a_failed_result() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let receipts = Arc::new(RecordingReceipts::default());
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "mcp__drive__files_search", "input": {"q": "x"}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            catalog_with_connected_drive(true),
+            "session-1",
+            receipts.clone(),
+        );
+        let outcome = driver.exec("search()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        drop(driver);
+
+        let call = &host.outbound[2];
+        assert_eq!(call["success"], json!(false));
+        assert_eq!(call["value"]["isError"], json!(true));
+        let decisions: Vec<String> = receipts
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|receipt| receipt.tool_name == "mcp__drive__files_search")
+            .map(|receipt| format!("{:?}", receipt.decision))
+            .collect();
+        assert_eq!(
+            decisions,
+            [
+                "Admitted".to_owned(),
+                "Executed { success: false }".to_owned()
+            ],
+            "the MCP execution must be admitted then receipted with its real outcome"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_is_receipted_as_unknown_not_executed() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let receipts = Arc::new(RecordingReceipts::default());
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1,
+                   "name": "tool_search", "input": {"query": "drive files"}}),
+            json!({"type": "tool_call", "cell_id": 1, "id": 2,
+                   "name": "mcp__drive__files_search", "input": {"q": "x"}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            catalog_with_failing_transport(),
+            "session-1",
+            receipts.clone(),
+        );
+        let outcome = driver.exec("search()").await;
+        assert!(outcome.success, "{}", outcome.output);
+        drop(driver);
+
+        let call = &host.outbound[2];
+        assert_eq!(call["success"], json!(false));
+        assert!(call["value"]
+            .as_str()
+            .unwrap()
+            .contains("transport failure"));
+        let decisions: Vec<String> = receipts
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|receipt| receipt.tool_name == "mcp__drive__files_search")
+            .map(|receipt| format!("{:?}", receipt.decision))
+            .collect();
+        assert_eq!(
+            decisions,
+            ["Admitted".to_owned(), "TransportFailed".to_owned()],
+            "an unknown remote outcome must never be receipted as executed"
+        );
     }
 
     #[tokio::test]
@@ -1153,7 +1385,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver
@@ -1174,7 +1406,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         driver.live = live;
@@ -1193,7 +1425,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver
@@ -1221,7 +1453,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver
@@ -1249,7 +1481,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver.exec("x()").await;
@@ -1268,7 +1500,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver.exec("x()").await;
@@ -1285,7 +1517,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         assert_eq!(
@@ -1400,7 +1632,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
             Arc::new(RecordingReceipts {
                 fail: true,
@@ -1429,7 +1661,7 @@ mod tests {
             &mut host,
             allow_all,
             tools(&counter),
-            DeferredCatalog::new(0),
+            McpDiscovery::new(0, Duration::from_secs(1)),
             "session-1",
         );
         let outcome = driver.exec("flood()").await;

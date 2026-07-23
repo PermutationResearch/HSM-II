@@ -45,6 +45,7 @@ impl GovernanceDispatchReceipts {
             DispatchDecision::RefusedByPolicy { .. } => ("refused_by_policy", "warning"),
             DispatchDecision::RefusedNotActivated => ("refused_not_activated", "warning"),
             DispatchDecision::RefusedNoTransport => ("refused_no_transport", "warning"),
+            DispatchDecision::TransportFailed => ("transport_failed", "warning"),
             DispatchDecision::UnknownTool => ("unknown_tool", "warning"),
             DispatchDecision::InvalidArguments => ("invalid_arguments", "warning"),
         }

@@ -1,0 +1,1030 @@
+//! Governed MCP byte transports (stdio child + streamable-HTTP subset) —
+//! bead `hsm-nanocodex-mcp-tool-search-ls8`.
+//!
+//! ## Provenance (Apache-2.0 §4)
+//!
+//! Behavioral reference: nanocodex `crates/nanocodex-mcp/src/client.rs`
+//! (`connect`/`finish_startup` over rmcp's `TokioChildProcess` and
+//! `StreamableHttpClientTransport`), pinned at commit
+//! `81386c9885c96c91fba235d634e391b198e660f1`
+//! (<https://github.com/gakonst/nanocodex>, `MIT OR Apache-2.0`,
+//! Copyright (c) 2026 Nanocodex Contributors). Vendored reference source
+//! lives at `third_party/nanocodex/`; see its `PROVENANCE.md`.
+//!
+//! **Governed modifications from upstream:**
+//! - **Cleared child environment.** Upstream's stdio child inherits the whole
+//!   parent environment. Here the child starts from `env_clear()` plus ONLY
+//!   the configured variables and the parent `PATH` (to resolve the
+//!   configured command); ambient credentials in the Company OS process can
+//!   never leak into an MCP server. `kill_on_drop` reaps the child with the
+//!   connection.
+//! - **Bounded lines and bodies.** Every stdio line and HTTP body is capped
+//!   at [`MCP_MAX_RESULT_BYTES`]; over-bound traffic fails closed.
+//! - **Streamable-HTTP JSON subset.** Only single JSON responses are
+//!   accepted (plus 202/204 for notifications). A `text/event-stream` reply
+//!   fails closed with an explicit message: SSE streaming is not part of
+//!   this governed subset until it has its own bounded, reviewed reader.
+//!   The server-issued `mcp-session-id` header is captured after
+//!   `initialize` and echoed on every later request. This subset is pinned
+//!   by the in-repo fixtures; interop with additional real-world servers
+//!   remains part of the bead's monolith-integration evidence.
+//! - **Secrets by explicit reference only.** [`parse_mcp_servers_config`]
+//!   accepts `bearer_token_env` / `header_envs` indirections and has no
+//!   inline secret fields; resolution happens once at connect.
+//!
+//! **Accepted tradeoff:** after a mid-request transport error or timeout the
+//! protocol session stays in-flight and every later call on that connection
+//! fails with `RequestInFlight`. That is deliberate: it prevents pairing a
+//! late or stale response with the wrong request. A connection dies on its
+//! first such error; recovery is a fresh discovery, never a resync guess.
+//!
+//! The protocol state machine itself lives in
+//! [`hsm_agent_tools::mcp_protocol`]; these transports only move its bytes.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use hsm_agent_tools::mcp_config::{McpBuilder, McpServer, McpServerSet, McpTransport};
+use hsm_agent_tools::mcp_protocol::{
+    deferred_entries_for_page, McpClientSession, McpToolCallResult, MCP_MAX_RESULT_BYTES,
+};
+use hsm_agent_tools::tool_search::DeferredToolEntry;
+use serde_json::{Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+
+use super::mcp_discovery::{McpDiscovery, McpToolCaller};
+
+const CLIENT_NAME: &str = "hsm-company-os";
+const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
+// stdio transport
+// ---------------------------------------------------------------------------
+
+struct StdioIo {
+    // Held so the child is killed and reaped when the connection drops.
+    _child: Child,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+    session: McpClientSession,
+}
+
+/// One connected stdio MCP server; cheap to share, one request at a time.
+pub struct StdioMcpConnection {
+    io: tokio::sync::Mutex<StdioIo>,
+    tool_timeout: Duration,
+}
+
+/// Launches a stdio MCP server under the governed environment posture, runs
+/// the handshake and paged discovery, and returns the filtered entries plus
+/// the live connection.
+///
+/// # Errors
+///
+/// Launch, timeout, protocol, or bound violations as messages.
+pub async fn connect_stdio(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+) -> Result<(Vec<DeferredToolEntry>, Arc<StdioMcpConnection>), String> {
+    let McpTransport::Stdio {
+        command,
+        args,
+        env,
+        cwd,
+    } = config.transport()
+    else {
+        return Err(format!("MCP server `{server_name}` is not a stdio server"));
+    };
+    let mut child_command = tokio::process::Command::new(command);
+    child_command
+        .args(args)
+        .env_clear()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    // Parent PATH first (to resolve the configured command), then the
+    // configured environment — so an operator-narrowed PATH wins over the
+    // parent's (independent-review N2).
+    if let Ok(path) = std::env::var("PATH") {
+        child_command.env("PATH", path);
+    }
+    child_command.envs(env);
+    if let Some(cwd) = cwd {
+        child_command.current_dir(cwd);
+    }
+    let mut child = child_command
+        .spawn()
+        .map_err(|error| format!("failed to launch MCP server `{server_name}`: {error}"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| format!("MCP server `{server_name}` has no stdin pipe"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("MCP server `{server_name}` has no stdout pipe"))?;
+    let session = McpClientSession::new(protocol_version, CLIENT_NAME, CLIENT_VERSION)
+        .map_err(|error| error.to_string())?;
+    let mut io = StdioIo {
+        _child: child,
+        stdin,
+        reader: BufReader::new(stdout),
+        session,
+    };
+
+    let entries = tokio::time::timeout(config.startup_timeout_duration(), async {
+        let request = io.session.initialize_request().map_err(stringify)?;
+        let response = stdio_round_trip(&mut io, &request).await?;
+        io.session.accept_initialize(&response).map_err(stringify)?;
+        let notification = io.session.initialized_notification().map_err(stringify)?;
+        stdio_write_line(&mut io.stdin, &notification).await?;
+        discover_pages(server_name, config, &mut io).await
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "MCP startup for `{server_name}` exceeded {:.1} seconds",
+            config.startup_timeout_duration().as_secs_f64()
+        )
+    })??;
+
+    Ok((
+        entries,
+        Arc::new(StdioMcpConnection {
+            io: tokio::sync::Mutex::new(io),
+            tool_timeout: config.tool_timeout_duration(),
+        }),
+    ))
+}
+
+/// Runs the cursor-paginated `tools/list` discovery loop over stdio.
+async fn discover_pages(
+    server_name: &str,
+    config: &McpServer,
+    io: &mut StdioIo,
+) -> Result<Vec<DeferredToolEntry>, String> {
+    let mut entries = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let request = io
+            .session
+            .tools_list_request(cursor.as_deref())
+            .map_err(stringify)?;
+        let response = stdio_round_trip(io, &request).await?;
+        let page = io.session.accept_tools_list(&response).map_err(stringify)?;
+        entries.extend(deferred_entries_for_page(config, server_name, &page));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(entries)
+}
+
+async fn stdio_round_trip(io: &mut StdioIo, request: &Value) -> Result<Value, String> {
+    stdio_write_line(&mut io.stdin, request).await?;
+    stdio_read_line(&mut io.reader).await
+}
+
+async fn stdio_write_line(stdin: &mut ChildStdin, message: &Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(message)
+        .map_err(|error| format!("failed to encode MCP request: {error}"))?;
+    line.push(b'\n');
+    stdin
+        .write_all(&line)
+        .await
+        .map_err(|error| format!("failed to write to the MCP server: {error}"))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|error| format!("failed to flush the MCP server pipe: {error}"))
+}
+
+/// Reads one newline-terminated JSON line, failing closed past the byte
+/// bound rather than buffering an unbounded server reply.
+async fn stdio_read_line(reader: &mut BufReader<ChildStdout>) -> Result<Value, String> {
+    let mut line = Vec::new();
+    let mut bounded = AsyncReadExt::take(&mut *reader, (MCP_MAX_RESULT_BYTES + 1) as u64);
+    let read = bounded
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|error| format!("failed to read from the MCP server: {error}"))?;
+    if read == 0 {
+        return Err("the MCP server closed its stdout".to_owned());
+    }
+    if line.len() > MCP_MAX_RESULT_BYTES {
+        return Err(format!(
+            "MCP server line exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
+        ));
+    }
+    serde_json::from_slice(&line)
+        .map_err(|error| format!("MCP server line is not valid JSON: {error}"))
+}
+
+#[async_trait]
+impl McpToolCaller for StdioMcpConnection {
+    async fn call_tool(
+        &self,
+        remote_name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpToolCallResult, String> {
+        let mut io = self.io.lock().await;
+        tokio::time::timeout(self.tool_timeout, async {
+            let request = io
+                .session
+                .tool_call_request(remote_name, arguments)
+                .map_err(stringify)?;
+            let response = stdio_round_trip(&mut io, &request).await?;
+            io.session.accept_tool_call(&response).map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP tool {remote_name} exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Streamable-HTTP subset transport
+// ---------------------------------------------------------------------------
+
+/// One connected streamable-HTTP MCP server (governed JSON-only subset).
+pub struct HttpMcpConnection {
+    client: reqwest::Client,
+    url: String,
+    headers: reqwest::header::HeaderMap,
+    session_id: std::sync::Mutex<Option<String>>,
+    session: tokio::sync::Mutex<McpClientSession>,
+    tool_timeout: Duration,
+}
+
+/// Connects to a streamable-HTTP MCP server, resolving secret references
+/// once, and runs the handshake and paged discovery.
+///
+/// # Errors
+///
+/// Resolution, transport, timeout, protocol, or bound violations.
+pub async fn connect_http(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+) -> Result<(Vec<DeferredToolEntry>, Arc<HttpMcpConnection>), String> {
+    let McpTransport::StreamableHttp {
+        url,
+        bearer,
+        headers,
+    } = config.transport()
+    else {
+        return Err(format!("MCP server `{server_name}` is not an HTTP server"));
+    };
+    let mut resolved = reqwest::header::HeaderMap::new();
+    for (name, source) in headers {
+        let value = source.resolve()?;
+        let name: reqwest::header::HeaderName = name
+            .parse()
+            .map_err(|error| format!("invalid HTTP header name `{name}`: {error}"))?;
+        let mut value: reqwest::header::HeaderValue = value
+            .parse()
+            .map_err(|error| format!("invalid value for HTTP header `{name}`: {error}"))?;
+        value.set_sensitive(true);
+        resolved.insert(name, value);
+    }
+    if let Some(bearer) = bearer {
+        let token = bearer.resolve()?;
+        if token.trim().is_empty() {
+            return Err("resolved bearer token must not be empty".to_owned());
+        }
+        let mut value: reqwest::header::HeaderValue = format!("Bearer {token}")
+            .parse()
+            .map_err(|error| format!("invalid bearer token value: {error}"))?;
+        value.set_sensitive(true);
+        resolved.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    let session = McpClientSession::new(protocol_version, CLIENT_NAME, CLIENT_VERSION)
+        .map_err(|error| error.to_string())?;
+    let connection = HttpMcpConnection {
+        client: reqwest::Client::new(),
+        url: url.clone(),
+        headers: resolved,
+        session_id: std::sync::Mutex::new(None),
+        session: tokio::sync::Mutex::new(session),
+        tool_timeout: config.tool_timeout_duration(),
+    };
+
+    let entries = tokio::time::timeout(config.startup_timeout_duration(), async {
+        let mut session = connection.session.lock().await;
+        let request = session.initialize_request().map_err(stringify)?;
+        let response = connection
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no initialize response".to_owned())?;
+        session.accept_initialize(&response).map_err(stringify)?;
+        let notification = session.initialized_notification().map_err(stringify)?;
+        drop(connection.post(&notification, false).await?);
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let request = session
+                .tools_list_request(cursor.as_deref())
+                .map_err(stringify)?;
+            let response = connection
+                .post(&request, true)
+                .await?
+                .ok_or_else(|| "the MCP server returned no tools/list response".to_owned())?;
+            let page = session.accept_tools_list(&response).map_err(stringify)?;
+            entries.extend(deferred_entries_for_page(config, server_name, &page));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok::<_, String>(entries)
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "MCP startup for `{server_name}` exceeded {:.1} seconds",
+            config.startup_timeout_duration().as_secs_f64()
+        )
+    })??;
+
+    Ok((entries, Arc::new(connection)))
+}
+
+impl HttpMcpConnection {
+    /// One JSON-RPC POST. `expect_response` distinguishes requests (a JSON
+    /// body is required) from notifications (202/204/empty is success).
+    async fn post(&self, message: &Value, expect_response: bool) -> Result<Option<Value>, String> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .headers(self.headers.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(message);
+        let session_id = self
+            .session_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(session_id) = session_id {
+            request = request.header("mcp-session-id", session_id);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("MCP HTTP request failed: {error}"))?;
+        if let Some(issued) = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+        {
+            *self
+                .session_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(issued.to_owned());
+        }
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        if content_type
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("text/event-stream")
+        {
+            return Err(
+                "the MCP server replied with text/event-stream; SSE streaming is not part of \
+                 this governed subset"
+                    .to_owned(),
+            );
+        }
+        if status == reqwest::StatusCode::ACCEPTED || status == reqwest::StatusCode::NO_CONTENT {
+            return if expect_response {
+                Err(format!("the MCP server returned {status} without a body"))
+            } else {
+                Ok(None)
+            };
+        }
+        if !status.is_success() {
+            return Err(format!("the MCP server returned HTTP {status}"));
+        }
+        // Stream with an explicit cap: the bound must limit ALLOCATION, not
+        // just be checked after an unbounded download (independent-review B1).
+        let mut response = response;
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("failed to read the MCP response body: {error}"))?
+        {
+            if body.len() + chunk.len() > MCP_MAX_RESULT_BYTES {
+                return Err(format!(
+                    "MCP response body exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if body.is_empty() {
+            return if expect_response {
+                Err("the MCP server returned an empty body".to_owned())
+            } else {
+                Ok(None)
+            };
+        }
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|error| format!("MCP response body is not valid JSON: {error}"))
+    }
+}
+
+#[async_trait]
+impl McpToolCaller for HttpMcpConnection {
+    async fn call_tool(
+        &self,
+        remote_name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpToolCallResult, String> {
+        tokio::time::timeout(self.tool_timeout, async {
+            let mut session = self.session.lock().await;
+            let request = session
+                .tool_call_request(remote_name, arguments)
+                .map_err(stringify)?;
+            let response = self
+                .post(&request, true)
+                .await?
+                .ok_or_else(|| "the MCP server returned no tools/call response".to_owned())?;
+            session.accept_tool_call(&response).map_err(stringify)
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "MCP tool {remote_name} exceeded {:.1} seconds",
+                self.tool_timeout.as_secs_f64()
+            )
+        })?
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Configuration and discovery bootstrap
+// ---------------------------------------------------------------------------
+
+/// Top-level MCP configuration: an explicit protocol version (never a baked
+/// default) and the named servers.
+pub struct McpRuntimeConfig {
+    pub protocol_version: String,
+    pub set: McpServerSet,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    protocol_version: String,
+    servers: BTreeMap<String, RawServer>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, tag = "transport", rename_all = "snake_case")]
+enum RawServer {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        enabled_tools: Option<Vec<String>>,
+        #[serde(default)]
+        disabled_tools: Vec<String>,
+        #[serde(default)]
+        startup_timeout_secs: Option<u64>,
+        #[serde(default)]
+        tool_timeout_secs: Option<u64>,
+    },
+    Http {
+        url: String,
+        /// Environment variable NAME holding the bearer token. There is
+        /// deliberately no inline token field.
+        #[serde(default)]
+        bearer_token_env: Option<String>,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        /// Header name → environment variable NAME for secret headers.
+        #[serde(default)]
+        header_envs: BTreeMap<String, String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        enabled_tools: Option<Vec<String>>,
+        #[serde(default)]
+        disabled_tools: Vec<String>,
+        #[serde(default)]
+        startup_timeout_secs: Option<u64>,
+        #[serde(default)]
+        tool_timeout_secs: Option<u64>,
+    },
+}
+
+/// Parses and validates the MCP server configuration JSON.
+///
+/// # Errors
+///
+/// Serde or [`McpBuilder`] validation failures as messages.
+pub fn parse_mcp_servers_config(json: &str) -> Result<McpRuntimeConfig, String> {
+    let raw: RawConfig = serde_json::from_str(json)
+        .map_err(|error| format!("invalid MCP server configuration: {error}"))?;
+    if raw.protocol_version.trim().is_empty() {
+        return Err("MCP protocol_version must not be empty".to_owned());
+    }
+    let mut builder = McpBuilder::default();
+    for (name, server) in raw.servers {
+        let configured = match server {
+            RawServer::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+                description,
+                enabled_tools,
+                disabled_tools,
+                startup_timeout_secs,
+                tool_timeout_secs,
+            } => {
+                let mut config = McpServer::stdio(command).args(args);
+                for (key, value) in env {
+                    config = config.env(key, value);
+                }
+                if let Some(cwd) = cwd {
+                    config = config.cwd(cwd);
+                }
+                apply_common(
+                    config,
+                    description,
+                    enabled_tools,
+                    disabled_tools,
+                    startup_timeout_secs,
+                    tool_timeout_secs,
+                )
+            }
+            RawServer::Http {
+                url,
+                bearer_token_env,
+                headers,
+                header_envs,
+                description,
+                enabled_tools,
+                disabled_tools,
+                startup_timeout_secs,
+                tool_timeout_secs,
+            } => {
+                let mut config = McpServer::http(url);
+                if let Some(variable) = bearer_token_env {
+                    config = config.bearer_token_env(variable);
+                }
+                for (header, value) in headers {
+                    config = config.header(header, value);
+                }
+                for (header, variable) in header_envs {
+                    config = config.header_env(header, variable);
+                }
+                apply_common(
+                    config,
+                    description,
+                    enabled_tools,
+                    disabled_tools,
+                    startup_timeout_secs,
+                    tool_timeout_secs,
+                )
+            }
+        };
+        builder = builder.server(name, configured);
+    }
+    let set = builder.build().map_err(|error| error.to_string())?;
+    Ok(McpRuntimeConfig {
+        protocol_version: raw.protocol_version,
+        set,
+    })
+}
+
+fn apply_common(
+    mut config: McpServer,
+    description: Option<String>,
+    enabled_tools: Option<Vec<String>>,
+    disabled_tools: Vec<String>,
+    startup_timeout_secs: Option<u64>,
+    tool_timeout_secs: Option<u64>,
+) -> McpServer {
+    if let Some(description) = description {
+        config = config.description(description);
+    }
+    if let Some(enabled) = enabled_tools {
+        config = config.enabled_tools(enabled);
+    }
+    if !disabled_tools.is_empty() {
+        config = config.disabled_tools(disabled_tools);
+    }
+    if let Some(secs) = startup_timeout_secs {
+        config = config.startup_timeout(Duration::from_secs(secs));
+    }
+    if let Some(secs) = tool_timeout_secs {
+        config = config.tool_timeout(Duration::from_secs(secs));
+    }
+    config
+}
+
+/// Loads `HSM_MCP_SERVERS` (JSON) if set and non-empty.
+///
+/// # Errors
+///
+/// Parse/validation failures — a malformed configuration is an error, never
+/// a silent empty set.
+pub fn load_mcp_servers_from_env() -> Result<Option<McpRuntimeConfig>, String> {
+    match std::env::var("HSM_MCP_SERVERS") {
+        Ok(json) if !json.trim().is_empty() => parse_mcp_servers_config(&json).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Builds the shared discovery state for a configuration and spawns one
+/// background connect task per server — upstream `Mcp::start`, under the
+/// governed transports. Failures surface through the discovery state.
+#[must_use]
+pub fn spawn_discovery(config: &McpRuntimeConfig) -> Arc<McpDiscovery> {
+    let discovery = McpDiscovery::new(config.set.servers().len(), config.set.discovery_timeout());
+    for server in config.set.servers() {
+        let name = server.name.clone();
+        let server_config = server.config.clone();
+        let protocol_version = config.protocol_version.clone();
+        let shared = Arc::clone(&discovery);
+        drop(tokio::spawn(async move {
+            let connected = match server_config.transport() {
+                McpTransport::Stdio { .. } => {
+                    connect_stdio(&name, &server_config, &protocol_version)
+                        .await
+                        .map(|(entries, connection)| {
+                            (entries, connection as Arc<dyn McpToolCaller>)
+                        })
+                }
+                McpTransport::StreamableHttp { .. } => {
+                    connect_http(&name, &server_config, &protocol_version)
+                        .await
+                        .map(|(entries, connection)| {
+                            (entries, connection as Arc<dyn McpToolCaller>)
+                        })
+                }
+            };
+            match connected {
+                Ok((entries, caller)) => shared.complete_server_connected(&name, entries, caller),
+                Err(error) => shared.complete_server_failed(&name, error),
+            }
+        }));
+    }
+    discovery
+}
+
+fn stringify(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hsm_agent_tools::mcp_config::{McpBuilder, McpServer};
+    use serde_json::{json, Map, Value};
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const VERSION: &str = "2026-test-version";
+
+    fn fixture_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-stdio-server.mjs")
+    }
+
+    fn stdio_config() -> McpServer {
+        McpServer::stdio("node")
+            .arg(fixture_path().to_string_lossy())
+            .startup_timeout(Duration::from_secs(20))
+            .tool_timeout(Duration::from_secs(20))
+    }
+
+    #[tokio::test]
+    async fn stdio_handshake_discovery_and_call_against_the_fixture() {
+        let (entries, connection) = connect_stdio("fixture", &stdio_config(), VERSION)
+            .await
+            .expect("stdio connect");
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__fixture__echo"));
+
+        let mut arguments = Map::new();
+        arguments.insert("message".into(), Value::String("hello".into()));
+        let result = connection.call_tool("echo", arguments).await.unwrap();
+        assert!(!result.is_error);
+        assert_eq!(result.text, "fixture:hello");
+
+        let mut arguments = Map::new();
+        arguments.insert("message".into(), Value::String("__fail__".into()));
+        let result = connection.call_tool("echo", arguments).await.unwrap();
+        assert!(result.is_error, "server-reported failure is surfaced");
+    }
+
+    #[tokio::test]
+    async fn the_stdio_child_environment_is_cleared_except_configured_values() {
+        // HOME is guaranteed in the parent environment and deliberately NOT
+        // forwarded; FIXTURE_TOKEN is configured explicitly and must arrive.
+        assert!(std::env::var("HOME").is_ok(), "test precondition");
+        let config = stdio_config().env("FIXTURE_TOKEN", "configured-ok");
+        let (_entries, connection) = connect_stdio("fixture", &config, VERSION)
+            .await
+            .expect("stdio connect");
+        let mut arguments = Map::new();
+        arguments.insert("names".into(), json!(["HOME", "FIXTURE_TOKEN"]));
+        let result = connection.call_tool("env_probe", arguments).await.unwrap();
+        let probe: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(probe["FIXTURE_TOKEN"], "configured-ok");
+        assert!(
+            probe["HOME"].is_null(),
+            "parent environment must not leak into the MCP child: {probe}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stdio_line_over_the_bound_fails_closed() {
+        let (_entries, connection) = connect_stdio("fixture", &stdio_config(), VERSION)
+            .await
+            .expect("stdio connect");
+        let mut arguments = Map::new();
+        arguments.insert("message".into(), Value::String("__huge__".into()));
+        let error = connection.call_tool("echo", arguments).await.unwrap_err();
+        assert!(
+            error.contains("bound"),
+            "oversized line must fail closed: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stdio_discovery_follows_cursor_pages() {
+        let config = stdio_config().env("MCP_FIXTURE_PAGED", "1");
+        let (entries, _connection) = connect_stdio("fixture", &config, VERSION)
+            .await
+            .expect("stdio connect");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.canonical_name.as_str())
+            .collect();
+        assert!(names.contains(&"mcp__fixture__echo"));
+        assert!(
+            names.contains(&"mcp__fixture__env_probe"),
+            "second page must be discovered: {names:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Streamable HTTP subset
+    // ------------------------------------------------------------------
+
+    #[derive(Default)]
+    struct HttpFixtureState {
+        authorizations: Vec<String>,
+        tenants: Vec<String>,
+        session_ids: Vec<Option<String>>,
+    }
+
+    async fn http_fixture(
+        state: Arc<Mutex<HttpFixtureState>>,
+        sse_mode: bool,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        use axum::extract::State;
+        use axum::http::HeaderMap;
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+
+        async fn handler(
+            State((state, sse_mode)): State<(Arc<Mutex<HttpFixtureState>>, bool)>,
+            headers: HeaderMap,
+            body: String,
+        ) -> axum::response::Response {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            {
+                let mut state = state.lock().unwrap();
+                state.authorizations.push(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                state.tenants.push(
+                    headers
+                        .get("x-tenant")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                state.session_ids.push(
+                    headers
+                        .get("mcp-session-id")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                );
+            }
+            if sse_mode {
+                return (
+                    [("content-type", "text/event-stream")],
+                    "data: {}\n\n".to_owned(),
+                )
+                    .into_response();
+            }
+            let method = request["method"].as_str().unwrap_or_default();
+            if method == "notifications/initialized" {
+                return axum::http::StatusCode::ACCEPTED.into_response();
+            }
+            let id = request["id"].clone();
+            let result = match method {
+                "initialize" => json!({
+                    "protocolVersion": request["params"]["protocolVersion"],
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "http-fixture", "version": "0.1.0" },
+                }),
+                "tools/list" => json!({
+                    "tools": [{
+                        "name": "echo",
+                        "description": "Echo over HTTP.",
+                        "inputSchema": { "type": "object" },
+                    }],
+                }),
+                "tools/call" => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!(
+                            "http:{}",
+                            request["params"]["arguments"]["message"].as_str().unwrap_or("")
+                        ),
+                    }],
+                    "isError": false,
+                }),
+                other => panic!("unexpected method {other}"),
+            };
+            (
+                [
+                    ("content-type", "application/json"),
+                    ("mcp-session-id", "session-abc"),
+                ],
+                json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
+            )
+                .into_response()
+        }
+
+        let app = axum::Router::new()
+            .route("/mcp", post(handler))
+            .with_state((state, sse_mode));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (address, server)
+    }
+
+    #[tokio::test]
+    async fn http_handshake_call_binds_bearer_headers_and_session() {
+        let state = Arc::new(Mutex::new(HttpFixtureState::default()));
+        let (address, _server) = http_fixture(Arc::clone(&state), false).await;
+        let config = McpServer::http(format!("http://{address}/mcp"))
+            .bearer_token("secret-bearer")
+            .header("x-tenant", "acme")
+            .startup_timeout(Duration::from_secs(10))
+            .tool_timeout(Duration::from_secs(10));
+        let (entries, connection) = connect_http("httpfix", &config, VERSION)
+            .await
+            .expect("http connect");
+        assert!(entries
+            .iter()
+            .any(|entry| entry.canonical_name == "mcp__httpfix__echo"));
+
+        let mut arguments = Map::new();
+        arguments.insert("message".into(), Value::String("hi".into()));
+        let result = connection.call_tool("echo", arguments).await.unwrap();
+        assert!(!result.is_error);
+        assert_eq!(result.text, "http:hi");
+
+        let state = state.lock().unwrap();
+        assert!(state
+            .authorizations
+            .iter()
+            .all(|value| value == "Bearer secret-bearer"));
+        assert!(state.tenants.iter().all(|value| value == "acme"));
+        // The first request has no session; every later request must echo the
+        // server-issued session id.
+        assert_eq!(state.session_ids[0], None);
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
+    }
+
+    #[tokio::test]
+    async fn an_sse_response_fails_closed_in_the_governed_subset() {
+        let state = Arc::new(Mutex::new(HttpFixtureState::default()));
+        let (address, _server) = http_fixture(state, true).await;
+        let config = McpServer::http(format!("http://{address}/mcp"))
+            .startup_timeout(Duration::from_secs(10));
+        let error = connect_http("httpfix", &config, VERSION)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("event-stream"),
+            "SSE must be an explicit refusal: {error}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Configuration loading
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn parses_a_stdio_and_http_server_configuration() {
+        let config = parse_mcp_servers_config(
+            r#"{
+                "protocol_version": "2026-test-version",
+                "servers": {
+                    "local": {
+                        "transport": "stdio",
+                        "command": "node",
+                        "args": ["server.mjs"],
+                        "env": { "MODE": "test" },
+                        "description": "Local fixture.",
+                        "disabled_tools": ["rm"]
+                    },
+                    "docs": {
+                        "transport": "http",
+                        "url": "https://example.test/mcp",
+                        "bearer_token_env": "DOCS_TOKEN",
+                        "headers": { "x-tenant": "acme" },
+                        "tool_timeout_secs": 60
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.protocol_version, "2026-test-version");
+        let names: Vec<&str> = config
+            .set
+            .servers()
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(names, ["docs", "local"]);
+    }
+
+    #[test]
+    fn configuration_rejects_unknown_fields_and_inline_bearer_tokens() {
+        // Unknown fields fail closed.
+        assert!(parse_mcp_servers_config(
+            r#"{"protocol_version":"v","servers":{"a":{"transport":"stdio","command":"node","surprise":true}}}"#,
+        )
+        .is_err());
+        // There is deliberately no inline bearer_token field: a raw secret in
+        // configuration would be visible to every config reader.
+        assert!(parse_mcp_servers_config(
+            r#"{"protocol_version":"v","servers":{"a":{"transport":"http","url":"https://x/mcp","bearer_token":"raw-secret"}}}"#,
+        )
+        .is_err());
+        // The protocol version is explicit configuration, never a default.
+        assert!(parse_mcp_servers_config(r#"{"servers":{}}"#).is_err());
+        // Builder validation still applies (empty set).
+        assert!(parse_mcp_servers_config(r#"{"protocol_version":"v","servers":{}}"#).is_err());
+    }
+
+    #[test]
+    fn builder_validation_is_reachable_from_configuration() {
+        let error = parse_mcp_servers_config(
+            r#"{"protocol_version":"v","servers":{"a":{"transport":"stdio","command":"  "}}}"#,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("empty"), "{error}");
+        drop(McpBuilder::default());
+    }
+}

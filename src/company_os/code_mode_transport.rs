@@ -353,7 +353,6 @@ mod tests {
 
     use super::*;
     use crate::company_os::code_mode_driver::{CodeModeDriver, DispatchReceipt, DispatchReceipts};
-    use hsm_agent_tools::tool_search::DeferredCatalog;
 
     #[test]
     fn base_url_falls_back_to_the_local_executor() {
@@ -497,7 +496,10 @@ mod tests {
             transport,
             |_name: &str, _input: &Value| Ok(()),
             tools,
-            DeferredCatalog::new(0),
+            crate::company_os::mcp_discovery::McpDiscovery::new(
+                0,
+                std::time::Duration::from_secs(1),
+            ),
             session_id,
             receipts.clone(),
         );
