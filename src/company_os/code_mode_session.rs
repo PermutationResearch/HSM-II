@@ -1,0 +1,199 @@
+//! Production code-mode session composition — beads
+//! `hsm-nanocodex-governed-code-mode-b5l` (host wiring) and
+//! `hsm-nanocodex-mcp-tool-search-ls8` (deferred-MCP prompt surface).
+//!
+//! One constructor composes the governed pieces an embedder needs so no
+//! caller hand-wires them inconsistently:
+//!
+//! - [`HttpCodeModeTransport`] — the sandboxed executor host. Opening it
+//!   already fails closed unless the executor attests an ENFORCED sandbox,
+//!   so a session can never exist over raw unsandboxed execution.
+//! - [`AdmittedToolsPolicy`] — deny-by-default nested-call gate: a cell may
+//!   call `tool_search`, deferred `mcp__` names (whose activation and
+//!   transport gates are enforced downstream by the driver), and exactly the
+//!   admitted registry tools. Everything else is refused by name.
+//! - [`GovernanceDispatchReceipts`] — durable per-dispatch evidence; the
+//!   driver refuses admission when a receipt cannot persist.
+//! - [`load_mcp_servers_from_env`] + [`spawn_discovery`] — configured MCP
+//!   servers handshake in the background while the model's prompt carries
+//!   only the compact trio (`exec`, `wait`, `tool_search`): the Phase 6
+//!   prompt-size win. No configuration means an empty discovery that
+//!   refuses every `mcp__` call, never a silent fallback.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hsm_agent_tools::{ToolDefinition, Tools};
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::code_mode_driver::{CodeModeDriver, CodeModeOutcome};
+use super::code_mode_receipts::GovernanceDispatchReceipts;
+use super::code_mode_transport::HttpCodeModeTransport;
+use super::mcp_discovery::McpDiscovery;
+use super::mcp_transport::{load_mcp_servers_from_env, spawn_discovery};
+
+/// Deny-by-default nested-call policy over an explicit admitted-tool set.
+pub struct AdmittedToolsPolicy {
+    admitted: std::collections::HashSet<String>,
+}
+
+impl AdmittedToolsPolicy {
+    /// Admits exactly the given registry's tools (plus the built-in
+    /// `tool_search` and the deferred `mcp__` namespace, which have their own
+    /// downstream activation/transport gates).
+    #[must_use]
+    pub fn for_registry(tools: &Tools) -> Self {
+        Self {
+            admitted: tools
+                .definitions()
+                .into_iter()
+                .map(|definition| definition.name)
+                .collect(),
+        }
+    }
+}
+
+impl hsm_agent_tools::code_mode::NestedCallPolicy for AdmittedToolsPolicy {
+    fn authorize(&self, tool_name: &str, _input: &Value) -> Result<(), String> {
+        if tool_name == hsm_agent_tools::tool_search::TOOL_SEARCH_NAME
+            || tool_name.starts_with("mcp__")
+            || self.admitted.contains(tool_name)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "tool {tool_name} is not admitted for code-mode cells"
+        ))
+    }
+}
+
+/// A live governed code-mode session over the sandboxed executor.
+pub struct GovernedCodeModeSession {
+    driver: CodeModeDriver<HttpCodeModeTransport, AdmittedToolsPolicy>,
+    sources: Vec<(String, Option<String>)>,
+}
+
+impl GovernedCodeModeSession {
+    /// Opens the sandboxed executor session, starts background MCP discovery
+    /// from `HSM_MCP_SERVERS` (if configured), and composes the driver.
+    ///
+    /// # Errors
+    ///
+    /// Executor/sandbox refusals and malformed MCP configuration (a bad
+    /// configuration is an error, never a silent empty catalog).
+    pub async fn start(
+        pool: PgPool,
+        company_id: Uuid,
+        workspace_root: &str,
+        tools: Arc<Tools>,
+    ) -> Result<Self, String> {
+        let (discovery, sources) = configured_discovery()?;
+        let transport = HttpCodeModeTransport::open(workspace_root).await?;
+        let policy = AdmittedToolsPolicy::for_registry(&tools);
+        let session_id = transport.session_id().to_owned();
+        let receipts = Arc::new(GovernanceDispatchReceipts::new(pool, company_id));
+        Ok(Self {
+            driver: CodeModeDriver::new(transport, policy, tools, discovery, session_id, receipts),
+            sources,
+        })
+    }
+
+    /// The compact prompt surface — `exec`, `wait`, and `tool_search` with
+    /// the configured server listing — regardless of how many deferred tools
+    /// the configured MCP servers carry.
+    #[must_use]
+    pub fn initial_definitions(&self) -> Vec<ToolDefinition> {
+        self.driver.initial_definitions(&self.sources)
+    }
+
+    /// Definitions a `tool_search` has activated, for prompt updates.
+    #[must_use]
+    pub fn activated_definitions(&self) -> Vec<ToolDefinition> {
+        self.driver.activated_definitions()
+    }
+
+    /// Runs one `exec` cell to terminal, yield, or the yield deadline.
+    pub async fn exec(&mut self, source: &str) -> CodeModeOutcome {
+        self.driver.exec(source).await
+    }
+
+    /// Drives one `wait` call against the parked cell.
+    pub async fn wait(&mut self, arguments_json: &str) -> CodeModeOutcome {
+        self.driver.wait(arguments_json).await
+    }
+
+    /// Read-only transport diagnostics (sandbox attestation, evidence).
+    #[must_use]
+    pub fn transport(&self) -> &HttpCodeModeTransport {
+        self.driver.transport()
+    }
+}
+
+/// Discovery from `HSM_MCP_SERVERS`, or an explicitly empty catalog when no
+/// servers are configured.
+fn configured_discovery() -> Result<(Arc<McpDiscovery>, Vec<(String, Option<String>)>), String> {
+    match load_mcp_servers_from_env()? {
+        Some(config) => {
+            let sources = config.set.tool_search_sources();
+            Ok((spawn_discovery(&config), sources))
+        }
+        None => Ok((McpDiscovery::new(0, Duration::ZERO), Vec::new())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hsm_agent_tools::code_mode::NestedCallPolicy;
+    use hsm_agent_tools::{Tool, ToolContext, ToolExecution, ToolInput};
+    use serde_json::json;
+
+    struct NamedTool(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for NamedTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::function(self.0, "test tool", json!({"type": "object"}))
+        }
+        async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+            ToolExecution::text("ok")
+        }
+    }
+
+    #[test]
+    fn the_policy_is_deny_by_default_over_the_admitted_registry() {
+        let tools = Tools::builder()
+            .tool(NamedTool("read"))
+            .build()
+            .expect("registry");
+        let policy = AdmittedToolsPolicy::for_registry(&tools);
+        assert!(policy.authorize("read", &json!({})).is_ok());
+        assert!(policy.authorize("tool_search", &json!({})).is_ok());
+        assert!(
+            policy
+                .authorize("mcp__drive__files_search", &json!({}))
+                .is_ok(),
+            "mcp names pass the policy; activation and transport gates are downstream"
+        );
+        assert!(policy.authorize("bash", &json!({})).is_err());
+        assert!(policy.authorize("write", &json!({})).is_err());
+    }
+
+    #[test]
+    fn missing_configuration_yields_an_explicitly_empty_discovery() {
+        // HSM_MCP_SERVERS is not set in the test environment.
+        assert!(
+            std::env::var("HSM_MCP_SERVERS").is_err(),
+            "test precondition"
+        );
+        let (discovery, sources) = configured_discovery().expect("empty configuration is valid");
+        assert_eq!(discovery.pending_servers(), 0);
+        assert!(sources.is_empty());
+        assert!(discovery.caller_for("anything").is_none());
+    }
+}

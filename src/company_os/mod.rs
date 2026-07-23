@@ -25,6 +25,7 @@ mod business_data;
 pub mod canonical_promotion;
 pub mod code_mode_driver;
 pub mod code_mode_receipts;
+pub mod code_mode_session;
 pub mod code_mode_transport;
 pub mod coding_primitives;
 pub mod coding_worker_adapter;
