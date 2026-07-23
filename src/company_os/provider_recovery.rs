@@ -310,7 +310,8 @@ pub trait BedrockOutputReader: Send + Sync {
 /// exact resubmission request to the invocation ARN and the pre-bound output
 /// destination. The destination is known before dispatch, unlike the generated
 /// response bytes, and must match the authenticated `GetAsyncInvoke` result.
-#[derive(Debug, Deserialize, Serialize)]
+// Deliberately no `Debug`: the descriptor carries private request material.
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BedrockRecoveryDescriptor {
     /// Absent whenever the provider-generated ARN has not been durably recorded,
@@ -552,6 +553,326 @@ where
                 {
                     return Err(anyhow!(
                         "bedrock completed assistant text is empty or exceeds the bound"
+                    ));
+                }
+                Ok(ProviderRecoveryTransportOutcome::AcceptedResponse(
+                    output.assistant_text,
+                ))
+            }
+        }
+    }
+}
+
+const STEP_FUNCTIONS_MAX_BYTES: usize = 512_000;
+
+/// The documented terminal and non-terminal states of a Step Functions
+/// Standard execution as returned by `DescribeExecution`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum StepFunctionsExecutionStatus {
+    Running,
+    Succeeded,
+    Failed,
+    TimedOut,
+    Aborted,
+    PendingRedrive,
+}
+
+/// One execution as returned by `DescribeExecution`. Like the Bedrock types it
+/// deliberately does not implement `Debug`: input and output are private turn
+/// material.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StepFunctionsExecution {
+    /// Provider-returned identity. It must match the ARN used for lookup.
+    pub execution_arn: String,
+    /// Provider-returned execution name (the idempotency identity).
+    pub name: String,
+    /// Present when the execution was started against a state-machine version.
+    /// Recovery refuses a missing or different version — an unpinned or
+    /// substituted definition is a foreign side effect.
+    pub state_machine_version_arn: Option<String>,
+    pub status: StepFunctionsExecutionStatus,
+    /// The exact input the execution was started with.
+    pub input: Option<String>,
+    /// Present only for a succeeded execution.
+    pub output: Option<String>,
+    /// Documented redrive counter. Any redrive re-executes states, which is a
+    /// second side effect; recovery refuses redriven executions.
+    pub redrive_count: u32,
+}
+
+/// Outcome of the documented idempotent `StartExecution` call.
+pub enum StepFunctionsStartOutcome {
+    /// The execution is running (first start, or the documented idempotent
+    /// same-name/same-input repeat while running).
+    Started { execution_arn: String },
+    /// The documented `ExecutionAlreadyExists` conflict: an execution with this
+    /// name exists (closed, or started with different input). This proves a
+    /// same-name dispatch happened but proves nothing about its input — the
+    /// caller must bind input/version at `DescribeExecution` readback.
+    AlreadyExists,
+}
+
+/// The two documented Step Functions primitives the broker needs, behind a
+/// trait so the contract is testable without AWS credentials. A production
+/// implementation must bind a dedicated credential boundary, a fixed region,
+/// and a version-pinned state machine whose definition configures no `Retry`.
+#[async_trait]
+pub trait StepFunctionsExecutionApi: Send + Sync {
+    /// `StartExecution` against the pinned state-machine VERSION ARN with a
+    /// deterministic execution name and canonical input.
+    async fn start_execution(
+        &self,
+        state_machine_version_arn: &str,
+        name: &str,
+        input: &str,
+    ) -> Result<StepFunctionsStartOutcome>;
+
+    /// `DescribeExecution`. Documented as eventually consistent: a lookup
+    /// failure after a recorded start is ambiguous and must remain an error.
+    async fn describe_execution(&self, execution_arn: &str) -> Result<StepFunctionsExecution>;
+}
+
+fn valid_step_functions_execution_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The deterministic execution ARN implied by a state-machine version ARN and
+/// an execution name (`arn:{partition}:states:{region}:{account}:execution:
+/// {machine}:{name}`). Returns `None` unless the version ARN is a well-formed
+/// `states` `stateMachine:{name}:{numeric-version}` resource.
+fn step_functions_execution_arn(version_arn: &str, execution_name: &str) -> Option<String> {
+    let parts = aws_arn_parts(version_arn)?;
+    let resource = parts[5].strip_prefix("stateMachine:")?;
+    let (machine, version) = resource.split_once(':')?;
+    (parts[2] == "states"
+        && parts[4].len() == 12
+        && parts[4].bytes().all(|byte| byte.is_ascii_digit())
+        && !machine.is_empty()
+        && !version.is_empty()
+        && version.bytes().all(|byte| byte.is_ascii_digit())
+        && valid_step_functions_execution_name(execution_name))
+    .then(|| {
+        format!(
+            "arn:{}:states:{}:{}:execution:{}:{}",
+            parts[1], parts[3], parts[4], machine, execution_name
+        )
+    })
+}
+
+/// Private recovery descriptor for one provider turn brokered through a Step
+/// Functions Standard execution. The execution name IS the provider-visible
+/// idempotency identity and must equal the journaled private idempotency key;
+/// the canonical input must be byte-canonical so exact readback comparison is
+/// meaningful.
+// Deliberately no `Debug`: the descriptor carries private request material.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StepFunctionsRecoveryDescriptor {
+    /// Absent until a start outcome has been durably recorded. Recovery never
+    /// invents an identity to query before the provider has confirmed one.
+    #[serde(default)]
+    execution_arn: Option<String>,
+    state_machine_version_arn: String,
+    execution_name: String,
+    canonical_input: String,
+}
+
+impl StepFunctionsRecoveryDescriptor {
+    fn parse(recovery_payload: &str) -> Result<(Self, String)> {
+        let descriptor: StepFunctionsRecoveryDescriptor = serde_json::from_str(recovery_payload)
+            .map_err(|error| anyhow!("step functions recovery descriptor is invalid: {error}"))?;
+        if !valid_step_functions_execution_name(&descriptor.execution_name) {
+            return Err(anyhow!(
+                "step functions recovery descriptor has an invalid execution name"
+            ));
+        }
+        if descriptor.canonical_input.is_empty()
+            || descriptor.canonical_input.len() > STEP_FUNCTIONS_MAX_BYTES
+        {
+            return Err(anyhow!(
+                "step functions recovery input is empty or exceeds the bound"
+            ));
+        }
+        let input = serde_json::from_str::<serde_json::Value>(&descriptor.canonical_input)
+            .map_err(|_| anyhow!("step functions recovery input is not valid JSON"))?;
+        if !input.is_object() {
+            return Err(anyhow!(
+                "step functions recovery input is not a JSON object"
+            ));
+        }
+        let derived = step_functions_execution_arn(
+            &descriptor.state_machine_version_arn,
+            &descriptor.execution_name,
+        )
+        .ok_or_else(|| {
+            anyhow!("step functions recovery descriptor has an invalid state machine version ARN")
+        })?;
+        if descriptor
+            .execution_arn
+            .as_deref()
+            .is_some_and(|arn| arn != derived)
+        {
+            return Err(anyhow!(
+                "step functions recovery descriptor execution identity does not match its \
+                 pinned state machine and name"
+            ));
+        }
+        Ok((descriptor, derived))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepFunctionsTextOutputEnvelope {
+    assistant_text: String,
+}
+
+/// Candidate provider-recovery transport brokering one text provider turn
+/// through an AWS Step Functions Standard workflow, following the evaluation in
+/// `docs/company-os/PROVIDER_RECOVERY_CONTRACTS.md`.
+///
+/// Documented semantics this contract leans on: `StartExecution` is idempotent
+/// for a running Standard execution with the same name and input; a same-name
+/// conflict raises `ExecutionAlreadyExists` (which proves a prior same-name
+/// dispatch but nothing about its input); Standard states run exactly once when
+/// the definition configures no `Retry`; `DescribeExecution` returns the
+/// version, exact input, status, and successful output but is eventually
+/// consistent. Recovery therefore: resubmits the exact tuple when no execution
+/// identity was durably recorded and persists the returned (or derived, on a
+/// name conflict) identity before any trust; binds identity, name, pinned
+/// version, exact canonical input, and a zero redrive count at readback; and
+/// fails closed on every lookup error, non-success status, redrive, or output
+/// schema violation without a second dispatch.
+///
+/// NOT PROMOTED: this type is intentionally not referenced by any runtime
+/// provider selector. Wiring it as a live route requires a dedicated credential
+/// boundary, least-privilege IAM, a fixed region/state-machine-version/model
+/// policy, and installed adversarial tenant/version-substitution evidence.
+pub struct StepFunctionsProviderRecoveryTransport<A>
+where
+    A: StepFunctionsExecutionApi,
+{
+    api: A,
+}
+
+impl<A> StepFunctionsProviderRecoveryTransport<A>
+where
+    A: StepFunctionsExecutionApi,
+{
+    pub fn new(api: A) -> Self {
+        Self { api }
+    }
+}
+
+#[async_trait]
+impl<A> ProviderRecoveryTransport for StepFunctionsProviderRecoveryTransport<A>
+where
+    A: StepFunctionsExecutionApi,
+{
+    fn recovery_capability(&self) -> ProviderRecoveryCapability {
+        ProviderRecoveryCapability::IdempotencyAndRetrieval
+    }
+
+    async fn retrieve_or_retry(
+        &self,
+        operation: PrivateProviderOperation,
+    ) -> Result<ProviderRecoveryTransportOutcome> {
+        let (descriptor, derived_arn) =
+            StepFunctionsRecoveryDescriptor::parse(operation.recovery_payload())?;
+        if descriptor.execution_name != operation.provider_idempotency_key() {
+            return Err(anyhow!(
+                "step functions descriptor names a different execution than the journaled \
+                 idempotency key"
+            ));
+        }
+        let Some(execution_arn) = descriptor.execution_arn.as_deref() else {
+            let outcome = self
+                .api
+                .start_execution(
+                    &descriptor.state_machine_version_arn,
+                    &descriptor.execution_name,
+                    &descriptor.canonical_input,
+                )
+                .await?;
+            let confirmed_arn = match outcome {
+                StepFunctionsStartOutcome::Started { execution_arn } => {
+                    if execution_arn != derived_arn {
+                        return Err(anyhow!(
+                            "step functions start returned a foreign execution identity"
+                        ));
+                    }
+                    execution_arn
+                }
+                // The conflict proves a same-name execution exists; the derived
+                // identity is recorded and the next attempt binds input/version
+                // at readback before trusting anything.
+                StepFunctionsStartOutcome::AlreadyExists => derived_arn,
+            };
+            let recovery_payload = serde_json::to_string(&StepFunctionsRecoveryDescriptor {
+                execution_arn: Some(confirmed_arn),
+                state_machine_version_arn: descriptor.state_machine_version_arn,
+                execution_name: descriptor.execution_name,
+                canonical_input: descriptor.canonical_input,
+            })
+            .map_err(|error| anyhow!("step functions continuation descriptor failed: {error}"))?;
+            return Ok(ProviderRecoveryTransportOutcome::Pending { recovery_payload });
+        };
+        let execution = self.api.describe_execution(execution_arn).await?;
+        if execution.execution_arn != execution_arn || execution.name != descriptor.execution_name {
+            return Err(anyhow!(
+                "step functions lookup returned a different execution identity"
+            ));
+        }
+        if execution.state_machine_version_arn.as_deref()
+            != Some(descriptor.state_machine_version_arn.as_str())
+        {
+            return Err(anyhow!(
+                "step functions lookup returned a missing or different state machine version"
+            ));
+        }
+        if execution.input.as_deref() != Some(descriptor.canonical_input.as_str()) {
+            return Err(anyhow!(
+                "step functions lookup returned different input: same-name execution is a \
+                 foreign side effect"
+            ));
+        }
+        if execution.redrive_count != 0 {
+            return Err(anyhow!(
+                "step functions execution was redriven; redriven states are a second side effect"
+            ));
+        }
+        match execution.status {
+            StepFunctionsExecutionStatus::Running => Err(anyhow!(
+                "step functions execution {execution_arn} is still running"
+            )),
+            StepFunctionsExecutionStatus::PendingRedrive => Err(anyhow!(
+                "step functions execution {execution_arn} is pending redrive"
+            )),
+            StepFunctionsExecutionStatus::Failed
+            | StepFunctionsExecutionStatus::TimedOut
+            | StepFunctionsExecutionStatus::Aborted => Err(anyhow!(
+                "step functions execution {execution_arn} reported a non-success terminal status"
+            )),
+            StepFunctionsExecutionStatus::Succeeded => {
+                let output = execution.output.ok_or_else(|| {
+                    anyhow!("step functions succeeded execution is missing its output")
+                })?;
+                if output.is_empty() || output.len() > STEP_FUNCTIONS_MAX_BYTES {
+                    return Err(anyhow!(
+                        "step functions output is empty or exceeds the bound"
+                    ));
+                }
+                let output: StepFunctionsTextOutputEnvelope = serde_json::from_str(&output)
+                    .map_err(|_| anyhow!("step functions output schema is invalid"))?;
+                if output.assistant_text.is_empty()
+                    || output.assistant_text.len() > STEP_FUNCTIONS_MAX_BYTES
+                {
+                    return Err(anyhow!(
+                        "step functions assistant text is empty or exceeds the bound"
                     ));
                 }
                 Ok(ProviderRecoveryTransportOutcome::AcceptedResponse(
@@ -1451,5 +1772,445 @@ mod tests {
             "no matrix boundary retried provider work"
         );
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
+    }
+}
+
+#[cfg(test)]
+mod step_functions_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    const VERSION_ARN: &str =
+        "arn:aws:states:us-east-1:123456789012:stateMachine:hsm-provider-turn:7";
+    const EXECUTION_NAME: &str = "cycle-7f3a-attempt-1";
+    const EXECUTION_ARN: &str =
+        "arn:aws:states:us-east-1:123456789012:execution:hsm-provider-turn:cycle-7f3a-attempt-1";
+    const CANONICAL_INPUT: &str = r#"{"prompt":"exact private request"}"#;
+
+    fn operation(payload: &str) -> PrivateProviderOperation {
+        PrivateProviderOperation {
+            operation_id: "sfn-op".into(),
+            provider_idempotency_key: EXECUTION_NAME.into(),
+            recovery_payload: payload.into(),
+        }
+    }
+
+    fn descriptor_for(execution_arn: Option<&str>) -> String {
+        serde_json::json!({
+            "execution_arn": execution_arn,
+            "state_machine_version_arn": VERSION_ARN,
+            "execution_name": EXECUTION_NAME,
+            "canonical_input": CANONICAL_INPUT,
+        })
+        .to_string()
+    }
+
+    fn descriptor() -> String {
+        descriptor_for(Some(EXECUTION_ARN))
+    }
+
+    fn output(text: &str) -> String {
+        serde_json::json!({ "assistant_text": text }).to_string()
+    }
+
+    fn succeeded() -> StepFunctionsExecution {
+        StepFunctionsExecution {
+            execution_arn: EXECUTION_ARN.into(),
+            name: EXECUTION_NAME.into(),
+            state_machine_version_arn: Some(VERSION_ARN.into()),
+            status: StepFunctionsExecutionStatus::Succeeded,
+            input: Some(CANONICAL_INPUT.into()),
+            output: Some(output("recovered text")),
+            redrive_count: 0,
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct StartCall {
+        state_machine_version_arn: String,
+        name: String,
+        input: String,
+    }
+
+    struct ScriptedSfn {
+        starts: Mutex<Vec<StepFunctionsStartOutcome>>,
+        describes: Mutex<Vec<Result<StepFunctionsExecution>>>,
+        started: Arc<Mutex<Vec<StartCall>>>,
+        described_arns: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn scripted(
+        starts: Vec<StepFunctionsStartOutcome>,
+        describes: Vec<Result<StepFunctionsExecution>>,
+    ) -> ScriptedSfn {
+        ScriptedSfn {
+            starts: Mutex::new(starts),
+            describes: Mutex::new(describes),
+            started: Arc::new(Mutex::new(vec![])),
+            described_arns: Arc::new(Mutex::new(vec![])),
+        }
+    }
+
+    #[async_trait]
+    impl StepFunctionsExecutionApi for ScriptedSfn {
+        async fn start_execution(
+            &self,
+            state_machine_version_arn: &str,
+            name: &str,
+            input: &str,
+        ) -> Result<StepFunctionsStartOutcome> {
+            self.started.lock().unwrap().push(StartCall {
+                state_machine_version_arn: state_machine_version_arn.to_string(),
+                name: name.to_string(),
+                input: input.to_string(),
+            });
+            let mut starts = self.starts.lock().unwrap();
+            if starts.is_empty() {
+                return Err(anyhow!("unexpected extra start_execution call"));
+            }
+            Ok(starts.remove(0))
+        }
+
+        async fn describe_execution(&self, execution_arn: &str) -> Result<StepFunctionsExecution> {
+            self.described_arns
+                .lock()
+                .unwrap()
+                .push(execution_arn.to_string());
+            let mut describes = self.describes.lock().unwrap();
+            if describes.is_empty() {
+                return Err(anyhow!("unexpected extra describe_execution call"));
+            }
+            describes.remove(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn attests_idempotency_and_retrieval() {
+        let transport = StepFunctionsProviderRecoveryTransport::new(scripted(vec![], vec![]));
+        assert!(matches!(
+            transport.recovery_capability(),
+            ProviderRecoveryCapability::IdempotencyAndRetrieval
+        ));
+    }
+
+    #[tokio::test]
+    async fn retrieval_after_restart_returns_the_completed_output_without_starting() {
+        let api = scripted(vec![], vec![Ok(succeeded())]);
+        let started = api.started.clone();
+        let described = api.described_arns.clone();
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        let outcome = transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .unwrap();
+        match outcome {
+            ProviderRecoveryTransportOutcome::AcceptedResponse(text) => {
+                assert_eq!(text, "recovered text");
+            }
+            _ => panic!("expected an accepted response"),
+        }
+        assert!(started.lock().unwrap().is_empty(), "no second dispatch");
+        assert_eq!(
+            described.lock().unwrap().as_slice(),
+            [EXECUTION_ARN.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_arn_resubmits_exact_tuple_then_persists_derived_identity() {
+        let api = scripted(
+            vec![StepFunctionsStartOutcome::Started {
+                execution_arn: EXECUTION_ARN.into(),
+            }],
+            vec![],
+        );
+        let started = api.started.clone();
+        let described = api.described_arns.clone();
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        let outcome = transport
+            .retrieve_or_retry(operation(&descriptor_for(None)))
+            .await
+            .unwrap();
+        let payload = match outcome {
+            ProviderRecoveryTransportOutcome::Pending { recovery_payload } => recovery_payload,
+            _ => panic!("expected pending continuation state"),
+        };
+        let continued: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(continued["execution_arn"], EXECUTION_ARN);
+        assert_eq!(continued["state_machine_version_arn"], VERSION_ARN);
+        assert_eq!(continued["canonical_input"], CANONICAL_INPUT);
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            [StartCall {
+                state_machine_version_arn: VERSION_ARN.into(),
+                name: EXECUTION_NAME.into(),
+                input: CANONICAL_INPUT.into(),
+            }]
+        );
+        assert!(
+            described.lock().unwrap().is_empty(),
+            "no lookup before durable identity"
+        );
+
+        let api = scripted(vec![], vec![Ok(succeeded())]);
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        let outcome = transport
+            .retrieve_or_retry(operation(&payload))
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            ProviderRecoveryTransportOutcome::AcceptedResponse(text) if text == "recovered text"
+        ));
+    }
+
+    #[tokio::test]
+    async fn start_returning_foreign_execution_identity_is_rejected() {
+        let api = scripted(
+            vec![StepFunctionsStartOutcome::Started {
+                execution_arn:
+                    "arn:aws:states:us-east-1:999999999999:execution:other-machine:cycle-7f3a-attempt-1"
+                        .into(),
+            }],
+            vec![],
+        );
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor_for(None)))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn already_exists_conflict_is_bound_at_readback_before_trust() {
+        let api = scripted(vec![StepFunctionsStartOutcome::AlreadyExists], vec![]);
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        let outcome = transport
+            .retrieve_or_retry(operation(&descriptor_for(None)))
+            .await
+            .unwrap();
+        let payload = match outcome {
+            ProviderRecoveryTransportOutcome::Pending { recovery_payload } => recovery_payload,
+            _ => panic!("a name conflict alone must not be trusted as a result"),
+        };
+        let continued: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(continued["execution_arn"], EXECUTION_ARN);
+
+        // A same-name execution with DIFFERENT input is a foreign side effect.
+        let mut substituted = succeeded();
+        substituted.input = Some(r#"{"prompt":"someone else's request"}"#.into());
+        let api = scripted(vec![], vec![Ok(substituted)]);
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(transport
+            .retrieve_or_retry(operation(&payload))
+            .await
+            .is_err());
+
+        // The exact-input execution is retrievable.
+        let api = scripted(vec![], vec![Ok(succeeded())]);
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(matches!(
+            transport.retrieve_or_retry(operation(&payload)).await.unwrap(),
+            ProviderRecoveryTransportOutcome::AcceptedResponse(text) if text == "recovered text"
+        ));
+    }
+
+    #[tokio::test]
+    async fn known_arn_lookup_failure_never_resubmits() {
+        let api = scripted(vec![], vec![Err(anyhow!("describe unavailable"))]);
+        let started = api.started.clone();
+        let described = api.described_arns.clone();
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
+        assert!(
+            started.lock().unwrap().is_empty(),
+            "lookup ambiguity must not redispatch"
+        );
+        assert_eq!(
+            described.lock().unwrap().as_slice(),
+            [EXECUTION_ARN.to_string()],
+            "exactly one lookup"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_success_statuses_fail_closed() {
+        for status in [
+            StepFunctionsExecutionStatus::Running,
+            StepFunctionsExecutionStatus::Failed,
+            StepFunctionsExecutionStatus::TimedOut,
+            StepFunctionsExecutionStatus::Aborted,
+            StepFunctionsExecutionStatus::PendingRedrive,
+        ] {
+            let mut execution = succeeded();
+            execution.status = status;
+            let api = scripted(vec![], vec![Ok(execution)]);
+            let started = api.started.clone();
+            let transport = StepFunctionsProviderRecoveryTransport::new(api);
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
+            assert!(
+                started.lock().unwrap().is_empty(),
+                "refusal must not redispatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn substituted_version_name_or_identity_is_rejected() {
+        let mut wrong_version = succeeded();
+        wrong_version.state_machine_version_arn =
+            Some("arn:aws:states:us-east-1:123456789012:stateMachine:hsm-provider-turn:8".into());
+        let mut missing_version = succeeded();
+        missing_version.state_machine_version_arn = None;
+        let mut wrong_name = succeeded();
+        wrong_name.name = "cycle-7f3a-attempt-2".into();
+        let mut wrong_arn = succeeded();
+        wrong_arn.execution_arn =
+            "arn:aws:states:us-east-1:123456789012:execution:hsm-provider-turn:other".into();
+        let mut missing_input = succeeded();
+        missing_input.input = None;
+        for execution in [
+            wrong_version,
+            missing_version,
+            wrong_name,
+            wrong_arn,
+            missing_input,
+        ] {
+            let api = scripted(vec![], vec![Ok(execution)]);
+            let started = api.started.clone();
+            let transport = StepFunctionsProviderRecoveryTransport::new(api);
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
+            assert!(
+                started.lock().unwrap().is_empty(),
+                "refusal must not redispatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn redriven_execution_is_rejected() {
+        let mut redriven = succeeded();
+        redriven.redrive_count = 1;
+        let api = scripted(vec![], vec![Ok(redriven)]);
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(transport
+            .retrieve_or_retry(operation(&descriptor()))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn malformed_or_oversized_output_is_rejected() {
+        let mut missing_output = succeeded();
+        missing_output.output = None;
+        let mut extended = succeeded();
+        extended.output = Some(r#"{"assistant_text":"x","tool_call":"forged"}"#.into());
+        let mut not_json = succeeded();
+        not_json.output = Some("plain text".into());
+        let mut empty_text = succeeded();
+        empty_text.output = Some(output(""));
+        let mut oversized = succeeded();
+        oversized.output = Some(output(&"x".repeat(600_000)));
+        for execution in [missing_output, extended, not_json, empty_text, oversized] {
+            let api = scripted(vec![], vec![Ok(execution)]);
+            let started = api.started.clone();
+            let transport = StepFunctionsProviderRecoveryTransport::new(api);
+            assert!(transport
+                .retrieve_or_retry(operation(&descriptor()))
+                .await
+                .is_err());
+            assert!(
+                started.lock().unwrap().is_empty(),
+                "refusal must not redispatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_recovery_descriptor_fails_closed() {
+        let wrong_service_arn = serde_json::json!({
+            "execution_arn": EXECUTION_ARN,
+            "state_machine_version_arn":
+                "arn:aws:lambda:us-east-1:123456789012:stateMachine:hsm-provider-turn:7",
+            "execution_name": EXECUTION_NAME,
+            "canonical_input": CANONICAL_INPUT,
+        })
+        .to_string();
+        let unversioned_arn = serde_json::json!({
+            "execution_arn": EXECUTION_ARN,
+            "state_machine_version_arn":
+                "arn:aws:states:us-east-1:123456789012:stateMachine:hsm-provider-turn",
+            "execution_name": EXECUTION_NAME,
+            "canonical_input": CANONICAL_INPUT,
+        })
+        .to_string();
+        let mismatched_arn = descriptor_for(Some(
+            "arn:aws:states:us-east-1:123456789012:execution:hsm-provider-turn:foreign-name",
+        ));
+        let bad_name = serde_json::json!({
+            "execution_arn": null,
+            "state_machine_version_arn": VERSION_ARN,
+            "execution_name": "bad name with spaces",
+            "canonical_input": CANONICAL_INPUT,
+        })
+        .to_string();
+        let non_object_input = serde_json::json!({
+            "execution_arn": null,
+            "state_machine_version_arn": VERSION_ARN,
+            "execution_name": EXECUTION_NAME,
+            "canonical_input": "\"just a string\"",
+        })
+        .to_string();
+        let unknown_field = serde_json::json!({
+            "execution_arn": null,
+            "state_machine_version_arn": VERSION_ARN,
+            "execution_name": EXECUTION_NAME,
+            "canonical_input": CANONICAL_INPUT,
+            "extra": true,
+        })
+        .to_string();
+        for payload in [
+            "not json".to_string(),
+            wrong_service_arn,
+            unversioned_arn,
+            mismatched_arn,
+            bad_name,
+            non_object_input,
+            unknown_field,
+        ] {
+            let api = scripted(vec![], vec![]);
+            let started = api.started.clone();
+            let described = api.described_arns.clone();
+            let transport = StepFunctionsProviderRecoveryTransport::new(api);
+            assert!(transport
+                .retrieve_or_retry(operation(&payload))
+                .await
+                .is_err());
+            assert!(started.lock().unwrap().is_empty());
+            assert!(described.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn descriptor_name_must_match_the_private_idempotency_key() {
+        // The execution name IS the provider-visible idempotency identity; a
+        // descriptor naming a different execution than the journaled key is
+        // corrupt state, not a recovery route.
+        let mut op = operation(&descriptor());
+        op.provider_idempotency_key = "different-key".into();
+        let api = scripted(vec![], vec![]);
+        let started = api.started.clone();
+        let transport = StepFunctionsProviderRecoveryTransport::new(api);
+        assert!(transport.retrieve_or_retry(op).await.is_err());
+        assert!(started.lock().unwrap().is_empty());
     }
 }

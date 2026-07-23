@@ -114,8 +114,34 @@ must never start a differently named execution. A closed-name
 `ExecutionAlreadyExists` response is not itself the result: recovery still has
 to retrieve and verify the pre-bound execution identity.
 
-This broker is an evaluated design direction, not an installed provider. The
-repository has no credentialed version-pinned state machine, least-privilege
-execution role, deterministic execution-ARN harness, lost-response/fast-close
-test, version and tenant substitution test, or verified model-output fixture.
-No runtime selector may advertise it until those installed gates pass.
+### Credential-free contract implementation (non-promoted)
+
+`StepFunctionsProviderRecoveryTransport` in `src/company_os/provider_recovery.rs`
+implements this design behind the `StepFunctionsExecutionApi` trait and is
+covered by twelve credential-free contract tests. What the contract enforces:
+
+- The execution name IS the provider-visible idempotency identity and must
+  equal the journaled private idempotency key; a descriptor naming a different
+  execution is corrupt state, not a recovery route.
+- With no durably recorded execution identity, recovery resubmits the exact
+  version-ARN/name/canonical-input tuple. A `Started` response must return
+  exactly the deterministically derived execution ARN; an
+  `ExecutionAlreadyExists` conflict records the derived identity as pending
+  and is never trusted as a result by itself.
+- With a recorded identity, every lookup failure fails closed with zero start
+  calls (eventual consistency is ambiguity, not absence). Readback binds the
+  execution ARN echo, name, pinned state-machine version ARN, exact canonical
+  input string, and a zero redrive count before any output is trusted;
+  different input on a same-name execution is rejected as a foreign side
+  effect, and any redriven execution is rejected because redrive re-executes
+  states.
+- Succeeded output must match the strict deny-unknown-fields
+  `{"assistant_text": ...}` envelope inside the 512,000-byte bound; `Running`,
+  `PendingRedrive`, `Failed`, `TimedOut`, and `Aborted` all fail closed.
+
+This broker remains an evaluated design with a tested local contract, not an
+installed provider. The repository still has no credentialed version-pinned
+state machine, least-privilege execution role, installed deterministic
+execution-ARN harness, lost-response/fast-close test against real AWS, or
+verified model-output fixture. The transport is referenced by no runtime
+selector, and none may advertise it until those installed gates pass.
