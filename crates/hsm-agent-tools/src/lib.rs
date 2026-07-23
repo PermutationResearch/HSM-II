@@ -49,6 +49,12 @@ pub mod code_mode;
 /// dependency-free Okapi BM25. MCP transports land separately.
 pub mod tool_search;
 
+/// MCP server configuration + build-time validation (nanocodex adoption
+/// Phase 6). Sans-transport: a validated [`mcp_config::McpServerSet`] the
+/// embedder discovers over its own governed transport; secrets resolve only
+/// by an explicit embedder step.
+pub mod mcp_config;
+
 #[doc(hidden)]
 pub mod __private {
     pub use async_trait::async_trait;
