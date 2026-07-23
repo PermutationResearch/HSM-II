@@ -639,6 +639,75 @@ async fn confirm_policy(
     })))
 }
 
+const LEASE_CONFLICT_SCHEMA: &str = "company_os.admission_lease_conflicts.v1";
+const MAX_LEASE_ROWS: i64 = 100;
+
+/// Operator projection of the broker-backed file-lease ground truth parallel
+/// coding admission stands on (bead hsm-agent-flywheel-operator-rollout-bat):
+/// which paths are exclusively held right now (and by whom), and which
+/// acquisitions recently CONFLICTED. Read-only — chat/presence never grants
+/// authority, and neither does this view; the leases themselves stay owned by
+/// `agent_file_leases`.
+async fn admission_lease_conflicts(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let active = sqlx::query(
+        "SELECT path, agent_id, mode, expires_at
+           FROM company_os_agent_file_leases
+          WHERE company_id = $1 AND released_at IS NULL AND expires_at > now()
+            AND mode = 'exclusive'
+          ORDER BY expires_at DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_LEASE_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(internal)?;
+    let conflicts = sqlx::query(
+        "SELECT path, agent_id, detail, created_at
+           FROM company_os_agent_file_lease_events
+          WHERE company_id = $1 AND event = 'conflict'
+            AND created_at > now() - interval '24 hours'
+          ORDER BY created_at DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_LEASE_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": LEASE_CONFLICT_SCHEMA,
+        "active_exclusive": active
+            .iter()
+            .map(|row| json!({
+                "path": row.get::<String, _>("path"),
+                "agent_id": row.get::<String, _>("agent_id"),
+                "mode": row.get::<String, _>("mode"),
+                "expires_at": row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at"),
+            }))
+            .collect::<Vec<_>>(),
+        "recent_conflicts": conflicts
+            .iter()
+            .map(|row| json!({
+                "path": row.get::<String, _>("path"),
+                "agent_id": row.get::<String, _>("agent_id"),
+                "detail": row.get::<SqlxJson<Value>, _>("detail").0,
+                "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            }))
+            .collect::<Vec<_>>(),
+        // Truncation is explicit, never silent.
+        "truncated": active.len() as i64 == MAX_LEASE_ROWS
+            || conflicts.len() as i64 == MAX_LEASE_ROWS,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -652,6 +721,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/policy/confirm",
             post(confirm_policy),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/lease-conflicts",
+            get(admission_lease_conflicts),
         )
 }
 
@@ -733,5 +806,101 @@ mod tests {
             ADMISSION_TASK_SQL.find("bead.bead_id IS NOT NULL").unwrap()
                 < ADMISSION_TASK_SQL.find("LIMIT $2").unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod lease_conflict_tests {
+    use super::super::agent_file_leases::{acquire, AcquireOutcome, AcquireRequest, LeaseMode};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Admission Co', '/tmp/admission', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("admission-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    async fn exclusive(pool: &PgPool, company_id: Uuid, agent: &str, path: &str) -> AcquireOutcome {
+        acquire(
+            pool,
+            AcquireRequest {
+                company_id,
+                task_id: None,
+                run_id: None,
+                agent_id: agent,
+                path,
+                mode: LeaseMode::Exclusive,
+                ttl_seconds: 600,
+            },
+        )
+        .await
+        .expect("acquire")
+    }
+
+    /// The projection's two queries against the real lease ledger: an active
+    /// exclusive lease appears; a refused second acquisition appears as a
+    /// recent conflict; a foreign tenant sees neither.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn lease_ground_truth_projects_active_holds_and_conflicts_tenant_scoped(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let other_company = company(&pool).await;
+        assert!(matches!(
+            exclusive(&pool, company_id, "coder-a", "src/hot.rs").await,
+            AcquireOutcome::Acquired(_)
+        ));
+        // The second agent's exclusive attempt on the same path is the
+        // documented conflict outcome, receipted by the lease ledger.
+        assert!(matches!(
+            exclusive(&pool, company_id, "coder-b", "src/hot.rs").await,
+            AcquireOutcome::Conflict { .. }
+        ));
+
+        let active: Vec<(String, String)> = sqlx::query_as(
+            "SELECT path, agent_id FROM company_os_agent_file_leases
+              WHERE company_id = $1 AND released_at IS NULL AND expires_at > now()
+                AND mode = 'exclusive'",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            active,
+            vec![("src/hot.rs".to_owned(), "coder-a".to_owned())]
+        );
+
+        let conflicts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_os_agent_file_lease_events
+              WHERE company_id = $1 AND event = 'conflict'
+                AND created_at > now() - interval '24 hours'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            conflicts, 1,
+            "the refused acquisition is a receipted conflict"
+        );
+
+        // Tenant isolation: the other company sees nothing.
+        for query in [
+            "SELECT COUNT(*) FROM company_os_agent_file_leases WHERE company_id = $1",
+            "SELECT COUNT(*) FROM company_os_agent_file_lease_events WHERE company_id = $1",
+        ] {
+            let foreign: i64 = sqlx::query_scalar(query)
+                .bind(other_company)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(foreign, 0);
+        }
     }
 }
