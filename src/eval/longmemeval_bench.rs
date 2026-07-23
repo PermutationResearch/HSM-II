@@ -136,10 +136,7 @@ pub fn run_keyword_arm(
 ) -> anyhow::Result<RetrievalMetrics> {
     // Keyword-only fusion: the semantic arm contributes nothing, so this
     // measures BM25 alone rather than a hybrid with a fabricated vector side.
-    let mut retriever = HybridRetriever::new(HybridWeights {
-        semantic: 0.0,
-        keyword: 1.0,
-    })?;
+    let mut retriever = HybridRetriever::new(HybridWeights::keyword_only())?;
     // The retriever requires a non-empty embedding, so every document gets the
     // SAME 1-d constant vector. Cosine is then uniform across documents and
     // normalizes to a constant, which multiplied by `semantic: 0.0`
@@ -227,10 +224,7 @@ pub fn run_rrf_fusion_arm(
     // Two independent single-signal retrievers supply the ranked channels the
     // fusion combines — the same inputs the min-max arms fuse.
     const INERT: [f32; 1] = [1.0];
-    let mut keyword = HybridRetriever::new(HybridWeights {
-        semantic: 0.0,
-        keyword: 1.0,
-    })?;
+    let mut keyword = HybridRetriever::new(HybridWeights::keyword_only())?;
     let mut semantic = HybridRetriever::new(HybridWeights {
         semantic: 1.0,
         keyword: 0.0,

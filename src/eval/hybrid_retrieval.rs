@@ -1,11 +1,16 @@
-//! FTS5 + vector hybrid retriever (bead hsm-memory-retrieval-benchmark-1lq).
+//! FTS5 + vector hybrid retriever (bead hsm-memory-retrieval-benchmark-1lq;
+//! default adopted by hsm-adopt-minmax-hybrid-retrieval-mfp).
 //!
-//! The "dumb hybrid" recipe worth benchmarking against HSM-II's
+//! The "dumb hybrid" recipe benchmarked against HSM-II's
 //! embedding+context+graph-centrality blend: SQLite FTS5 (BM25 keyword) fused
-//! with dense-vector cosine similarity at a fixed weight (70% semantic / 30%
-//! keyword by default). This module is the measurable comparable — a small,
-//! dependency-light retriever with deterministic ranking — not the eval run
-//! itself (which drives it over the LongMemEval corpus).
+//! with dense-vector cosine similarity, min-max normalized per side. The
+//! default is the MEASURED winner, keyword-dominant 30/70
+//! (semantic 0.30 / keyword 0.70) — the only 6-arm benchmark arm that beat
+//! BM25 alone (recall@10 0.7517 vs 0.7315, hit@10 0.8460 vs 0.8360; see
+//! `docs/company-os/evidence/RETRIEVAL_BENCHMARK.md`). This module is the
+//! measurable comparable — a small, dependency-light retriever with
+//! deterministic ranking — not the eval run itself (which drives it over the
+//! LongMemEval corpus).
 //!
 //! The embedding source is injected (documents and queries arrive already
 //! embedded), so ranking is testable without an LLM or network.
@@ -23,10 +28,27 @@ pub struct HybridWeights {
 
 impl Default for HybridWeights {
     fn default() -> Self {
-        // grok-build's 70/30 semantic/keyword split.
+        // Keyword-dominant 30/70 min-max fusion, the measured winner of the
+        // pooled-LongMemEval 6-arm benchmark (RETRIEVAL_BENCHMARK.md). The
+        // measured regime was local `qwen3-embedding:0.6b` embeddings over
+        // 2000-char session heads; grok-build's original semantic-heavy 70/30
+        // split lost to BM25 alone there and was rejected.
         Self {
-            semantic: 0.70,
-            keyword: 0.30,
+            semantic: 0.30,
+            keyword: 0.70,
+        }
+    }
+}
+
+impl HybridWeights {
+    /// BM25-only retrieval: the zero-embedding-cost fallback. The semantic
+    /// side contributes nothing, so ranking is exactly FTS5 BM25 (documents
+    /// still need a non-empty placeholder embedding to index).
+    #[must_use]
+    pub fn keyword_only() -> Self {
+        Self {
+            semantic: 0.0,
+            keyword: 1.0,
         }
     }
 }
@@ -291,10 +313,10 @@ mod tests {
     }
 
     #[test]
-    fn weighting_favours_the_semantic_side_by_default() {
+    fn default_weighting_is_keyword_dominant_thirty_seventy() {
         // A doc that is a strong keyword hit but semantically opposite vs a
-        // doc that is a weak keyword hit but semantically aligned: with 70/30
-        // the semantic winner should take the top slot.
+        // doc that is a weak keyword hit but semantically aligned: the adopted
+        // 30/70 default must put the term-dense doc on top.
         let mut index = retriever();
         index
             .index("kw", "quantum quantum quantum", vec![0.0, 1.0])
@@ -304,27 +326,49 @@ mod tests {
             .unwrap();
         let results = index.retrieve("quantum", &[1.0, 0.0], 2).unwrap();
         assert_eq!(
-            results[0].id, "sem",
-            "semantic alignment should win at 70/30"
+            results[0].id, "kw",
+            "the adopted 30/70 default is keyword-dominant"
         );
 
-        // Flip the weights: keyword-heavy fusion should reorder.
-        let mut keyword_heavy = HybridRetriever::new(HybridWeights {
-            semantic: 0.1,
-            keyword: 0.9,
+        // The rejected semantic-heavy split stays expressible, and reorders.
+        let mut semantic_heavy = HybridRetriever::new(HybridWeights {
+            semantic: 0.7,
+            keyword: 0.3,
         })
         .unwrap();
-        keyword_heavy
+        semantic_heavy
             .index("kw", "quantum quantum quantum", vec![0.0, 1.0])
             .unwrap();
-        keyword_heavy
+        semantic_heavy
             .index("sem", "quantum physics", vec![1.0, 0.0])
             .unwrap();
-        let flipped = keyword_heavy.retrieve("quantum", &[1.0, 0.0], 2).unwrap();
+        let flipped = semantic_heavy.retrieve("quantum", &[1.0, 0.0], 2).unwrap();
         assert_eq!(
-            flipped[0].id, "kw",
-            "keyword-heavy fusion should prefer the term-dense doc"
+            flipped[0].id, "sem",
+            "semantic-heavy fusion should prefer the aligned doc"
         );
+    }
+
+    #[test]
+    fn keyword_only_fallback_ranks_by_bm25_alone() {
+        let mut index = HybridRetriever::new(HybridWeights::keyword_only()).unwrap();
+        // The semantically aligned doc must NOT benefit from its vector: with
+        // keyword-only weights the term-dense doc wins outright.
+        index
+            .index("kw", "quantum quantum quantum", vec![0.0, 1.0])
+            .unwrap();
+        index
+            .index("sem", "quantum physics", vec![1.0, 0.0])
+            .unwrap();
+        let results = index.retrieve("quantum", &[1.0, 0.0], 2).unwrap();
+        assert_eq!(results[0].id, "kw");
+        for result in &results {
+            assert!(
+                (result.score - result.keyword).abs() < 1e-12,
+                "with keyword-only weights the fused score IS the BM25 side"
+            );
+        }
+        assert!(results[0].score > results[1].score);
     }
 
     #[test]

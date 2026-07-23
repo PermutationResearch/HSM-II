@@ -120,6 +120,12 @@ Follow-ups filed per the acceptance criteria:
 
 - `hsm-adopt-minmax-hybrid-retrieval-mfp` — adopt the 30/70 min-max default in
   the recipe surface (BM25-only stays as the zero-cost fallback).
+  **ADOPTED 2026-07-23:** `HybridWeights::default()` in
+  `src/eval/hybrid_retrieval.rs` is now `semantic: 0.30 / keyword: 0.70`
+  (min-max fusion), with `HybridWeights::keyword_only()` as the selectable
+  zero-embedding-cost BM25 fallback (the benchmark's keyword arms use it).
+  The measured regime carried by the default's documentation: local
+  `qwen3-embedding:0.6b` embeddings over 2000-char session heads.
 - `hsm-full-blend-retrieval-ingestion-oe3` — the ingestion arc measuring the
   full Postgres-coupled HSM-II blend and the `/dream` consolidation pass on
   the identical corpus, which this benchmark could not reach and explicitly
