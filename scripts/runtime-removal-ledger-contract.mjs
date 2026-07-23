@@ -66,9 +66,36 @@ for (const row of removed) {
   }
 }
 
+// Oversized-module budget ratchet: every decomposition target recorded in the
+// ledger is a ceiling. A split shrinks the file (update the baseline then);
+// growth above the recorded baseline fails the gate so oversized modules
+// cannot quietly keep growing while their split is pending.
+const budgetRows = [...ledger.matchAll(/^\| `([^`]+)` \| ([\d,]+) \| /gm)].map((match) => ({
+  path: match[1],
+  baseline: Number(match[2].replaceAll(",", "")),
+}));
+if (budgetRows.length === 0) {
+  failures.push("ledger has no oversized-module budget rows; the ratchet is vacuous");
+}
+for (const row of budgetRows) {
+  const absolute = join(root, row.path);
+  if (!existsSync(absolute)) {
+    failures.push(`budget row path does not exist: ${row.path}`);
+    continue;
+  }
+  const lines = readFileSync(absolute, "utf8").split("\n").length - 1;
+  if (lines > row.baseline) {
+    failures.push(
+      `${row.path} grew to ${lines} lines above its recorded ${row.baseline}-line budget; ` +
+        "split it or justify a new baseline in the removal ledger",
+    );
+  }
+}
+
 const result = {
   superseded_rows: superseded.length,
   removed_rows: removed.length,
+  budget_rows: budgetRows.length,
   canonical_docs_checked: canonicalDocs.length,
   failures,
   passed: failures.length === 0,
