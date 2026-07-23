@@ -9,31 +9,55 @@ async function source(path) {
 }
 
 test("company-scoped AgentChat uses the authenticated Company OS runtime client", async () => {
-  const [replyRoute, streamServer, temporal, chatServer, provider] = await Promise.all([
+  const [replyRoute, streamRoute, streamServer, temporal, chatServer, provider, integrations] = await Promise.all([
     source("app/api/agent-chat-reply/route.ts"),
+    source("app/api/agent-chat-reply/stream/route.ts"),
     source("app/lib/agent-chat-stream-server.ts"),
     source("app/lib/agent-chat-temporal.ts"),
     source("app/lib/agent-chat-server.ts"),
     source("app/lib/agent-chat-provider.mjs"),
+    source("app/lib/agent-chat-integrations.ts"),
   ]);
 
   assert.match(replyRoute, /readCompanyRuntimeChatBackend\(companyId\)/);
   assert.match(replyRoute, /const fetch = companyOsServerFetch/);
+  assert.match(replyRoute, /companyId, taskId, and persona required/);
+  assert.match(streamRoute, /companyId, taskId, and persona required/);
   assert.match(streamServer, /readCompanyRuntimeChatBackend\(companyId\)/);
   assert.match(streamServer, /const fetch = companyOsServerFetch/);
   assert.match(temporal, /const fetch = companyOsServerFetch/);
   assert.match(chatServer, /provider: "company_os"/);
   assert.match(chatServer, /\/runtime\/v1/);
   assert.match(provider, /backend\?\.provider === "company_os"/);
+  assert.doesNotMatch(replyRoute, /readAgentChatBackend/);
+  assert.doesNotMatch(streamRoute, /readAgentChatBackend/);
+  assert.doesNotMatch(streamServer, /readAgentChatBackend\s*\(/);
+  assert.doesNotMatch(streamServer, /process\.cwd\s*\(/);
+  for (const [name, sourceText] of [
+    ["reply route", replyRoute],
+    ["stream route", streamRoute],
+    ["stream server", streamServer],
+    ["chat server", chatServer],
+    ["worker integration policy", integrations],
+  ]) {
+    assert.doesNotMatch(
+      sourceText,
+      /finalizeAgentChatContinualStack|agent-chat-continual-stack/,
+      `${name} must not reach the legacy Console continual runtime`,
+    );
+  }
 });
 
 test("Rust Company OS chat endpoint owns the RuntimeSession lifecycle", async () => {
-  const [httpApi, openAiAdapter] = await Promise.all([
+  const [httpApi, apiHttpContracts, openAiAdapter] = await Promise.all([
     source("../../src/company_os/http_api.rs"),
+    source("../../crates/company-os-api/src/http.rs"),
     source("../../src/api/openai_v1.rs"),
   ]);
 
-  assert.match(httpApi, /runtime\/v1\/chat\/completions/);
+  assert.match(httpApi, /company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/);
+  assert.match(apiHttpContracts, /COMPANY_RUNTIME_CHAT_PATH/);
+  assert.match(apiHttpContracts, /runtime\/v1\/chat\/completions/);
   assert.match(httpApi, /RuntimeSurface::Console/);
   assert.match(openAiAdapter, /RuntimeSession::new\(surface/);
   assert.match(openAiAdapter, /AgentEventKind::AssistantDelta/);
@@ -41,12 +65,13 @@ test("Rust Company OS chat endpoint owns the RuntimeSession lifecycle", async ()
   assert.match(openAiAdapter, /RuntimeTerminal::Failed/);
 });
 
-test("legacy Company and Ax harnesses cannot settle supported Company execution", async () => {
-  const [canonicalDispatch, companyHarness, profileServer, axGate, controller] = await Promise.all([
+test("Console execution fallbacks cannot bypass Company OS", async () => {
+  const [canonicalDispatch, companyHarness, profileServer, chatServer, skillRoute, controller] = await Promise.all([
     source("app/lib/canonical-worker-dispatch.ts"),
     source("app/lib/agent-chat-company-harness.ts"),
     source("app/lib/execution-profiles-server.ts"),
-    source("app/lib/agent-chat-ax-gate.ts"),
+    source("app/lib/agent-chat-server.ts"),
+    source("app/api/skill-run/route.ts"),
     source("../../src/company_os/execution_controller.rs"),
   ]);
 
@@ -54,8 +79,35 @@ test("legacy Company and Ax harnesses cannot settle supported Company execution"
   assert.match(canonicalDispatch, /canonicalRunPreferred\(\): boolean \{\s*return false;/);
   assert.match(companyHarness, /return process\.env\.HSM_OPERATOR_EXTRACTED_HARNESS === "1"/);
   assert.match(profileServer, /harnessHealthy: false/);
-  assert.match(axGate, /operatorChatAxGateEnabled\(\): boolean \{\s*return false;/);
+  assert.match(canonicalDispatch, /companyOsServerFetch\(`\$\{UPSTREAM\}\/api\/company\/health`/);
+  assert.doesNotMatch(canonicalDispatch, /HSM_EXECUTOR_URL/);
+  assert.doesNotMatch(chatServer, /executeSkillLlmFlow|tryOpenCodeEscalation|runOperatorAxGateTurn/);
+  assert.doesNotMatch(chatServer, /\$\{OR_BASE\}\/chat\/completions/);
+  assert.match(skillRoute, /externalRunId: body\.external_run_id/);
+  assert.match(skillRoute, /persistAgentNote: body\.persist_note !== false/);
+  assert.match(skillRoute, /waitForTelemetryMs/);
+  assert.match(skillRoute, /dispatchSkillToWorker/);
   assert.match(controller, /"claude_harness" \| "ax_harness" => Err\(\(/);
   assert.match(controller, /StatusCode::GONE/);
   assert.match(controller, /legacy harness execution is isolated from Company task settlement/);
+});
+
+test("Council, interactions, and runtime status stay behind Company OS", async () => {
+  const [council, interaction, runtime, executionController, apiHttp] = await Promise.all([
+    source("app/api/council/deliberate/route.ts"),
+    source("app/api/agent-runs/interaction/route.ts"),
+    source("app/lib/agent-chat-runtime.ts"),
+    source("../../src/company_os/execution_controller.rs"),
+    source("../../crates/company-os-api/src/http.rs"),
+  ]);
+
+  assert.match(council, /companyOsServerFetch/);
+  assert.match(council, /readCompanyRuntimeChatBackend/);
+  assert.doesNotMatch(council, /readOpenRouterApiKey|OPENROUTER|OR_BASE/);
+  assert.doesNotMatch(interaction, /HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|\/elicit\/respond\//);
+  assert.match(interaction, /agent-runs\/\$\{encodeURIComponent\(runId\)\}\/interactions/);
+  assert.match(apiHttp, /EXECUTOR_ELICITATION_RESPONSE_PATH/);
+  assert.match(executionController, /EXECUTOR_ELICITATION_RESPONSE_PATH/);
+  assert.match(executionController, /elicitation is not pending for this company run/);
+  assert.doesNotMatch(runtime, /node:child_process|spawnSync|company-os-persona-sidecar-dependencies/);
 });

@@ -9,7 +9,6 @@ import {
   looksLikeCodingToolIntent,
   looksLikeExecutionIntent,
 } from "@/app/lib/agent-chat-server";
-import { resolveExecuteWorkerBackendForPrompt } from "@/app/lib/agent-chat-continual-stack";
 
 export type ConsoleWorkerBackend = "native_hermes" | "rlm_repl";
 
@@ -57,11 +56,6 @@ export function resolveConsoleWorkerBackend(skillSlug: string, prompt: string): 
   const autoOff = process.env.HSM_CONSOLE_CODE_AGENT_AUTO === "0";
   if (!autoOff && looksLikeSubstantiveWorkerWork(skillSlug, prompt)) {
     return "rlm_repl";
-  }
-
-  if (!isOllamaLocalChat()) {
-    const legacy = resolveExecuteWorkerBackendForPrompt(prompt);
-    return legacy === "rlm_repl" ? "rlm_repl" : "native_hermes";
   }
 
   return "native_hermes";

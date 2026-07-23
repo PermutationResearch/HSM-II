@@ -10,13 +10,6 @@ type RuntimeSnapshot = {
   demoLine: string;
   smallModelDemo: boolean;
   worker?: { ollama_model: string; smallModel: boolean } | null;
-  observability?: {
-    schema?: string;
-    liveJsonl?: boolean;
-    reviewGated?: boolean;
-    detects?: string[];
-    produces?: string[];
-  } | null;
   sidecarSummary?: {
     summary?: string;
     blockedCount?: number;
@@ -64,7 +57,6 @@ export function AgentChatRuntimeBadge({ live, className }: Props) {
   const small = live?.smallModelDemo ?? snapshot?.smallModelDemo ?? snapshot?.worker?.smallModel ?? false;
   const sidecarSummary = snapshot?.sidecarSummary?.summary;
   const sidecarReady = snapshot?.sidecarSummary?.allRequiredReady === true;
-  const observability = snapshot?.observability;
 
   if (err && !label) return null;
   if (!label) {
@@ -103,11 +95,6 @@ export function AgentChatRuntimeBadge({ live, className }: Props) {
       {sidecarSummary ? (
         <p className={cn("mt-1 font-mono text-[10px] leading-snug", sidecarReady ? "text-emerald-300/80" : "text-[#7c8590]")}>
           {sidecarSummary}
-        </p>
-      ) : null}
-      {observability ? (
-        <p className="mt-1 font-mono text-[10px] leading-snug text-sky-300/80">
-          observability: past-run introspection · {observability.reviewGated ? "review-gated" : "ungated"} prompt/skill proposals
         </p>
       ) : null}
     </div>

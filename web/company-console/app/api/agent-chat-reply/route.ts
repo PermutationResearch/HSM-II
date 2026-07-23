@@ -37,13 +37,13 @@ import {
   querySentinelReputation,
   parseOptimizeCommand,
   readCompanyRuntimeChatBackend,
-  readAgentChatBackend,
   resolveAgentForPersona,
   saveCompactionToMemory,
   isThinHarnessModel,
   UPSTREAM,
   upsertThreadSessionState,
   workerLoopStateForStatus,
+  serverForceWorkerDispatch,
 } from "@/app/lib/agent-chat-server";
 import {
   buildChatCompletionRequest,
@@ -57,7 +57,6 @@ import {
   temporalTwoPassEnabled,
   tryTemporalTwoPassReplyNonStreaming,
 } from "@/app/lib/agent-chat-temporal";
-import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-continual-stack";
 import { evaluateStrictActionPolicy, rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { asObject } from "@/app/lib/runtime-contract";
 import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
@@ -93,7 +92,7 @@ type StigNote = { at: string; actor: string; text: string };
 interface RequestBody {
   taskId: string;
   persona: string;
-  companyId?: string;
+  companyId: string;
   title?: string;
   role?: string;
   notes: StigNote[];
@@ -176,15 +175,15 @@ async function handlePost(req: NextRequest) {
     ? {
         taskId: typeof bodyObj.taskId === "string" ? bodyObj.taskId : "",
         persona: typeof bodyObj.persona === "string" ? bodyObj.persona : "",
-        companyId: typeof bodyObj.companyId === "string" ? bodyObj.companyId : undefined,
+        companyId: typeof bodyObj.companyId === "string" ? bodyObj.companyId.trim() : "",
         title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
         role: typeof bodyObj.role === "string" ? bodyObj.role : undefined,
         notes: Array.isArray(bodyObj.notes) ? (bodyObj.notes as StigNote[]) : [],
         forceWorkerDispatch: serverForceWorkerDispatch(bodyObj.forceWorkerDispatch === true),
       }
     : null;
-  if (!body || !body.taskId || !body.persona) {
-    return NextResponse.json({ error: "taskId and persona required" }, { status: 400 });
+  if (!body || !body.companyId || !body.taskId || !body.persona) {
+    return NextResponse.json({ error: "companyId, taskId, and persona required" }, { status: 400 });
   }
   if (body.notes.length > MAX_NOTES) {
     return NextResponse.json({ error: `notes array exceeds maximum length (${MAX_NOTES})` }, { status: 400 });
@@ -635,16 +634,7 @@ async function handlePost(req: NextRequest) {
     }
   }
 
-  const chatBackend = companyId ? readCompanyRuntimeChatBackend(companyId) : readAgentChatBackend();
-  if (!chatBackend) {
-    return NextResponse.json(
-      {
-        error:
-          "No agent chat backend configured. Set HSM_AGENT_CHAT_PROVIDER=ollama with OLLAMA_URL/OLLAMA_MODEL for local chat, or OPENROUTER_API_KEY for OpenRouter.",
-      },
-      { status: 500 },
-    );
-  }
+  const chatBackend = readCompanyRuntimeChatBackend(companyId);
 
   // Match streaming route: OpenRouter `:free` and small local models use thin system prompts + tighter enrichment.
   const thin = isThinHarnessModel(chatBackend.model);
@@ -680,11 +670,6 @@ async function handlePost(req: NextRequest) {
       enrichedSystem = `${system}\n\n${compact}`;
     }
   }
-  if (chatBackend.provider === "sglang") {
-    const mode = process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora";
-    enrichedSystem = `${enrichedSystem}\n\n## Nemotron SGLang\nOpenAI-compatible local SGLang backend. Decoding policy: ${mode}.`;
-  }
-
   // Compact the note history so long threads don't overflow the context window.
   const compaction = compactNotesForLlm(notes);
   if (compaction.compacted && compaction.compactionSummary) {

@@ -563,6 +563,7 @@ pub async fn run_execute_worker_rlm(
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    channel_principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     workspace_root: Option<String>,
     worker_lane: super::worker_lane::WorkerLane,
@@ -637,6 +638,9 @@ pub async fn run_execute_worker_rlm(
         task_id,
         bridge_workspace,
         worker_lane,
+        channel_principal,
+        Some(run_id),
+        None,
     ) {
         Ok(token) => token,
         Err(error) => {

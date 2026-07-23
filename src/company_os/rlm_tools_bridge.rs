@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -28,6 +28,9 @@ const RLM_BRIDGE_CAPABILITY_HEADER: &str = "x-hsm-rlm-bridge-token";
 pub(crate) struct RlmBridgeCapability {
     token: String,
     workspace_root: PathBuf,
+    principal: Option<crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
+    run_id: Option<Uuid>,
+    attempt: Option<i32>,
     revocation: tokio::sync::watch::Sender<bool>,
     worker_lane: super::worker_lane::WorkerLane,
 }
@@ -63,6 +66,9 @@ pub(crate) fn register_rlm_bridge_capability(
     task_id: Uuid,
     workspace_root: &FsPath,
     worker_lane: super::worker_lane::WorkerLane,
+    principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
+    run_id: Option<Uuid>,
+    attempt: Option<i32>,
 ) -> Result<RlmBridgeCapabilityGuard, String> {
     let workspace_root = workspace_root
         .canonicalize()
@@ -70,6 +76,7 @@ pub(crate) fn register_rlm_bridge_capability(
     if !workspace_root.is_dir() {
         return Err("RLM workspace root is not a directory".to_string());
     }
+    let principal = principal.cloned();
     let token = Uuid::new_v4().to_string();
     let (revocation, _initial_receiver) = tokio::sync::watch::channel(false);
     let previous = bridge_capabilities()
@@ -80,6 +87,9 @@ pub(crate) fn register_rlm_bridge_capability(
             RlmBridgeCapability {
                 token: token.clone(),
                 workspace_root,
+                principal,
+                run_id,
+                attempt,
                 revocation: revocation.clone(),
                 worker_lane,
             },
@@ -289,16 +299,43 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
             | "company_create_task"
             | "company_update_task"
             | "company_task_requires_human"
+            | "agent_channel"
     );
     generally_allowed
         && (worker_lane == super::worker_lane::WorkerLane::Full
-            || super::worker_lane::lite_lane_tool_allowed(name))
+            || (name != "agent_channel" && super::worker_lane::lite_lane_tool_allowed(name)))
 }
 
-fn build_rlm_registry() -> ToolRegistry {
+fn build_rlm_registry(
+    pool: Option<&PgPool>,
+    principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
+    scope: Option<crate::tools::agent_channel_tool::AgentChannelScope>,
+) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_all_tools(&mut registry);
+    if let (Some(pool), Some(principal), Some(scope)) = (pool, principal, scope) {
+        registry.register(Arc::new(
+            crate::tools::agent_channel_tool::AgentChannelTool::new_scoped(
+                pool.clone(),
+                principal.clone(),
+                scope,
+            ),
+        ));
+    }
     registry
+}
+
+fn capability_channel_scope(
+    company_id: Uuid,
+    task_id: Uuid,
+    capability: &RlmBridgeCapability,
+) -> crate::tools::agent_channel_tool::AgentChannelScope {
+    crate::tools::agent_channel_tool::AgentChannelScope {
+        company_id,
+        task_id,
+        run_id: capability.run_id,
+        attempt: capability.attempt,
+    }
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -379,7 +416,11 @@ async fn list_rlm_tools(
             ))
         }
     }
-    let registry = build_rlm_registry();
+    let registry = build_rlm_registry(
+        st.company_db.as_ref(),
+        capability.principal.as_ref(),
+        Some(capability_channel_scope(company_id, task_id, &capability)),
+    );
     let tools: Vec<Value> = registry
         .list_tools()
         .into_iter()
@@ -544,7 +585,11 @@ async fn dispatch_bridge_tool(
         .0);
     }
 
-    let mut registry = build_rlm_registry();
+    let mut registry = build_rlm_registry(
+        pool,
+        capability.principal.as_ref(),
+        Some(capability_channel_scope(company_id, task_id, &capability)),
+    );
     if registry.get(name).is_none() {
         return Err(BridgeDispatchRefusal::UnknownTool(format!(
             "unknown tool: {name}"
@@ -605,6 +650,13 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
+    fn attested(name: &str) -> crate::tools::agent_channel_tool::AttestedAgentPrincipal {
+        crate::tools::agent_channel_tool::AttestedAgentPrincipal::from_active_assignment(
+            name.to_owned(),
+        )
+        .expect("test principal")
+    }
+
     #[test]
     fn rlm_tool_scope_rejects_cross_tenant_and_cross_task_arguments() {
         let company_id = Uuid::new_v4();
@@ -650,6 +702,7 @@ mod tests {
             "company_list_tasks",
             WorkerLane::Full
         ));
+        assert!(super::rlm_tool_allowed("agent_channel", WorkerLane::Full));
         for name in [
             "write",
             "edit",
@@ -664,6 +717,28 @@ mod tests {
             "company_list_tasks",
             WorkerLane::Lite
         ));
+        assert!(!super::rlm_tool_allowed("agent_channel", WorkerLane::Lite));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn agent_channel_registry_requires_database_and_attested_principal(pool: sqlx::PgPool) {
+        let scope = crate::tools::agent_channel_tool::AgentChannelScope {
+            company_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            run_id: Some(Uuid::new_v4()),
+            attempt: None,
+        };
+        let principal = attested("worker-1");
+        let scoped = super::build_rlm_registry(Some(&pool), Some(&principal), Some(scope.clone()));
+        assert!(scoped.has("agent_channel"));
+
+        let missing_principal = super::build_rlm_registry(Some(&pool), None, Some(scope.clone()));
+        assert!(!missing_principal.has("agent_channel"));
+        let missing_database =
+            super::build_rlm_registry(None, Some(&principal), Some(scope.clone()));
+        assert!(!missing_database.has("agent_channel"));
+        let missing_scope = super::build_rlm_registry(Some(&pool), Some(&principal), None);
+        assert!(!missing_scope.has("agent_channel"));
     }
 
     #[test]
@@ -671,9 +746,17 @@ mod tests {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
         let root = std::env::current_dir().expect("current dir");
-        let capability =
-            register_rlm_bridge_capability(company_id, task_id, &root, WorkerLane::Full)
-                .expect("register capability");
+        let principal = attested("worker-1");
+        let capability = register_rlm_bridge_capability(
+            company_id,
+            task_id,
+            &root,
+            WorkerLane::Full,
+            Some(&principal),
+            Some(Uuid::new_v4()),
+            None,
+        )
+        .expect("register capability");
         let token = capability.token().to_string();
         let mut headers = HeaderMap::new();
         assert!(!rlm_bridge_authorized(&headers, company_id, task_id));
@@ -698,9 +781,17 @@ mod tests {
         let root = std::env::current_dir().expect("current dir");
         let (token_tx, token_rx) = tokio::sync::oneshot::channel();
         let owner = tokio::spawn(async move {
-            let capability =
-                register_rlm_bridge_capability(company_id, task_id, &root, WorkerLane::Full)
-                    .expect("register capability");
+            let principal = attested("worker-1");
+            let capability = register_rlm_bridge_capability(
+                company_id,
+                task_id,
+                &root,
+                WorkerLane::Full,
+                Some(&principal),
+                Some(Uuid::new_v4()),
+                None,
+            )
+            .expect("register capability");
             token_tx
                 .send(capability.token().to_string())
                 .expect("send token");
@@ -725,9 +816,17 @@ mod tests {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
         let root = std::env::current_dir().expect("current dir");
-        let capability =
-            register_rlm_bridge_capability(company_id, task_id, &root, WorkerLane::Full)
-                .expect("register capability");
+        let principal = attested("worker-1");
+        let capability = register_rlm_bridge_capability(
+            company_id,
+            task_id,
+            &root,
+            WorkerLane::Full,
+            Some(&principal),
+            Some(Uuid::new_v4()),
+            None,
+        )
+        .expect("register capability");
         let mut headers = HeaderMap::new();
         headers.insert(
             RLM_BRIDGE_CAPABILITY_HEADER,
@@ -747,8 +846,17 @@ mod tests {
         let company_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
         let root = std::env::current_dir().expect("current dir");
-        let stale = register_rlm_bridge_capability(company_id, task_id, &root, WorkerLane::Full)
-            .expect("register stale capability");
+        let stale_principal = attested("worker-1");
+        let stale = register_rlm_bridge_capability(
+            company_id,
+            task_id,
+            &root,
+            WorkerLane::Full,
+            Some(&stale_principal),
+            Some(Uuid::new_v4()),
+            None,
+        )
+        .expect("register stale capability");
         let mut stale_headers = HeaderMap::new();
         stale_headers.insert(
             RLM_BRIDGE_CAPABILITY_HEADER,
@@ -758,9 +866,17 @@ mod tests {
             super::authorized_bridge_capability(&stale_headers, company_id, task_id)
                 .expect("admit stale capability before replacement");
         let mut stale_revocation = admitted_stale.revocation.subscribe();
-        let successor =
-            register_rlm_bridge_capability(company_id, task_id, &root, WorkerLane::Full)
-                .expect("register successor capability");
+        let successor_principal = attested("worker-2");
+        let successor = register_rlm_bridge_capability(
+            company_id,
+            task_id,
+            &root,
+            WorkerLane::Full,
+            Some(&successor_principal),
+            Some(Uuid::new_v4()),
+            None,
+        )
+        .expect("register successor capability");
         stale_revocation
             .changed()
             .await
@@ -804,7 +920,7 @@ mod tests {
             .find("matches!(name, \"edit\" | \"write\")")
             .expect("edit/write interception present");
         let registry = production
-            .find("let mut registry = build_rlm_registry();")
+            .find("let mut registry = build_rlm_registry(")
             .expect("registry dispatch present");
         assert!(
             intercept < registry,

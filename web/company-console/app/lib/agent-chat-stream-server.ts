@@ -61,7 +61,6 @@ import {
   parseTaskManagementAction,
   querySentinelReputation,
   readCompanyRuntimeChatBackend,
-  readAgentChatBackend,
   readJsonCapped,
   readTextCapped,
   resolveAgentForPersona,
@@ -79,7 +78,6 @@ import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
 import { turnUpgradedPayload } from "@/app/lib/operator-stream-events";
 import { operatorFacingPhase } from "@/app/lib/turn-plan";
-import { finalizeAgentChatContinualStack } from "@/app/lib/agent-chat-continual-stack";
 import {
   anthropicContentBlockStartText,
   anthropicContentBlockStop,
@@ -149,7 +147,7 @@ const fetch = companyOsServerFetch;
 export type AgentChatRequestBody = {
   taskId: string;
   persona: string;
-  companyId?: string;
+  companyId: string;
   title?: string;
   role?: string;
   notes: Array<{ at: string; actor: string; text: string }>;
@@ -160,41 +158,6 @@ export type AgentChatRequestBody = {
 };
 
 export type NdjsonLineWriter = (obj: Record<string, unknown>) => Promise<void>;
-
-function quickPwdRequest(text: string): boolean {
-  const t = text.trim().toLowerCase();
-  if (!/\b(run|execute|show|print)\b/.test(t)) return false;
-  return /\bpwd\b/.test(t) || /\bcurrent\s+(working\s+)?directory\b/.test(t);
-}
-
-async function emitQuickPwdResult(write: NdjsonLineWriter, companyId: string, taskId: string) {
-  const cwd = process.cwd();
-  await write({
-    type: "runtime",
-    payload: {
-      type: "tool_result",
-      tool_name: "pwd",
-      status: "success",
-      stdout: cwd,
-      task_id: taskId,
-      company_id: companyId,
-    },
-  });
-  await write({
-    type: "done",
-    ok: true,
-    outcome: "final_answer",
-    reply: `Current working directory: \`${cwd}\`. This is the Company Console server workspace handling the AgentChat request.`,
-    at: new Date().toISOString(),
-    execution_mode: "server_tool",
-    tool_evidence: true,
-    tool_name: "pwd",
-    execution_verified: true,
-    finalized: true,
-    task_id: taskId,
-    company_id: companyId,
-  });
-}
 
 async function emitNotebookContextForTurn(
   write: NdjsonLineWriter,
@@ -220,7 +183,7 @@ async function emitNotebookContextForTurn(
 }
 
 type RuntimePayloadHandler = (payload: Record<string, unknown>) => void | Promise<void>;
-type ChatBackend = NonNullable<ReturnType<typeof readAgentChatBackend>>;
+type ChatBackend = ReturnType<typeof readCompanyRuntimeChatBackend>;
 
 function logBestEffortFailure(context: string, error: unknown): void {
   const detail = error instanceof Error ? error.message : String(error);
@@ -1544,12 +1507,9 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     const workerFirstMode =
       process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" ||
       process.env.HSM_OPERATOR_CLAUDE_CODE_MODE === "1";
-    // Skip semantic classifier on Ollama: chat path has no tools; classifier burns the small model twice.
     const semanticRoute =
       semanticRouterEnabled &&
-      chatBackend &&
-      workerFirstMode &&
-      chatBackend.provider !== "ollama"
+      workerFirstMode
         ? await classifySemanticTurnRoute({
             backend: chatBackend,
             notes,
@@ -1587,16 +1547,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         : baseRoute;
     let { routeWorker, executionIntent, codingIntent, quickToolIntent, reason: workerRouteReason } =
       routeDecision;
-    if (
-      chatBackend?.provider === "ollama" &&
-      !routeWorker &&
-      !looksPurelyConversationalChitChat(lastOperatorText) &&
-      !pureAnswerRequest
-    ) {
-      routeWorker = true;
-      executionIntent = executionIntent || looksLikeExecutionIntent(lastOperatorText);
-      workerRouteReason = "ollama_worker_only_no_chat_tools";
-    }
     await write({
       type: "turn_plan",
       plan: turnPlan,
@@ -1634,10 +1584,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
-      if (quickPwdRequest(lastOperatorText)) {
-        await emitQuickPwdResult(write, companyId, taskId);
-        return;
-      }
     const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
       write,
       companyId,
@@ -1811,39 +1757,11 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         reason: coordination.reason,
         authority: "agent_run_task_dialogue",
       });
-      const stack = await finalizeAgentChatContinualStack({
-        companyId,
-        taskId,
-        persona,
-        operatorText: lastOperatorText,
-        reply: finalReply,
-        runId: result.runId ?? undefined,
-        modelId: chatBackend?.model ?? process.env.HSM_AGENT_CHAT_MODEL ?? "unknown",
-        finalized: result.finalized && result.status !== "waiting",
-        toolCalls: result.workerEvidence ? 1 : 0,
-      });
-	      if (stack.continualPath || stack.filOneKey || stack.axGate) {
-	        await write({
-	          type: "phase",
-	          phase: "continual_stack",
-	          continual_path: stack.continualPath,
-	          fil_one_key: stack.filOneKey,
-	          ax_ship: stack.axGate?.ship ?? null,
-	          observability: stack.observability,
-	        });
-	      }
-	      if (stack.observability.proposals.length > 0 || stack.observability.signals.length > 0) {
-	        await write({
-	          type: "agent_observability",
-	          schema: stack.observability.schema,
-	          observability: stack.observability,
-	        });
-	      }
-	      await write({
+      await write({
         type: "done",
         ok: true,
         outcome: classifyAgentChatOutcome(result),
-        reply: finalReply + stack.replySuffix,
+        reply: finalReply,
         at: new Date().toISOString(),
         run_id: result.runId,
         skill: "worker-agent-loop",
@@ -1856,14 +1774,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       });
       return;
     }
-    if (!chatBackend) {
-      await write({
-        type: "error",
-        message:
-          "No agent chat backend configured for Next.js. Set HSM_AGENT_CHAT_PROVIDER=ollama with OLLAMA_URL/OLLAMA_MODEL for local chat, or OPENROUTER_API_KEY for OpenRouter.",
-      });
-      return;
-    }
     await write({
       type: "phase",
       phase: `${chatBackend.label}_llm`,
@@ -1872,15 +1782,7 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     });
   }
 
-  const chatBackend = companyId ? readCompanyRuntimeChatBackend(companyId) : readAgentChatBackend();
-  if (!chatBackend) {
-    await write({
-      type: "error",
-      message:
-        "No agent chat backend configured for Next.js. Set HSM_AGENT_CHAT_PROVIDER=ollama with OLLAMA_URL/OLLAMA_MODEL for local chat, or OPENROUTER_API_KEY for OpenRouter.",
-    });
-    return;
-  }
+  const chatBackend = readCompanyRuntimeChatBackend(companyId);
 
   await write({ type: "phase", phase: `${chatBackend.label}_llm`, chat_backend: chatBackend.label });
   const thin = isThinHarnessModel(chatBackend.model);
@@ -1925,13 +1827,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       enrichedSystem = `${system}\n\n${compact}`;
     }
   }
-  if (chatBackend.provider === "ollama") {
-    enrichedSystem = `${enrichedSystem}\n\n## Local model (Ollama)\nYou are a Company OS operator agent with tool-backed worker execution. Never claim you cannot write code, run commands, or manage the company.`;
-  } else if (chatBackend.provider === "sglang") {
-    const mode = process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora";
-    enrichedSystem = `${enrichedSystem}\n\n## Nemotron SGLang\nOpenAI-compatible local SGLang backend. Decoding policy: ${mode}.`;
-  }
-
   const { block: notebookContextBlock } = await emitNotebookContextForTurn(
     write,
     companyId,

@@ -53,6 +53,16 @@ const MAX_MESSAGES_PER_SENDER_PER_MINUTE: i64 = 30;
 const MAX_PRESENCE_TTL_SECS: i64 = 300;
 const DEFAULT_PRESENCE_TTL_SECS: i64 = 60;
 
+#[cfg(test)]
+static SEND_BETWEEN_LOCKS_BARRIER: tokio::sync::Mutex<
+    Option<std::sync::Arc<tokio::sync::Barrier>>,
+> = tokio::sync::Mutex::const_new(None);
+
+#[cfg(test)]
+pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER: tokio::sync::Mutex<
+    Option<std::sync::Arc<tokio::sync::Barrier>>,
+> = tokio::sync::Mutex::const_new(None);
+
 #[derive(Debug)]
 pub enum ChannelError {
     /// Caller input the store cannot accept.
@@ -143,8 +153,16 @@ pub struct ChannelMessage {
     pub run_id: Option<Uuid>,
     pub attempt: Option<i32>,
     pub bead_id: Option<String>,
+    pub reply_to_message_id: Option<Uuid>,
     pub receipt_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ChannelPresence {
+    pub principal: String,
+    pub last_heartbeat: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }
 
 /// Immutable visibility/retention fact for an existing message. Original
@@ -227,9 +245,12 @@ async fn insert_receipt_tx(
     subject_id: &str,
     payload: Value,
 ) -> Result<Uuid, sqlx::Error> {
+    // This helper is reachable only after the channel operation's internal
+    // membership/tenant checks. governance_events defaults to external, so
+    // trusted channel receipts must opt in to system origin explicitly.
     sqlx::query_scalar(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, $3, 'agent_channel', $4, $5, 'info')
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, 'agent_channel', $4, $5, 'info', 'system')
            RETURNING id"#,
     )
     .bind(company_id)
@@ -294,7 +315,9 @@ pub async fn ensure_channel(
     .fetch_optional(pool)
     .await?;
     if let Some(channel) = existing {
-        ensure_initial_members(pool, &channel, spec, created_by).await?;
+        if matches!(spec, ChannelSpec::Direct { .. }) {
+            ensure_initial_members(pool, &channel, spec, created_by).await?;
+        }
         return Ok(channel);
     }
 
@@ -320,12 +343,18 @@ pub async fn ensure_channel(
         _ => ChannelError::Db(e),
     })?;
 
-    let channel = match inserted {
-        Some(channel) => Ok(channel),
-        // Lost a create race: return the winner.
-        None => ensure_channel_reread(pool, company_id, spec, name, direct_key, bead_id).await,
-    }?;
-    ensure_initial_members(pool, &channel, spec, created_by).await?;
+    let (channel, created) = match inserted {
+        Some(channel) => (channel, true),
+        // Lost a create race: return the winner without granting the losing
+        // caller membership in an already-created named channel.
+        None => (
+            ensure_channel_reread(pool, company_id, spec, name, direct_key, bead_id).await?,
+            false,
+        ),
+    };
+    if created || matches!(spec, ChannelSpec::Direct { .. }) {
+        ensure_initial_members(pool, &channel, spec, created_by).await?;
+    }
     Ok(channel)
 }
 
@@ -347,7 +376,7 @@ async fn ensure_initial_members(
     Ok(())
 }
 
-async fn require_channel_access(
+pub(crate) async fn require_channel_access(
     pool: &PgPool,
     company_id: Uuid,
     channel_id: Uuid,
@@ -358,6 +387,31 @@ async fn require_channel_access(
              AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
                  SELECT 1 FROM agent_channel_members m WHERE m.company_id=c.company_id AND m.channel_id=c.id AND m.principal=$3)))"#,
     ).bind(company_id).bind(channel_id).bind(principal.trim()).fetch_one(pool).await?;
+    if allowed {
+        Ok(())
+    } else {
+        Err(ChannelError::Refused(
+            "principal is not a channel member".into(),
+        ))
+    }
+}
+
+async fn require_channel_access_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+) -> Result<(), ChannelError> {
+    let allowed: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM agent_channels c WHERE c.company_id=$1 AND c.id=$2
+             AND (c.kind IN ('task_thread','broadcast') OR EXISTS(
+                 SELECT 1 FROM agent_channel_members m WHERE m.company_id=c.company_id AND m.channel_id=c.id AND m.principal=$3)))"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(principal.trim())
+    .fetch_one(&mut **tx)
+    .await?;
     if allowed {
         Ok(())
     } else {
@@ -500,11 +554,28 @@ fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
     Ok(())
 }
 
-/// Send a message. Idempotent by `idempotency_key`: a retry returns the prior
-/// message and consumes no sequence number (the allocation is rolled back on
-/// conflict, so sequences stay gapless). Body/attachments are bounded, text is
-/// scrubbed, and an `authored_channel_send` receipt is minted in the same
-/// transaction. Returns `(message, created)`.
+fn idempotent_request_matches(
+    existing: &ChannelMessage,
+    channel_id: Uuid,
+    sender: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: &Value,
+    scope: &EnvelopeScope,
+) -> bool {
+    existing.channel_id == channel_id
+        && existing.sender == sender.trim()
+        && existing.body == body
+        && existing.reply_to_message_id == reply_to_message_id
+        && &existing.attachment_refs == attachment_refs
+        && existing.task_id == scope.task_id
+        && existing.run_id == scope.run_id
+        && existing.attempt == scope.attempt
+        && existing.bead_id.as_deref() == scope.bead_id.as_deref()
+}
+
+/// Send a top-level message. Kept as the compatibility entry point for callers
+/// that do not create explicit replies.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     pool: &PgPool,
@@ -515,6 +586,104 @@ pub async fn send_message(
     body: &str,
     attachment_refs: Value,
     scope: &EnvelopeScope,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply(
+        pool,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        None,
+        attachment_refs,
+        scope,
+    )
+    .await
+}
+
+/// Send a message, optionally replying to an existing message in the same
+/// tenant and channel. Idempotent by `idempotency_key`: a retry returns the
+/// prior message and consumes no sequence number. Parent validation happens
+/// before any sequence allocation or governance receipt is persisted.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_message_with_reply(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    let mut tx = pool.begin().await?;
+    let outcome = send_message_with_reply_tx(
+        &mut tx,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        reply_to_message_id,
+        attachment_refs,
+        scope,
+        false,
+    )
+    .await;
+    match outcome {
+        Ok(outcome) => {
+            tx.commit().await?;
+            Ok(outcome)
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
+/// Transaction-composable top-level send used by Company OS projections that
+/// must commit their canonical linkage atomically with the channel message and
+/// receipt. The caller owns commit/rollback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_message_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply_tx(
+        tx,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        None,
+        attachment_refs,
+        scope,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_message_with_reply_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+    channel_prelocked: bool,
 ) -> Result<(ChannelMessage, bool), ChannelError> {
     if sender.trim().is_empty() {
         return Err(ChannelError::Invalid("sender is required".into()));
@@ -528,33 +697,105 @@ pub async fn send_message(
         )));
     }
     validate_attachments(&attachment_refs)?;
-    require_channel_access(pool, company_id, channel_id, sender).await?;
+    require_channel_access_tx(tx, company_id, channel_id, sender).await?;
+    let redacted_body = redact_text(body);
 
-    // Fast path: a prior send with this key already exists.
+    if let Some(reply_to_message_id) = reply_to_message_id {
+        let parent_in_channel: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM agent_channel_messages
+                 WHERE company_id=$1 AND channel_id=$2 AND id=$3
+               )"#,
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .bind(reply_to_message_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !parent_in_channel {
+            return Err(ChannelError::Refused(
+                "reply parent was not found in this company and channel".into(),
+            ));
+        }
+    }
+
+    // Every message-producing path uses one global lock order:
+    // channel row -> idempotency advisory -> sender advisory. Annotation
+    // delivery already holds the channel row while validating its scope;
+    // ordinary sends acquire it here without advancing the sequence.
+    if !channel_prelocked {
+        #[cfg(test)]
+        {
+            let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
+            if let Some(barrier) = barrier {
+                barrier.wait().await;
+            }
+        }
+        let channel_exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM agent_channels
+             WHERE company_id=$1 AND id=$2
+             FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(channel_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if channel_exists.is_none() {
+            return Err(ChannelError::Refused("unknown channel".into()));
+        }
+    }
+
+    // Serialize exact message identity before the replay lookup. This makes a
+    // transaction-composed send safe without relying on recovery from a
+    // unique-violation-aborted outer transaction.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind(company_id.to_string())
+        .bind(format!("idem:{}", idempotency_key.trim()))
+        .execute(&mut **tx)
+        .await?;
+    #[cfg(test)]
+    {
+        let barrier = SEND_BETWEEN_LOCKS_BARRIER.lock().await.clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind(company_id.to_string())
+        .bind(format!("sender:{}", sender.trim()))
+        .execute(&mut **tx)
+        .await?;
     if let Some(existing) = sqlx::query_as::<_, ChannelMessage>(
         r#"SELECT * FROM agent_channel_messages WHERE company_id = $1 AND idempotency_key = $2"#,
     )
     .bind(company_id)
     .bind(idempotency_key.trim())
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?
     {
-        return Ok((existing, false));
+        if idempotent_request_matches(
+            &existing,
+            channel_id,
+            sender,
+            &redacted_body,
+            reply_to_message_id,
+            &attachment_refs,
+            scope,
+        ) {
+            return Ok((existing, false));
+        }
+        return Err(ChannelError::Refused(
+            "idempotency key is already bound to a different message request".into(),
+        ));
     }
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
-        .bind(company_id.to_string())
-        .bind(sender.trim())
-        .execute(&mut *tx)
-        .await?;
     let recent: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM agent_channel_messages
            WHERE company_id=$1 AND sender=$2 AND created_at >= NOW()-INTERVAL '1 minute'"#,
     )
     .bind(company_id)
     .bind(sender.trim())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if recent >= MAX_MESSAGES_PER_SENDER_PER_MINUTE {
         return Err(ChannelError::Refused(
@@ -570,7 +811,7 @@ pub async fn send_message(
     )
     .bind(company_id)
     .bind(channel_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(seq) = seq else {
         return Err(ChannelError::Refused("unknown channel".into()));
@@ -580,7 +821,7 @@ pub async fn send_message(
     )
     .bind(company_id)
     .bind(channel_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if pending >= MAX_PENDING_MESSAGES_PER_CHANNEL {
         return Err(ChannelError::Refused(
@@ -589,7 +830,7 @@ pub async fn send_message(
     }
 
     let receipt_id = insert_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
         sender,
         SEND_RECEIPT_ACTION,
@@ -599,6 +840,7 @@ pub async fn send_message(
             "channel_id": channel_id,
             "sequence": seq,
             "bead_id": scope.bead_id,
+            "reply_to_message_id": reply_to_message_id,
         }),
     )
     .await?;
@@ -606,8 +848,9 @@ pub async fn send_message(
     let insert = sqlx::query_as::<_, ChannelMessage>(
         r#"INSERT INTO agent_channel_messages
                (company_id, channel_id, sequence, sender, idempotency_key, body,
-                attachment_refs, task_id, run_id, attempt, bead_id, receipt_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                attachment_refs, task_id, run_id, attempt, bead_id,
+                reply_to_message_id, receipt_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            RETURNING *"#,
     )
     .bind(company_id)
@@ -615,37 +858,17 @@ pub async fn send_message(
     .bind(seq)
     .bind(sender.trim())
     .bind(idempotency_key.trim())
-    .bind(redact_text(body))
-    .bind(sqlx::types::Json(attachment_refs))
+    .bind(&redacted_body)
+    .bind(sqlx::types::Json(attachment_refs.clone()))
     .bind(scope.task_id)
     .bind(scope.run_id)
     .bind(scope.attempt)
     .bind(scope.bead_id.as_deref())
+    .bind(reply_to_message_id)
     .bind(receipt_id)
-    .fetch_one(&mut *tx)
-    .await;
-
-    match insert {
-        Ok(message) => {
-            tx.commit().await?;
-            Ok((message, true))
-        }
-        Err(sqlx::Error::Database(db))
-            if db.constraint() == Some("uq_agent_channel_messages_idem") =>
-        {
-            // Concurrent duplicate: undo the sequence allocation + receipt.
-            tx.rollback().await?;
-            let existing = sqlx::query_as::<_, ChannelMessage>(
-                r#"SELECT * FROM agent_channel_messages WHERE company_id = $1 AND idempotency_key = $2"#,
-            )
-            .bind(company_id)
-            .bind(idempotency_key.trim())
-            .fetch_one(pool)
-            .await?;
-            Ok((existing, false))
-        }
-        Err(e) => Err(ChannelError::Db(e)),
-    }
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((insert, true))
 }
 
 /// Bounded read of messages after a sequence (durable replay). Ordered by
@@ -1029,15 +1252,15 @@ pub async fn heartbeat(
     Ok(expires_at)
 }
 
-/// Live (non-expired) presences on a channel as of `now`.
-pub async fn live_presence(
+/// Live (non-expired) presence details on a channel as of `now`.
+pub async fn live_presence_details(
     pool: &PgPool,
     company_id: Uuid,
     channel_id: Uuid,
     now: DateTime<Utc>,
-) -> Result<Vec<String>, ChannelError> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        r#"SELECT principal FROM agent_channel_presence
+) -> Result<Vec<ChannelPresence>, ChannelError> {
+    let rows = sqlx::query_as::<_, ChannelPresence>(
+        r#"SELECT principal, last_heartbeat, expires_at FROM agent_channel_presence
            WHERE company_id = $1 AND channel_id = $2 AND expires_at > $3
            ORDER BY principal"#,
     )
@@ -1047,6 +1270,31 @@ pub async fn live_presence(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// Compatibility projection used by the model-visible tool.
+pub async fn live_presence(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, ChannelError> {
+    Ok(live_presence_details(pool, company_id, channel_id, now)
+        .await?
+        .into_iter()
+        .map(|entry| entry.principal)
+        .collect())
+}
+
+pub async fn live_presence_details_for_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<ChannelPresence>, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    live_presence_details(pool, company_id, channel_id, now).await
 }
 
 pub async fn live_presence_for_principal(
@@ -1274,6 +1522,8 @@ struct MessageBody {
     idempotency_key: String,
     body: String,
     #[serde(default)]
+    reply_to_message_id: Option<Uuid>,
+    #[serde(default)]
     attachment_refs: Option<Value>,
     #[serde(default)]
     scope: EnvelopeScope,
@@ -1388,13 +1638,14 @@ async fn post_message(
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, body.actor.as_deref()).await?;
-    let (message, created) = send_message(
+    let (message, created) = send_message_with_reply(
         pool,
         company_id,
         channel_id,
         &actor,
         &body.idempotency_key,
         &body.body,
+        body.reply_to_message_id,
         body.attachment_refs.unwrap_or_else(|| json!([])),
         &body.scope,
     )
@@ -1615,10 +1866,20 @@ async fn get_presence(
         return Err(no_db());
     };
     let actor = resolve_actor(pool, company_id, &headers, None).await?;
-    let present = live_presence_for_principal(pool, company_id, channel_id, &actor, Utc::now())
-        .await
-        .map_err(channel_api_error)?;
-    Ok(Json(json!({ "present": present })))
+    let observed_at = Utc::now();
+    let presence =
+        live_presence_details_for_principal(pool, company_id, channel_id, &actor, observed_at)
+            .await
+            .map_err(channel_api_error)?;
+    let present: Vec<&str> = presence
+        .iter()
+        .map(|entry| entry.principal.as_str())
+        .collect();
+    Ok(Json(json!({
+        "present": present,
+        "presence": presence,
+        "observed_at": observed_at,
+    })))
 }
 
 #[cfg(test)]
@@ -1646,6 +1907,18 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("count")
+    }
+
+    async fn external_receipt_count(pool: &PgPool, company_id: Uuid, action: &str) -> i64 {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM governance_events
+               WHERE company_id = $1 AND action = $2 AND origin <> 'system'"#,
+        )
+        .bind(company_id)
+        .bind(action)
+        .fetch_one(pool)
+        .await
+        .expect("external receipt count")
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2100,6 +2373,189 @@ mod tests {
             receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,
             3
         );
+
+        let other_channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("other-idempotency-scope".into()),
+            "alice",
+        )
+        .await
+        .unwrap();
+        for (target_channel, changed_body) in
+            [(channel.id, "different body"), (other_channel.id, "first")]
+        {
+            let collision = send_message(
+                &pool,
+                company_id,
+                target_channel,
+                "alice",
+                "k1",
+                changed_body,
+                json!([]),
+                &scope,
+            )
+            .await;
+            assert!(matches!(collision, Err(ChannelError::Refused(_))));
+        }
+        let other_next_seq: i64 =
+            sqlx::query_scalar("SELECT next_seq FROM agent_channels WHERE company_id=$1 AND id=$2")
+                .bind(company_id)
+                .bind(other_channel.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            other_next_seq, 0,
+            "key collision must not allocate sequence"
+        );
+        assert_eq!(
+            receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,
+            3,
+            "key collision must not mint a receipt"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn replies_require_an_existing_parent_in_the_same_company_and_channel(pool: PgPool) {
+        let company_a = company(&pool).await;
+        let company_b = company(&pool).await;
+        let channel_a = ensure_channel(
+            &pool,
+            company_a,
+            &ChannelSpec::Named("replies".into()),
+            "alice",
+        )
+        .await
+        .unwrap();
+        let other_channel_a = ensure_channel(
+            &pool,
+            company_a,
+            &ChannelSpec::Named("other".into()),
+            "alice",
+        )
+        .await
+        .unwrap();
+        let channel_b = ensure_channel(
+            &pool,
+            company_b,
+            &ChannelSpec::Named("foreign".into()),
+            "bob",
+        )
+        .await
+        .unwrap();
+        let scope = EnvelopeScope::default();
+        let (parent, _) = send_message(
+            &pool,
+            company_a,
+            channel_a.id,
+            "alice",
+            "reply-parent",
+            "parent",
+            json!([]),
+            &scope,
+        )
+        .await
+        .unwrap();
+        let (other_parent, _) = send_message(
+            &pool,
+            company_a,
+            other_channel_a.id,
+            "alice",
+            "other-parent",
+            "other",
+            json!([]),
+            &scope,
+        )
+        .await
+        .unwrap();
+        let (foreign_parent, _) = send_message(
+            &pool,
+            company_b,
+            channel_b.id,
+            "bob",
+            "foreign-parent",
+            "foreign",
+            json!([]),
+            &scope,
+        )
+        .await
+        .unwrap();
+
+        let before: (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT c.next_seq,
+                      (SELECT COUNT(*) FROM agent_channel_messages m WHERE m.company_id=c.company_id AND m.channel_id=c.id),
+                      (SELECT COUNT(*) FROM governance_events g WHERE g.company_id=c.company_id AND g.action=$3)
+               FROM agent_channels c WHERE c.company_id=$1 AND c.id=$2"#,
+        )
+        .bind(company_a)
+        .bind(channel_a.id)
+        .bind(SEND_RECEIPT_ACTION)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        for (key, invalid_parent) in [
+            ("missing-reply", Uuid::new_v4()),
+            ("cross-channel-reply", other_parent.id),
+            ("cross-company-reply", foreign_parent.id),
+        ] {
+            let refused = send_message_with_reply(
+                &pool,
+                company_a,
+                channel_a.id,
+                "alice",
+                key,
+                "must not persist",
+                Some(invalid_parent),
+                json!([]),
+                &scope,
+            )
+            .await;
+            assert!(matches!(refused, Err(ChannelError::Refused(_))));
+        }
+
+        let after_refusals: (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT c.next_seq,
+                      (SELECT COUNT(*) FROM agent_channel_messages m WHERE m.company_id=c.company_id AND m.channel_id=c.id),
+                      (SELECT COUNT(*) FROM governance_events g WHERE g.company_id=c.company_id AND g.action=$3)
+               FROM agent_channels c WHERE c.company_id=$1 AND c.id=$2"#,
+        )
+        .bind(company_a)
+        .bind(channel_a.id)
+        .bind(SEND_RECEIPT_ACTION)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after_refusals, before,
+            "refused replies must be side-effect free"
+        );
+
+        let (reply, created) = send_message_with_reply(
+            &pool,
+            company_a,
+            channel_a.id,
+            "alice",
+            "valid-reply",
+            "child",
+            Some(parent.id),
+            json!([]),
+            &scope,
+        )
+        .await
+        .unwrap();
+        assert!(created);
+        assert_eq!(reply.reply_to_message_id, Some(parent.id));
+        let stored_parent: Option<Uuid> = sqlx::query_scalar(
+            "SELECT reply_to_message_id FROM agent_channel_messages WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_a)
+        .bind(reply.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_parent, Some(parent.id));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2241,6 +2697,11 @@ mod tests {
             .expect("regress");
         assert_eq!(regress, 3, "cursor never moves backward");
         assert!(receipt_count(&pool, company_id, DELIVERY_RECEIPT_ACTION).await >= 2);
+        assert_eq!(
+            external_receipt_count(&pool, company_id, DELIVERY_RECEIPT_ACTION).await,
+            0,
+            "trusted channel delivery receipts must be system-origin"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2283,6 +2744,16 @@ mod tests {
         assert_eq!(
             receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
             1
+        );
+        assert_eq!(
+            external_receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,
+            0,
+            "trusted channel send receipts must be system-origin"
+        );
+        assert_eq!(
+            external_receipt_count(&pool, company_id, ACK_RECEIPT_ACTION).await,
+            0,
+            "trusted channel acknowledgement receipts must be system-origin"
         );
 
         // After ack: no longer overdue. The sender is never overdue on their own.
@@ -2333,6 +2804,13 @@ mod tests {
             vec!["alice".to_string()],
             "expired presence is not live"
         );
+        let details = live_presence_details(&pool, company_id, channel.id, now)
+            .await
+            .expect("presence details");
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].principal, "alice");
+        assert_eq!(details[0].last_heartbeat, now);
+        assert_eq!(details[0].expires_at, now + ChronoDuration::seconds(60));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2744,5 +3222,74 @@ mod tests {
         .expect("authenticated owner reads visibility ledger");
         assert_eq!(ledger["entries"][0]["message_id"], json!(message.id));
         assert!(ledger["entries"][0].get("body").is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sender_and_idempotency_names_cannot_deadlock_advisory_locks(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let alice_channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "alice".into(),
+                b: "carol".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap();
+        let bob_channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "bob".into(),
+                b: "dave".into(),
+            },
+            "bob",
+        )
+        .await
+        .unwrap();
+        let alice_scope = EnvelopeScope::default();
+        let bob_scope = EnvelopeScope::default();
+
+        *SEND_BETWEEN_LOCKS_BARRIER.lock().await =
+            Some(std::sync::Arc::new(tokio::sync::Barrier::new(2)));
+        let (alice, bob) = tokio::join!(
+            send_message(
+                &pool,
+                company_id,
+                alice_channel.id,
+                "alice",
+                "bob",
+                "from alice",
+                json!([]),
+                &alice_scope,
+            ),
+            send_message(
+                &pool,
+                company_id,
+                bob_channel.id,
+                "bob",
+                "alice",
+                "from bob",
+                json!([]),
+                &bob_scope,
+            )
+        );
+        *SEND_BETWEEN_LOCKS_BARRIER.lock().await = None;
+        alice.unwrap();
+        bob.unwrap();
+
+        let messages: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_channel_messages
+             WHERE company_id=$1 AND channel_id IN ($2,$3) AND sequence=0",
+        )
+        .bind(company_id)
+        .bind(alice_channel.id)
+        .bind(bob_channel.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(messages, 2);
     }
 }

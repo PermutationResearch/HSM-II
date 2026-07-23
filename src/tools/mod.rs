@@ -397,7 +397,9 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
                 "read_only"
             }
         }
-        "company_agent_mail_send" | "company_agent_mail_ack" => "database_mutation",
+        "company_agent_mail_send" | "company_agent_mail_ack" | "agent_channel" => {
+            "database_mutation"
+        }
         "write" | "write_file" | "edit" | "edit_file" | "archive_create" | "archive_extract"
         | "git_add" | "git_commit" | "git_checkout" | "git_merge" | "git_reset" | "git_stash"
         | "git_branch" | "git_clone" | "git_pull" | "edit_resolve_apply" => "file_modification",

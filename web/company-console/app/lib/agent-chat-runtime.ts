@@ -2,12 +2,8 @@
  * Agent-chat runtime snapshot for operator UI demos (local / small-model visibility).
  */
 
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
-import { isThinHarnessModel, readAgentChatBackend } from "@/app/lib/agent-chat-server";
+import { isThinHarnessModel } from "@/app/lib/agent-chat-server";
 
 const MAX_RUNTIME_HEALTH_BYTES = 512 * 1024;
 
@@ -103,13 +99,6 @@ export type AgentChatRuntimeSnapshot = {
   /** Secondary demo copy */
   demoLine: string;
   smallModelDemo: boolean;
-  observability: {
-    schema: "agent_chat_observability.v1";
-    liveJsonl: boolean;
-    reviewGated: boolean;
-    detects: string[];
-    produces: string[];
-  };
   sidecars?: AgentChatSidecarRuntimeSnapshot | null;
   sidecarSummary?: AgentChatSidecarSummary | null;
 };
@@ -162,34 +151,6 @@ function buildLabel(parts: { worker?: string; chat?: string; model: string; para
         : null;
   const route = parts.worker ? `Worker · ${parts.worker}` : parts.chat ? `Chat · ${parts.chat}` : "Agent";
   return [route, parts.model, size].filter(Boolean).join(" · ");
-}
-
-function readSidecarRuntimeSnapshot(): AgentChatSidecarRuntimeSnapshot | null {
-  const cwd = process.cwd();
-  const repoRoot = existsSync(resolve(cwd, "scripts", "company-os-persona-sidecar-dependencies.mjs"))
-    ? cwd
-    : resolve(cwd, "..", "..");
-  const script = resolve(repoRoot, "scripts", "company-os-persona-sidecar-dependencies.mjs");
-  const result = spawnSync(process.execPath, [script], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    env: { ...process.env, HSM_REPO_ROOT: repoRoot },
-    maxBuffer: 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    return {
-      schema: "company_os.persona_sidecar_dependency_status.v1",
-      unavailable_reason: (result.stderr || result.stdout || `sidecar status failed with exit ${result.status}`).trim(),
-    };
-  }
-  try {
-    return JSON.parse(result.stdout) as AgentChatSidecarRuntimeSnapshot;
-  } catch {
-    return {
-      schema: "company_os.persona_sidecar_dependency_status.v1",
-      unavailable_reason: "sidecar status returned non-JSON output",
-    };
-  }
 }
 
 export function summarizeSidecarRuntimeSnapshot(
@@ -265,7 +226,6 @@ export function summarizeSidecarRuntimeSnapshot(
 }
 
 export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promise<AgentChatRuntimeSnapshot> {
-  const chatBackend = readAgentChatBackend();
   let workerRaw: Record<string, unknown> | null = null;
   const base = upstreamBase.replace(/\/+$/, "");
   try {
@@ -277,20 +237,6 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   } catch {
     workerRaw = null;
   }
-
-  const chat = chatBackend
-    ? {
-        provider: chatBackend.provider,
-        model: chatBackend.model,
-        thinHarness: isThinHarnessModel(chatBackend.model),
-        paramBillions: parseModelParamBillions(chatBackend.model),
-        smallModel: isSmallLocalModel(chatBackend.model),
-        decoding_mode:
-          chatBackend.provider === "sglang"
-            ? process.env.HSM_NEMOTRON_DECODING_MODE ?? "linear_spec_lora"
-            : null,
-      }
-    : null;
 
   const workerProviders = Array.isArray(workerRaw?.llm_providers)
     ? workerRaw.llm_providers.filter((p): p is string => typeof p === "string")
@@ -306,11 +252,17 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
       ? workerRaw.ollama_model.trim()
       : null;
   const workerModel = workerPrimary === "ollama" ? workerOllamaModel : workerDefaultModel ?? workerOllamaModel;
+  const chatModel = (workerModel ?? "company-os-runtime").trim() || "company-os-runtime";
+  const chat = {
+    provider: "company_os" as const,
+    model: chatModel,
+    thinHarness: isThinHarnessModel(chatModel),
+    paramBillions: parseModelParamBillions(chatModel),
+    smallModel: isSmallLocalModel(chatModel),
+    decoding_mode: null,
+  };
 
   const consoleBackend = resolveConsoleWorkerBackend("repo-intel", "");
-  const chatModel =
-    (chat?.model ?? process.env.HSM_AGENT_CHAT_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? "openai/gpt-oss-120b:free").trim() ||
-    "openai/gpt-oss-120b:free";
   const integrations = {
     rlm_repl: consoleBackend === "rlm_repl",
     smol_code_harness: (process.env.HSM_META_HARNESS_EXECUTE ?? "").trim().toLowerCase() === "smol_code",
@@ -330,7 +282,6 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   const unifiedStack = [
     `${chatModel} · ${integrationRuntimeLabel(consoleBackend)}`,
     intelLayers.length ? `intel: ${intelLayers.join("+")}` : "intel: ledger+tools",
-    chat?.provider === "sglang" ? `decode: ${chat.decoding_mode ?? "linear_spec_lora"}` : null,
     integrations.ax_sidecar ? "Ax /run-ax" : null,
   ]
     .filter(Boolean)
@@ -357,20 +308,15 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     model: demoModel,
     paramB: demoParamB,
   });
-  const label = chat?.provider === "sglang" ? `${baseLabel} · ${chat.decoding_mode ?? "linear_spec_lora"}` : baseLabel;
+  const label = baseLabel;
 
   const demoLine = smallModelDemo
     ? `Unified Company OS on ${chatModel} · tools + intel prefixes · meta-harness smoke`
     : `Worker tools + Company OS memory · ${unifiedStack}`;
 
-  const sidecars = readSidecarRuntimeSnapshot();
-  const sidecarSummary = summarizeSidecarRuntimeSnapshot(sidecars);
-  const observability = {
-    schema: "agent_chat_observability.v1" as const,
-    liveJsonl: process.env.HSM_CONTINUAL_HARNESS_LIVE !== "0",
-    reviewGated: true,
-    detects: ["redundant_tool_calls", "tool_error_loop", "missing_context", "weak_finalization"],
-    produces: ["prompt_delta", "skill_proposal", "routing_context_policy", "verification_checklist"],
-  };
-  return { chat, worker, label, demoLine, smallModelDemo, observability, integrations, unifiedStack, sidecars, sidecarSummary };
+  // Sidecar proof is owned by Company OS and the worker-visible
+  // `company_persona_sidecar_status` tool; Next never spawns a local probe.
+  const sidecars = null;
+  const sidecarSummary = null;
+  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars, sidecarSummary };
 }

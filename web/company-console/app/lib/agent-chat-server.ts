@@ -1,8 +1,5 @@
-/**
- * Shared server-only helpers for operator chat + skill execution (OpenRouter + Company OS).
- */
+/** Shared server-only helpers for Company OS operator chat and skill execution. */
 
-import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -12,7 +9,6 @@ import {
   type ExecutionMode,
   type RunLoopState,
 } from "@/app/lib/runtime-contract";
-import { extractReplyFromChatCompletionPayload } from "@/app/lib/llm-text-content";
 import {
   assertUrlAllowed,
   strictAllowedHosts,
@@ -21,20 +17,12 @@ import {
   strictUntrustedContentInstruction,
 } from "@/app/lib/strict-security";
 import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
-import {
-  mergePowerModeHarness,
-  powerModeExecuteBackend,
-} from "@/app/lib/power-mode-server";
+import { powerModeExecuteBackend } from "@/app/lib/power-mode-server";
 import {
   executionProfileReceiptMeta,
   resolveProfileDispatchFromRequest,
 } from "@/app/lib/execution-profiles-server";
 import type { PowerModeState } from "@/app/lib/power-mode";
-import {
-  buildExecuteWorkerPayload,
-  loadActiveHarnessConfig,
-  resolveContinualPromptAddendum,
-} from "@/app/lib/agent-chat-continual-stack";
 import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker-dispatch";
 import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
@@ -45,14 +33,7 @@ import {
   repeatedSuccessPromotionGate,
 } from "@/app/lib/work-mode-policy.mjs";
 import { logTurnPlanCommitted, logOperatorStreamEvent } from "@/app/lib/run-events-client";
-import {
-  operatorChatAxGateEnabled,
-  runOperatorAxGateTurn,
-} from "@/app/lib/agent-chat-ax-gate";
-import { resolveAgentChatBackendFromEnv } from "@/app/lib/agent-chat-provider.mjs";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
-import { buildIntelContextPrefix } from "@/app/lib/hsm-intel-context";
-import { openCodeEscalationEnabled, tryOpenCodeEscalation } from "@/app/lib/opencode-escalation";
 export {
   classifyAgentChatOutcome,
   workerLoopStateForStatus,
@@ -62,16 +43,6 @@ export {
 const fetch = companyOsServerFetch;
 
 export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
-export const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
-
-/** OpenRouter key for server-side chat (Next App Routes). Checks alternate env name used in some deployments. */
-export function readOpenRouterApiKey(): string | undefined {
-  const a = process.env.OPENROUTER_API_KEY;
-  const b = process.env.HSM_OPENROUTER_API_KEY;
-  const s = typeof a === "string" && a.trim() ? a.trim() : typeof b === "string" && b.trim() ? b.trim() : "";
-  return s || undefined;
-}
-
 export function normalizeModel(m: string): string {
   const t = m.trim();
   if (!t.startsWith("openrouter/")) return t;
@@ -176,27 +147,17 @@ export type OptimizeCommand =
   | { kind: "signature"; signatureName: string }
   | { kind: "task" };
 
-const OLLAMA_BASE = (process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434").replace(
-  /\/+$/,
-  "",
-);
-const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
-
 export type AgentChatBackend =
   | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string }
   | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string }
   | { provider: "company_os"; label: "company_os_runtime"; model: string; baseUrl: string; apiKey: string }
   | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string };
 
-/** Resolve conversational backend for Next operator chat routes. */
-export function readAgentChatBackend(): AgentChatBackend | null {
-  return resolveAgentChatBackendFromEnv(process.env) as AgentChatBackend | null;
-}
-
 /** Canonical Company Console model boundary: authenticated API client into Rust RuntimeSession. */
 export function readCompanyRuntimeChatBackend(companyId: string): AgentChatBackend {
-  const configured = resolveAgentChatBackendFromEnv(process.env) as AgentChatBackend | null;
-  const model = configured?.model ?? "openrouter/elephant-alpha";
+  const model = normalizeModel(
+    process.env.HSM_AGENT_CHAT_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? DEFAULT_MODEL,
+  );
   return {
     provider: "company_os",
     label: "company_os_runtime",
@@ -544,6 +505,15 @@ export function operatorChatShouldRouteWorker(params: {
     forceWorkerDispatch: params.forceWorkerDispatch,
   });
   return turnPlanToLegacyRoute(plan);
+}
+
+export function serverForceWorkerDispatch(clientFlag: boolean | undefined): boolean {
+  if (process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1") return true;
+  if (clientFlag !== true) return false;
+  return (
+    process.env.HSM_ALLOW_CLIENT_FORCE_WORKER_DISPATCH === "1" ||
+    process.env.HSM_META_HARNESS_FORCE_WORKER === "1"
+  );
 }
 
 /** Canonical v1 turn plan (logged before model/worker). */
@@ -1763,6 +1733,7 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
     if (typeof raw === "string" && raw.trim()) {
       return { addendum: raw.trim(), source: "db", version: row?.version };
     }
+    return { source: "none" };
   }
   const filePolicy = await loadCompanyOsHarnessPolicy();
   const fileRaw = filePolicy?.prompt_addendum;
@@ -1873,12 +1844,12 @@ export async function buildSystemPrompt(
   if (audience === "operator_chat") {
     parts.push(`\n${renderAudienceModeSection("operator_chat", thin)}`);
     const policy = await loadActiveRuntimePolicyAddendum(companyId);
-    const addendum = await resolveContinualPromptAddendum(policy.addendum);
+    const addendum = policy.addendum?.trim() || null;
     if (addendum) {
       const label =
         policy.source === "db"
           ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
-          : "file harness policy (fallback)";
+          : "Company OS runtime policy";
       parts.push(`\n## Company OS harness policy (${label})\n${addendum}`);
     }
   } else {
@@ -1990,10 +1961,6 @@ export async function resolveAgentForPersona(
     agentAdapterConfig: (me?.adapter_config ?? null) as Record<string, unknown> | null,
   };
 }
-
-export type SkillRunResult =
-  | { ok: true; reply: string; runId: string | null; context_notes?: unknown }
-  | { ok: false; error: string; httpStatus: number; runId?: string | null };
 
 export type WorkerDispatchResult =
   | {
@@ -2227,150 +2194,6 @@ async function createFallbackDispatchTask(params: {
   return typeof j.task?.id === "string" ? j.task.id : null;
 }
 
-export function consoleUpstreamIsLoopback(): boolean {
-  try {
-    const u = new URL(UPSTREAM);
-    const h = u.hostname.toLowerCase();
-    return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-export function detectGitRepoRootForWorkspace(cwd = process.cwd()): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: 5000, maxBuffer: 4096 }, (err, stdout) => {
-      if (err) return resolve(null);
-      const p = stdout.toString().trim();
-      resolve(p.length > 0 ? p : null);
-    });
-  });
-}
-
-type PersonaSidecarRunEvidence = {
-  schema: "company_os.persona_sidecar_run_evidence.v1";
-  generated_at: string;
-  all_required_ready: boolean;
-  ready_count: number;
-  blocked_count: number;
-  dependencies: Array<{
-    source: string;
-    label: string;
-    status: "ready" | "blocked" | "missing" | "linked";
-    detail?: string | null;
-  }>;
-};
-
-function compactPersonaSidecarStatus(raw: unknown): PersonaSidecarRunEvidence | null {
-  const root = toObject(raw);
-  const dependencies = Array.isArray(root?.dependencies) ? root.dependencies : [];
-  if (dependencies.length === 0) return null;
-
-  const out: PersonaSidecarRunEvidence["dependencies"] = [];
-  for (const item of dependencies) {
-    const dep = toObject(item);
-    if (!dep) continue;
-    const source = typeof dep.source === "string" && dep.source.trim() ? dep.source.trim() : "dependency";
-    const unavailable =
-      typeof dep.unavailable_reason === "string" && dep.unavailable_reason.trim()
-        ? dep.unavailable_reason.trim()
-        : typeof dep.compatibility_warning === "string" && dep.compatibility_warning.trim()
-          ? dep.compatibility_warning.trim()
-          : null;
-    const installedReady = dep.installed === true && !unavailable;
-
-    if (source === "beads_rust") {
-      const legacy = toObject(dep.legacy_bd_alias);
-      out.push({
-        source,
-        label: "br",
-        status: installedReady ? "ready" : "blocked",
-        detail: unavailable,
-      });
-      out.push({
-        source: "beads",
-        label: "bd",
-        status: legacy?.installed === true ? "ready" : "missing",
-        detail:
-          typeof legacy?.unavailable_reason === "string" && legacy.unavailable_reason.trim()
-            ? legacy.unavailable_reason.trim()
-            : null,
-      });
-      continue;
-    }
-
-    if (source === "beads_viewer") {
-      out.push({ source, label: "bv", status: installedReady ? "ready" : "blocked", detail: unavailable });
-      continue;
-    }
-    if (source === "cass_memory_system") {
-      out.push({ source, label: "cm", status: installedReady ? "ready" : "blocked", detail: unavailable });
-      continue;
-    }
-    if (source === "cass") {
-      out.push({ source, label: "cass", status: installedReady ? "ready" : "blocked", detail: unavailable });
-      continue;
-    }
-    if (source === "asupersync") {
-      out.push({
-        source,
-        label: "asupersync",
-        status: dep.linked === true ? "linked" : "blocked",
-        detail: unavailable,
-      });
-      continue;
-    }
-
-    out.push({
-      source,
-      label: source,
-      status: installedReady ? "ready" : "blocked",
-      detail: unavailable,
-    });
-  }
-
-  const readyCount = out.filter((item) => item.status === "ready" || item.status === "linked").length;
-  return {
-    schema: "company_os.persona_sidecar_run_evidence.v1",
-    generated_at: typeof root?.generated_at === "string" ? root.generated_at : new Date().toISOString(),
-    all_required_ready: root?.all_required_ready === true && readyCount === out.length,
-    ready_count: readyCount,
-    blocked_count: out.length - readyCount,
-    dependencies: out,
-  };
-}
-
-async function collectPersonaSidecarRunEvidence(): Promise<PersonaSidecarRunEvidence | null> {
-  if (process.env.HSM_AGENT_CHAT_SIDECAR_EVIDENCE === "0") return null;
-  const repoRoot = (await detectGitRepoRootForWorkspace()) ?? process.cwd();
-  const script = path.resolve(repoRoot, "scripts", "company-os-persona-sidecar-dependencies.mjs");
-  try {
-    await stat(script);
-  } catch {
-    return null;
-  }
-  return new Promise((resolve) => {
-    execFile(
-      process.execPath,
-      [script],
-      {
-        cwd: repoRoot,
-        env: { ...process.env, HSM_REPO_ROOT: repoRoot },
-        timeout: 12_000,
-        maxBuffer: 2 * 1024 * 1024,
-      },
-      (err, stdout) => {
-        if (err) return resolve(null);
-        try {
-          resolve(compactPersonaSidecarStatus(JSON.parse(stdout.toString())));
-        } catch {
-          resolve(null);
-        }
-      },
-    );
-  });
-}
-
 function normalizeTaskWorkspacePaths(raw: unknown): string[] {
   if (!raw) return [];
   if (!Array.isArray(raw)) return [];
@@ -2393,14 +2216,9 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   const companyJson = (await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`, 5000)) as {
     company?: { default_workspace_root?: string | null; hsmii_home?: string | null };
   } | null;
-  const autoRepoOff = process.env.HSM_OPERATOR_CHAT_AUTO_REPO_WORKSPACE === "0";
   let root =
     (companyJson?.company?.default_workspace_root ?? "").trim() ||
     (companyJson?.company?.hsmii_home ?? "").trim();
-  if (!root && !autoRepoOff && consoleUpstreamIsLoopback()) {
-    const fromGit = await detectGitRepoRootForWorkspace();
-    if (fromGit) root = fromGit.trim();
-  }
   if (!root) return { patched: false };
   try {
     const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/context`, {
@@ -2836,10 +2654,9 @@ export async function dispatchSkillToWorker(params: {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
   }
 
-  const sidecarRunEvidence = await collectPersonaSidecarRunEvidence().catch((error) => {
-    logBestEffortFailure("persona sidecar run evidence", error);
-    return null;
-  });
+  // Runtime dependency evidence is owned by Company OS and its worker-visible
+  // `company_persona_sidecar_status` tool. Console must not probe local processes.
+  const sidecarRunEvidence = null;
 
   if ((extraMeta && Object.keys(extraMeta).length > 0) || sidecarRunEvidence) {
     await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
@@ -2947,26 +2764,20 @@ export async function dispatchSkillToWorker(params: {
         "- Return concrete file paths and a short evidence-based summary; do not answer from assumptions.",
       ].join("\n")
     : opMsg;
-  const [loadedHarness, runtimePolicy] = await Promise.all([
-    loadActiveHarnessConfig(),
-    loadActiveRuntimePolicyAddendum(companyId),
-  ]);
-  const activeHarness = mergePowerModeHarness(loadedHarness, powerMode ?? null);
-  const continualAddendum = await resolveContinualPromptAddendum(runtimePolicy.addendum);
+  const runtimePolicy = await loadActiveRuntimePolicyAddendum(companyId);
+  const continualAddendum = runtimePolicy.addendum?.trim() || null;
   const policyLabel =
     runtimePolicy.source === "db"
       ? `active runtime policy${runtimePolicy.version ? ` (${runtimePolicy.version})` : ""}`
       : runtimePolicy.source === "file"
         ? "file harness policy (fallback)"
-        : "continual / meta-harness";
+        : "Company OS runtime policy";
   const finalExecutePrompt = continualAddendum
     ? `${executePrompt}\n\n## Harness policy (${policyLabel})\n${continualAddendum}`
     : executePrompt;
-  const intelPrefix = await buildIntelContextPrefix({
-    skillSlug,
-    companyId,
-    query: opMsg,
-  });
+  // Optional repository-intelligence enrichment now belongs behind the
+  // Company OS worker/tool boundary; Console no longer spawns its Python host.
+  const intelPrefix = "";
   const notebookBlock =
     typeof extraMeta?.notebook_context === "string" && extraMeta.notebook_context.trim().length > 0
       ? extraMeta.notebook_context.trim()
@@ -2979,85 +2790,8 @@ export async function dispatchSkillToWorker(params: {
   const promptCore = contextBlocks.length > 0
     ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${finalExecutePrompt}`
     : finalExecutePrompt;
-  const promptForWorker = intelPrefix ? `${intelPrefix}\n\n---\n\n${promptCore}` : promptCore;
+  const promptForWorker = promptCore;
   const workerBackend = resolveConsoleWorkerBackend(skillSlug, opMsg);
-  const axGateEligible =
-    operatorChatAxGateEnabled() &&
-    (externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch");
-  if (axGateEligible) {
-    const ax = await runOperatorAxGateTurn({
-      taskId: activeTaskId,
-      prompt: promptForWorker,
-    });
-    if (ax.ran) {
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          meta: {
-            skill: skillSlug,
-            execution_mode: "ax_gate",
-            ax_ship: ax.ship,
-            ax_confidence: ax.confidence,
-            ax_blocked: ax.blocked,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
-          },
-        }),
-      }).catch((error) => logBestEffortFailure("ax gate run meta patch", error));
-
-      const gateReply = ax.blocked
-        ? `**Blocked by Ax gate** (ship=block, confidence=${ax.confidence.toFixed(2)}).\n\n${ax.answer}`
-        : ax.answer;
-      if (persistAgentNote && gateReply.trim()) {
-        await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/stigmergic-note`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: gateReply, actor: persona }),
-        }).catch((error) => logBestEffortFailure("ax gate stigmergic note", error));
-      }
-
-      const runStatus = ax.ok ? "success" : "error";
-      await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: runStatus,
-          summary: (ax.error ?? gateReply).slice(0, 4000),
-          finished_at: true,
-          meta: {
-            skill: skillSlug,
-            execution_mode: "ax_gate",
-            execution_verified: ax.ok,
-            ax_ship: ax.ship,
-            ax_confidence: ax.confidence,
-            ...(sidecarRunEvidence ? { persona_sidecar_dependency_status: sidecarRunEvidence } : {}),
-          },
-        }),
-      }).catch((error) => logBestEffortFailure("ax gate agent-run finalize", error));
-
-      if (ax.ok) {
-        return {
-          ok: true,
-          runId,
-          status: runStatus,
-          executionMode: "ax_gate",
-          workerEvidence: false,
-          executionVerified: true,
-          summary: gateReply,
-          finalized: true,
-        };
-      }
-      return {
-        ok: false,
-        error: ax.error ?? (ax.blocked ? "Ax gate blocked (ship=block)" : "Ax gate failed"),
-        httpStatus: 409,
-        runId,
-        executionMode: "ax_gate",
-        workerEvidence: false,
-        executionVerified: false,
-      };
-    }
-  }
 
   // resolveConsoleWorkerBackend already applies the explicit environment/provider policy.
   // Do not overwrite its native decision with the older prompt-only RLM heuristic.
@@ -3228,21 +2962,20 @@ export async function dispatchSkillToWorker(params: {
     fallback_reason: turnPlan.fallback_reason ?? "canonical_run_incomplete",
     ...profileReceipt,
   });
+  const executePayload: Record<string, unknown> = {
+    actor: persona,
+    skill_slug: skillSlug,
+    prompt: promptWithWorkModeContract,
+    backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
+    worker_lane: turnPlanWorkerLane(turnPlan),
+  };
+  if (profileDispatch.ralphIterations > 0) {
+    executePayload.ralph_iterations = Math.min(5, profileDispatch.ralphIterations);
+  }
   const executeRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(activeTaskId)}/execute-worker`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(
-      buildExecuteWorkerPayload({
-        actor: persona,
-        skillSlug,
-        prompt: promptWithWorkModeContract,
-        activeConfig: activeHarness,
-        backend: powerModeExecuteBackend(powerMode ?? null) ?? executeBackend,
-        workerLane: turnPlanWorkerLane(turnPlan),
-        ralphIterations:
-          profileDispatch.ralphIterations > 0 ? profileDispatch.ralphIterations : undefined,
-      }),
-    ),
+    body: JSON.stringify(executePayload),
   });
   if (!executeRes.ok) {
     const errText = (await readTextCapped(executeRes).catch(() => "")) || executeRes.statusText;
@@ -3632,24 +3365,11 @@ export async function dispatchSkillToWorker(params: {
   }
 
   if (terminalOnTelemetryTimeout) {
-    let summary =
+    const summary =
       latestSummary ??
       (sawWorkerEvidence
         ? "Worker dispatch did not reach terminal status within the telemetry window."
         : "No worker tool activity observed within telemetry window.");
-    let opencodeEscalation = false;
-    if (openCodeEscalationEnabled() && (!sawWorkerEvidence || !sawHighValueToolEvidence)) {
-      const oc = await tryOpenCodeEscalation({
-        taskPrompt: opMsg,
-        skillSlug,
-      });
-      if (oc.escalated && oc.summary) {
-        summary = `${summary}
-
-${oc.summary}`;
-        opencodeEscalation = true;
-      }
-    }
     await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -3665,7 +3385,6 @@ ${oc.summary}`;
           needs_human: true,
           loop_state: "completed",
           telemetry_timeout: true,
-          opencode_escalation: opencodeEscalation,
           evidence_pending: !sawWorkerEvidence,
           high_value_evidence_pending: !sawHighValueToolEvidence,
           evidence_timeout_ms: waitForTelemetryMs,
@@ -3733,111 +3452,6 @@ ${oc.summary}`;
     summary: latestSummary,
     finalized: false,
   };
-}
-
-/**
- * Create agent-run, run LLM in skill mode, finalize run, optionally append stigmergic note.
- */
-export async function executeSkillLlmFlow(params: {
-  companyId: string;
-  taskId: string;
-  persona: string;
-  skillSlug: string;
-  openRouterKey: string;
-  externalSystem?: string;
-  externalRunId?: string;
-  audience?: PromptAudience;
-  userMessage: string;
-  persistAgentNote: boolean;
-}): Promise<SkillRunResult> {
-  const {
-    companyId,
-    taskId,
-    persona,
-    skillSlug,
-    openRouterKey,
-    externalSystem = "skill-run-api",
-    externalRunId,
-    audience = "headless",
-    userMessage,
-    persistAgentNote,
-  } = params;
-
-  const { agentRegistryId } = await resolveAgentForPersona(companyId, persona);
-
-  const runId = await createAgentRun(companyId, agentRegistryId, taskId, skillSlug, {
-    externalSystem,
-    externalRunId,
-    summary: `Skill run (${externalSystem}): ${skillSlug}`,
-    executionMode: "llm_simulated",
-  });
-
-  const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, skillSlug, taskId, audience),
-    new Promise<string>((resolve) =>
-      setTimeout(() => resolve(`You are ${persona}, an AI agent. Execute the skill and report results.`), 7000),
-    ),
-  ]);
-
-  const llmRes = await fetch(`${OR_BASE}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${openRouterKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://hsm.ai",
-      "X-Title": "HSM Company Console",
-    },
-    body: JSON.stringify({
-      model: CHAT_MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: userMessage },
-      ],
-      max_tokens: 1024,
-      temperature: 0.4,
-    }),
-  });
-
-  if (!llmRes.ok) {
-    const errText = (await readTextCapped(llmRes).catch(() => "")) || llmRes.statusText;
-    if (runId) await finalizeAgentRun(companyId, runId, `LLM error: ${errText}`, "error");
-    return { ok: false, error: `LLM ${llmRes.status}: ${errText}`, httpStatus: 502, runId };
-  }
-
-  const data = (await llmRes.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    error?: { message?: string };
-  };
-
-  if (data.error) {
-    if (runId) await finalizeAgentRun(companyId, runId, data.error.message ?? "LLM error", "error");
-    return { ok: false, error: data.error.message ?? "LLM error", httpStatus: 502, runId };
-  }
-
-  const reply = extractReplyFromChatCompletionPayload(data).trim();
-  if (!reply) {
-    if (runId) await finalizeAgentRun(companyId, runId, "Empty LLM response", "error");
-    return { ok: false, error: "Empty response from LLM", httpStatus: 502, runId };
-  }
-
-  if (runId) {
-    await finalizeAgentRun(companyId, runId, reply.slice(0, AGENT_RUN_SUMMARY_MAX_CHARS), "success");
-  }
-
-  if (persistAgentNote) {
-    const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: reply, actor: persona }),
-    });
-    const noteData = (await noteRes.json().catch(() => ({}))) as {
-      context_notes?: unknown;
-      error?: string;
-    };
-    return { ok: true, reply, runId, context_notes: noteData.context_notes };
-  }
-
-  return { ok: true, reply, runId };
 }
 
 // ---------------------------------------------------------------------------

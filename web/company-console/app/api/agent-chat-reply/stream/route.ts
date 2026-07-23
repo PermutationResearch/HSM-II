@@ -9,7 +9,7 @@
 import { NextRequest } from "next/server";
 
 import { runAgentChatNdjsonStream, type AgentChatRequestBody } from "@/app/lib/agent-chat-stream-server";
-import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-continual-stack";
+import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-server";
 import { asObject } from "@/app/lib/runtime-contract";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
@@ -42,14 +42,15 @@ function parseBody(raw: unknown): AgentChatRequestBody | null {
   if (!bodyObj) return null;
   const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : "";
   const persona = typeof bodyObj.persona === "string" ? bodyObj.persona : "";
-  if (!taskId || !persona) return null;
+  const companyId = typeof bodyObj.companyId === "string" ? bodyObj.companyId.trim() : "";
+  if (!taskId || !persona || !companyId) return null;
   const notes = Array.isArray(bodyObj.notes) ? (bodyObj.notes as AgentChatRequestBody["notes"]) : [];
   if (notes.length > MAX_NOTES) return null;
   if (!notesWithinBounds(notes)) return null;
   return {
     taskId,
     persona,
-    companyId: typeof bodyObj.companyId === "string" ? bodyObj.companyId : undefined,
+    companyId,
     title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
     role: typeof bodyObj.role === "string" ? bodyObj.role : undefined,
     notes,
@@ -85,7 +86,7 @@ export async function POST(req: NextRequest) {
   const bodyRaw = await req.json().catch(() => null);
   const body = parseBody(bodyRaw);
   if (!body) {
-    return new Response(JSON.stringify({ type: "error", message: "taskId and persona required" }) + "\n", {
+    return new Response(JSON.stringify({ type: "error", message: "companyId, taskId, and persona required" }) + "\n", {
       status: 400,
       headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
     });

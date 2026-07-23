@@ -1,4 +1,3 @@
-import { readAgentChatBackend } from "@/app/lib/agent-chat-server";
 import {
   looksLikeActionableWorkTurn,
   looksLikeCapabilityQuestion,
@@ -60,7 +59,6 @@ export function buildOperatorTurnPlan(params: {
   runId?: string | null;
   intelSources?: string[];
 }): TurnPlanV1 {
-  const backend = readAgentChatBackend();
   const skillSlug = params.skillSlug ?? "repo-intel";
   const text = params.lastOperatorText;
   const signals = buildTurnSignals(text);
@@ -75,8 +73,8 @@ export function buildOperatorTurnPlan(params: {
     signals,
     hasChatBackend: params.hasChatBackend,
     forceWorkerDispatch: params.forceWorkerDispatch,
-    provider: backend?.provider ?? "none",
-    model: backend?.model ?? "unknown",
+    provider: "company_os",
+    model: "runtime_session",
     workerBackend,
     workMode,
     contextBudget: contextBudgetForMode(workMode),

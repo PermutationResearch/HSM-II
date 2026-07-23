@@ -5,7 +5,7 @@
 //! `coding_worker` execute-worker backend, assembling the pieces earlier arcs
 //! built: [`super::coding_worker_adapter::admit_run`] (operator kill switches
 //! → one-time [`super::coding_worker_adapter::RunAuthority`]), the typed frame
-//! protocol (`hsm_api_contract::worker_events`), the reconnect-idempotent
+//! protocol (`company_os_api::worker_events`), the reconnect-idempotent
 //! [`super::coding_worker_adapter::AdapterSession`], and the governed
 //! ToolRegistry re-entry choke point
 //! ([`super::rlm_tools_bridge::reenter_bridge_tool`], bead `hsm-io9`).
@@ -61,7 +61,7 @@ use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
-use hsm_api_contract::worker_events::{
+use company_os_api::worker_events::{
     FrameIdentity, SequencedFrame, StreamError, TerminalOutcome, WorkerFrame,
 };
 
@@ -73,6 +73,7 @@ use super::rlm_repl::RlmWorkerRun;
 use super::work_package_governance::{redact_text, redact_value};
 use super::worker_kill_switch::WorkerKillSwitches;
 use super::worker_lane::WorkerLane;
+use crate::tools::agent_channel_tool::AttestedAgentPrincipal;
 
 /// Adapter name kill switches and receipts identify this lane by.
 pub const CODING_WORKER_ADAPTER: &str = "coding_worker";
@@ -332,9 +333,14 @@ fn lane_capabilities(lane: WorkerLane) -> Vec<String> {
         "edit",
         "company_list_tasks",
         "company_update_task",
+        "agent_channel",
     ];
     all.iter()
-        .filter(|name| lane == WorkerLane::Full || super::worker_lane::lite_lane_tool_allowed(name))
+        .filter(|name| {
+            lane == WorkerLane::Full
+                || (!name.eq_ignore_ascii_case("agent_channel")
+                    && super::worker_lane::lite_lane_tool_allowed(name))
+        })
         .map(|s| s.to_string())
         .collect()
 }
@@ -651,13 +657,14 @@ async fn resolve_completed_workspace(
 /// `rlm_repl::run_execute_worker_rlm`; the returned outcome settles through
 /// the shared finalize path with backend `coding_worker`.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_execute_worker_coding(
+pub(crate) async fn run_execute_worker_coding(
     pool: &PgPool,
     task_id: Uuid,
     company_id: Uuid,
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     worker_lane: WorkerLane,
 ) -> RlmWorkerRun {
@@ -678,6 +685,7 @@ pub async fn run_execute_worker_coding(
         run_id,
         dispatch_generation,
         actor,
+        channel_principal.cloned(),
         prompt_for_actor,
         workspace_root.to_string_lossy().into_owned(),
         worker_lane,
@@ -692,6 +700,7 @@ struct CodingWorkerTurnExecutor {
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: String,
+    channel_principal: Option<AttestedAgentPrincipal>,
     workspace_root: String,
     worker_lane: WorkerLane,
     outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
@@ -713,6 +722,7 @@ impl TurnExecutor for CodingWorkerTurnExecutor {
             self.run_id,
             self.dispatch_generation,
             &self.actor,
+            self.channel_principal.as_ref(),
             &prompt.instruction,
             &self.workspace_root,
             self.worker_lane,
@@ -795,6 +805,7 @@ async fn run_execute_worker_coding_in_workspace(
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    channel_principal: Option<AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     workspace_root: String,
     worker_lane: WorkerLane,
@@ -806,6 +817,7 @@ async fn run_execute_worker_coding_in_workspace(
         run_id,
         dispatch_generation,
         actor,
+        channel_principal,
         prompt_for_actor,
         workspace_root,
         worker_lane,
@@ -823,6 +835,7 @@ async fn run_execute_worker_coding_in_workspace_with_runtime<O, C>(
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    channel_principal: Option<AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     workspace_root: String,
     worker_lane: WorkerLane,
@@ -842,6 +855,7 @@ where
         run_id,
         dispatch_generation,
         actor: actor.to_string(),
+        channel_principal,
         workspace_root,
         worker_lane,
         outcome: Arc::clone(&outcome),
@@ -906,6 +920,7 @@ async fn execute_coding_worker_in_workspace(
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    channel_principal: Option<&AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     workspace_root: &str,
     worker_lane: WorkerLane,
@@ -965,6 +980,9 @@ async fn execute_coding_worker_in_workspace(
         task_id,
         std::path::Path::new(&workspace_root),
         worker_lane,
+        channel_principal,
+        Some(run_id),
+        None,
     ) {
         Ok(guard) => guard,
         Err(error) => {
@@ -1076,7 +1094,8 @@ async fn execute_coding_worker_in_workspace(
         event_failed: Arc::clone(&runtime_event_failed),
         completed_tool_calls,
     };
-    let mut session = AdapterSession::new(authority, reentry, StreamBounds::default());
+    let mut session =
+        AdapterSession::new_with_lane(authority, reentry, StreamBounds::default(), worker_lane);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ttl_ms);
     let mut stdout = BufReader::new(stdout);
     let mut log_append = String::new();
@@ -1640,6 +1659,7 @@ int main(void) {
                 Uuid::from_u128(0x33),
                 Uuid::from_u128(0x34),
                 "cancellation-fixture-agent",
+                None,
                 "wait until cancelled",
                 workspace_root,
                 WorkerLane::Lite,
@@ -1710,6 +1730,7 @@ int main(void) {
         let full = lane_capabilities(WorkerLane::Full);
         assert!(full.iter().any(|c| c == "edit"));
         assert!(full.iter().any(|c| c == "write"));
+        assert!(full.iter().any(|c| c == "agent_channel"));
         let lite = lane_capabilities(WorkerLane::Lite);
         for tool in &lite {
             assert!(
@@ -1718,6 +1739,7 @@ int main(void) {
             );
         }
         assert!(lite.len() < full.len());
+        assert!(!lite.iter().any(|c| c == "agent_channel"));
     }
 
     #[test]
@@ -1974,6 +1996,15 @@ case "$WORKER_FIXTURE_MODE" in
     esac
     printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":1,"frame":{"type":"terminal","outcome":"succeeded","detail":"fixture success"}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
     ;;
+  success_channel)
+    printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":0,"frame":{"type":"tool_request","tool_call_id":"fixture-channel","tool_name":"agent_channel","arguments":{"action":"send","kind":"task_thread","bead_id":"hsm-coding-worker-channel-test","body":"external lane handoff","idempotency_key":"coding-worker-channel-fixture"}}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
+    IFS= read -r tool_result
+    case "$tool_result" in
+      *'"type":"tool_result"'*'"tool_call_id":"fixture-channel"'*'"status":"ok"'*) ;;
+      *) printf 'unexpected channel tool result: %s\n' "$tool_result" >&2; exit 75 ;;
+    esac
+    printf '{"identity":{"company_id":"%s","task_id":"%s","run_id":"%s","attempt_id":"%s"},"sequence":1,"frame":{"type":"terminal","outcome":"succeeded","detail":"fixture success"}}\n' "$company_id" "$task_id" "$run_id" "$attempt_id"
+    ;;
   *) exit 73 ;;
 esac
 "#,
@@ -2004,6 +2035,8 @@ esac
             "EXPECTED_WORKSPACE",
             "WORKER_FIXTURE_MODE",
             "SENTINEL_API_TOKEN",
+            "HSM_HARNESS_CHECKPOINT_DIR",
+            "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
         ];
         let _restore = EnvRestore::capture(KEYS);
 
@@ -2047,6 +2080,7 @@ esac
             run_id,
             attempt_id,
             "fixture-agent",
+            None,
             "fixture prompt",
             workspace_root.to_string_lossy().into_owned(),
             WorkerLane::Lite,
@@ -2093,6 +2127,7 @@ esac
                 Uuid::new_v4(),
                 Uuid::new_v4(),
                 "fixture-agent",
+                None,
                 "fixture prompt",
                 workspace_root.to_string_lossy().into_owned(),
                 WorkerLane::Lite,
@@ -2126,6 +2161,8 @@ esac
             "EXPECTED_WORKSPACE",
             "WORKER_FIXTURE_MODE",
             "SENTINEL_API_TOKEN",
+            "HSM_HARNESS_CHECKPOINT_DIR",
+            "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
         ];
         let _restore = EnvRestore::capture(KEYS);
         let workspace = tempfile::tempdir().expect("successful fixture workspace");
@@ -2149,8 +2186,12 @@ esac
             std::env::remove_var(key);
         }
         std::env::set_var("EXPECTED_WORKSPACE", &workspace_root);
-        std::env::set_var("WORKER_FIXTURE_MODE", "success_read");
+        std::env::set_var("WORKER_FIXTURE_MODE", "success_channel");
         std::env::set_var("SENTINEL_API_TOKEN", "must-not-cross-worker-boundary");
+        let mutation_evidence = workspace_root.join("mutation-evidence");
+        std::fs::create_dir_all(&mutation_evidence).unwrap();
+        std::env::set_var("HSM_HARNESS_CHECKPOINT_DIR", &mutation_evidence);
+        std::env::set_var("HSM_HARNESS_TOOL_CHECKPOINT_DIR", &mutation_evidence);
 
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('coding-worker-runtime-success','Coding worker runtime success') RETURNING id",
@@ -2187,6 +2228,9 @@ esac
 
         let observed = Arc::new(Mutex::new(Vec::new()));
         let observed_for_runtime = Arc::clone(&observed);
+        let channel_principal =
+            AttestedAgentPrincipal::from_active_assignment("fixture-agent".to_string())
+                .expect("attested fixture principal");
         let outcome = run_execute_worker_coding_in_workspace_with_runtime(
             &pool,
             task_id,
@@ -2194,9 +2238,10 @@ esac
             run_id,
             generation,
             "fixture-agent",
-            "read the governed fixture",
+            Some(channel_principal),
+            "send the governed channel fixture",
             workspace_root.to_string_lossy().into_owned(),
-            WorkerLane::Lite,
+            WorkerLane::Full,
             move |event| {
                 observed_for_runtime
                     .lock()
@@ -2233,8 +2278,16 @@ esac
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0]["run_id"], run_id.to_string());
         assert_eq!(receipts[0]["dispatch_generation"], generation.to_string());
-        assert_eq!(receipts[0]["tool_call_id"], "fixture-read");
-        assert_eq!(receipts[0]["tool"], "read");
+        assert_eq!(receipts[0]["tool_call_id"], "fixture-channel");
+        assert_eq!(receipts[0]["tool"], "agent_channel");
+        let stored_sender: String = sqlx::query_scalar(
+            "SELECT sender FROM agent_channel_messages WHERE company_id=$1 AND idempotency_key='coding-worker-channel-fixture'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("external coding-worker channel message");
+        assert_eq!(stored_sender, "fixture-agent");
         assert_eq!(receipts[0]["status"], "ok");
     }
 
