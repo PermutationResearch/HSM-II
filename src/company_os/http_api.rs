@@ -453,17 +453,8 @@ async fn compute_goal_coverage(pool: &PgPool) -> Result<(), sqlx::Error> {
             "goal_coverage"
         );
 
-        if let Err(error) = sqlx::query(
-            r#"INSERT INTO goal_coverage_stats
-               (company_id, total_tasks, tasks_with_goal, coverage_pct)
-               VALUES ($1, $2, $3, $4)"#,
-        )
-        .bind(cid)
-        .bind(total as i32)
-        .bind(with_goal as i32)
-        .bind(pct)
-        .execute(pool)
-        .await
+        if let Err(error) =
+            upsert_goal_coverage(pool, cid, total as i32, with_goal as i32, pct).await
         {
             tracing::warn!(
                 target: "hsm_company_kpi",
@@ -473,6 +464,35 @@ async fn compute_goal_coverage(pool: &PgPool) -> Result<(), sqlx::Error> {
             );
         }
     }
+    Ok(())
+}
+
+/// One live goal-coverage snapshot per company: the KPI tick refreshes the
+/// row in place (`uq_goal_coverage_stats_company`) instead of appending — a
+/// plain INSERT logged a duplicate-key warning per company on every tick.
+pub(crate) async fn upsert_goal_coverage(
+    pool: &PgPool,
+    company_id: Uuid,
+    total_tasks: i32,
+    tasks_with_goal: i32,
+    coverage_pct: f64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO goal_coverage_stats
+               (company_id, total_tasks, tasks_with_goal, coverage_pct)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT ON CONSTRAINT uq_goal_coverage_stats_company
+           DO UPDATE SET total_tasks = EXCLUDED.total_tasks,
+                         tasks_with_goal = EXCLUDED.tasks_with_goal,
+                         coverage_pct = EXCLUDED.coverage_pct,
+                         computed_at = now()"#,
+    )
+    .bind(company_id)
+    .bind(total_tasks)
+    .bind(tasks_with_goal)
+    .bind(coverage_pct)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -7277,5 +7297,46 @@ async fn post_agent_chat(
             Json(json!({ "error": e, "thread_id": thread_id })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod goal_coverage_tests {
+    use super::upsert_goal_coverage;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    /// Repeated KPI ticks refresh ONE row per company instead of appending or
+    /// warning on the unique constraint.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn kpi_tick_refreshes_a_single_snapshot_row(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'KPI Co', '/tmp/kpi', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("kpi-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+
+        upsert_goal_coverage(&pool, company_id, 10, 4, 40.0)
+            .await
+            .expect("first tick");
+        upsert_goal_coverage(&pool, company_id, 12, 9, 75.0)
+            .await
+            .expect("second tick refreshes in place");
+
+        let (rows, total, pct): (i64, i32, f64) = sqlx::query_as(
+            r#"SELECT COUNT(*), MAX(total_tasks), MAX(coverage_pct::float8)
+               FROM goal_coverage_stats WHERE company_id = $1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("snapshot row");
+        assert_eq!(rows, 1, "exactly one live snapshot per company");
+        assert_eq!(total, 12);
+        assert!((pct - 75.0).abs() < f64::EPSILON);
     }
 }
