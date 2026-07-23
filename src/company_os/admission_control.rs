@@ -708,6 +708,108 @@ async fn admission_lease_conflicts(
     })))
 }
 
+const COORDINATION_SCHEMA: &str = "company_os.admission_coordination.v1";
+const MAX_COORDINATION_ROWS: i64 = 100;
+const COORDINATION_WINDOW_HOURS: i32 = 24;
+const COORDINATION_ACK_DEADLINE_MINUTES: i32 = 15;
+
+/// Per-channel coordination aggregates over the recent window. Metadata only:
+/// counts, sequences, and timestamps — never message bodies, sender lists, or
+/// attachment references. Shared by the handler and its ground-truth test.
+async fn coordination_channel_rows(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT c.id, c.kind, c.name, c.bead_id,
+                  stats.message_count, stats.distinct_senders, stats.head_sequence,
+                  stats.last_message_at, stats.acked_messages, stats.unacked_overdue,
+                  lag.cursor_count, lag.max_delivery_lag
+             FROM agent_channels c
+             JOIN LATERAL (
+               SELECT COUNT(*) AS message_count,
+                      COUNT(DISTINCT m.sender) AS distinct_senders,
+                      MAX(m.sequence) AS head_sequence,
+                      MAX(m.created_at) AS last_message_at,
+                      COUNT(*) FILTER (WHERE EXISTS (
+                        SELECT 1 FROM agent_channel_acks a
+                        WHERE a.company_id = m.company_id AND a.message_id = m.id
+                      )) AS acked_messages,
+                      COUNT(*) FILTER (
+                        WHERE m.created_at < now() - make_interval(mins => $4)
+                          AND NOT EXISTS (
+                            SELECT 1 FROM agent_channel_acks a
+                            WHERE a.company_id = m.company_id AND a.message_id = m.id
+                          )
+                      ) AS unacked_overdue
+                 FROM agent_channel_messages m
+                WHERE m.company_id = c.company_id AND m.channel_id = c.id
+                  AND m.created_at > now() - make_interval(hours => $3)
+             ) stats ON stats.message_count > 0
+             LEFT JOIN LATERAL (
+               SELECT COUNT(*) AS cursor_count,
+                      MAX(GREATEST(stats.head_sequence - cur.delivered_through, 0)) AS max_delivery_lag
+                 FROM agent_channel_cursors cur
+                WHERE cur.company_id = c.company_id AND cur.channel_id = c.id
+             ) lag ON true
+            WHERE c.company_id = $1
+            ORDER BY stats.last_message_at DESC
+            LIMIT $2"#,
+    )
+    .bind(company_id)
+    .bind(MAX_COORDINATION_ROWS)
+    .bind(COORDINATION_WINDOW_HOURS)
+    .bind(COORDINATION_ACK_DEADLINE_MINUTES)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            json!({
+                "channel_id": row.get::<Uuid, _>("id"),
+                "kind": row.get::<String, _>("kind"),
+                "name": row.get::<Option<String>, _>("name"),
+                "bead_id": row.get::<Option<String>, _>("bead_id"),
+                "messages": row.get::<i64, _>("message_count"),
+                "distinct_senders": row.get::<i64, _>("distinct_senders"),
+                "head_sequence": row.get::<i64, _>("head_sequence"),
+                "last_message_at": row.get::<chrono::DateTime<chrono::Utc>, _>("last_message_at"),
+                "acked_messages": row.get::<i64, _>("acked_messages"),
+                "unacked_overdue": row.get::<i64, _>("unacked_overdue"),
+                "delivery_cursors": row.get::<i64, _>("cursor_count"),
+                "max_delivery_lag": row.get::<Option<i64>, _>("max_delivery_lag"),
+            })
+        })
+        .collect())
+}
+
+/// Operator projection of coordination-mail health for parallel rollout
+/// decisions (bead hsm-agent-flywheel-operator-rollout-bat): per active
+/// channel, delivery and acknowledgement evidence over the recent window —
+/// message/ack counts, overdue unacknowledged messages, and worst delivery
+/// cursor lag. Read-only and advisory: chat/presence never grants authority,
+/// and this projection exposes no message bodies or attachment references.
+async fn admission_coordination_evidence(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let channels = coordination_channel_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": COORDINATION_SCHEMA,
+        "window_hours": COORDINATION_WINDOW_HOURS,
+        "ack_deadline_minutes": COORDINATION_ACK_DEADLINE_MINUTES,
+        // Truncation is explicit, never silent.
+        "truncated": channels.len() as i64 == MAX_COORDINATION_ROWS,
+        "channels": channels,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -725,6 +827,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/lease-conflicts",
             get(admission_lease_conflicts),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/coordination-evidence",
+            get(admission_coordination_evidence),
         )
 }
 
@@ -902,5 +1008,124 @@ mod lease_conflict_tests {
                 .unwrap();
             assert_eq!(foreign, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod coordination_evidence_tests {
+    use super::super::agent_channel::{
+        acknowledge, advance_cursor, ensure_channel, send_message, ChannelSpec, EnvelopeScope,
+    };
+    use super::coordination_channel_rows;
+    use serde_json::{json, Value};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Coordination Co', '/tmp/coordination', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("coordination-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    /// The projection against the real channel ledger: send/ack/cursor ground
+    /// truth aggregates per channel, an old unacknowledged message counts as
+    /// overdue, no message body leaks, and a foreign tenant sees nothing.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn coordination_ground_truth_aggregates_acks_overdue_and_lag_tenant_scoped(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let other_company = company(&pool).await;
+        let scope = EnvelopeScope {
+            task_id: None,
+            run_id: None,
+            attempt: None,
+            bead_id: None,
+        };
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "coder-a".into(),
+                b: "coder-b".into(),
+            },
+            "coder-a",
+        )
+        .await
+        .expect("channel");
+
+        let (acked_msg, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "coder-a",
+            "m1",
+            "claiming src/hot.rs",
+            json!([]),
+            &scope,
+        )
+        .await
+        .expect("send m1");
+        assert!(acknowledge(&pool, company_id, acked_msg.id, "coder-b")
+            .await
+            .expect("ack m1"));
+
+        // The message ledger is append-only (no UPDATE), so the overdue case
+        // is a directly inserted ledger-shaped row: unacknowledged, past the
+        // ack deadline, inside the 24h activity window.
+        let overdue_seq = acked_msg.sequence + 1;
+        sqlx::query(
+            r#"INSERT INTO agent_channel_messages
+                   (company_id, channel_id, sequence, sender, idempotency_key,
+                    body, attachment_refs, created_at)
+               VALUES ($1, $2, $3, 'coder-a', 'm2',
+                       'SECRET-BODY-MUST-NOT-LEAK', '[]'::jsonb, now() - interval '1 hour')"#,
+        )
+        .bind(company_id)
+        .bind(channel.id)
+        .bind(overdue_seq)
+        .execute(&pool)
+        .await
+        .expect("insert overdue m2");
+
+        // coder-b has durably received only the first message.
+        advance_cursor(&pool, company_id, channel.id, "coder-b", acked_msg.sequence)
+            .await
+            .expect("cursor");
+
+        let rows = coordination_channel_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["channel_id"], json!(channel.id));
+        assert_eq!(row["kind"], json!("direct"));
+        assert_eq!(row["messages"], json!(2));
+        assert_eq!(row["distinct_senders"], json!(1));
+        assert_eq!(row["head_sequence"], json!(overdue_seq));
+        assert_eq!(row["acked_messages"], json!(1));
+        assert_eq!(
+            row["unacked_overdue"],
+            json!(1),
+            "the backdated unacknowledged message is overdue evidence"
+        );
+        assert_eq!(row["delivery_cursors"], json!(1));
+        assert_eq!(
+            row["max_delivery_lag"],
+            json!(overdue_seq - acked_msg.sequence)
+        );
+        // Metadata only: the projection must not carry message content.
+        let serialized = serde_json::to_string::<Value>(row).unwrap();
+        assert!(!serialized.contains("SECRET-BODY-MUST-NOT-LEAK"));
+
+        // Tenant isolation: the other company sees no channels at all.
+        let foreign = coordination_channel_rows(&pool, other_company)
+            .await
+            .expect("foreign rows");
+        assert!(foreign.is_empty());
     }
 }
