@@ -18,6 +18,7 @@ contract can prove the path stays deleted.
 | Id | Path | Evidence | Rollback |
 |---|---|---|---|
 | `console-smol-code` | `web/company-console/app/lib/agent-chat-smol-code.ts` | 0 importers (token `agent-chat-smol-code`); Console product-surface 32/32, runtime-boundary 4/4, `tsc --noEmit` clean after removal | `git revert` of the Gate 6 removal commit |
+| `integrated-agent-binary` | `src/bin/integrated_agent.rs` | Legacy entrypoint (catalog target `legacy`); zero script/CI/doc-canonical references — only generated/historical maps. The `src/personal/integrated_agent.rs` library module is separate and retained. Catalog now 44 binaries; inventory + architecture contracts pass. | `git revert` of the Gate 6 removal commit |
 
 ## Retire (callers must migrate, then delete)
 

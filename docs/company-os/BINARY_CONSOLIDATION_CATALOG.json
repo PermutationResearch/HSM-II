@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 45,
+  "binary_count": 44,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -25,50 +25,225 @@
     "consolidate": "migration-only"
   },
   "binaries": [
-    { "file": "agentd.rs", "target": "daemon", "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon." },
-    { "file": "batch_experiment.rs", "target": "research", "notes": "Batch research runner; consolidate into research CLI after A2." },
-    { "file": "conductord.rs", "target": "daemon", "notes": "Runtime conductor daemon; consolidate with daemon entrypoints." },
-    { "file": "deep_test.rs", "target": "consolidate", "notes": "Test/demo entrypoint; migrate to tests or ops smoke script." },
-    { "file": "hsm_a2a_adapter.rs", "target": "daemon", "notes": "Adapter sidecar; candidate hsm_daemon subcommand." },
-    { "file": "hsm_api.rs", "target": "api", "notes": "API server entrypoint." },
-    { "file": "hsm_archviz.rs", "target": "ops", "notes": "Operator visualization utility; consolidate under ops CLI." },
-    { "file": "hsm_autoreason.rs", "target": "research", "notes": "Research/prototype reasoning runner." },
-    { "file": "hsm_bench.rs", "target": "eval", "notes": "Benchmark runner; keep under eval CLI family." },
-    { "file": "hsm_business_pack.rs", "target": "demo", "notes": "Business-pack demo/product utility." },
-    { "file": "hsm_cc_orchestrate.rs", "target": "ops", "notes": "Codex orchestration helper; consolidate under ops CLI." },
-    { "file": "hsm_company_os_migrate.rs", "target": "ops", "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel." },
-    { "file": "hsm_console.rs", "target": "canonical", "notes": "Canonical Company OS product server." },
-    { "file": "hsm_council_demo.rs", "target": "demo", "notes": "Demo binary; migrate to examples or demo subcommand." },
-    { "file": "hsm_creds.rs", "target": "ops", "notes": "Credential operator tool; keep under ops/security CLI." },
-    { "file": "hsm_daemon.rs", "target": "daemon", "notes": "Canonical native worker daemon." },
-    { "file": "hsm_diagnostic.rs", "target": "ops", "notes": "Diagnostic utility; consolidate under ops CLI." },
-    { "file": "hsm_eval.rs", "target": "eval", "notes": "Canonical eval runner." },
-    { "file": "hsm_gepa.rs", "target": "research", "notes": "GEPA research/eval runner; RooDB dependency removal needed for A7." },
-    { "file": "hsm_golden.rs", "target": "eval", "notes": "Feature-gated golden eval; keep under eval family." },
-    { "file": "hsm_agent.rs", "target": "api", "notes": "Headless streaming-JSON adapter over the canonical hsm-agent-core runtime; keep as the CLI/API interoperability surface." },
-    { "file": "hsm_hil_eval.rs", "target": "eval", "notes": "HIL eval runner." },
-    { "file": "hsm_inbox_draft.rs", "target": "ops", "notes": "Inbox drafting utility; consolidate under ops CLI." },
-    { "file": "hsm_longmemeval.rs", "target": "eval", "notes": "LongMemEval runner." },
-    { "file": "hsm_longmemeval_agent_chat.rs", "target": "eval", "notes": "AgentChat LongMemEval runner." },
-    { "file": "hsm_meta_harness.rs", "target": "eval", "notes": "Meta-harness runner." },
-    { "file": "hsm_native_eval.rs", "target": "eval", "notes": "Native eval runner." },
-    { "file": "hsm_outer_loop.rs", "target": "eval", "notes": "Outer-loop eval/proposal runner." },
-    { "file": "hsm_skills.rs", "target": "ops", "notes": "Skill management utility." },
-    { "file": "hsm_trace2skill.rs", "target": "ops", "notes": "Trace-to-skill utility; may move to research/ops boundary." },
-    { "file": "hsm_transcript_indexer.rs", "target": "ops", "notes": "Transcript indexer utility." },
-    { "file": "hsm_vcs_broker.rs", "target": "daemon", "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel." },
-    { "file": "hsm_vcs_broker_probe.rs", "target": "ops", "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI." },
-    { "file": "hsm_vcs_broker_supervisor.rs", "target": "daemon", "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation." },
-    { "file": "main.rs", "target": "legacy", "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior." },
-    { "file": "hypergraphd.rs", "target": "legacy", "notes": "Legacy hypergraph daemon with RooDB surface; A7 replacement needed." },
-    { "file": "integrated_agent.rs", "target": "legacy", "notes": "Legacy integrated agent entrypoint." },
-    { "file": "integration_test.rs", "target": "consolidate", "notes": "Move to tests or smoke scripts." },
-    { "file": "investigate.rs", "target": "consolidate", "notes": "Investigation helper; merge into ops CLI or scripts." },
-    { "file": "kb_builder.rs", "target": "ops", "notes": "Knowledge-base builder utility." },
-    { "file": "ouroboros_gate.rs", "target": "ops", "notes": "Policy gate utility." },
-    { "file": "personal_agent.rs", "target": "legacy", "notes": "Legacy personal-agent product entrypoint." },
-    { "file": "runtime_baseline.rs", "target": "eval", "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint." },
-    { "file": "teamd.rs", "target": "daemon", "notes": "Team daemon candidate for daemon consolidation." },
-    { "file": "tui_codex_demo.rs", "target": "demo", "notes": "Demo binary; move to examples or demo subcommand." }
+    {
+      "file": "agentd.rs",
+      "target": "daemon",
+      "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon."
+    },
+    {
+      "file": "batch_experiment.rs",
+      "target": "research",
+      "notes": "Batch research runner; consolidate into research CLI after A2."
+    },
+    {
+      "file": "conductord.rs",
+      "target": "daemon",
+      "notes": "Runtime conductor daemon; consolidate with daemon entrypoints."
+    },
+    {
+      "file": "deep_test.rs",
+      "target": "consolidate",
+      "notes": "Test/demo entrypoint; migrate to tests or ops smoke script."
+    },
+    {
+      "file": "hsm_a2a_adapter.rs",
+      "target": "daemon",
+      "notes": "Adapter sidecar; candidate hsm_daemon subcommand."
+    },
+    {
+      "file": "hsm_api.rs",
+      "target": "api",
+      "notes": "API server entrypoint."
+    },
+    {
+      "file": "hsm_archviz.rs",
+      "target": "ops",
+      "notes": "Operator visualization utility; consolidate under ops CLI."
+    },
+    {
+      "file": "hsm_autoreason.rs",
+      "target": "research",
+      "notes": "Research/prototype reasoning runner."
+    },
+    {
+      "file": "hsm_bench.rs",
+      "target": "eval",
+      "notes": "Benchmark runner; keep under eval CLI family."
+    },
+    {
+      "file": "hsm_business_pack.rs",
+      "target": "demo",
+      "notes": "Business-pack demo/product utility."
+    },
+    {
+      "file": "hsm_cc_orchestrate.rs",
+      "target": "ops",
+      "notes": "Codex orchestration helper; consolidate under ops CLI."
+    },
+    {
+      "file": "hsm_company_os_migrate.rs",
+      "target": "ops",
+      "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel."
+    },
+    {
+      "file": "hsm_console.rs",
+      "target": "canonical",
+      "notes": "Canonical Company OS product server."
+    },
+    {
+      "file": "hsm_council_demo.rs",
+      "target": "demo",
+      "notes": "Demo binary; migrate to examples or demo subcommand."
+    },
+    {
+      "file": "hsm_creds.rs",
+      "target": "ops",
+      "notes": "Credential operator tool; keep under ops/security CLI."
+    },
+    {
+      "file": "hsm_daemon.rs",
+      "target": "daemon",
+      "notes": "Canonical native worker daemon."
+    },
+    {
+      "file": "hsm_diagnostic.rs",
+      "target": "ops",
+      "notes": "Diagnostic utility; consolidate under ops CLI."
+    },
+    {
+      "file": "hsm_eval.rs",
+      "target": "eval",
+      "notes": "Canonical eval runner."
+    },
+    {
+      "file": "hsm_gepa.rs",
+      "target": "research",
+      "notes": "GEPA research/eval runner; RooDB dependency removal needed for A7."
+    },
+    {
+      "file": "hsm_golden.rs",
+      "target": "eval",
+      "notes": "Feature-gated golden eval; keep under eval family."
+    },
+    {
+      "file": "hsm_agent.rs",
+      "target": "api",
+      "notes": "Headless streaming-JSON adapter over the canonical hsm-agent-core runtime; keep as the CLI/API interoperability surface."
+    },
+    {
+      "file": "hsm_hil_eval.rs",
+      "target": "eval",
+      "notes": "HIL eval runner."
+    },
+    {
+      "file": "hsm_inbox_draft.rs",
+      "target": "ops",
+      "notes": "Inbox drafting utility; consolidate under ops CLI."
+    },
+    {
+      "file": "hsm_longmemeval.rs",
+      "target": "eval",
+      "notes": "LongMemEval runner."
+    },
+    {
+      "file": "hsm_longmemeval_agent_chat.rs",
+      "target": "eval",
+      "notes": "AgentChat LongMemEval runner."
+    },
+    {
+      "file": "hsm_meta_harness.rs",
+      "target": "eval",
+      "notes": "Meta-harness runner."
+    },
+    {
+      "file": "hsm_native_eval.rs",
+      "target": "eval",
+      "notes": "Native eval runner."
+    },
+    {
+      "file": "hsm_outer_loop.rs",
+      "target": "eval",
+      "notes": "Outer-loop eval/proposal runner."
+    },
+    {
+      "file": "hsm_skills.rs",
+      "target": "ops",
+      "notes": "Skill management utility."
+    },
+    {
+      "file": "hsm_trace2skill.rs",
+      "target": "ops",
+      "notes": "Trace-to-skill utility; may move to research/ops boundary."
+    },
+    {
+      "file": "hsm_transcript_indexer.rs",
+      "target": "ops",
+      "notes": "Transcript indexer utility."
+    },
+    {
+      "file": "hsm_vcs_broker.rs",
+      "target": "daemon",
+      "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel."
+    },
+    {
+      "file": "hsm_vcs_broker_probe.rs",
+      "target": "ops",
+      "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI."
+    },
+    {
+      "file": "hsm_vcs_broker_supervisor.rs",
+      "target": "daemon",
+      "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation."
+    },
+    {
+      "file": "main.rs",
+      "target": "legacy",
+      "notes": "Root monolith binary auto-discovered as hyper-stigmergy; retire after supported product and operator entrypoints cover its behavior."
+    },
+    {
+      "file": "hypergraphd.rs",
+      "target": "legacy",
+      "notes": "Legacy hypergraph daemon with RooDB surface; A7 replacement needed."
+    },
+    {
+      "file": "integration_test.rs",
+      "target": "consolidate",
+      "notes": "Move to tests or smoke scripts."
+    },
+    {
+      "file": "investigate.rs",
+      "target": "consolidate",
+      "notes": "Investigation helper; merge into ops CLI or scripts."
+    },
+    {
+      "file": "kb_builder.rs",
+      "target": "ops",
+      "notes": "Knowledge-base builder utility."
+    },
+    {
+      "file": "ouroboros_gate.rs",
+      "target": "ops",
+      "notes": "Policy gate utility."
+    },
+    {
+      "file": "personal_agent.rs",
+      "target": "legacy",
+      "notes": "Legacy personal-agent product entrypoint."
+    },
+    {
+      "file": "runtime_baseline.rs",
+      "target": "eval",
+      "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
+    },
+    {
+      "file": "teamd.rs",
+      "target": "daemon",
+      "notes": "Team daemon candidate for daemon consolidation."
+    },
+    {
+      "file": "tui_codex_demo.rs",
+      "target": "demo",
+      "notes": "Demo binary; move to examples or demo subcommand."
+    }
   ]
 }

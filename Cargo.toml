@@ -198,9 +198,6 @@ path = "src/bin/tui_codex_demo.rs"
 name = "teamd"
 path = "src/bin/teamd.rs"
 
-[[bin]]
-name = "integrated_agent"
-path = "src/bin/integrated_agent.rs"
 
 [[bin]]
 name = "integration_test"
