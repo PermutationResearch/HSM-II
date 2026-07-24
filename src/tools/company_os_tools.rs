@@ -92,6 +92,7 @@ pub fn prepare_company_tool_params(tool_name: &str, params: Value) -> Value {
 
 const TOOL_REQUIRES_HUMAN: &str = "company_task_requires_human";
 const TOOL_WEB_SEARCH: &str = "company_web_search";
+const TOOL_WEB_RUN: &str = "company_web_run";
 const TOOL_MEMORY_SEARCH: &str = "company_memory_search";
 const TOOL_MEMORY_APPEND: &str = "company_memory_append";
 const TOOL_MEMORY_INGEST_FILE: &str = "company_memory_ingest_file";
@@ -1984,6 +1985,200 @@ impl Tool for CompanyWebSearchTool {
                     .error
                     .unwrap_or_else(|| "unknown error".to_string())
             ))
+        }
+    }
+}
+
+/// Batched multi-vertical governed web search over the Company OS `/web-run`
+/// surface (bead hsm-nanocodex-web-search-verticals-aua). The model-facing
+/// schema below IS the validated wire schema; the Company OS surface applies
+/// the egress consent gate, server-side domain policy, fan-out, and citation
+/// verification. This tool never carries conversation content: there is no
+/// `input` field.
+pub struct CompanyWebRunTool {
+    client: Client,
+}
+
+impl CompanyWebRunTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanyWebRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanyWebRunTool {
+    fn name(&self) -> &str {
+        TOOL_WEB_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Batched multi-vertical web search: ONE call carries any mix of search \
+         queries (each with optional recency-in-days and a domains allowlist), \
+         plus finance/weather/sports/time vertical lookups. Runs through the \
+         Company OS governed surface, which enforces the company's authorized \
+         destinations server-side (an unauthorized domain filter is refused, \
+         never silently dropped) and verifies every requested vertical produced \
+         a citation. Prefer this over company_web_search when you need multiple \
+         queries or a typed vertical. Search-only; use extraction tools for page \
+         content."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string", "description": "Company UUID. Defaults to HSM_COMPANY_ID or the resolved task company." },
+                "task_id": { "type": "string", "description": "Task UUID used to resolve company when company_id is omitted." },
+                "search_query": {
+                    "type": "array",
+                    "description": "Up to 4 search queries. More than 3 requires response_length medium or long.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "q": { "type": "string", "description": "The search query." },
+                            "recency": { "type": "integer", "description": "Restrict to results from the last N days." },
+                            "domains": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Restrict to these domains. Re-enforced server-side against the company's authorized destinations; unauthorized domains refuse the call."
+                            }
+                        },
+                        "required": ["q"]
+                    }
+                },
+                "finance": {
+                    "type": "array",
+                    "description": "Finance vertical lookups.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "ticker": { "type": "string" },
+                            "type": { "type": "string", "enum": ["equity", "fund", "crypto", "index"] },
+                            "market": { "type": "string", "description": "ISO-3166 alpha-3, 'OTC', or '' for crypto." }
+                        },
+                        "required": ["ticker", "type"]
+                    }
+                },
+                "weather": {
+                    "type": "array",
+                    "description": "Weather vertical lookups.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "location": { "type": "string", "description": "'Country, Area, City'." },
+                            "start": { "type": "string", "description": "YYYY-MM-DD." },
+                            "duration": { "type": "integer", "description": "Number of days." }
+                        },
+                        "required": ["location"]
+                    }
+                },
+                "time": {
+                    "type": "array",
+                    "description": "Time-zone lookups.",
+                    "items": {
+                        "type": "object",
+                        "properties": { "utc_offset": { "type": "string", "description": "e.g. '-05:00'." } },
+                        "required": ["utc_offset"]
+                    }
+                },
+                "response_length": { "type": "string", "enum": ["short", "medium", "long"], "description": "Backend response budget. Required medium|long when more than 3 search queries." },
+                "max_output_tokens": { "type": "integer", "description": "Total output-token budget, split across fanned-out requests. Default 2048." }
+            }
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let mut params = params;
+        inject_company_tool_defaults(&mut params);
+        let base = company_api_base();
+        let task_id = resolve_task_id(&params);
+        let mut company_id = resolve_company_id_param(&params);
+        if company_id.is_none() {
+            if let Some(ref tid) = task_id {
+                if let Ok((cid, _aid)) = resolve_from_llm_context(&self.client, &base, tid).await {
+                    company_id = Some(cid);
+                }
+            }
+        }
+        let Some(company_id) = company_id else {
+            return ToolOutput::error(
+                "company_web_run: set company_id or HSM_COMPANY_ID, or task_id / HSM_COMPANY_TASK_ID",
+            );
+        };
+
+        // Build the governed run body: the command envelope plus optional
+        // run-level knobs. Only known command keys are forwarded; the surface
+        // re-validates with deny-unknown-fields.
+        let mut commands = serde_json::Map::new();
+        for key in [
+            "search_query",
+            "image_query",
+            "open",
+            "click",
+            "find",
+            "finance",
+            "weather",
+            "sports",
+            "time",
+            "response_length",
+        ] {
+            if let Some(value) = params.get(key) {
+                commands.insert(key.to_string(), value.clone());
+            }
+        }
+        if commands.is_empty() {
+            return ToolOutput::error(
+                "company_web_run: provide at least one operation (e.g. search_query)",
+            );
+        }
+        let mut body = json!({ "commands": Value::Object(commands) });
+        if let Some(max_tokens) = params.get("max_output_tokens").and_then(Value::as_u64) {
+            body["max_output_tokens"] = json!(max_tokens);
+        }
+        if let Some(request_id) = params
+            .get("request_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body["request_id"] = json!(request_id);
+        }
+
+        let url = format!("{base}/api/company/companies/{company_id}/web-run");
+        let req = apply_company_bearer(
+            self.client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .json(&body),
+        );
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                if status.is_success() {
+                    let parsed: Value =
+                        serde_json::from_str(&text).unwrap_or(json!({ "raw": text }));
+                    ToolOutput::success(format!("web.run completed ({})", status.as_u16()))
+                        .with_metadata(parsed)
+                } else {
+                    ToolOutput::error(format!(
+                        "company_web_run HTTP {}: {}",
+                        status.as_u16(),
+                        text
+                    ))
+                }
+            }
+            Err(e) => ToolOutput::error(format!("company_web_run request failed: {e}")),
         }
     }
 }
@@ -5522,6 +5717,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyToolDescribeTool::new()));
         ins(Arc::new(CompanyToolCallTool::new()));
         ins(Arc::new(CompanyWebSearchTool::new()));
+        ins(Arc::new(CompanyWebRunTool::new()));
         ins(Arc::new(CompanyWebExtractTool::new()));
         ins(Arc::new(CompanyMemorySearchTool::new()));
         ins(Arc::new(CompanyMemoryAppendTool::new()));
@@ -6235,6 +6431,57 @@ mod company_tool_scope_tests {
                 "{} accepts principal",
                 tool.name()
             );
+        }
+    }
+
+    #[test]
+    fn web_run_tool_exposes_verticals_and_never_accepts_conversation_input() {
+        let tool = CompanyWebRunTool::new();
+        assert_eq!(tool.name(), "company_web_run");
+        let schema = tool.parameters_schema();
+        let properties = schema["properties"].as_object().expect("properties");
+        // The batched verticals are model-facing.
+        for key in ["search_query", "finance", "weather", "time"] {
+            assert!(properties.contains_key(key), "missing {key}");
+        }
+        // Conversation egress cannot be requested through the tool: there is
+        // no `input` field, mirroring the wire type and the HTTP surface.
+        assert!(
+            !properties.contains_key("input"),
+            "web.run tool must not accept conversation input"
+        );
+        // The domains filter carries its server-side-enforcement contract.
+        let domains_desc = schema["properties"]["search_query"]["items"]["properties"]["domains"]
+            ["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            domains_desc.contains("authorized destinations"),
+            "domains description must state server-side enforcement"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_run_tool_requires_company_scope() {
+        let _guard = env_lock().lock().expect("env lock");
+        let prior_company = std::env::var("HSM_COMPANY_ID").ok();
+        let prior_task = std::env::var("HSM_COMPANY_TASK_ID").ok();
+        std::env::remove_var("HSM_COMPANY_ID");
+        std::env::remove_var("HSM_COMPANY_TASK_ID");
+        let out = CompanyWebRunTool::new()
+            .execute(json!({ "search_query": [{ "q": "hsm" }] }))
+            .await;
+        assert!(!out.success, "must refuse without a resolvable company");
+        let message = out.error.unwrap_or_default();
+        assert!(
+            message.contains("company_id"),
+            "error names the missing scope: {message}"
+        );
+        if let Some(v) = prior_company {
+            std::env::set_var("HSM_COMPANY_ID", v);
+        }
+        if let Some(v) = prior_task {
+            std::env::set_var("HSM_COMPANY_TASK_ID", v);
         }
     }
 
