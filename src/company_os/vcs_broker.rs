@@ -6165,6 +6165,70 @@ async fn register_workspace_clone_ledger(
     Ok(())
 }
 
+/// Governed teardown of a provisioned clone: transitions the ledger row to
+/// torn_down (recording the retirement authoritatively) and then removes the
+/// published clone directory. Ledger-first, so the ledger never claims a live
+/// clone that is already gone; a filesystem removal that fails after the ledger
+/// transition leaves an orphan dir for a later reconciliation sweep rather than a
+/// ledger that over-claims a live clone. Idempotent.
+pub async fn deprovision_governed_workspace_clone(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    teardown_workspace_clone_ledger(pool, request).await?;
+    vault.remove_published_workspace(&request.clone_slug)?;
+    Ok(())
+}
+
+/// Transitions a clone's ledger row to torn_down through the governed broker
+/// role: SET LOCAL ROLE hsm_vcs_broker, then the capability-asserting SECURITY
+/// DEFINER teardown function. Idempotent for an already torn-down clone.
+async fn teardown_workspace_clone_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker clone teardown transaction failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_teardown_workspace_clone(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.clone_slug.as_str())
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone ledger teardown failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone teardown commit failed: {error}"))?;
+    Ok(())
+}
+
 async fn begin_broker_publication_ledger(
     pool: &sqlx::PgPool,
     envelope: &AuthorizedVcsBrokerEnvelope,
@@ -11119,6 +11183,135 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// Provisions a governed clone end-to-end and returns the live vault (with
+    /// its backing TempDir kept alive), scope, and request so a test can then
+    /// deprovision it. Uses the forced fallback for a deterministic backend.
+    async fn provisioned_clone(
+        pool: &PgPool,
+        marker: &str,
+    ) -> (
+        tempfile::TempDir,
+        VcsBrokerVault,
+        CloneLedgerScope,
+        super::VcsBrokerCloneRequest,
+    ) {
+        let scope = clone_ledger_scope(pool, marker).await;
+        issue_clone_capability(pool, &scope, &"c".repeat(64)).await;
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            force_fallback: true,
+        };
+        super::provision_governed_workspace_clone(&vault, pool, &request)
+            .await
+            .unwrap();
+        (root, vault, scope, request)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_governed_workspace_clone_transitions_and_removes(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-ok").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        assert!(clone_root.exists());
+
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+
+        // Filesystem: the published clone is gone.
+        assert!(!clone_root.exists());
+        // Ledger: state torn_down, with a 'created' then 'torn_down' event trail.
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "torn_down");
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 ORDER BY sequence",
+        )
+        .bind(scope.company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kinds, vec!["created".to_string(), "torn_down".to_string()]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_without_capability_is_refused(pool: PgPool) {
+        let (_root, vault, scope, mut request) =
+            provisioned_clone(&pool, "clone-teardown-nocap").await;
+        // A capability hash that was never issued -> teardown refused, before any
+        // mutation.
+        request.capability_hash = "d".repeat(64);
+        let error = super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("capability"), "unexpected error: {error}");
+        // Nothing changed: the clone is still published and the ledger 'created'.
+        assert!(vault.published_root().join(&scope.clone_slug).exists());
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "created");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_is_idempotent(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-idem").await;
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        // A second teardown is a no-op: no error, still torn_down, one torn_down
+        // event (no duplicate receipt).
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "torn_down");
+        let torn: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND kind='torn_down'",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(torn, 1);
     }
 
     #[test]
