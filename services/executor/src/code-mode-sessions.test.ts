@@ -73,10 +73,14 @@ test('a session drives a real cell to completion over the registry', async () =>
     assert.deepEqual((outcome.line as Frame).content, [
       { type: 'input_text', text: 'from the sandbox' },
     ]);
+    // The per-cell durable evidence carries the session's kernel-sandbox
+    // attestation (bead nk0 item 3): an audit of the finished record — not just
+    // the live create() response — shows how the worker was confined.
     assert.deepEqual(outcome.evidence, {
       executionId: `code-mode:${id}:1`,
       status: 'finished',
       toolResultCount: 0,
+      sandbox: { mechanism: 'seatbelt', profile: 'code-mode', enforced: true },
     });
     assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
   } finally {

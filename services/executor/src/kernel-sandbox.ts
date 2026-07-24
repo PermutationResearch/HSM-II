@@ -34,20 +34,23 @@ export interface KernelSandboxRequest {
   unsandboxedOptOut?: boolean;
 }
 
+/**
+ * Attestation recorded in execution evidence: which mechanism/profile governed
+ * a worker, so a later audit of the durable evidence can see it was sandboxed
+ * and how. `enforced` is false only on an explicit unsandboxed opt-out.
+ */
+export interface SandboxAttestation {
+  mechanism: 'seatbelt' | 'landlock' | 'none';
+  profile: SandboxProfileName;
+  enforced: boolean;
+}
+
 export interface KernelSandboxDecision {
   /** The command to actually spawn (may be sandbox-exec, or nodeBin directly). */
   command: string;
   /** Its arguments (profile + nodeBin + workerArgs, or just workerArgs). */
   args: string[];
-  /**
-   * Attestation recorded in execution evidence: which mechanism/profile
-   * governed this worker, so a later audit can see it was sandboxed and how.
-   */
-  attestation: {
-    mechanism: 'seatbelt' | 'landlock' | 'none';
-    profile: SandboxProfileName;
-    enforced: boolean;
-  };
+  attestation: SandboxAttestation;
 }
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';

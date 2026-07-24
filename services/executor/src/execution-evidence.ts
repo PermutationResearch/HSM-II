@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SandboxAttestation } from './kernel-sandbox.js';
 
 export interface ToolResultRecord {
   tool: string;
@@ -13,6 +14,13 @@ export interface TerminalRecord {
 export interface ExecutionEvidence {
   toolResults: ToolResultRecord[];
   terminal?: TerminalRecord;
+  /**
+   * The sandbox posture that governed this execution, captured so a durable
+   * audit of the evidence (not just a live session response) shows whether and
+   * how the worker was confined. Absent only for executions whose caller
+   * supplied no attestation.
+   */
+  sandbox?: SandboxAttestation;
 }
 
 export interface ExecutionEvidenceScope {
@@ -23,6 +31,7 @@ interface ActiveExecutionEvidence extends ExecutionEvidence {
   token: string;
   pendingToolCalls: number;
   onTerminal: (() => void) | null;
+  sandbox?: SandboxAttestation;
 }
 
 interface ExecutionEvidenceLimits {
@@ -46,6 +55,7 @@ export class ExecutionEvidenceStore {
   begin(
     executionId: string,
     onTerminal: (() => void) | null = () => {},
+    sandbox?: SandboxAttestation,
   ): ExecutionEvidenceScope {
     if (this.active.has(executionId)) {
       throw new Error(`execution evidence already active: ${executionId}`);
@@ -56,6 +66,7 @@ export class ExecutionEvidenceStore {
       toolResults: [],
       pendingToolCalls: 0,
       onTerminal,
+      ...(sandbox ? { sandbox } : {}),
     });
     return { token };
   }
@@ -141,6 +152,7 @@ export class ExecutionEvidenceStore {
     return {
       toolResults: evidence.toolResults.map((result) => ({ ...result })),
       ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
+      ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
     };
   }
 

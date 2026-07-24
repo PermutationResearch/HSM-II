@@ -150,3 +150,20 @@ test('reusing a finished execution id starts with fresh evidence', () => {
   const second = store.begin('exec-reuse');
   assert.deepEqual(store.finish('exec-reuse', second.token), { toolResults: [] });
 });
+
+test('persists the sandbox attestation supplied at begin into finished evidence', () => {
+  const store = new ExecutionEvidenceStore();
+  const attestation = { mechanism: 'seatbelt', profile: 'code-mode', enforced: true } as const;
+  const scope = store.begin('exec-sandbox', () => {}, attestation);
+  store.recordToolResult('exec-sandbox', scope.token, 'company_list_tasks', 'company_os', true);
+  assert.deepEqual(finish(store, 'exec-sandbox', scope.token), {
+    toolResults: [{ tool: 'company_list_tasks', source: 'company_os', success: true }],
+    sandbox: { mechanism: 'seatbelt', profile: 'code-mode', enforced: true },
+  });
+});
+
+test('omits the sandbox field when no attestation is supplied', () => {
+  const store = new ExecutionEvidenceStore();
+  const scope = store.begin('exec-no-sandbox');
+  assert.deepEqual(finish(store, 'exec-no-sandbox', scope.token), { toolResults: [] });
+});

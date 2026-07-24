@@ -55,6 +55,7 @@ export interface FinishedCodeModeEvidence {
   executionId: string;
   status: 'finished';
   toolResultCount: number;
+  sandbox?: CodeModeHost['sandboxAttestation'];
 }
 
 export class CodeModeSessionError extends Error {}
@@ -103,7 +104,13 @@ export class CodeModeSessionRegistry {
         );
       }
       const executionId = `code-mode:${id}:${frame.cell_id}`;
-      const boundary = beginExecutionBoundary(executionId, this.evidence);
+      // Bind the session's kernel-sandbox attestation to this cell's durable
+      // evidence, so the per-cell record shows how the worker was confined.
+      const boundary = beginExecutionBoundary(
+        executionId,
+        this.evidence,
+        session.host.sandboxAttestation,
+      );
       session.execution = {
         boundary,
         cellId: Number(frame.cell_id),
@@ -209,6 +216,7 @@ export class CodeModeSessionRegistry {
             executionId: boundary.executionId,
             status: 'finished',
             toolResultCount: evidence.toolResults.length,
+            ...(evidence.sandbox ? { sandbox: evidence.sandbox } : {}),
           },
         };
       }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ExecutionEvidenceStore } from './execution-evidence.js';
+import type { SandboxAttestation } from './kernel-sandbox.js';
 import type { ExecuteRequest, ExecuteResult } from './types.js';
 
 export interface ToolCallEvidenceBody {
@@ -34,9 +35,10 @@ export interface ActiveExecutionBoundary {
 export function beginExecutionBoundary(
   executionId: string,
   store: ExecutionEvidenceStore,
+  sandbox?: SandboxAttestation,
 ): ActiveExecutionBoundary {
   requireSafeExecutionId(executionId);
-  return { executionId, token: store.begin(executionId).token };
+  return { executionId, token: store.begin(executionId, () => {}, sandbox).token };
 }
 
 export function finishExecutionBoundary(
