@@ -1743,6 +1743,59 @@ struct VcsBrokerPreparedInitial {
     snapshot: VcsBrokerVerifiedSnapshot,
 }
 
+/// Evidence of a materialized copy-on-write workspace clone: its governed slug,
+/// the backend that served it, the content digest (proven equal to the parent
+/// snapshot), and the published clone's device/inode identity. The
+/// capability-scoped ledger-registration slice consumes this to record the clone
+/// lineage + backend receipt.
+#[derive(Clone, Debug)]
+pub struct VcsBrokerCloneReceipt {
+    clone_slug: String,
+    backend: WorkspaceCloneBackend,
+    content_digest: String,
+    device: u64,
+    inode: u64,
+}
+
+impl VcsBrokerCloneReceipt {
+    /// The governed published slug of the materialized clone.
+    pub fn clone_slug(&self) -> &str {
+        &self.clone_slug
+    }
+
+    /// The copy-on-write backend that served the clone.
+    pub fn backend(&self) -> WorkspaceCloneBackend {
+        self.backend
+    }
+
+    /// The clone's content digest, proven equal to the parent snapshot's.
+    pub fn content_digest(&self) -> &str {
+        &self.content_digest
+    }
+
+    /// Device identity of the published clone (successor lineage for the ledger).
+    pub fn device(&self) -> u64 {
+        self.device
+    }
+
+    /// Inode identity of the published clone (successor lineage for the ledger).
+    pub fn inode(&self) -> u64 {
+        self.inode
+    }
+}
+
+struct VcsBrokerPreparedClone {
+    publication_directory: std::fs::File,
+    prepared_root: PathBuf,
+    clone_name: std::ffi::CString,
+    prepared_name: std::ffi::CString,
+    clone_slug: String,
+    backend: WorkspaceCloneBackend,
+    content_digest: String,
+    successor_device: u64,
+    successor_inode: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VcsBrokerPublicationFault {
     None,
@@ -2430,6 +2483,166 @@ impl VcsBrokerVault {
             content_digest,
             vcs_commit_id: snapshot.commit_id,
             vcs_change_id: snapshot.change_id,
+        })
+    }
+
+    /// Provisions an isolated copy-on-write clone of an existing published
+    /// workspace under the governed `published/` root. The clone is a faithful
+    /// snapshot of its parent (digest-verified), lands as a private broker
+    /// directory under its own governed slug, and is promoted with the same
+    /// exclusive-rename discipline as an initial publication. This is the
+    /// filesystem half of governed clone provisioning; capability-scoped ledger
+    /// registration of the clone lineage + backend is layered on separately.
+    pub fn clone_published_workspace(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+        force_fallback: bool,
+    ) -> Result<VcsBrokerCloneReceipt, String> {
+        let prepared = self.prepare_clone_content(parent_slug, clone_slug, force_fallback)?;
+        self.promote_prepared_clone(prepared)
+    }
+
+    fn prepare_clone_content(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+        force_fallback: bool,
+    ) -> Result<VcsBrokerPreparedClone, String> {
+        if !is_governed_workspace_slug(parent_slug) {
+            return Err("VCS broker clone parent is not a governed workspace slug".to_string());
+        }
+        if !is_governed_workspace_slug(clone_slug) {
+            return Err("VCS broker clone target is not a governed workspace slug".to_string());
+        }
+        if parent_slug == clone_slug {
+            return Err("VCS broker clone slug must differ from its parent".to_string());
+        }
+        let parent_root = self.published.join(parent_slug);
+        validate_private_broker_directory(
+            &parent_root,
+            self.broker_uid,
+            self.broker_gid,
+            "clone parent workspace",
+        )?;
+        let parent_digest = digest_broker_content_root(&parent_root)?;
+        let clone_target = self.published.join(clone_slug);
+        if std::fs::symlink_metadata(&clone_target).is_ok() {
+            return Err("VCS broker clone target workspace already exists".to_string());
+        }
+        let prepared = self.published.join(format!(".clone-{clone_slug}"));
+        if std::fs::symlink_metadata(&prepared).is_ok() {
+            return Err("VCS broker prepared clone already exists".to_string());
+        }
+        // The primitive materializes `prepared` itself (clonefile requires a
+        // non-existent destination; the fallback creates it) and re-validates it
+        // as a private broker directory.
+        let backend = clone_broker_content_tree_cow(
+            &parent_root,
+            &prepared,
+            self.broker_uid,
+            self.broker_gid,
+            force_fallback,
+        )?;
+        // A clone must reproduce the parent snapshot exactly, or it is not a
+        // faithful isolated copy — tear it down rather than promote a drift.
+        let clone_digest = digest_broker_content_root(&prepared)?;
+        if clone_digest != parent_digest {
+            let _ = std::fs::remove_dir_all(&prepared);
+            return Err(format!(
+                "VCS broker clone content does not match its parent snapshot (parent {parent_digest}, clone {clone_digest})"
+            ));
+        }
+        sync_directory(&prepared)?;
+        let successor = std::fs::symlink_metadata(&prepared)
+            .map_err(|error| format!("VCS broker clone successor identity failed: {error}"))?;
+        let publication_directory =
+            open_broker_directory(&self.published, "clone publication parent")?;
+        let clone_name = direct_child_c_string(&clone_target, &self.published, "clone workspace")?;
+        let prepared_name = direct_child_c_string(&prepared, &self.published, "prepared clone")?;
+        Ok(VcsBrokerPreparedClone {
+            publication_directory,
+            prepared_root: prepared,
+            clone_name,
+            prepared_name,
+            clone_slug: clone_slug.to_string(),
+            backend,
+            content_digest: clone_digest,
+            successor_device: successor.dev(),
+            successor_inode: successor.ino(),
+        })
+    }
+
+    fn promote_prepared_clone(
+        &self,
+        prepared: VcsBrokerPreparedClone,
+    ) -> Result<VcsBrokerCloneReceipt, String> {
+        let VcsBrokerPreparedClone {
+            publication_directory,
+            prepared_root,
+            clone_name,
+            prepared_name,
+            clone_slug,
+            backend,
+            content_digest,
+            successor_device,
+            successor_inode,
+        } = prepared;
+        let clone_target = self.published.join(&clone_slug);
+        let visible_parent = std::fs::symlink_metadata(&self.published)
+            .map_err(|error| format!("VCS broker clone parent recheck failed: {error}"))?;
+        let retained_parent = publication_directory
+            .metadata()
+            .map_err(|error| format!("VCS broker clone parent descriptor failed: {error}"))?;
+        if visible_parent.dev() != retained_parent.dev()
+            || visible_parent.ino() != retained_parent.ino()
+        {
+            return Err("VCS broker clone parent identity changed before rename".to_string());
+        }
+        if std::fs::symlink_metadata(&clone_target).is_ok() {
+            return Err("VCS broker clone target appeared before rename".to_string());
+        }
+        let successor = std::fs::symlink_metadata(&prepared_root)
+            .map_err(|error| format!("VCS broker clone successor recheck failed: {error}"))?;
+        if successor.dev() != successor_device || successor.ino() != successor_inode {
+            return Err("VCS broker clone successor identity changed before rename".to_string());
+        }
+        #[cfg(target_os = "macos")]
+        if unsafe {
+            libc::renameatx_np(
+                publication_directory.as_raw_fd(),
+                prepared_name.as_ptr(),
+                publication_directory.as_raw_fd(),
+                clone_name.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        } != 0
+        {
+            return Err(format!(
+                "VCS broker clone exclusive publication failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        return Err("VCS broker clone publication requires macOS RENAME_EXCL".to_string());
+        sync_directory(&self.published)?;
+        validate_private_broker_directory(
+            &clone_target,
+            self.broker_uid,
+            self.broker_gid,
+            "clone workspace",
+        )?;
+        let published = std::fs::symlink_metadata(&clone_target)
+            .map_err(|error| format!("VCS broker published clone identity failed: {error}"))?;
+        if published.dev() != successor_device || published.ino() != successor_inode {
+            return Err("VCS broker published clone identity is ambiguous".to_string());
+        }
+        Ok(VcsBrokerCloneReceipt {
+            clone_slug,
+            backend,
+            content_digest,
+            device: successor_device,
+            inode: successor_inode,
         })
     }
 
@@ -4100,6 +4313,19 @@ fn set_errno_zero() {
 
 fn current_errno() -> libc::c_int {
     unsafe { *errno_pointer() }
+}
+
+/// Whether `slug` is a governed workspace slug (`workspace-<32 lowercase hex>`,
+/// as produced by `WorkspaceIdentity::slug`). Clone provisioning accepts only
+/// governed slugs as parent/target, so a clone can never name an arbitrary
+/// `published/` child or escape via path separators.
+fn is_governed_workspace_slug(slug: &str) -> bool {
+    slug.strip_prefix("workspace-").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 fn create_private_broker_directory(
@@ -10226,6 +10452,146 @@ mod tests {
 
         let error =
             super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap_err();
+        assert!(
+            error.contains("already exists"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// Materializes a governed published parent workspace (a 0700 broker dir
+    /// with a 0600 file) directly under the vault's `published/` root, without
+    /// the full envelope/snapshot machinery.
+    fn published_parent_workspace(
+        vault: &VcsBrokerVault,
+        uid: u32,
+        gid: u32,
+        slug: &str,
+    ) -> PathBuf {
+        let parent = vault.published_root().join(slug);
+        super::create_private_broker_directory(&parent, uid, gid, "test parent").unwrap();
+        std::fs::write(parent.join("file.txt"), "parent-content\n").unwrap();
+        std::fs::set_permissions(
+            parent.join("file.txt"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        parent
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_published_workspace_uses_clonefile_and_isolates() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let receipt = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, false)
+            .unwrap();
+        assert_eq!(
+            receipt.backend(),
+            super::WorkspaceCloneBackend::AppleClonefile
+        );
+        assert_eq!(receipt.clone_slug(), clone_slug);
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        let clone_root = vault.published_root().join(&clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        // Isolation: mutating the clone must not reach the parent workspace.
+        std::fs::write(clone_root.join("file.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(parent.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_forced_fallback_is_faithful_and_isolated() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let receipt = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, true)
+            .unwrap();
+        assert_eq!(
+            receipt.backend(),
+            super::WorkspaceCloneBackend::RecursiveCopy
+        );
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        let clone_root = vault.published_root().join(&clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        std::fs::write(clone_root.join("file.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(parent.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_rejects_ungoverned_slugs() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+
+        // An ungoverned target slug (path separator) must be refused before any
+        // filesystem work — a clone can never name an arbitrary published child.
+        let error = vault
+            .clone_published_workspace(&parent_slug, "../escape", true)
+            .unwrap_err();
+        assert!(
+            error.contains("governed workspace slug"),
+            "unexpected error: {error}"
+        );
+        // An ungoverned parent slug is likewise refused.
+        let error = vault
+            .clone_published_workspace("not-a-workspace", &clone_slug, true)
+            .unwrap_err();
+        assert!(
+            error.contains("governed workspace slug"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_refuses_existing_target() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        super::create_private_broker_directory(
+            &vault.published_root().join(&clone_slug),
+            identity.uid(),
+            identity.gid(),
+            "pre-existing clone",
+        )
+        .unwrap();
+
+        let error = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, false)
+            .unwrap_err();
         assert!(
             error.contains("already exists"),
             "unexpected error: {error}"
