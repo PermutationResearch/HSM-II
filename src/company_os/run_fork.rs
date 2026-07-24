@@ -22,6 +22,11 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::vcs_broker::{
+    provision_governed_workspace_clone, VcsBrokerCloneReceipt, VcsBrokerCloneRequest,
+    VcsBrokerVault,
+};
+
 /// One branch to create at fork time.
 #[derive(Clone, Debug)]
 pub struct ForkBranchSpec {
@@ -343,9 +348,79 @@ pub async fn bind_branch_run(
     Ok(BranchRunBinding { bound: true })
 }
 
+/// Provisions a fork branch's isolated workspace as a governed copy-on-write
+/// clone of the parent run's published workspace — the bridge that turns the
+/// fork ledger's declared "isolation ground" into a real, ledgered, write-
+/// isolated broker workspace.
+///
+/// The binding invariant is `branch.workspace_slug == clone_request.clone_slug`:
+/// a branch's declared workspace, when CoW isolation is used, IS the governed
+/// clone slug provisioned for it, so the fork ledger and the broker agree on
+/// exactly one workspace identity per branch. The clone itself (capability
+/// assertion, ledger row, teardown safety) is the y5x governed clone path; this
+/// only composes it onto a branch and records the link.
+///
+/// # Errors
+///
+/// An unknown branch, a branch that is not executing, a branch whose declared
+/// workspace does not match the requested clone, a company mismatch, a failed
+/// clone (missing capability, missing parent, digest drift), or database
+/// failures.
+pub async fn provision_branch_workspace(
+    vault: &VcsBrokerVault,
+    pool: &PgPool,
+    company_id: Uuid,
+    branch_id: Uuid,
+    clone_request: &VcsBrokerCloneRequest,
+) -> Result<VcsBrokerCloneReceipt, String> {
+    if clone_request.company_id != company_id {
+        return Err("clone request company does not match the branch".to_owned());
+    }
+    let branch: Option<(String, String)> = sqlx::query_as(
+        "SELECT state, workspace_slug FROM company_os_run_fork_branches
+          WHERE company_id = $1 AND id = $2",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("branch lookup failed: {error}"))?;
+    let (state, workspace_slug) = branch.ok_or("unknown fork branch for this company")?;
+    if state != "executing" {
+        return Err("only an executing branch can provision its workspace".to_owned());
+    }
+    if workspace_slug != clone_request.clone_slug {
+        return Err("branch workspace slug does not match the requested clone".to_owned());
+    }
+    // The governed CoW clone: the branch's write-isolated workspace, ledgered
+    // under the clone's own capability and teardown-safe.
+    let receipt = provision_governed_workspace_clone(vault, pool, clone_request).await?;
+    // Record the branch -> provisioned-clone link.
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1, 'system', 'run_fork_branch_workspace_provisioned', 'run_fork_branch', $2, $3, 'info', 'system')",
+    )
+    .bind(company_id)
+    .bind(branch_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.run_fork_branch_workspace.v1",
+        "branch_id": branch_id,
+        "clone_workspace_slug": receipt.clone_slug(),
+        "clone_backend": receipt.backend().slug(),
+        "content_digest": receipt.content_digest(),
+    })))
+    .execute(pool)
+    .await
+    .map_err(|error| format!("branch workspace receipt failed: {error}"))?;
+    Ok(receipt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::company_os::vcs_backend::{RepositoryIdentity, VcsBackendKind, WorkspaceIdentity};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     async fn company(pool: &PgPool) -> Uuid {
         sqlx::query_scalar(
@@ -724,5 +799,263 @@ mod tests {
         .expect("branch row");
         assert!(bound_run == Some(run_a) || bound_run == Some(run_b));
         assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
+    }
+
+    fn broker_vault() -> (tempfile::TempDir, VcsBrokerVault) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        for child in [
+            "repositories",
+            "staging",
+            "published",
+            "rewinds",
+            "executables",
+        ] {
+            let path = root.path().join(child);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let id = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), id.uid(), id.gid()).unwrap();
+        (root, vault)
+    }
+
+    async fn task(pool: &PgPool, company_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Fork task', 1) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("task")
+    }
+
+    async fn run_in_task(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO agent_runs (company_id, task_id) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("run")
+    }
+
+    fn branch_clone_request(
+        company_id: Uuid,
+        repository_id: Uuid,
+        task_id: Uuid,
+        run_id: Uuid,
+        parent_slug: &str,
+        clone_slug: &str,
+    ) -> VcsBrokerCloneRequest {
+        VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id,
+            repository_id,
+            repository_generation: 7,
+            task_id,
+            run_id,
+            agent_id: "branch-agent".into(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: parent_slug.to_owned(),
+            clone_slug: clone_slug.to_owned(),
+            force_fallback: true,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_branch_workspace_requires_a_matching_slug(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator", &branches())
+            .await
+            .expect("fork");
+        let (_root, vault) = broker_vault();
+        // The branch's declared slug is "ws-conservative"; the request differs.
+        let request = branch_clone_request(
+            company_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &format!("workspace-{}", "a".repeat(32)),
+            &format!("workspace-{}", "b".repeat(32)),
+        );
+        let error =
+            provision_branch_workspace(&vault, &pool, company_id, fork.branch_ids[0], &request)
+                .await
+                .expect_err("mismatched slug refused");
+        assert!(
+            error.contains("does not match the requested clone"),
+            "{error}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_branch_workspace_requires_an_executing_branch(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator", &branches())
+            .await
+            .expect("fork");
+        // Settle the fork: branch[1] is archived and can no longer provision.
+        select_winner(
+            &pool,
+            company_id,
+            fork.fork_id,
+            fork.branch_ids[0],
+            "gate",
+            "winner",
+        )
+        .await
+        .expect("select");
+        let (_root, vault) = broker_vault();
+        let request = branch_clone_request(
+            company_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &format!("workspace-{}", "a".repeat(32)),
+            "ws-aggressive",
+        );
+        let error =
+            provision_branch_workspace(&vault, &pool, company_id, fork.branch_ids[1], &request)
+                .await
+                .expect_err("archived branch refused");
+        assert!(error.contains("executing branch"), "{error}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provisioning_a_branch_workspace_clones_and_links(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id).await;
+        let parent_run = run_in_task(&pool, company_id, task_id).await;
+        let branch_run = run_in_task(&pool, company_id, task_id).await;
+        let repository_id = Uuid::new_v4();
+        let parent_slug = WorkspaceIdentity::new(
+            RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            parent_run,
+            "parent-agent",
+            3,
+        )
+        .unwrap()
+        .slug()
+        .to_string();
+        let branch_slug = WorkspaceIdentity::new(
+            RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            branch_run,
+            "branch-agent",
+            3,
+        )
+        .unwrap()
+        .slug()
+        .to_string();
+
+        // Broker DB context: register the repository (generation 7) and issue the
+        // branch clone's OWN capability (agent `branch-agent`, generation 3, the
+        // branch's governed slug).
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',42,98,7,$4)")
+            .bind(company_id)
+            .bind(repository_id)
+            .bind(format!("/broker/repositories/{repository_id}"))
+            .bind("0".repeat(64))
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"SELECT company_vcs_workspace_admin_issue_capability(
+               $1,$2,$3,7,$4,$5,'branch-agent',3,'git',$6, now() + interval '1 hour')"#,
+        )
+        .bind("c".repeat(64))
+        .bind(company_id)
+        .bind(repository_id)
+        .bind(task_id)
+        .bind(branch_run)
+        .bind(&branch_slug)
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        admin.commit().await.unwrap();
+
+        // Vault + a published parent workspace on disk (the thing to clone).
+        let (_root, vault) = broker_vault();
+        let parent_root = vault.published_root().join(&parent_slug);
+        std::fs::create_dir(&parent_root).unwrap();
+        std::fs::set_permissions(&parent_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(parent_root.join("file.txt"), "seed\n").unwrap();
+        std::fs::set_permissions(
+            parent_root.join("file.txt"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+
+        // A fork whose first branch declares the governed clone slug.
+        let specs = vec![
+            ForkBranchSpec {
+                label: "primary".into(),
+                workspace_slug: branch_slug.clone(),
+                budget_scope: "fork/primary".into(),
+            },
+            ForkBranchSpec {
+                label: "alt".into(),
+                workspace_slug: format!("workspace-{}", "e".repeat(32)),
+                budget_scope: "fork/alt".into(),
+            },
+        ];
+        let fork = fork_run(&pool, company_id, parent_run, 1, "operator", &specs)
+            .await
+            .expect("fork");
+
+        let request = branch_clone_request(
+            company_id,
+            repository_id,
+            task_id,
+            branch_run,
+            &parent_slug,
+            &branch_slug,
+        );
+        let receipt =
+            provision_branch_workspace(&vault, &pool, company_id, fork.branch_ids[0], &request)
+                .await
+                .expect("provision branch workspace");
+        assert_eq!(receipt.clone_slug(), branch_slug);
+
+        // The branch's isolated workspace exists as a governed clone on disk,
+        // faithfully carrying the parent content.
+        assert_eq!(
+            std::fs::read_to_string(vault.published_root().join(&branch_slug).join("file.txt"))
+                .unwrap(),
+            "seed\n"
+        );
+        // The fork ledger records the branch -> clone link.
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events
+              WHERE company_id = $1 AND action = 'run_fork_branch_workspace_provisioned'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(linked, 1);
+        // And the y5x clone ledger registered the branch's governed clone.
+        let clone_state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id = $1 AND clone_workspace_slug = $2",
+        )
+        .bind(company_id)
+        .bind(&branch_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clone_state, "created");
     }
 }
