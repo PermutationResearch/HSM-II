@@ -207,6 +207,27 @@ pub enum AnnotationRefusal {
     CommentTooLong { len: usize, limit: usize },
 }
 
+impl AnnotationRefusal {
+    /// Stable machine-readable discriminant for durable receipts and Console
+    /// routing. Kept in the pure layer so a persisted reconciliation receipt and
+    /// the reviewer UI read the same canonical slug for a refusal kind, rather
+    /// than parsing the human `Display` string.
+    pub fn kind_slug(&self) -> &'static str {
+        match self {
+            Self::TenantMismatch { .. } => "tenant_mismatch",
+            Self::StaleProof { .. } => "stale_proof",
+            Self::LeaseGenerationDrift { .. } => "lease_generation_drift",
+            Self::LeaseFenceDrift { .. } => "lease_fence_drift",
+            Self::RevokedCapability { .. } => "revoked_capability",
+            Self::MissingArtifact { .. } => "missing_artifact",
+            Self::OutOfRange { .. } => "out_of_range",
+            Self::AmbiguousAnchor { .. } => "ambiguous_anchor",
+            Self::EmptyComment => "empty_comment",
+            Self::CommentTooLong { .. } => "comment_too_long",
+        }
+    }
+}
+
 impl std::fmt::Display for AnnotationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

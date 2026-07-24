@@ -378,6 +378,53 @@ async fn revalidate_live_lease_tx(
     Ok(())
 }
 
+/// Authors the spec-required reconciliation receipt for a governed live-lease
+/// refusal, in its own committed transaction. The reviewed annotation/content is
+/// never mutated — the caller has already rolled its mutation back — so this is
+/// a durable, system-origin audit fact the reviewer/Console acts on to refresh
+/// or reconcile. The prose review body is never included: only the discriminated
+/// refusal and the provenance the annotation was bound under. Infrastructure
+/// (`Db`) failures are NOT reconciliation events and never reach here.
+async fn author_reconciliation_receipt(
+    pool: &PgPool,
+    acting_principal: &str,
+    annotation: &GovernedAnnotation,
+    refusal: &AnnotationRefusal,
+) -> Result<()> {
+    let provenance = &annotation.provenance;
+    let scope = &provenance.scope;
+    // Explicit system origin (governance_events defaults to external) and a
+    // 'warning' severity: a refused review action is an operator-actionable
+    // reconciliation signal, not a routine info receipt.
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1, $2, 'review_annotation_reconciliation_required', 'review_annotation', $3, $4, 'warning', 'system')",
+    )
+    .bind(scope.company_id)
+    .bind(acting_principal)
+    .bind(&annotation.path)
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.review_annotation_reconciliation.v1",
+        "refusal": refusal.kind_slug(),
+        "reason": refusal.to_string(),
+        "path": annotation.path,
+        "file_digest": annotation.file_digest,
+        "backend": provenance.backend,
+        "vcs_commit_id": provenance.vcs_commit_id,
+        "vcs_change_id": provenance.vcs_change_id,
+        "workspace_generation": provenance.workspace_generation,
+        "file_lease_generation": provenance.file_lease_generation,
+        "bead_id": scope.bead_id,
+        "agent_id": scope.agent_id,
+        "principal": acting_principal,
+    })))
+    .execute(pool)
+    .await
+    .map_err(|error| anyhow!("authoring review-annotation reconciliation receipt: {error}"))?;
+    Ok(())
+}
+
 /// Persists a redacted draft annotation, idempotently, and receipts a new one.
 ///
 /// # Errors
@@ -427,6 +474,9 @@ pub async fn persist_annotation(
     .await
     {
         tx.rollback().await?;
+        if let LeaseRevalidationError::Refused(refusal) = &error {
+            author_reconciliation_receipt(pool, principal, &annotation, refusal).await?;
+        }
         return Err(error.into());
     }
     let inserted = sqlx::query_scalar::<_, Uuid>(
@@ -588,6 +638,10 @@ pub async fn submit_annotation(
     .await
     {
         tx.rollback().await?;
+        if let LeaseRevalidationError::Refused(refusal) = &error {
+            author_reconciliation_receipt(pool, acting_principal, &stored.annotation, refusal)
+                .await?;
+        }
         return Err(error.into());
     }
 
@@ -741,6 +795,10 @@ pub async fn deliver_annotation(
     .await
     {
         tx.rollback().await?;
+        if let LeaseRevalidationError::Refused(refusal) = &error {
+            author_reconciliation_receipt(pool, acting_principal, &stored.annotation, refusal)
+                .await?;
+        }
         return Err(error.into());
     }
 
@@ -2219,6 +2277,31 @@ mod tests {
         .unwrap()
     }
 
+    async fn reconciliation_receipt_count(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events
+             WHERE company_id = $1 AND action = 'review_annotation_reconciliation_required'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The refusal discriminant and (origin, severity) of the single
+    /// reconciliation receipt authored for this company. Panics unless exactly
+    /// one such receipt exists — refusals must fail closed with one receipt.
+    async fn reconciliation_receipt(pool: &PgPool, company_id: Uuid) -> (String, String, String) {
+        sqlx::query_as(
+            "SELECT payload->>'refusal', origin, severity FROM governance_events
+             WHERE company_id = $1 AND action = 'review_annotation_reconciliation_required'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn a_revoked_lease_refuses_annotation_creation_without_side_effects(pool: PgPool) {
         let company_id = company(&pool).await;
@@ -2241,6 +2324,14 @@ mod tests {
         }
         assert_eq!(annotation_count(&pool, company_id).await, 0);
         assert_eq!(receipt_count(&pool, company_id).await, 0);
+        // Fails closed WITH a durable reconciliation receipt (spec): exactly one,
+        // system-origin, warning severity, carrying the machine discriminant —
+        // no annotation mutation and no authored/approval receipt.
+        assert_eq!(reconciliation_receipt_count(&pool, company_id).await, 1);
+        let (slug, origin, severity) = reconciliation_receipt(&pool, company_id).await;
+        assert_eq!(slug, "revoked_capability");
+        assert_eq!(origin, "system");
+        assert_eq!(severity, "warning");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2264,6 +2355,13 @@ mod tests {
             .expect_err("an expired lease must refuse annotation creation");
         assert_eq!(annotation_count(&pool, company_id).await, 0);
         assert_eq!(receipt_count(&pool, company_id).await, 0);
+        // An expired lease has no active incarnation, so the reconciliation
+        // receipt is the revoked-capability discriminant.
+        assert_eq!(reconciliation_receipt_count(&pool, company_id).await, 1);
+        assert_eq!(
+            reconciliation_receipt(&pool, company_id).await.0,
+            "revoked_capability"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2293,6 +2391,13 @@ mod tests {
         }
         assert_eq!(annotation_count(&pool, company_id).await, 0);
         assert_eq!(receipt_count(&pool, company_id).await, 0);
+        // A live successor exists, so the reconciliation receipt carries the
+        // generation-drift discriminant, not revoked-capability.
+        assert_eq!(reconciliation_receipt_count(&pool, company_id).await, 1);
+        assert_eq!(
+            reconciliation_receipt(&pool, company_id).await.0,
+            "lease_generation_drift"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2338,6 +2443,14 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(messages, 0);
+        // The refused submission still authors exactly one revoked-capability
+        // reconciliation receipt (the draft-creation receipt is a different
+        // action and is not counted here).
+        assert_eq!(reconciliation_receipt_count(&pool, company_id).await, 1);
+        assert_eq!(
+            reconciliation_receipt(&pool, company_id).await.0,
+            "revoked_capability"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2399,5 +2512,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(linked, 0);
+        // The refused delivery fails closed WITH one revoked-capability
+        // reconciliation receipt; the earlier submission receipt is a different
+        // action and is not counted here.
+        assert_eq!(reconciliation_receipt_count(&pool, company_id).await, 1);
+        assert_eq!(
+            reconciliation_receipt(&pool, company_id).await.0,
+            "revoked_capability"
+        );
     }
 }
