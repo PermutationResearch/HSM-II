@@ -10598,6 +10598,279 @@ mod tests {
         );
     }
 
+    struct CloneLedgerScope {
+        company_id: Uuid,
+        repository_id: Uuid,
+        task_id: Uuid,
+        run_id: Uuid,
+        parent_slug: String,
+        clone_slug: String,
+    }
+
+    /// Sets up the FK prerequisites for a clone-ledger registration — a company,
+    /// task, agent run, and a registered repository (generation 7) — and derives
+    /// governed parent/clone workspace slugs. Does NOT issue the clone
+    /// capability; each test issues (or withholds) it to exercise the gate.
+    async fn clone_ledger_scope(pool: &PgPool, marker: &str) -> CloneLedgerScope {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(marker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let task_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Clone provisioning', 1) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO agent_runs (company_id, task_id) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let repository_id = Uuid::new_v4();
+        let parent = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+            crate::company_os::vcs_backend::RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            run_id,
+            "parent-agent",
+            3,
+        )
+        .unwrap();
+        let clone = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+            crate::company_os::vcs_backend::RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            run_id,
+            "clone-agent",
+            3,
+        )
+        .unwrap();
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',42,98,7,$4)")
+            .bind(company_id)
+            .bind(repository_id)
+            .bind(format!("/broker/repositories/{repository_id}"))
+            .bind("0".repeat(64))
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        admin.commit().await.unwrap();
+        CloneLedgerScope {
+            company_id,
+            repository_id,
+            task_id,
+            run_id,
+            parent_slug: parent.slug().to_string(),
+            clone_slug: clone.slug().to_string(),
+        }
+    }
+
+    /// Issues the clone's own scoped capability (agent `clone-agent`, generation
+    /// 3, the clone's slug) — the per-clone capability the broker asserts.
+    async fn issue_clone_capability(
+        pool: &PgPool,
+        scope: &CloneLedgerScope,
+        capability_hash: &str,
+    ) {
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"SELECT company_vcs_workspace_admin_issue_capability(
+               $1,$2,$3,7,$4,$5,'clone-agent',3,'git',$6, now() + interval '1 hour')"#,
+        )
+        .bind(capability_hash)
+        .bind(scope.company_id)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind(&scope.clone_slug)
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        admin.commit().await.unwrap();
+    }
+
+    /// Registers the clone through the governed broker path: SET LOCAL ROLE
+    /// hsm_vcs_broker, then the capability-asserting SECURITY DEFINER function.
+    async fn register_clone(
+        pool: &PgPool,
+        scope: &CloneLedgerScope,
+        capability_hash: &str,
+        clone_backend: &str,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let result = sqlx::query(
+            r#"SELECT company_vcs_broker_register_workspace_clone(
+               $1,$2,$3,7,$4,$5,'clone-agent',3,'git',$6,$7,$8,$9,10,20,30,40)"#,
+        )
+        .bind(capability_hash)
+        .bind(scope.company_id)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind(&scope.parent_slug)
+        .bind(&scope.clone_slug)
+        .bind(clone_backend)
+        .bind("0".repeat(64))
+        .execute(&mut *tx)
+        .await;
+        match result {
+            Ok(_) => {
+                tx.commit().await.unwrap();
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_records_row_and_created_event(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-ok").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+
+        let (parent, clone_backend, state): (String, String, String) = sqlx::query_as(
+            "SELECT parent_workspace_slug, clone_backend, state
+               FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(parent, scope.parent_slug);
+        assert_eq!(clone_backend, "apple_clonefile");
+        assert_eq!(state, "created");
+
+        // Exactly one append-only 'created' event carries the backend slug.
+        let (kind, event_backend): (String, String) = sqlx::query_as(
+            "SELECT kind, evidence->>'clone_backend'
+               FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kind, "created");
+        assert_eq!(event_backend, "apple_clonefile");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_without_capability_is_refused(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-nocap").await;
+        // No capability issued for the clone scope -> assert_capability refuses.
+        let error = register_clone(&pool, &scope, &"c".repeat(64), "recursive_copy")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("capability"),
+            "unexpected error: {error}"
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_is_idempotent(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-idem").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+        // An identical re-registration collapses to a no-op: still one row, one
+        // event, no second receipt.
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_direct_dml_is_blocked(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-dml").await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        // A direct INSERT (bypassing the SECURITY DEFINER function) must be
+        // refused by the ledger DML guard even as the broker role.
+        let error = sqlx::query(
+            r#"INSERT INTO company_vcs_broker_workspace_clones
+               (company_id, clone_workspace_slug, parent_workspace_slug, repository_id,
+                repository_generation, task_id, run_id, agent_id, generation, backend,
+                clone_backend, content_digest, parent_device, parent_inode,
+                clone_device, clone_inode)
+               VALUES ($1,$2,$3,$4,7,$5,$6,'clone-agent',3,'git','apple_clonefile',$7,10,20,30,40)"#,
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .bind(&scope.parent_slug)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind("0".repeat(64))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        // The broker role has EXECUTE on the register function but NO table-DML
+        // grant, so a direct write is refused at the privilege check; the
+        // direct-DML trigger guard is the second layer (for the ledger owner).
+        let message = error.to_string();
+        assert!(
+            message.contains("permission denied")
+                || message.contains("direct Company OS VCS ledger DML is not permitted"),
+            "unexpected error: {error}"
+        );
+    }
+
     #[test]
     fn broker_import_uses_the_pinned_source_after_same_path_replacement() {
         let source_parent = tempfile::tempdir().unwrap();
