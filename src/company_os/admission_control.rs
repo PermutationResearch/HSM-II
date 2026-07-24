@@ -810,6 +810,82 @@ async fn admission_coordination_evidence(
     })))
 }
 
+const SELECTION_SCHEMA: &str = "company_os.admission_selection.v1";
+const MAX_SELECTION_ROWS: i64 = 100;
+const SELECTION_WINDOW_HOURS: i32 = 24;
+
+/// Recent capability-aware selection decisions over the window: the score
+/// EXPLANATION an operator needs to judge why a task/agent was admitted — score,
+/// component breakdown, required vs matched skills, capability fit, the
+/// recommendation, and the authoring receipt. The main admission projection only
+/// exposes the decision id; this exposes the reasoning behind it. Metadata only
+/// (every field is decision evidence, no free-text bodies); shared by the handler
+/// and its ground-truth test.
+async fn selection_decision_rows(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, task_id, agent_ref, selector_version, score,
+                score_components, required_skills, matched_skills,
+                capability_fit, recommendation, receipt_id, created_at
+           FROM company_flywheel_selection_decisions
+          WHERE company_id = $1
+            AND created_at > now() - make_interval(hours => $3)
+          ORDER BY created_at DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_SELECTION_ROWS)
+    .bind(SELECTION_WINDOW_HOURS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            json!({
+                "decision_id": row.get::<Uuid, _>("id"),
+                "task_id": row.get::<Uuid, _>("task_id"),
+                "agent_ref": row.get::<Option<String>, _>("agent_ref"),
+                "selector_version": row.get::<String, _>("selector_version"),
+                "score": row.get::<i64, _>("score"),
+                "score_components": row.get::<SqlxJson<Value>, _>("score_components").0,
+                "required_skills": row.get::<SqlxJson<Value>, _>("required_skills").0,
+                "matched_skills": row.get::<SqlxJson<Value>, _>("matched_skills").0,
+                "capability_fit": row.get::<String, _>("capability_fit"),
+                "recommendation": row.get::<SqlxJson<Value>, _>("recommendation").0,
+                "receipt_id": row.get::<Uuid, _>("receipt_id"),
+                "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect())
+}
+
+/// Operator projection of the explainable selector's recent decisions (bead
+/// hsm-agent-flywheel-operator-rollout-bat): the score explanation behind each
+/// admission — components, skill match, and capability fit — so an operator can
+/// judge a candidate rather than trust an opaque score. Read-only and advisory:
+/// the decisions are append-only ledger rows, and this view grants no authority.
+async fn admission_selection_decisions(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let decisions = selection_decision_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": SELECTION_SCHEMA,
+        "window_hours": SELECTION_WINDOW_HOURS,
+        // Truncation is explicit, never silent.
+        "truncated": decisions.len() as i64 == MAX_SELECTION_ROWS,
+        "decisions": decisions,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -831,6 +907,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/coordination-evidence",
             get(admission_coordination_evidence),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/selection-decisions",
+            get(admission_selection_decisions),
         )
 }
 
@@ -1127,5 +1207,96 @@ mod coordination_evidence_tests {
             .await
             .expect("foreign rows");
         assert!(foreign.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod selection_decision_tests {
+    use super::selection_decision_rows;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Admission Co', '/tmp/admission', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("selection-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    async fn seed_decision(pool: &PgPool, company_id: Uuid, score: i64) {
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Selection task', 1) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("task");
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+                 (company_id, actor, action, subject_type, subject_id)
+               VALUES ($1, 'selector', 'flywheel_selection', 'task', $2)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("receipt");
+        sqlx::query(
+            r#"INSERT INTO company_flywheel_selection_decisions
+                 (company_id, task_id, agent_ref, idempotency_key, selector_version,
+                  score, score_components, required_skills, matched_skills,
+                  capability_fit, recommendation, created_by, receipt_id)
+               VALUES ($1, $2, 'codex', $3, 'selector-v1', $4,
+                  '{"skill":50,"recency":37}'::jsonb, '["rust"]'::jsonb, '["rust"]'::jsonb,
+                  'exact', '{"admit":true}'::jsonb, 'selector', $5)"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(format!("idem-{}", Uuid::new_v4()))
+        .bind(score)
+        .bind(receipt_id)
+        .execute(pool)
+        .await
+        .expect("decision");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn selection_decisions_project_the_score_explanation(pool: PgPool) {
+        let company_id = company(&pool).await;
+        seed_decision(&pool, company_id, 87).await;
+
+        let rows = selection_decision_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        // The operator sees WHY a candidate was admitted: score, component
+        // breakdown, required vs matched skills, capability fit, recommendation.
+        assert_eq!(row["score"], 87);
+        assert_eq!(row["capability_fit"], "exact");
+        assert_eq!(row["score_components"]["skill"], 50);
+        assert_eq!(row["required_skills"][0], "rust");
+        assert_eq!(row["matched_skills"][0], "rust");
+        assert_eq!(row["selector_version"], "selector-v1");
+        assert_eq!(row["recommendation"]["admit"], true);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn selection_decisions_are_tenant_scoped(pool: PgPool) {
+        let company_id = company(&pool).await;
+        seed_decision(&pool, company_id, 42).await;
+        // A second company sees none of the first's decisions.
+        let other = company(&pool).await;
+        assert!(selection_decision_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
     }
 }
