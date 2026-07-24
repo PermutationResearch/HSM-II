@@ -4195,6 +4195,145 @@ fn copy_broker_content_tree(
     Ok(())
 }
 
+/// Copy-on-write backend that materialized a workspace clone. The broker records
+/// it so a degrade to a slower path — a cross-device destination, a non-CoW
+/// filesystem, or a forced fallback — is explicit and receiptable, never silent.
+/// This is the y5x "probe-and-degrade, never assume" contract made observable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceCloneBackend {
+    /// APFS `clonefile(2)`: a single-syscall, O(metadata) whole-tree clone.
+    AppleClonefile,
+    /// Linux reflink (`FICLONE`): O(metadata) per file on XFS/BTRFS/ext4. A
+    /// later, Linux-verifiable slice; today non-macOS degrades to
+    /// [`Self::RecursiveCopy`].
+    LinuxReflink,
+    /// Universal recursive copy: the always-available fallback when no native
+    /// copy-on-write primitive applies, or when one is forced for coverage.
+    RecursiveCopy,
+}
+
+impl WorkspaceCloneBackend {
+    /// Stable machine slug for workspace-ledger rows and governance receipts.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::AppleClonefile => "apple_clonefile",
+            Self::LinuxReflink => "linux_reflink",
+            Self::RecursiveCopy => "recursive_copy",
+        }
+    }
+
+    /// Whether a native copy-on-write primitive served the clone, as opposed to
+    /// the full-byte recursive fallback.
+    pub fn is_copy_on_write(self) -> bool {
+        matches!(self, Self::AppleClonefile | Self::LinuxReflink)
+    }
+}
+
+/// Materializes `destination` as an isolated clone of the broker-owned,
+/// already-validated `source` content tree, preferring a native copy-on-write
+/// primitive and degrading to the validated recursive copy when none applies.
+///
+/// Fixed probe order ("never assume"):
+///   1. APFS `clonefile(2)` on macOS — the whole tree in one syscall.
+///   2. Linux reflink — a later slice; today non-macOS falls through to (3).
+///   3. Recursive copy — the universal fallback ([`copy_broker_content_tree`]),
+///      which re-applies the entry/byte budget and symlink-containment rules.
+///
+/// A cross-device or non-CoW source makes the native primitive report
+/// `ENOTSUP`/`EXDEV`; that degrades to the recursive copy and is surfaced through
+/// the returned backend so the caller can receipt it rather than assume a fast
+/// clone happened. `force_fallback` takes the recursive path unconditionally,
+/// giving deterministic coverage of the degrade path on any filesystem
+/// (including APFS, where the native path would otherwise always win).
+///
+/// `source` MUST be a broker-private, already-validated tree: the native clone
+/// reproduces it faithfully without re-walking, so no unvalidated content is
+/// introduced. `destination` MUST NOT exist and its parent MUST be broker-owned;
+/// the materialized clone is re-checked to be a private broker directory before
+/// it is returned.
+pub fn clone_broker_content_tree_cow(
+    source: &Path,
+    destination: &Path,
+    broker_uid: u32,
+    broker_gid: u32,
+    force_fallback: bool,
+) -> Result<WorkspaceCloneBackend, String> {
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Err("VCS broker workspace clone destination already exists".to_string());
+    }
+    if !force_fallback {
+        if let Some(backend) = try_native_workspace_clone(source, destination)? {
+            // Defense in depth: a native clone must land as a private broker
+            // directory, exactly like a freshly provisioned workspace. Keep the
+            // clone atomic — a rejected clone leaves no partial tree behind.
+            if let Err(error) = validate_private_broker_directory(
+                destination,
+                broker_uid,
+                broker_gid,
+                "workspace clone",
+            ) {
+                let _ = std::fs::remove_dir_all(destination);
+                return Err(error);
+            }
+            sync_directory(destination)?;
+            return Ok(backend);
+        }
+    }
+    create_private_broker_directory(destination, broker_uid, broker_gid, "workspace clone")?;
+    let mut budget = BrokerContentBudget::default();
+    if let Err(error) = copy_broker_content_tree(source, source, destination, &mut budget) {
+        // Atomic fallback: a rejected copy (forbidden metadata, budget overflow,
+        // uncontained symlink) leaves no partial clone for a retry to trip on.
+        let _ = std::fs::remove_dir_all(destination);
+        return Err(error);
+    }
+    sync_directory(destination)?;
+    Ok(WorkspaceCloneBackend::RecursiveCopy)
+}
+
+/// Attempts the platform-native copy-on-write clone. `Ok(None)` is the only
+/// non-fatal miss — a non-CoW filesystem or a cross-device source — and means
+/// "degrade to the recursive copy"; `Err` is a real failure the caller must not
+/// paper over.
+#[cfg(target_os = "macos")]
+fn try_native_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    let source_c = path_c_string(source, "workspace clone source")?;
+    let destination_c = path_c_string(destination, "workspace clone destination")?;
+    // flags 0: clone the tree as-is, preserving symlinks as symlinks and the
+    // source's broker-private owner and mode.
+    let result = unsafe { libc::clonefile(source_c.as_ptr(), destination_c.as_ptr(), 0) };
+    if result == 0 {
+        return Ok(Some(WorkspaceCloneBackend::AppleClonefile));
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Non-CoW filesystem or a cross-device destination: degrade, don't fail.
+        // (On macOS EOPNOTSUPP == ENOTSUP, so ENOTSUP covers both.)
+        Some(libc::ENOTSUP) | Some(libc::EXDEV) => Ok(None),
+        _ => Err(format!("VCS broker workspace clonefile failed: {error}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn try_native_workspace_clone(
+    _source: &Path,
+    _destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    // Linux reflink (FICLONE) is a later, Linux-verifiable slice. Until then the
+    // universal recursive copy is the complete, correct behavior on this host.
+    Ok(None)
+}
+
+/// A `CString` of a full filesystem path for the raw clone syscalls, rejecting
+/// an interior NUL rather than silently truncating.
+fn path_c_string(path: &Path, label: &str) -> Result<std::ffi::CString, String> {
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes().to_owned())
+        .map_err(|error| format!("VCS broker {label} path is not valid: {error}"))
+}
+
 fn validate_contained_content_symlink(
     content_root: &Path,
     source_path: &Path,
@@ -9973,6 +10112,124 @@ mod tests {
         let error = open_broker_repository_source(&registration).unwrap_err();
 
         assert!(error.contains("identity does not match"));
+    }
+
+    fn effective_broker_identity() -> (u32, u32) {
+        (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
+    }
+
+    /// A broker-private source content tree: a 0700 root holding a 0600 file and
+    /// a nested 0700 directory with its own 0600 file.
+    fn broker_private_source_tree(root: &Path, uid: u32, gid: u32) -> PathBuf {
+        let source = root.join("source");
+        super::create_private_broker_directory(&source, uid, gid, "test source").unwrap();
+        std::fs::write(source.join("a.txt"), "original\n").unwrap();
+        std::fs::set_permissions(source.join("a.txt"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let nested = source.join("nested");
+        super::create_private_broker_directory(&nested, uid, gid, "test nested").unwrap();
+        std::fs::write(nested.join("b.txt"), "nested\n").unwrap();
+        std::fs::set_permissions(nested.join("b.txt"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        source
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_clone_uses_native_clonefile_and_isolates_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+
+        let clone = root.path().join("clone");
+        let backend =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap();
+        assert_eq!(backend, super::WorkspaceCloneBackend::AppleClonefile);
+        assert!(backend.is_copy_on_write());
+
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("nested/b.txt")).unwrap(),
+            "nested\n"
+        );
+
+        // Copy-on-write isolation: mutating or extending the clone must not reach
+        // the source snapshot — the whole point of per-subagent isolation.
+        std::fs::write(clone.join("a.txt"), "mutated-in-clone\n").unwrap();
+        std::fs::write(clone.join("c-new.txt"), "clone-only\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(!source.join("c-new.txt").exists());
+    }
+
+    #[test]
+    fn workspace_clone_forced_fallback_is_faithful_and_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+
+        let clone = root.path().join("clone-fallback");
+        let backend =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, true).unwrap();
+        assert_eq!(backend, super::WorkspaceCloneBackend::RecursiveCopy);
+        assert!(!backend.is_copy_on_write());
+
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("nested/b.txt")).unwrap(),
+            "nested\n"
+        );
+        // A recursive copy is inherently independent of its source.
+        std::fs::write(clone.join("a.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.txt")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[test]
+    fn workspace_clone_fallback_inherits_content_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+        // Forbidden VCS metadata the recursive copy must reject, proving the
+        // fallback inherits the same containment rules as initial provisioning.
+        super::create_private_broker_directory(&source.join(".git"), uid, gid, "test forbidden")
+            .unwrap();
+
+        let clone = root.path().join("clone-forbidden");
+        let error =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, true).unwrap_err();
+        assert!(
+            error.contains("forbidden VCS metadata"),
+            "unexpected error: {error}"
+        );
+        // The rejected clone is atomic — no partial tree is left behind.
+        assert!(!clone.exists());
+    }
+
+    #[test]
+    fn workspace_clone_refuses_an_existing_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+        let clone = root.path().join("clone-existing");
+        super::create_private_broker_directory(&clone, uid, gid, "pre-existing").unwrap();
+
+        let error =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap_err();
+        assert!(
+            error.contains("already exists"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
