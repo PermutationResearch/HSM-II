@@ -184,6 +184,12 @@ pub enum AnnotationRefusal {
         expected_digest: String,
         actual_digest: String,
     },
+    /// No live file lease backs the reviewed content any longer: the reviewed
+    /// worker's exclusive lease was released, expired, or revoked with no
+    /// successor. The capability the annotation was bound under is gone, so the
+    /// review is reconciliation-required — distinct from an ABA fence swap,
+    /// which still has a (different) live lease.
+    RevokedCapability { agent_id: String, path: String },
     /// The reviewed file is absent from the live snapshot (path mismatch).
     MissingArtifact { path: String },
     /// The selected range is empty, inverted, or past the end of the file.
@@ -247,6 +253,11 @@ impl std::fmt::Display for AnnotationRefusal {
             Self::CommentTooLong { len, limit } => {
                 write!(f, "comment of {len} bytes exceeds the {limit}-byte limit")
             }
+            Self::RevokedCapability { agent_id, path } => write!(
+                f,
+                "revoked capability: no active file lease for agent {agent_id} on {path} \
+                 (released, expired, or revoked)"
+            ),
         }
     }
 }

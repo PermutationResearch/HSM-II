@@ -36,7 +36,7 @@ use super::agent_channel::MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER;
 use super::agent_channel::{send_message_tx, EnvelopeScope};
 use super::agent_file_leases::active_lease_tx;
 use super::governed_diff_review::{
-    file_lease_fence_digest, GovernedAnnotation, ReviewProvenance, ReviewScope,
+    file_lease_fence_digest, AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope,
 };
 use super::work_package_governance::redact_secret_text;
 
@@ -307,12 +307,37 @@ fn replay_matches(
     existing.principal == principal && existing.annotation == *annotation
 }
 
+/// A live-lease revalidation outcome that separates infrastructure failures
+/// (which the caller propagates as-is) from governed refusals (typed
+/// [`AnnotationRefusal`] reconciliation evidence, uniform with the pure
+/// `governed_diff_review` layer). Both roll the mutation back at the call site.
+enum LeaseRevalidationError {
+    /// A database error querying the live lease — not a governed refusal.
+    Db(anyhow::Error),
+    /// The reviewed content is no longer backed by the exact live lease.
+    Refused(AnnotationRefusal),
+}
+
+impl From<LeaseRevalidationError> for anyhow::Error {
+    fn from(error: LeaseRevalidationError) -> Self {
+        match error {
+            LeaseRevalidationError::Db(error) => error,
+            // Governed refusals surface with their canonical typed Display, so
+            // the caller's error path and any future reconciliation receipt
+            // read the same reconciliation evidence the pure layer produces.
+            LeaseRevalidationError::Refused(refusal) => anyhow::Error::new(refusal),
+        }
+    }
+}
+
 /// Live file-lease revalidation inside the caller's mutation transaction: the
 /// reviewed worker must still hold the exact lease incarnation the annotation
-/// was bound under. Fails closed when the lease is revoked or expired (absent)
-/// or replaced (generation or fence-fingerprint mismatch — the ABA case). Rows
-/// backfilled before lease binding carry the `legacy-unbound` sentinel, which
-/// can never equal a live fingerprint, so they also fail closed here.
+/// was bound under. Fails closed with a typed [`AnnotationRefusal`] when the
+/// lease is revoked/expired/released ([`AnnotationRefusal::RevokedCapability`])
+/// or replaced (generation → [`AnnotationRefusal::LeaseGenerationDrift`], or
+/// fence-fingerprint → [`AnnotationRefusal::LeaseFenceDrift`] — the ABA case).
+/// Rows backfilled before lease binding carry the `legacy-unbound` sentinel,
+/// which can never equal a live fingerprint, so they also fail closed here.
 async fn revalidate_live_lease_tx(
     conn: &mut sqlx::PgConnection,
     company_id: Uuid,
@@ -320,29 +345,35 @@ async fn revalidate_live_lease_tx(
     path: &str,
     bound_generation: u64,
     bound_fence_digest: &str,
-) -> Result<()> {
+) -> std::result::Result<(), LeaseRevalidationError> {
     let lease = active_lease_tx(conn, company_id, agent_id, path)
-        .await?
+        .await
+        .map_err(LeaseRevalidationError::Db)?
         .ok_or_else(|| {
-            anyhow!(
-                "live lease revalidation refused: no active file lease for the reviewed \
-                 agent and path (revoked or expired)"
-            )
+            LeaseRevalidationError::Refused(AnnotationRefusal::RevokedCapability {
+                agent_id: agent_id.to_owned(),
+                path: path.to_owned(),
+            })
         })?;
-    let live_generation = u64::try_from(lease.generation)
-        .map_err(|_| anyhow!("live file-lease generation is negative"))?;
+    let live_generation = u64::try_from(lease.generation).map_err(|_| {
+        LeaseRevalidationError::Db(anyhow!("live file-lease generation is negative"))
+    })?;
     if live_generation != bound_generation {
-        bail!(
-            "live lease revalidation refused: file-lease generation drift \
-             (bound {bound_generation}, live {live_generation})"
-        );
+        return Err(LeaseRevalidationError::Refused(
+            AnnotationRefusal::LeaseGenerationDrift {
+                expected: bound_generation,
+                actual: live_generation,
+            },
+        ));
     }
     let live_fence_digest = file_lease_fence_digest(&lease.fence);
     if live_fence_digest != bound_fence_digest {
-        bail!(
-            "live lease revalidation refused: a successor lease fence replaced the \
-             reviewed one (ABA drift)"
-        );
+        return Err(LeaseRevalidationError::Refused(
+            AnnotationRefusal::LeaseFenceDrift {
+                expected_digest: bound_fence_digest.to_owned(),
+                actual_digest: live_fence_digest,
+            },
+        ));
     }
     Ok(())
 }
@@ -396,7 +427,7 @@ pub async fn persist_annotation(
     .await
     {
         tx.rollback().await?;
-        return Err(error);
+        return Err(error.into());
     }
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO company_os_review_annotations
@@ -557,7 +588,7 @@ pub async fn submit_annotation(
     .await
     {
         tx.rollback().await?;
-        return Err(error);
+        return Err(error.into());
     }
 
     let update = sqlx::query(
@@ -710,7 +741,7 @@ pub async fn deliver_annotation(
     .await
     {
         tx.rollback().await?;
-        return Err(error);
+        return Err(error.into());
     }
 
     #[cfg(test)]
@@ -2198,10 +2229,16 @@ mod tests {
         let error = persist_annotation(&pool, "revoked-create", "reviewer-1", &annotation)
             .await
             .expect_err("a released lease must refuse annotation creation");
-        assert!(
-            error.to_string().contains("lease"),
-            "refusal must name the lease boundary: {error}"
-        );
+        // The refusal is the typed RevokedCapability reconciliation evidence,
+        // not an opaque string — the reviewer/Console can distinguish a revoked
+        // capability from an ABA fence swap or a stale digest.
+        match error.downcast_ref::<AnnotationRefusal>() {
+            Some(AnnotationRefusal::RevokedCapability { agent_id, path }) => {
+                assert_eq!(agent_id, "reviewer-1");
+                assert_eq!(path, &annotation.path().to_owned());
+            }
+            other => panic!("expected typed RevokedCapability, got {other:?} ({error})"),
+        }
         assert_eq!(annotation_count(&pool, company_id).await, 0);
         assert_eq!(receipt_count(&pool, company_id).await, 0);
     }
@@ -2239,9 +2276,21 @@ mod tests {
         let successor = live_lease(&pool, company_id, "reviewer-1").await;
         assert_ne!(successor.fence, lease.fence);
 
-        persist_annotation(&pool, "aba-create", "reviewer-1", &annotation)
+        let error = persist_annotation(&pool, "aba-create", "reviewer-1", &annotation)
             .await
             .expect_err("a successor lease incarnation must refuse the stale annotation");
+        // A live successor lease exists, so this is drift, NOT a revoked
+        // capability. Every exclusive re-acquisition bumps the per-path
+        // generation, and generation is the first gate — so a released-then-
+        // reacquired successor surfaces as typed LeaseGenerationDrift (the
+        // same-generation-different-fence LeaseFenceDrift is the narrower case
+        // proven in the pure `governed_diff_review` suite).
+        match error.downcast_ref::<AnnotationRefusal>() {
+            Some(AnnotationRefusal::LeaseGenerationDrift { expected, actual }) => {
+                assert!(actual > expected, "successor generation must exceed bound");
+            }
+            other => panic!("expected typed LeaseGenerationDrift, got {other:?} ({error})"),
+        }
         assert_eq!(annotation_count(&pool, company_id).await, 0);
         assert_eq!(receipt_count(&pool, company_id).await, 0);
     }
