@@ -237,6 +237,112 @@ pub async fn select_winner(
     })
 }
 
+/// A spawned child run bound to a branch (`bound` is false on an idempotent
+/// re-bind of the same run).
+#[derive(Clone, Debug)]
+pub struct BranchRunBinding {
+    pub bound: bool,
+}
+
+/// Binds the child run executing a branch to that branch — the run-spawning
+/// composition point above the fork ledger. A branch binds at most one run:
+/// re-binding the same run is an idempotent no-op, a different run is refused.
+/// Only an `executing` branch (i.e. before gate selection settles it) can bind,
+/// and the run must belong to the same company. Authored with a system-origin
+/// receipt in the same transaction.
+///
+/// # Errors
+///
+/// An unknown branch, a branch that is not executing, a branch already bound to
+/// a different run, an unknown or cross-tenant run, or database failures.
+pub async fn bind_branch_run(
+    pool: &PgPool,
+    company_id: Uuid,
+    branch_id: Uuid,
+    branch_run_id: Uuid,
+    bound_by: &str,
+) -> Result<BranchRunBinding, String> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("branch run binding transaction failed: {error}"))?;
+    // Serialize on the branch row.
+    let branch: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT state, branch_run_id FROM company_os_run_fork_branches
+          WHERE company_id = $1 AND id = $2
+          FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("branch lookup failed: {error}"))?;
+    let (state, existing_run) = match branch {
+        None => return Err("unknown fork branch for this company".to_owned()),
+        Some(branch) => branch,
+    };
+    if let Some(existing) = existing_run {
+        // Re-binding the same run is idempotent; a different run is refused.
+        if existing == branch_run_id {
+            return Ok(BranchRunBinding { bound: false });
+        }
+        return Err("fork branch is already bound to a different run".to_owned());
+    }
+    if state != "executing" {
+        return Err("only an executing branch can bind a run".to_owned());
+    }
+    // The bound run must belong to this company.
+    let run_company: Option<Uuid> =
+        sqlx::query_scalar("SELECT company_id FROM agent_runs WHERE id = $1")
+            .bind(branch_run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("branch run lookup failed: {error}"))?;
+    match run_company {
+        None => return Err("branch run does not exist".to_owned()),
+        Some(owner) if owner != company_id => {
+            return Err("branch run belongs to a different company".to_owned())
+        }
+        Some(_) => {}
+    }
+    let bound_rows = sqlx::query(
+        "UPDATE company_os_run_fork_branches
+            SET branch_run_id = $3
+          WHERE company_id = $1 AND id = $2
+            AND state = 'executing' AND branch_run_id IS NULL",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(branch_run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("branch run binding failed: {error}"))?
+    .rows_affected();
+    if bound_rows != 1 {
+        return Err("fork branch run binding raced with another writer".to_owned());
+    }
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1, $2, 'run_fork_branch_run_bound', 'run_fork_branch', $3, $4, 'info', 'system')",
+    )
+    .bind(company_id)
+    .bind(bound_by)
+    .bind(branch_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.run_fork_branch_run.v1",
+        "branch_id": branch_id,
+        "branch_run_id": branch_run_id,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("branch run binding receipt failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("branch run binding commit failed: {error}"))?;
+    Ok(BranchRunBinding { bound: true })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +547,136 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    async fn branch_run_bound_receipts(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM governance_events
+              WHERE company_id = $1 AND action = 'run_fork_branch_run_bound'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("receipt count")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn binding_a_run_to_a_branch_records_it_with_a_receipt(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+            .await
+            .expect("fork");
+        let branch_run = run(&pool, company_id).await;
+
+        let outcome = bind_branch_run(&pool, company_id, fork.branch_ids[0], branch_run, "runtime")
+            .await
+            .expect("bind");
+        assert!(outcome.bound);
+
+        let bound: Option<Uuid> = sqlx::query_scalar(
+            "SELECT branch_run_id FROM company_os_run_fork_branches WHERE id = $1",
+        )
+        .bind(fork.branch_ids[0])
+        .fetch_one(&pool)
+        .await
+        .expect("branch row");
+        assert_eq!(bound, Some(branch_run));
+        assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rebinding_is_idempotent_and_a_different_run_is_refused(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+            .await
+            .expect("fork");
+        let branch = fork.branch_ids[0];
+        let run_a = run(&pool, company_id).await;
+        let run_b = run(&pool, company_id).await;
+
+        assert!(
+            bind_branch_run(&pool, company_id, branch, run_a, "runtime")
+                .await
+                .expect("first bind")
+                .bound
+        );
+        // Re-binding the same run is an idempotent no-op — no second receipt.
+        assert!(
+            !bind_branch_run(&pool, company_id, branch, run_a, "runtime")
+                .await
+                .expect("idempotent rebind")
+                .bound
+        );
+        // A different run is refused; the branch stays bound to the first run.
+        let error = bind_branch_run(&pool, company_id, branch, run_b, "runtime")
+            .await
+            .expect_err("different run refused");
+        assert!(error.contains("different run"), "{error}");
+        assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_an_executing_same_company_branch_can_bind(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+            .await
+            .expect("fork");
+
+        // A settled (archived) branch cannot bind a run.
+        select_winner(
+            &pool,
+            company_id,
+            fork.fork_id,
+            fork.branch_ids[0],
+            "gate",
+            "winner",
+        )
+        .await
+        .expect("select");
+        let loser = fork.branch_ids[1];
+        let loser_run = run(&pool, company_id).await;
+        let error = bind_branch_run(&pool, company_id, loser, loser_run, "runtime")
+            .await
+            .expect_err("archived branch cannot bind");
+        assert!(error.contains("executing branch"), "{error}");
+
+        // A run from another company cannot bind a branch here.
+        let other_company = company(&pool).await;
+        let foreign_run = run(&pool, other_company).await;
+        let error = bind_branch_run(
+            &pool,
+            company_id,
+            fork.branch_ids[0],
+            foreign_run,
+            "runtime",
+        )
+        .await
+        .expect_err("cross-tenant run refused");
+        // The winner is already settled, so 'executing' fails first; assert the
+        // company guard on an executing branch of a second fork instead.
+        assert!(error.contains("executing branch"), "{error}");
+        let fork2 = {
+            let mut other = branches();
+            other[0].workspace_slug = "ws-x1".into();
+            other[1].workspace_slug = "ws-x2".into();
+            other[0].budget_scope = "fork/x1".into();
+            other[1].budget_scope = "fork/x2".into();
+            fork_run(&pool, company_id, parent, 2, "operator-1", &other)
+                .await
+                .expect("fork2")
+        };
+        let error = bind_branch_run(
+            &pool,
+            company_id,
+            fork2.branch_ids[0],
+            foreign_run,
+            "runtime",
+        )
+        .await
+        .expect_err("cross-tenant run refused");
+        assert!(error.contains("different company"), "{error}");
     }
 }
