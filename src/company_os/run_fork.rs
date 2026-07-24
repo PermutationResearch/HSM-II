@@ -679,4 +679,50 @@ mod tests {
         .expect_err("cross-tenant run refused");
         assert!(error.contains("different company"), "{error}");
     }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_binds_to_one_branch_yield_exactly_one_run(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let parent = run(&pool, company_id).await;
+        let fork = fork_run(&pool, company_id, parent, 1, "operator-1", &branches())
+            .await
+            .expect("fork");
+        let branch = fork.branch_ids[0];
+        let run_a = run(&pool, company_id).await;
+        let run_b = run(&pool, company_id).await;
+
+        // Two runtimes race to bind the SAME branch to different runs. The
+        // per-branch FOR UPDATE lock serializes them, so exactly one wins and the
+        // other is refused — a branch can never end up bound to two runs.
+        let (a, b) = tokio::join!(
+            bind_branch_run(&pool, company_id, branch, run_a, "runtime-a"),
+            bind_branch_run(&pool, company_id, branch, run_b, "runtime-b"),
+        );
+        let results = [a, b];
+        let bound = results
+            .iter()
+            .filter(|result| matches!(result, Ok(binding) if binding.bound))
+            .count();
+        let refused = results.iter().filter(|result| result.is_err()).count();
+        assert_eq!(
+            bound, 1,
+            "exactly one concurrent bind must win: {results:?}"
+        );
+        assert_eq!(refused, 1, "the losing bind must be refused: {results:?}");
+        for result in &results {
+            if let Err(error) = result {
+                assert!(error.contains("different run"), "{error}");
+            }
+        }
+        // The branch is bound to exactly one of the two runs, with one receipt.
+        let bound_run: Option<Uuid> = sqlx::query_scalar(
+            "SELECT branch_run_id FROM company_os_run_fork_branches WHERE id = $1",
+        )
+        .bind(branch)
+        .fetch_one(&pool)
+        .await
+        .expect("branch row");
+        assert!(bound_run == Some(run_a) || bound_run == Some(run_b));
+        assert_eq!(branch_run_bound_receipts(&pool, company_id).await, 1);
+    }
 }
