@@ -1784,6 +1784,27 @@ impl VcsBrokerCloneReceipt {
     }
 }
 
+/// A governed request to provision an isolated copy-on-write clone of a parent
+/// published workspace. The identity fields are the CLONE's own scope — its
+/// agent, generation, and slug — under which the caller (the orchestrator
+/// forking the subagent) has already issued a capability; the ledger
+/// registration asserts it and never creates it.
+#[derive(Clone, Debug)]
+pub struct VcsBrokerCloneRequest {
+    pub capability_hash: String,
+    pub company_id: Uuid,
+    pub repository_id: Uuid,
+    pub repository_generation: u64,
+    pub task_id: Uuid,
+    pub run_id: Uuid,
+    pub agent_id: String,
+    pub generation: u64,
+    pub backend: VcsBackendKind,
+    pub parent_slug: String,
+    pub clone_slug: String,
+    pub force_fallback: bool,
+}
+
 struct VcsBrokerPreparedClone {
     publication_directory: std::fs::File,
     prepared_root: PathBuf,
@@ -2644,6 +2665,33 @@ impl VcsBrokerVault {
             device: successor_device,
             inode: successor_inode,
         })
+    }
+
+    /// Tears down a governed published workspace — e.g. a clone whose ledger
+    /// registration failed — so no ungoverned artifact is left behind. Idempotent
+    /// (a missing target is a no-op) and refuses a non-governed slug.
+    pub fn remove_published_workspace(&self, slug: &str) -> Result<(), String> {
+        if !is_governed_workspace_slug(slug) {
+            return Err("VCS broker published workspace slug is not governed".to_string());
+        }
+        let target = self.published.join(slug);
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => validate_private_broker_directory(
+                &target,
+                self.broker_uid,
+                self.broker_gid,
+                "published workspace teardown",
+            )?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(format!(
+                    "VCS broker published workspace teardown metadata failed: {error}"
+                ))
+            }
+        }
+        std::fs::remove_dir_all(&target)
+            .map_err(|error| format!("VCS broker published workspace teardown failed: {error}"))?;
+        sync_directory(&self.published)
     }
 
     #[cfg(test)]
@@ -6015,6 +6063,105 @@ fn verify_published_broker_recovery(
     {
         return Err("VCS broker recovered publication proof is ambiguous".to_string());
     }
+    Ok(())
+}
+
+/// End-to-end governed clone provisioning: materializes an isolated copy-on-write
+/// clone of a published parent workspace, then registers it in the durable ledger
+/// under the clone's own scoped capability. If ledger registration fails, the
+/// just-materialized clone is torn down so no ungoverned published workspace is
+/// left behind (full concurrent clone/teardown race handling is a later slice).
+/// Returns the clone receipt (slug, backend, digest, identity).
+pub async fn provision_governed_workspace_clone(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<VcsBrokerCloneReceipt, String> {
+    let receipt = vault.clone_published_workspace(
+        &request.parent_slug,
+        &request.clone_slug,
+        request.force_fallback,
+    )?;
+    // Parent lineage for the ledger: the parent published workspace is stable
+    // across the clone (cloning never mutates it).
+    let parent_root = vault.published_root().join(&request.parent_slug);
+    let parent = std::fs::symlink_metadata(&parent_root)
+        .map_err(|error| format!("VCS broker clone parent lineage stat failed: {error}"))?;
+    if let Err(error) =
+        register_workspace_clone_ledger(pool, request, &receipt, parent.dev(), parent.ino()).await
+    {
+        // Registration was refused (e.g. missing clone capability): remove the
+        // ungoverned clone so the filesystem and ledger stay consistent.
+        let _ = vault.remove_published_workspace(&request.clone_slug);
+        return Err(error);
+    }
+    Ok(receipt)
+}
+
+/// Registers a materialized clone in the durable ledger through the governed
+/// broker role: SET LOCAL ROLE hsm_vcs_broker, then the capability-asserting
+/// SECURITY DEFINER function. A missing or expired clone capability is refused
+/// there, and the whole write rolls back.
+async fn register_workspace_clone_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    receipt: &VcsBrokerCloneReceipt,
+    parent_device: u64,
+    parent_inode: u64,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let parent_device = i64::try_from(parent_device)
+        .map_err(|_| "VCS broker clone parent device exceeds the database range".to_string())?;
+    let parent_inode = i64::try_from(parent_inode)
+        .map_err(|_| "VCS broker clone parent inode exceeds the database range".to_string())?;
+    let clone_device = i64::try_from(receipt.device())
+        .map_err(|_| "VCS broker clone device exceeds the database range".to_string())?;
+    let clone_inode = i64::try_from(receipt.inode())
+        .map_err(|_| "VCS broker clone inode exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker clone ledger transaction failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_register_workspace_clone(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.parent_slug.as_str())
+    .bind(request.clone_slug.as_str())
+    .bind(receipt.backend().slug())
+    .bind(receipt.content_digest())
+    .bind(parent_device)
+    .bind(parent_inode)
+    .bind(clone_device)
+    .bind(clone_inode)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone ledger registration failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone ledger commit failed: {error}"))?;
     Ok(())
 }
 
@@ -10869,6 +11016,109 @@ mod tests {
                 || message.contains("direct Company OS VCS ledger DML is not permitted"),
             "unexpected error: {error}"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_governed_workspace_clone_materializes_and_registers(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-wire-ok").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            // Forced fallback keeps the backend deterministic across filesystems.
+            force_fallback: true,
+        };
+        let receipt = super::provision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        assert_eq!(receipt.clone_slug(), scope.clone_slug);
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        // Filesystem: the clone is published under its own slug and faithful.
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+
+        // Ledger: exactly one clone row + 'created' event carrying the backend.
+        let (clone_backend, state): (String, String) = sqlx::query_as(
+            "SELECT clone_backend, state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clone_backend, "recursive_copy");
+        assert_eq!(state, "created");
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_governed_workspace_clone_tears_down_on_ledger_refusal(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-wire-noreg").await;
+        // Deliberately DO NOT issue the clone capability: registration is refused
+        // AFTER the clone is materialized, so the clone must be torn down.
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            force_fallback: true,
+        };
+        let error = super::provision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("capability"), "unexpected error: {error}");
+        // No ungoverned artifact survives: the published clone is gone and the
+        // ledger has no row.
+        assert!(!vault.published_root().join(&scope.clone_slug).exists());
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]
