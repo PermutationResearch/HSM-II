@@ -10,6 +10,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agent_channel::router())
         .merge(bead_correlation::router())
         .merge(bead_outbox::router())
+        .merge(web_run_api::router())
         .merge(dialogue_api::router())
         .merge(board::router())
         .merge(runtime_daemons::router())
