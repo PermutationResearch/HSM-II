@@ -151,6 +151,7 @@ pub mod vcs_backend;
 pub mod vcs_broker;
 mod vcs_rewind;
 pub mod vcs_workspace_ledger;
+pub mod web_run_egress;
 mod work_package_api;
 pub mod work_package_governance;
 pub mod work_packages;
