@@ -15,7 +15,10 @@
       "cheapest_proof": "Configure both vars, issue one search_query call through GET/POST /web-run, and diff the returned citation markers against reference_count()'s expectation (U+E200 'cite' U+E202 <payload> U+E201).",
       "silent_failure_risk": "reference_count() is a byte-exact port of the upstream renderer. If the endpoint renders citations differently, missing_specialized_results() reports false omissions on every specialized call, and since 2026-07-25 that also suppresses belief formation in web_ingest. Fails quietly, and compounds.",
       "verified_by": "direct check this pass",
-      "waiver": "Arc reached 8 slices before this ledger existed. Retained as the worked example that motivated the cap; no further endpoint-facing slice may land before one real call."
+      "waiver": "Arc reached 8 slices before this ledger existed. Retained as the worked example that motivated the cap; no further endpoint-facing slice may land before one real call.",
+      "first_recorded": "2026-07-25",
+      "gap_since": "2026-07-19",
+      "reviewed_on": ""
     },
     {
       "id": "admission-override-mutation",
@@ -28,7 +31,9 @@
       "cheapest_proof": "Against a scratch company: POST overrides {hold}, confirm the read model flips to state 'held', POST overrides/rollback, confirm it clears.",
       "silent_failure_risk": "Low. The refusal path IS proven live (401 unauthenticated, ledger unchanged) and the read path serves 200 through the Console proxy; only the authenticated happy path is unproven.",
       "verified_by": "direct check this pass",
-      "waiver": ""
+      "waiver": "",
+      "first_recorded": "2026-07-25",
+      "reviewed_on": ""
     },
     {
       "id": "stepfunctions-broker",
@@ -41,7 +46,9 @@
       "cheapest_proof": "Point the broker at one deployed state machine and execute a single recovery transcript end to end.",
       "silent_failure_risk": "Unknown until run. The contract is tested against a local model of Step Functions semantics.",
       "verified_by": "direct check this pass",
-      "waiver": ""
+      "waiver": "",
+      "first_recorded": "2026-07-25",
+      "reviewed_on": ""
     },
     {
       "id": "governed-code-mode-worker",
@@ -52,9 +59,13 @@
       "status": "blocked-on-operator",
       "blocker": "Decision TAKEN 2026-07-25 (scoped pilot, not a general backend) and the gate now exists as HSM_CODE_MODE_COMPANIES. Remaining blocker is narrower: name one company in that allowlist and run a single turn against a live executor + DB.",
       "cheapest_proof": "Set HSM_CODE_MODE_COMPANIES to one company id on macOS and run a single governed code-mode turn end to end.",
-      "silent_failure_risk": "The 98.8% prompt-surface reduction measured in code_mode_driver::prompt_size_measurement is STATIC — schema bytes, not live traffic. It is not yet evidence about token cost, latency, or task success, and must not be cited as such until a real turn runs.",
+      "silent_failure_risk": "The 98.8% prompt-surface reduction measured in code_mode_driver::prompt_size_measurement is STATIC \u2014 schema bytes, not live traffic. It is not yet evidence about token cost, latency, or task success, and must not be cited as such until a real turn runs.",
       "verified_by": "direct check this pass",
-      "waiver": ""
+      "waiver": "",
+      "first_recorded": "2026-07-25",
+      "reviewed_on": ""
     }
-  ]
+  ],
+  "stale_after_days": 30,
+  "aging_note": "Age is measured from first_recorded (when the row entered this ledger), not from when the gap began \u2014 the ledger cannot claim to have been watching before it existed. gap_since records the true origin where it is known from commit or bead history. A row older than stale_after_days must carry a reviewed_on within that window: either resolve it or consciously re-affirm it."
 }

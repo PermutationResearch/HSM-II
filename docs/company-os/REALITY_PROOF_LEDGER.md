@@ -29,6 +29,27 @@ productivity rule — it bounds how much work can be built on an unvalidated ass
 that assumption is checked. `web-run-endpoint` reached eight slices; had the cap existed, its
 citation-marker risk would have surfaced at slice two rather than slice eight.
 
+## Aging
+
+Visibility alone decays. A ledger nobody re-reads is the same silent backlog as scattered bead
+comments, just in one file — so rows age and escalate.
+
+- Every row carries `first_recorded`. Age is measured from **when the row entered this ledger**,
+  not when the gap began: the ledger cannot honestly claim to have been watching before it
+  existed. Where the true origin is known from commit or bead history it is recorded separately
+  as `gap_since` (`web-run-endpoint` began 2026-07-19, six days before tracking started).
+- Past `stale_after_days` (30) a row must carry a `reviewed_on` inside that same window. The
+  choice is deliberate: **prove it, or consciously re-affirm that it is still blocked.** Silence
+  is the one thing the contract refuses.
+- A `reviewed_on` that itself falls outside the window stops counting. Re-affirmation expires,
+  so a row cannot be parked once and forgotten.
+- Every run prints `open_rows_by_age`, oldest first. The report is the nag; a row climbing that
+  list is the thing to fix next.
+
+The clock is injectable via `REALITY_PROOF_TODAY=YYYY-MM-DD`. Aging that can only be observed by
+waiting is aging that never gets tested — all four transitions (inside window, escalation,
+re-affirmation, expired re-affirmation) are exercised deliberately rather than in 30 days' time.
+
 ## Status vocabulary
 
 | status | meaning |

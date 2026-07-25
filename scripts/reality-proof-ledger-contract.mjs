@@ -22,6 +22,22 @@ if (!ledger) failures.push("reality proof ledger is missing");
 
 const rows = inventory.rows ?? [];
 const cap = inventory.slice_cap_without_contact;
+const staleAfterDays = inventory.stale_after_days;
+
+// Injectable clock. Aging that can only be observed by waiting is aging that
+// never gets tested, so REALITY_PROOF_TODAY lets the escalation path be
+// exercised deliberately.
+const today = parseDay(process.env.REALITY_PROOF_TODAY) ?? new Date();
+
+function parseDay(value) {
+  if (!value) return null;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function daysBetween(from, to) {
+  return Math.floor((to.getTime() - from.getTime()) / 86_400_000);
+}
 
 // Vacuity guard: an empty inventory would make every assertion below pass
 // while proving nothing.
@@ -31,9 +47,13 @@ if (rows.length === 0) {
 if (!Number.isInteger(cap) || cap < 1) {
   failures.push("slice_cap_without_contact must be a positive integer");
 }
+if (!Number.isInteger(staleAfterDays) || staleAfterDays < 1) {
+  failures.push("stale_after_days must be a positive integer");
+}
 
 const STATUSES = new Set(["blocked-on-operator", "ready-to-prove", "proven"]);
 const seen = new Set();
+const ages = [];
 
 for (const row of rows) {
   const id = row.id ?? "<missing id>";
@@ -88,6 +108,34 @@ for (const row of rows) {
         `land one real call before the next slice, or record why not`,
     );
   }
+
+  // AGING. An open row must not simply sit. Past the staleness window it has to
+  // carry a fresh reviewed_on: either resolve it or consciously re-affirm it.
+  // Without this the ledger becomes the same silent backlog it replaced, just
+  // in one file instead of scattered across bead comments.
+  const recorded = parseDay(row.first_recorded);
+  if (!recorded) {
+    failures.push(`row ${id} has no valid first_recorded (YYYY-MM-DD)`);
+    continue;
+  }
+  const ageDays = daysBetween(recorded, today);
+  if (ageDays < 0) {
+    failures.push(`row ${id} has first_recorded in the future`);
+    continue;
+  }
+  ages.push({ id, ageDays, arc: row.arc, gapSince: row.gap_since ?? null });
+
+  if (ageDays > staleAfterDays) {
+    const reviewed = parseDay(row.reviewed_on);
+    const sinceReview = reviewed ? daysBetween(reviewed, today) : null;
+    if (sinceReview === null || sinceReview > staleAfterDays) {
+      failures.push(
+        `row ${id} has been open ${ageDays} days (stale after ${staleAfterDays}) with ` +
+          `${reviewed ? `no review in ${sinceReview} days` : "no reviewed_on"} — ` +
+          `prove it, or set reviewed_on to re-affirm that it is still deliberately blocked`,
+      );
+    }
+  }
 }
 
 // The cap must actually be reachable by the current data, otherwise the rule is
@@ -96,6 +144,18 @@ if (rows.length > 0 && !rows.some((row) => (row.slices_without_contact ?? 0) >= 
   failures.push("no row is at or past the cap; the cap check never exercises");
 }
 
+// Oldest first: the report itself is the nag. A row that keeps climbing this
+// list is the thing to fix next.
+ages.sort((a, b) => b.ageDays - a.ageDays);
+const open_rows_by_age = ages.map((row) => ({
+  id: row.id,
+  arc: row.arc,
+  days_open: row.ageDays,
+  ...(row.gapSince ? { gap_began: row.gapSince } : {}),
+}));
+
 const passed = failures.length === 0;
-process.stdout.write(`${JSON.stringify({ passed, failures }, null, 2)}\n`);
+process.stdout.write(
+  `${JSON.stringify({ passed, stale_after_days: staleAfterDays, open_rows_by_age, failures }, null, 2)}\n`,
+);
 process.exit(passed ? 0 : 1);
