@@ -1,0 +1,60 @@
+{
+  "schema": "company_os.reality_proof_inventory.v1",
+  "measured_on": "2026-07-25",
+  "slice_cap_without_contact": 2,
+  "note": "Arcs whose code has never been exercised against the real external thing it targets. Live-PostgreSQL integration tests do NOT count as contact: a fixture encodes what we believe the dependency does, so a green suite proves internal consistency, not external correctness. Re-measure before acting; slice counts are evidence for ordering, not live state.",
+  "rows": [
+    {
+      "id": "web-run-endpoint",
+      "arc": "hsm-nanocodex-web-search-verticals-aua",
+      "external_dependency": "the operator's reimplemented /v1/alpha/search-style web.run endpoint",
+      "slices_without_contact": 8,
+      "real_calls": 0,
+      "status": "blocked-on-operator",
+      "blocker": "HSM_WEB_RUN_ENDPOINT and HSM_WEB_RUN_API_KEY are set in no env file and no shell env; verified 2026-07-25.",
+      "cheapest_proof": "Configure both vars, issue one search_query call through GET/POST /web-run, and diff the returned citation markers against reference_count()'s expectation (U+E200 'cite' U+E202 <payload> U+E201).",
+      "silent_failure_risk": "reference_count() is a byte-exact port of the upstream renderer. If the endpoint renders citations differently, missing_specialized_results() reports false omissions on every specialized call, and since 2026-07-25 that also suppresses belief formation in web_ingest. Fails quietly, and compounds.",
+      "verified_by": "direct check this pass",
+      "waiver": "Arc reached 8 slices before this ledger existed. Retained as the worked example that motivated the cap; no further endpoint-facing slice may land before one real call."
+    },
+    {
+      "id": "admission-override-mutation",
+      "arc": "hsm-agent-flywheel-operator-rollout-bat",
+      "external_dependency": "an authenticated owner/admin principal performing a real hold -> rollback round-trip",
+      "slices_without_contact": 2,
+      "real_calls": 0,
+      "status": "blocked-on-operator",
+      "blocker": "Needs an owner/admin principal token and mutates live company state, so it is the operator's call which task is safe to hold.",
+      "cheapest_proof": "Against a scratch company: POST overrides {hold}, confirm the read model flips to state 'held', POST overrides/rollback, confirm it clears.",
+      "silent_failure_risk": "Low. The refusal path IS proven live (401 unauthenticated, ledger unchanged) and the read path serves 200 through the Console proxy; only the authenticated happy path is unproven.",
+      "verified_by": "direct check this pass",
+      "waiver": ""
+    },
+    {
+      "id": "stepfunctions-broker",
+      "arc": "hsm-exact-provider-turn-recovery-e4q",
+      "external_dependency": "an installed AWS Step Functions state machine",
+      "slices_without_contact": 1,
+      "real_calls": 0,
+      "status": "blocked-on-operator",
+      "blocker": "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_DEFAULT_REGION ARE present in .env (verified 2026-07-25), but no state-machine ARN target is configured. The blocker is a deployed target, not credentials -- narrower than the bead records.",
+      "cheapest_proof": "Point the broker at one deployed state machine and execute a single recovery transcript end to end.",
+      "silent_failure_risk": "Unknown until run. The contract is tested against a local model of Step Functions semantics.",
+      "verified_by": "direct check this pass",
+      "waiver": ""
+    },
+    {
+      "id": "governed-code-mode-worker",
+      "arc": "hsm-nanocodex-mcp-tool-search-ls8",
+      "external_dependency": "a live executor + database running GovernedCodeModeSession as a real worker backend",
+      "slices_without_contact": 1,
+      "real_calls": 0,
+      "status": "blocked-on-operator",
+      "blocker": "Product decision under runtime-consolidation governance, plus a backend flag. GovernedCodeModeSession is referenced by no module other than its own (verified 2026-07-25), so it has never served traffic.",
+      "cheapest_proof": "Enable the backend flag for one company and run a single governed code-mode turn end to end.",
+      "silent_failure_risk": "The prompt-size win the arc exists to deliver is unmeasured until real traffic runs through it.",
+      "verified_by": "direct check this pass",
+      "waiver": ""
+    }
+  ]
+}

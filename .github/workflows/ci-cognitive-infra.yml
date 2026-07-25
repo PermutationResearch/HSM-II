@@ -33,6 +33,8 @@ jobs:
         run: node scripts/runtime-inventory-contract.mjs
       - name: Runtime removal ledger contract
         run: node scripts/runtime-removal-ledger-contract.mjs
+      - name: Reality proof ledger contract
+        run: node scripts/reality-proof-ledger-contract.mjs
       - name: Run library tests
         run: cargo test --lib
 
