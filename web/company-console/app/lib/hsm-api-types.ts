@@ -433,6 +433,70 @@ export type HsmAdmissionCoordination = {
   channels: HsmAdmissionCoordinationChannel[];
 };
 
+/** `GET /api/company/companies/:id/admission-control/selection-decisions` */
+export type HsmAdmissionSelectionDecision = {
+  decision_id: string;
+  task_id: string;
+  agent_ref: string | null;
+  selector_version: string;
+  score: number;
+  score_components: Record<string, unknown>;
+  required_skills: unknown;
+  matched_skills: unknown;
+  capability_fit: string;
+  recommendation: Record<string, unknown>;
+  receipt_id: string;
+  at: string;
+};
+
+export type HsmAdmissionSelection = {
+  schema: "company_os.admission_selection.v1";
+  window_hours: number;
+  truncated: boolean;
+  decisions: HsmAdmissionSelectionDecision[];
+};
+
+/** `GET /api/company/companies/:id/admission-control/claims` */
+export type HsmAdmissionClaim = {
+  decision_id: string;
+  operation_id: string;
+  task_id: string;
+  score: number;
+  capability_fit: string;
+  operation: string;
+  operation_status: string;
+  claimed_at: string;
+};
+
+export type HsmAdmissionClaims = {
+  schema: "company_os.admission_claims.v1";
+  window_hours: number;
+  truncated: boolean;
+  claims: HsmAdmissionClaim[];
+};
+
+/** `GET /api/company/companies/:id/admission-control/memory-evidence` */
+export type HsmAdmissionMemoryEvidenceItem = {
+  evidence_id: string;
+  bead_id: string;
+  task_id: string;
+  snapshot_digest: string;
+  source_revision: string;
+  gate_summary: Record<string, unknown>;
+  capacity_summary: Record<string, unknown>;
+  receipt_id: string;
+  captured_at: string;
+  expires_at: string;
+  stale: boolean;
+};
+
+export type HsmAdmissionMemoryEvidence = {
+  schema: "company_os.admission_memory_evidence.v1";
+  window_hours: number;
+  truncated: boolean;
+  evidence: HsmAdmissionMemoryEvidenceItem[];
+};
+
 /** `GET /api/company/companies/:id/spend/summary` */
 export type HsmSpendSummaryRow = {
   company_id: string;

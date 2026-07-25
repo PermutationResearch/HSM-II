@@ -18,6 +18,9 @@ import {
   useAdmissionControl,
   useAdmissionCoordinationEvidence,
   useAdmissionLeaseConflicts,
+  useAdmissionSelectionDecisions,
+  useAdmissionClaims,
+  useAdmissionMemoryEvidence,
   useConfirmAdmissionPolicy,
   usePreviewAdmissionPolicy,
 } from "@/app/lib/hsm-queries";
@@ -99,6 +102,9 @@ export default function WorkspaceMissionControlPage() {
   const admission = useAdmissionControl(apiBase, companyId, agentRef);
   const leaseEvidence = useAdmissionLeaseConflicts(apiBase, companyId);
   const coordinationEvidence = useAdmissionCoordinationEvidence(apiBase, companyId);
+  const selectionEvidence = useAdmissionSelectionDecisions(apiBase, companyId);
+  const claimsEvidence = useAdmissionClaims(apiBase, companyId);
+  const memoryEvidence = useAdmissionMemoryEvidence(apiBase, companyId);
   const preview = usePreviewAdmissionPolicy(apiBase, companyId ?? "");
   const confirm = useConfirmAdmissionPolicy(apiBase, companyId ?? "");
   const [autonomyEnabled, setAutonomyEnabled] = useState(false);
@@ -441,6 +447,134 @@ export default function WorkspaceMissionControlPage() {
                 ) : (
                   <p className="text-muted-foreground">No channel activity in the window.</p>
                 )
+              ) : null}
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      <section aria-labelledby="selector-evidence-title" className="space-y-4" data-testid="admission-selector-evidence">
+        <div>
+          <h2 id="selector-evidence-title" className="text-lg font-semibold">Selector decision evidence</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Why the explainable selector admitted each candidate, which decisions became claims, and the memory
+            snapshots they rested on. Advisory only; chat and presence never grant authority, and these views change nothing.
+          </p>
+        </div>
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Card className="border-admin-border bg-card/80" data-testid="admission-selection-evidence">
+            <CardHeader>
+              <CardTitle className="text-base">Score explanations</CardTitle>
+              <CardDescription>Recent capability-aware selection decisions and why they scored.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              {selectionEvidence.isLoading ? <p className="text-muted-foreground">Checking selection decisions…</p> : null}
+              {selectionEvidence.error ? (
+                <p role="alert" className="text-destructive">
+                  {selectionEvidence.error instanceof Error ? selectionEvidence.error.message : String(selectionEvidence.error)}
+                </p>
+              ) : null}
+              {selectionEvidence.data ? (
+                <>
+                  {selectionEvidence.data.truncated ? <Badge variant="outline">Truncated list</Badge> : null}
+                  {selectionEvidence.data.decisions.length ? (
+                    <ul className="space-y-2">
+                      {selectionEvidence.data.decisions.map((decision) => (
+                        <li key={decision.decision_id} className="space-y-1 border-t border-admin-border pt-2 first:border-t-0 first:pt-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="outline">score {decision.score}</Badge>
+                            <span className="text-xs text-muted-foreground">
+                              fit {decision.capability_fit} · {decision.selector_version}
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {decision.agent_ref ? `agent ${decision.agent_ref} · ` : ""}
+                            {new Date(decision.at).toLocaleTimeString()}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">No selection decisions in the window.</p>
+                  )}
+                </>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card className="border-admin-border bg-card/80" data-testid="admission-claims-evidence">
+            <CardHeader>
+              <CardTitle className="text-base">Claims</CardTitle>
+              <CardDescription>Which scored decisions became claimed operations, and how they resolved.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              {claimsEvidence.isLoading ? <p className="text-muted-foreground">Checking claim handoffs…</p> : null}
+              {claimsEvidence.error ? (
+                <p role="alert" className="text-destructive">
+                  {claimsEvidence.error instanceof Error ? claimsEvidence.error.message : String(claimsEvidence.error)}
+                </p>
+              ) : null}
+              {claimsEvidence.data ? (
+                <>
+                  {claimsEvidence.data.truncated ? <Badge variant="outline">Truncated list</Badge> : null}
+                  {claimsEvidence.data.claims.length ? (
+                    <ul className="space-y-2">
+                      {claimsEvidence.data.claims.map((claim) => (
+                        <li key={claim.operation_id} className="space-y-1 border-t border-admin-border pt-2 first:border-t-0 first:pt-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="outline">{claim.operation}</Badge>
+                            <Badge variant={claim.operation_status === "applied" ? "outline" : "destructive"}>
+                              {claim.operation_status}
+                            </Badge>
+                            <span className="text-xs text-muted-foreground">score {claim.score}</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            claimed {new Date(claim.claimed_at).toLocaleTimeString()}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">No claim handoffs in the window.</p>
+                  )}
+                </>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card className="border-admin-border bg-card/80" data-testid="admission-memory-evidence">
+            <CardHeader>
+              <CardTitle className="text-base">Memory evidence</CardTitle>
+              <CardDescription>Gate and capacity snapshots behind selection, with freshness.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              {memoryEvidence.isLoading ? <p className="text-muted-foreground">Checking memory evidence…</p> : null}
+              {memoryEvidence.error ? (
+                <p role="alert" className="text-destructive">
+                  {memoryEvidence.error instanceof Error ? memoryEvidence.error.message : String(memoryEvidence.error)}
+                </p>
+              ) : null}
+              {memoryEvidence.data ? (
+                <>
+                  {memoryEvidence.data.truncated ? <Badge variant="outline">Truncated list</Badge> : null}
+                  {memoryEvidence.data.evidence.length ? (
+                    <ul className="space-y-2">
+                      {memoryEvidence.data.evidence.map((item) => (
+                        <li key={item.evidence_id} className="space-y-1 border-t border-admin-border pt-2 first:border-t-0 first:pt-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium">{item.bead_id}</span>
+                            {item.stale ? <Badge variant="destructive">stale</Badge> : <Badge variant="outline">fresh</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            captured {new Date(item.captured_at).toLocaleTimeString()} · rev {item.source_revision}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">No memory evidence in the window.</p>
+                  )}
+                </>
               ) : null}
             </CardContent>
           </Card>

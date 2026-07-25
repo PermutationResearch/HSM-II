@@ -40,6 +40,9 @@ import type {
   HsmAdmissionControl,
   HsmAdmissionCoordination,
   HsmAdmissionLeaseConflicts,
+  HsmAdmissionSelection,
+  HsmAdmissionClaims,
+  HsmAdmissionMemoryEvidence,
   HsmAdmissionPolicyInput,
   HsmAdmissionPolicyPreview,
   HsmCompanyHealth,
@@ -696,6 +699,54 @@ export function useAdmissionCoordinationEvidence(apiBase: string, companyId: str
       const j = await readJsonObject(r);
       if (!r.ok) throw new Error(getErrorMessage(j, `admission coordination-evidence ${r.status}`));
       return j as HsmAdmissionCoordination;
+    },
+    enabled: !!companyId,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionSelectionDecisions(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-selection-decisions", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/selection-decisions`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission selection-decisions ${r.status}`));
+      return j as HsmAdmissionSelection;
+    },
+    enabled: !!companyId,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionClaims(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-claims", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/claims`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission claims ${r.status}`));
+      return j as HsmAdmissionClaims;
+    },
+    enabled: !!companyId,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionMemoryEvidence(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-memory-evidence", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/memory-evidence`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission memory-evidence ${r.status}`));
+      return j as HsmAdmissionMemoryEvidence;
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
