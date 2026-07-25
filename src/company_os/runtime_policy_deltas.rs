@@ -194,6 +194,29 @@ struct VerifyDeltaBody {
     notes: Option<String>,
 }
 
+/// A verifier identity must be **asserted**, never defaulted.
+///
+/// This previously fell back to `"operator"`, which
+/// [`separate_verifier::is_platform_operator`] treats as a tie-breaking platform
+/// actor and waves through. Omitting the field therefore turned the
+/// separate-verifier gate off, letting whoever proposed a delta verify it by
+/// sending an empty body. Defaulting an identity that exists solely to be
+/// compared against another identity is never correct.
+fn required_verifier(supplied: Option<&str>) -> Result<&str, (StatusCode, Json<Value>)> {
+    supplied
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "verifier_required",
+                    "message": "verify requires an explicit verifier; it is checked against the proposer and must never be defaulted",
+                })),
+            )
+        })
+}
+
 async fn verify_runtime_policy_delta(
     State(st): State<ConsoleState>,
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
@@ -203,12 +226,7 @@ async fn verify_runtime_policy_delta(
         return Err(no_db());
     };
 
-    let verifier = body
-        .verifier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
+    let verifier = required_verifier(body.verifier.as_deref())?;
 
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT status, proposed_by FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2",
@@ -426,4 +444,47 @@ fn clean_required<'a>(
         ));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_verifier_must_be_asserted_not_defaulted() {
+        // The regression this guards: an omitted verifier used to default to
+        // "operator", which the separate-verifier rule treats as a platform
+        // actor and waves through — so a proposer could verify their own
+        // runtime policy delta by sending an empty body.
+        for omitted in [None, Some(""), Some("   ")] {
+            let refused = required_verifier(omitted);
+            assert!(refused.is_err(), "verifier {omitted:?} must be refused");
+            assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(
+            required_verifier(Some("  reviewer-b ")).unwrap(),
+            "reviewer-b"
+        );
+    }
+
+    #[test]
+    fn defaulting_to_a_platform_name_would_have_bypassed_the_gate() {
+        // Pins WHY the default was unsafe rather than merely that it is gone:
+        // the old fallback value is on the bypass list, so the gate could not
+        // have caught a self-verification.
+        assert!(separate_verifier::is_platform_operator("operator"));
+        assert!(
+            separate_verifier::require_distinct_verifier("operator", "codex", "regression").is_ok(),
+            "a platform-operator verifier bypasses the distinctness check"
+        );
+        // With a real, distinct identity the gate does its job in both directions.
+        assert!(
+            separate_verifier::require_distinct_verifier("codex", "codex", "regression").is_err(),
+            "self-verification by a non-platform actor must be refused"
+        );
+        assert!(
+            separate_verifier::require_distinct_verifier("reviewer-b", "codex", "regression")
+                .is_ok()
+        );
+    }
 }
