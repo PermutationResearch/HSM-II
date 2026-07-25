@@ -957,6 +957,76 @@ async fn admission_claims(
     })))
 }
 
+const MEMORY_EVIDENCE_SCHEMA: &str = "company_os.admission_memory_evidence.v1";
+const MAX_EVIDENCE_ROWS: i64 = 100;
+const EVIDENCE_WINDOW_HOURS: i32 = 24;
+
+/// Recent bounded memory/outcome evidence snapshots the selector captured for a
+/// bead: the gate and capacity summaries, the snapshot digest, and freshness
+/// (whether the captured evidence has expired). This is what an operator
+/// inspects to judge whether a selection rested on live or stale context.
+/// Metadata only (structured summaries, digests, timestamps — no bodies); shared
+/// by handler and test.
+async fn bead_evidence_rows(pool: &PgPool, company_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, bead_id, task_id, snapshot_digest, source_revision,
+                gate_summary, capacity_summary, receipt_id,
+                captured_at, expires_at, (expires_at < now()) AS stale
+           FROM company_flywheel_bead_evidence
+          WHERE company_id = $1
+            AND created_at > now() - make_interval(hours => $3)
+          ORDER BY created_at DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_EVIDENCE_ROWS)
+    .bind(EVIDENCE_WINDOW_HOURS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            json!({
+                "evidence_id": row.get::<Uuid, _>("id"),
+                "bead_id": row.get::<String, _>("bead_id"),
+                "task_id": row.get::<Uuid, _>("task_id"),
+                "snapshot_digest": row.get::<String, _>("snapshot_digest"),
+                "source_revision": row.get::<String, _>("source_revision"),
+                "gate_summary": row.get::<SqlxJson<Value>, _>("gate_summary").0,
+                "capacity_summary": row.get::<SqlxJson<Value>, _>("capacity_summary").0,
+                "receipt_id": row.get::<Uuid, _>("receipt_id"),
+                "captured_at": row.get::<chrono::DateTime<chrono::Utc>, _>("captured_at"),
+                "expires_at": row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at"),
+                "stale": row.get::<bool, _>("stale"),
+            })
+        })
+        .collect())
+}
+
+/// Operator projection of the selector's bounded memory evidence (bead
+/// hsm-agent-flywheel-operator-rollout-bat): the gate/capacity snapshots behind
+/// selection, with an explicit freshness flag so an operator can spot a decision
+/// that rested on expired context. Read-only and advisory.
+async fn admission_memory_evidence(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let evidence = bead_evidence_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": MEMORY_EVIDENCE_SCHEMA,
+        "window_hours": EVIDENCE_WINDOW_HOURS,
+        // Truncation is explicit, never silent.
+        "truncated": evidence.len() as i64 == MAX_EVIDENCE_ROWS,
+        "evidence": evidence,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -986,6 +1056,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/claims",
             get(admission_claims),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/memory-evidence",
+            get(admission_memory_evidence),
         )
 }
 
@@ -1287,7 +1361,7 @@ mod coordination_evidence_tests {
 
 #[cfg(test)]
 mod selection_decision_tests {
-    use super::{claim_handoff_rows, selection_decision_rows};
+    use super::{bead_evidence_rows, claim_handoff_rows, selection_decision_rows};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -1427,6 +1501,69 @@ mod selection_decision_tests {
         // Tenant isolation: another company sees none of these handoffs.
         let other = company(&pool).await;
         assert!(claim_handoff_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn memory_evidence_projects_summaries_and_freshness(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Evidence task', 1) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("task");
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+                 (company_id, actor, action, subject_type, subject_id)
+               VALUES ($1, 'selector', 'flywheel_evidence', 'task', $2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("receipt");
+        // A fresh snapshot and an expired one (both within the capture window).
+        sqlx::query(
+            r#"INSERT INTO company_flywheel_bead_evidence
+                 (company_id, bead_id, task_id, snapshot_digest, captured_at, expires_at,
+                  gate_summary, capacity_summary, source_revision, recorded_by, receipt_id)
+               VALUES
+                 ($1, 'bead-fresh', $2, $3, now(), now() + interval '1 hour',
+                  '{"passed":3,"failed":0}'::jsonb, '{"slots":2}'::jsonb, 'rev-1', 'selector', $4),
+                 ($1, 'bead-stale', $2, $3, now() - interval '2 hours', now() - interval '1 hour',
+                  '{"passed":1,"failed":1}'::jsonb, '{"slots":0}'::jsonb, 'rev-1', 'selector', $4)"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind("0".repeat(64))
+        .bind(receipt_id)
+        .execute(&pool)
+        .await
+        .expect("evidence");
+
+        let rows = bead_evidence_rows(&pool, company_id).await.expect("rows");
+        assert_eq!(rows.len(), 2);
+        let by_bead: std::collections::HashMap<String, &serde_json::Value> = rows
+            .iter()
+            .map(|row| (row["bead_id"].as_str().unwrap().to_string(), row))
+            .collect();
+        // The operator sees the gate/capacity summaries and an explicit freshness
+        // flag distinguishing live from expired evidence.
+        let fresh = by_bead["bead-fresh"];
+        assert_eq!(fresh["stale"], false);
+        assert_eq!(fresh["gate_summary"]["passed"], 3);
+        assert_eq!(fresh["capacity_summary"]["slots"], 2);
+        assert_eq!(fresh["snapshot_digest"].as_str().unwrap().len(), 64);
+        assert_eq!(by_bead["bead-stale"]["stale"], true);
+
+        // Tenant isolation.
+        let other = company(&pool).await;
+        assert!(bead_evidence_rows(&pool, other)
             .await
             .expect("foreign rows")
             .is_empty());
