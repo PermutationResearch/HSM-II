@@ -1,0 +1,15 @@
+# The ONE list of environment files Company OS reads, in precedence order
+# (later files win). Both the Rust config contract
+# (src/company_os/config_contract.rs) and the shell launchers read this file, so
+# "which env files does this entrypoint load?" is no longer a per-script
+# decision.
+#
+# This list exists because it was previously duplicated: company-os-up.sh read
+# two files and open-br-bv-tldraw.sh read three. The Beads executor credential
+# lives in the third, so a server started by the launcher came up without it and
+# every governed evidence write returned 401 — hours before the symptom showed.
+#
+# Blank lines and #-comments are ignored. Paths are relative to the repo root.
+.env
+web/company-console/.env.local
+.env.br-bv.local

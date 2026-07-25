@@ -74,18 +74,39 @@ redact_database_url() {
   fi
 }
 
-if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" && -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$ROOT/.env"
-  set +a
-fi
 CC="${CC:-$ROOT/web/company-console}"
-if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" && -f "$CC/.env.local" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$CC/.env.local"
-  set +a
+# Env files come from the shared contract (config/env-files.txt), read by this
+# script, the br/bv opener, and the Rust binary alike. This list used to be
+# hardcoded per script: company-os-up.sh read two files and open-br-bv-tldraw.sh
+# read three, so a server started here came up without the Beads executor
+# credential from .env.br-bv.local and answered 401 to every governed evidence
+# write. Add a file to config/env-files.txt, never to one launcher.
+if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
+  _env_list="$ROOT/config/env-files.txt"
+  if [[ -f "$_env_list" ]]; then
+    while IFS= read -r _env_rel; do
+      _env_rel="${_env_rel%%#*}"
+      _env_rel="$(printf '%s' "$_env_rel" | awk '{$1=$1;print}')"
+      [[ -n "$_env_rel" ]] || continue
+      [[ -f "$ROOT/$_env_rel" ]] || continue
+      set -a
+      # shellcheck disable=SC1090
+      . "$ROOT/$_env_rel"
+      set +a
+    done < "$_env_list"
+    unset _env_rel
+  else
+    echo "warning: $_env_list is missing; falling back to .env and Console .env.local only" >&2
+    for _env_fallback in "$ROOT/.env" "$CC/.env.local"; do
+      [[ -f "$_env_fallback" ]] || continue
+      set -a
+      # shellcheck disable=SC1090
+      . "$_env_fallback"
+      set +a
+    done
+    unset _env_fallback
+  fi
+  unset _env_list
 fi
 
 # Parent-shell / CLI preset wins over .env.local Ollama defaults (e.g. OpenRouter :free stack).

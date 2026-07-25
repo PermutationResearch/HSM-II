@@ -34,14 +34,33 @@ caller_console_url="${HSM_CONSOLE_URL:-}"
 caller_company_id="${HSM_COMPANY_ID:-}"
 caller_principal_token="${HSM_PRINCIPAL_TOKEN:-}"
 caller_agent_ref="${HSM_FLYWHEEL_AGENT_REF:-}"
-for env_file in "$repo_root/.env" "$repo_root/web/company-console/.env.local" "$repo_root/.env.br-bv.local"; do
-  if [[ -f "$env_file" ]]; then
+# Env files come from the shared contract (config/env-files.txt) rather than a
+# list hardcoded here, so this opener and company-os-up.sh can never disagree
+# about which files exist — the disagreement that previously left a launched
+# server without the Beads executor credential.
+env_list="$repo_root/config/env-files.txt"
+if [[ -f "$env_list" ]]; then
+  while IFS= read -r env_rel; do
+    env_rel="${env_rel%%#*}"
+    env_rel="$(printf '%s' "$env_rel" | awk '{$1=$1;print}')"
+    [[ -n "$env_rel" ]] || continue
+    [[ -f "$repo_root/$env_rel" ]] || continue
     set -a
     # shellcheck disable=SC1090
-    . "$env_file"
+    . "$repo_root/$env_rel"
     set +a
-  fi
-done
+  done < "$env_list"
+else
+  printf 'warning: %s is missing; falling back to the historical three-file list\n' "$env_list" >&2
+  for env_file in "$repo_root/.env" "$repo_root/web/company-console/.env.local" "$repo_root/.env.br-bv.local"; do
+    if [[ -f "$env_file" ]]; then
+      set -a
+      # shellcheck disable=SC1090
+      . "$env_file"
+      set +a
+    fi
+  done
+fi
 [[ -z "$caller_console_url" ]] || export HSM_CONSOLE_URL="$caller_console_url"
 [[ -z "$caller_company_id" ]] || export HSM_COMPANY_ID="$caller_company_id"
 [[ -z "$caller_principal_token" ]] || export HSM_PRINCIPAL_TOKEN="$caller_principal_token"

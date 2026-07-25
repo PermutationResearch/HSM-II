@@ -39,6 +39,10 @@ struct Args {
     /// Apply Company OS migrations and exit without starting HTTP or background workers.
     #[arg(long = "migrate-only")]
     migrate_only: bool,
+    /// Print the resolved configuration contract (which env files are read, and
+    /// which declared variables they supply) and exit. Values are never printed.
+    #[arg(long = "config-check")]
+    config_check: bool,
 }
 
 #[tokio::main]
@@ -49,12 +53,32 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    // Load `.env` from the package root (workspace root), not the shell cwd — so
-    // `HSM_COMPANY_OS_DATABASE_URL` is found even when the binary is started from e.g. `web/company-console`.
-    let repo_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
-    if repo_env.is_file() {
-        if let Err(e) = dotenvy::from_path(&repo_env) {
-            tracing::warn!(path = %repo_env.display(), error = %e, "failed to parse repo-root .env");
+    // Load EVERY env file in the shared contract, from the package root rather
+    // than the shell cwd, so `HSM_COMPANY_OS_DATABASE_URL` is found even when
+    // started from e.g. `web/company-console`.
+    //
+    // This used to load only `.env`, which meant the server never read
+    // `.env.br-bv.local` however it was launched — it worked solely because a
+    // wrapper script happened to export the extras. A server started any other
+    // way came up without the Beads executor credential and answered 401 to
+    // every governed evidence write. The file list now lives in one place
+    // (`config/env-files.txt`) that the shell launchers read too.
+    //
+    // Iterated in REVERSE because `dotenvy::from_path` never overrides an
+    // already-set variable: applying the last-listed file first makes it win
+    // among files, while the ambient process environment still beats them all.
+    // That is exactly the precedence `config_contract::resolve` reports.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for relative in hyper_stigmergy::company_os::config_contract::env_files(repo_root)
+        .iter()
+        .rev()
+    {
+        let path = repo_root.join(relative);
+        if !path.is_file() {
+            continue;
+        }
+        if let Err(e) = dotenvy::from_path(&path) {
+            tracing::warn!(path = %path.display(), error = %e, "failed to parse env file");
         }
     }
     // Optional: `.env` in the current working directory (only fills vars still unset).
@@ -65,6 +89,21 @@ async fn main() -> anyhow::Result<()> {
     let _telemetry_session = hyper_stigmergy::telemetry::start_session_guard();
 
     let args = Args::parse();
+
+    // Diagnostic-only: report configuration resolution and exit before any
+    // database, migration, or HTTP work.
+    if args.config_check {
+        use hyper_stigmergy::company_os::config_contract;
+        let reports = config_contract::resolve(repo_root);
+        print!(
+            "{}",
+            config_contract::render_report(&reports, &config_contract::env_files(repo_root))
+        );
+        let unsatisfied = reports.iter().filter(|r| r.is_unsatisfied()).count();
+        // Non-zero exit so a launcher or CI step can gate on this.
+        std::process::exit(if unsatisfied == 0 { 0 } else { 1 });
+    }
+
     let home = resolve_hsmii_home(args.config, args.hsm_profile.as_deref());
 
     let company_db = if args.migrate_only {
@@ -83,10 +122,17 @@ async fn main() -> anyhow::Result<()> {
     if company_db.is_some() {
         tracing::info!("Company OS: PostgreSQL connected");
     } else {
+        let env_files = hyper_stigmergy::company_os::config_contract::env_files(repo_root);
+        let present: Vec<String> = env_files
+            .iter()
+            .map(|relative| {
+                let exists = repo_root.join(relative).is_file();
+                format!("{relative}{}", if exists { "" } else { " (absent)" })
+            })
+            .collect();
         tracing::info!(
-            repo_env_path = %repo_env.display(),
-            repo_env_exists = repo_env.is_file(),
-            "Company OS: disabled — set non-empty HSM_COMPANY_OS_DATABASE_URL in repo-root .env (see .env.example) or export it, then restart hsm_console"
+            env_files = %present.join(", "),
+            "Company OS: disabled — set non-empty HSM_COMPANY_OS_DATABASE_URL in one of the contract env files (see .env.example) or export it, then restart hsm_console. Run with --config-check to see how every declared variable resolves."
         );
     }
 
