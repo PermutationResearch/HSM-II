@@ -886,6 +886,77 @@ async fn admission_selection_decisions(
     })))
 }
 
+const CLAIM_SCHEMA: &str = "company_os.admission_claims.v1";
+const MAX_CLAIM_ROWS: i64 = 100;
+const CLAIM_WINDOW_HOURS: i32 = 24;
+
+/// Recent claim handoffs: which selection decisions were actually claimed into a
+/// bead-outbox operation, and that operation's status. This is the
+/// candidate -> claim -> outcome bridge an operator watches to see whether a
+/// scored admission became real governed work. Metadata only (ids, score, fit,
+/// operation kind/status, timestamps — no bodies); shared by handler and test.
+async fn claim_handoff_rows(pool: &PgPool, company_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT h.decision_id, h.operation_id, h.created_at AS claimed_at,
+                d.task_id, d.score, d.capability_fit,
+                op.operation, op.status AS operation_status
+           FROM company_flywheel_claim_handoffs h
+           JOIN company_flywheel_selection_decisions d
+             ON d.company_id = h.company_id AND d.id = h.decision_id
+           JOIN company_bead_outbox_operations op
+             ON op.company_id = h.company_id AND op.id = h.operation_id
+          WHERE h.company_id = $1
+            AND h.created_at > now() - make_interval(hours => $3)
+          ORDER BY h.created_at DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_CLAIM_ROWS)
+    .bind(CLAIM_WINDOW_HOURS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            json!({
+                "decision_id": row.get::<Uuid, _>("decision_id"),
+                "operation_id": row.get::<Uuid, _>("operation_id"),
+                "task_id": row.get::<Uuid, _>("task_id"),
+                "score": row.get::<i64, _>("score"),
+                "capability_fit": row.get::<String, _>("capability_fit"),
+                "operation": row.get::<String, _>("operation"),
+                "operation_status": row.get::<String, _>("operation_status"),
+                "claimed_at": row.get::<chrono::DateTime<chrono::Utc>, _>("claimed_at"),
+            })
+        })
+        .collect())
+}
+
+/// Operator projection of selection -> claim handoffs (bead
+/// hsm-agent-flywheel-operator-rollout-bat): which scored decisions became
+/// claimed bead-outbox operations and how those operations resolved. Read-only
+/// and advisory — the handoffs are append-only ledger rows and this view grants
+/// no authority.
+async fn admission_claims(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let claims = claim_handoff_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": CLAIM_SCHEMA,
+        "window_hours": CLAIM_WINDOW_HOURS,
+        // Truncation is explicit, never silent.
+        "truncated": claims.len() as i64 == MAX_CLAIM_ROWS,
+        "claims": claims,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -911,6 +982,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/selection-decisions",
             get(admission_selection_decisions),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/claims",
+            get(admission_claims),
         )
 }
 
@@ -1212,7 +1287,7 @@ mod coordination_evidence_tests {
 
 #[cfg(test)]
 mod selection_decision_tests {
-    use super::selection_decision_rows;
+    use super::{claim_handoff_rows, selection_decision_rows};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -1228,7 +1303,9 @@ mod selection_decision_tests {
         .expect("company")
     }
 
-    async fn seed_decision(pool: &PgPool, company_id: Uuid, score: i64) {
+    /// Seeds a selection decision and returns (decision_id, task_id, receipt_id)
+    /// so a claim-handoff test can link it to a claimed operation.
+    async fn seed_decision(pool: &PgPool, company_id: Uuid, score: i64) -> (Uuid, Uuid, Uuid) {
         let task_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO tasks (company_id, title, display_number)
                VALUES ($1, 'Selection task', 1) RETURNING id"#,
@@ -1248,23 +1325,25 @@ mod selection_decision_tests {
         .fetch_one(pool)
         .await
         .expect("receipt");
-        sqlx::query(
+        let decision_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_flywheel_selection_decisions
                  (company_id, task_id, agent_ref, idempotency_key, selector_version,
                   score, score_components, required_skills, matched_skills,
                   capability_fit, recommendation, created_by, receipt_id)
                VALUES ($1, $2, 'codex', $3, 'selector-v1', $4,
                   '{"skill":50,"recency":37}'::jsonb, '["rust"]'::jsonb, '["rust"]'::jsonb,
-                  'exact', '{"admit":true}'::jsonb, 'selector', $5)"#,
+                  'exact', '{"admit":true}'::jsonb, 'selector', $5)
+               RETURNING id"#,
         )
         .bind(company_id)
         .bind(task_id)
         .bind(format!("idem-{}", Uuid::new_v4()))
         .bind(score)
         .bind(receipt_id)
-        .execute(pool)
+        .fetch_one(pool)
         .await
         .expect("decision");
+        (decision_id, task_id, receipt_id)
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1295,6 +1374,59 @@ mod selection_decision_tests {
         // A second company sees none of the first's decisions.
         let other = company(&pool).await;
         assert!(selection_decision_rows(&pool, other)
+            .await
+            .expect("foreign rows")
+            .is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn claim_handoffs_project_decision_to_operation(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let (decision_id, task_id, receipt_id) = seed_decision(&pool, company_id, 91).await;
+        // The decision is claimed into a bead-outbox operation.
+        let operation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_operations
+                 (company_id, bead_id, task_id, operation, idempotency_key,
+                  request_hash, status, receipt_id, created_by)
+               VALUES ($1, 'bead-1', $2, 'claim', 'op-idem-1', 'hash-1', 'applied', $3, 'selector')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("operation");
+        sqlx::query(
+            "INSERT INTO company_flywheel_claim_handoffs (decision_id, company_id, operation_id)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(decision_id)
+        .bind(company_id)
+        .bind(operation_id)
+        .execute(&pool)
+        .await
+        .expect("handoff");
+
+        let rows = claim_handoff_rows(&pool, company_id).await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        // The operator sees the candidate -> claim -> outcome bridge.
+        assert_eq!(
+            row["decision_id"].as_str().unwrap(),
+            decision_id.to_string()
+        );
+        assert_eq!(
+            row["operation_id"].as_str().unwrap(),
+            operation_id.to_string()
+        );
+        assert_eq!(row["score"], 91);
+        assert_eq!(row["operation"], "claim");
+        assert_eq!(row["operation_status"], "applied");
+
+        // Tenant isolation: another company sees none of these handoffs.
+        let other = company(&pool).await;
+        assert!(claim_handoff_rows(&pool, other)
             .await
             .expect("foreign rows")
             .is_empty());
