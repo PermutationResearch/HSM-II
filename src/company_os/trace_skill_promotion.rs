@@ -1288,6 +1288,8 @@ mod governance_adoption_tests {
                    DROP CONSTRAINT company_bead_outbox_task_fk;
                ALTER TABLE company_flywheel_bead_evidence
                    DROP CONSTRAINT company_flywheel_bead_evidence_task_fk;
+               ALTER TABLE company_flywheel_admission_overrides
+                   DROP CONSTRAINT company_flywheel_admission_overrides_task_fk;
                DROP INDEX uq_tasks_company_id_id;
                CREATE UNIQUE INDEX uq_tasks_company_id_id ON tasks(id,company_id);"#,
         )

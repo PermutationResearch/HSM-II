@@ -14,8 +14,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{types::Json as SqlxJson, PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -350,6 +350,7 @@ fn next_action(state: &str, reason: &str) -> Value {
             json!({"kind":"refresh_evidence","label":"Refresh BR/BV evidence"})
         }
         "needs_human" => json!({"kind":"review","label":"Review required decision"}),
+        "held" => json!({"kind":"review_override","label":"Review operator hold"}),
         "running" => json!({"kind":"inspect_run","label":"Inspect active run"}),
         "reconcile" => json!({"kind":"reconcile","label":"Reconcile receipt outcome"}),
         _ => json!({"kind":"inspect","label":"Inspect blockers"}),
@@ -381,6 +382,20 @@ async fn admission_control(
         .iter()
         .map(|recommendation| (recommendation.task_id, recommendation))
         .collect();
+    // Operator overrides in force right now. A hold withholds a candidate from
+    // admission and shows the operator who did it and why, with the receipt.
+    let overrides = effective_override_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    let override_by_task: HashMap<Uuid, &Value> = overrides
+        .iter()
+        .filter_map(|entry| {
+            entry["task_id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .map(|id| (id, entry))
+        })
+        .collect();
 
     let rows = sqlx::query(ADMISSION_TASK_SQL)
         .bind(company_id)
@@ -397,6 +412,7 @@ async fn admission_control(
         ("needs_human", 0_i64),
         ("blocked", 0_i64),
         ("reconcile", 0_i64),
+        ("held", 0_i64),
     ]);
     let mut decisions = Vec::with_capacity(rows.len());
     let policy_blocker = policy.blocking_reason();
@@ -408,10 +424,16 @@ async fn admission_control(
         let active_run_id: Option<Uuid> = row.get("active_run_id");
         let outbox_status: Option<String> = row.get("outbox_status");
         let recommendation = recommendation_by_task.get(&task_id).copied();
+        let operator_override = override_by_task.get(&task_id).copied();
+        let held = operator_override.is_some_and(|entry| entry["action"] == "hold");
         let (state, reason) = if outbox_status.as_deref() == Some("reconciliation_required") {
             ("reconcile", "receipt_outcome_ambiguous")
         } else if active_run_id.is_some() || task_state == "in_progress" {
             ("running", "run_active")
+        } else if held {
+            // Reported ahead of the advisory blockers: the hold is the reason an
+            // operator controls and can release or roll back.
+            ("held", "operator_override_hold")
         } else if requires_human {
             ("needs_human", "human_approval_required")
         } else if dependency_blocked {
@@ -464,6 +486,9 @@ async fn admission_control(
                 "runStatus": row.get::<Option<String>, _>("active_run_status"),
                 "outboxStatus": outbox_status,
             },
+            // Present whenever an operator override is in force, so a held
+            // candidate carries its actor, reason, and receipt on the same row.
+            "override": operator_override,
         }));
     }
 
@@ -1027,6 +1052,457 @@ async fn admission_memory_evidence(
     })))
 }
 
+const OVERRIDE_SCHEMA: &str = "company_os.admission_overrides.v1";
+const OVERRIDE_RECEIPT_SCHEMA: &str = "company_os.admission_override_receipt.v1";
+const MAX_OVERRIDE_ROWS: i64 = 100;
+const OVERRIDE_WINDOW_HOURS: i32 = 24;
+const MAX_OVERRIDE_REASON: usize = 500;
+
+/// Effective operator override per task: the latest hold/release that has not
+/// been rolled back. Effective state is DERIVED from the append-only ledger,
+/// never stored, so the receipt trail and the operator's view cannot disagree.
+const EFFECTIVE_OVERRIDE_SQL: &str = r#"SELECT DISTINCT ON (o.task_id)
+                  o.id, o.task_id, o.action, o.reason, o.actor, o.receipt_id, o.created_at
+             FROM company_flywheel_admission_overrides o
+            WHERE o.company_id = $1
+              AND o.action IN ('hold','release')
+              AND NOT EXISTS (
+                    SELECT 1 FROM company_flywheel_admission_overrides r
+                     WHERE r.company_id = o.company_id AND r.supersedes_id = o.id)
+            ORDER BY o.task_id, o.created_at DESC, o.id DESC"#;
+
+#[derive(Clone, Debug, Deserialize)]
+struct OverrideBody {
+    task_id: Uuid,
+    /// `hold` withholds a candidate from admission; `release` deliberately
+    /// clears an existing hold going forward.
+    directive: String,
+    reason: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OverrideRollbackBody {
+    /// The hold/release row being reverted as a correction.
+    override_id: Uuid,
+    reason: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+fn conflict(message: impl Into<String>) -> ApiError {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": message.into() })),
+    )
+}
+
+/// A receipt-backed action must say why, in bounded operator prose. Character
+/// counting matches the table's `char_length` CHECK so validation and storage
+/// agree on what "too long" means.
+fn validate_reason(reason: &str) -> Result<String, ApiError> {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_OVERRIDE_REASON {
+        return Err(bad_request(format!(
+            "reason must contain 1 to {MAX_OVERRIDE_REASON} characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Authenticate the caller as an active owner/admin of this company inside the
+/// mutating transaction. Every admission mutation demands the same authority: a
+/// *resolved* principal, never a claimed name.
+async fn require_company_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed_actor: &str,
+    forbidden_message: &str,
+) -> Result<(String, Option<Value>), ApiError> {
+    let (actor, auth) =
+        resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if !is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": forbidden_message })),
+        ));
+    }
+    Ok((actor, auth))
+}
+
+fn override_row_json(row: &sqlx::postgres::PgRow) -> Value {
+    json!({
+        "id": row.get::<Uuid, _>("id"),
+        "task_id": row.get::<Uuid, _>("task_id"),
+        "action": row.get::<String, _>("action"),
+        "reason": row.get::<String, _>("reason"),
+        "actor": row.get::<String, _>("actor"),
+        "receipt_id": row.get::<Uuid, _>("receipt_id"),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+    })
+}
+
+/// The overrides in force right now, one per task. Shared by the projection
+/// handler, the mutation responses, and the ground-truth tests.
+async fn effective_override_rows(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(EFFECTIVE_OVERRIDE_SQL)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(override_row_json).collect())
+}
+
+/// Task ids currently withheld by an operator hold, for the admission read
+/// model. Derived from the same ledger expression as the projection.
+async fn held_task_ids(pool: &PgPool, company_id: Uuid) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let sql =
+        format!("SELECT task_id FROM ({EFFECTIVE_OVERRIDE_SQL}) effective WHERE action='hold'");
+    let rows: Vec<Uuid> = sqlx::query_scalar(&sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The effective override for a single task, read inside the mutating
+/// transaction so a hold/release decision is made against current ledger truth.
+async fn effective_override_for_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    let sql = format!(
+        "SELECT id, action FROM ({EFFECTIVE_OVERRIDE_SQL}) effective WHERE task_id = $2 LIMIT 1"
+    );
+    let row = sqlx::query(&sql)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(row.map(|row| (row.get::<Uuid, _>("id"), row.get::<String, _>("action"))))
+}
+
+/// Recent override ledger entries, including rollbacks, over a bounded window.
+async fn override_ledger_rows(pool: &PgPool, company_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, task_id, action, supersedes_id, reason, actor, receipt_id, created_at
+           FROM company_flywheel_admission_overrides
+          WHERE company_id = $1
+            AND created_at > now() - make_interval(hours => $3)
+          ORDER BY created_at DESC, id DESC
+          LIMIT $2",
+    )
+    .bind(company_id)
+    .bind(MAX_OVERRIDE_ROWS)
+    .bind(OVERRIDE_WINDOW_HOURS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let mut entry = override_row_json(row);
+            entry["supersedes_id"] = json!(row.get::<Option<Uuid>, _>("supersedes_id"));
+            entry
+        })
+        .collect())
+}
+
+/// Operator projection of admission overrides (bead
+/// hsm-agent-flywheel-operator-rollout-bat): what is held right now and why,
+/// plus the recent action trail including rollbacks. Read-only; the mutations
+/// below are the only way to change it.
+async fn admission_overrides(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let effective = effective_override_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    let ledger = override_ledger_rows(pool, company_id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "schema": OVERRIDE_SCHEMA,
+        "window_hours": OVERRIDE_WINDOW_HOURS,
+        // Truncation is explicit, never silent.
+        "truncated": ledger.len() as i64 == MAX_OVERRIDE_ROWS,
+        "effective": effective,
+        "ledger": ledger,
+        "authority": "An operator override withholds admission; it never grants it.",
+    })))
+}
+
+/// Withhold a candidate from admission (`hold`), or deliberately clear an
+/// existing hold (`release`). Authenticated owner/admin only, and receipt-backed
+/// in the same transaction as the ledger row.
+///
+/// A `release` clears an operator hold and nothing else: it cannot force a
+/// candidate past dependencies, gates, evidence freshness, capacity, or budget,
+/// which remain owned by Company OS admission.
+async fn apply_override(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<OverrideBody>,
+) -> Result<Json<Value>, ApiError> {
+    let directive = body.directive.trim().to_ascii_lowercase();
+    if !matches!(directive.as_str(), "hold" | "release") {
+        return Err(bad_request("directive must be 'hold' or 'release'"));
+    }
+    let reason = validate_reason(&body.reason)?;
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let claimed_actor = body.actor.as_deref().unwrap_or("");
+    let (actor, auth) = require_company_admin(
+        &mut tx,
+        company_id,
+        &headers,
+        claimed_actor,
+        "only an active company owner or admin may override admission",
+    )
+    .await?;
+
+    // Resolve the task explicitly: a bare FK violation would surface as a 500.
+    let task_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
+            .bind(company_id)
+            .bind(body.task_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+    if !task_exists {
+        return Err(bad_request("task_id must identify a task in this company"));
+    }
+
+    let current = effective_override_for_task_tx(&mut tx, company_id, body.task_id)
+        .await
+        .map_err(internal)?;
+    let currently_held = current.as_ref().is_some_and(|(_, action)| action == "hold");
+    // Refuse no-op and duplicate actions: two live holds on one task would make
+    // "roll back the hold" ambiguous.
+    if directive == "hold" && currently_held {
+        return Err(conflict(
+            "this task is already held by an active operator override",
+        ));
+    }
+    if directive == "release" && !currently_held {
+        return Err(conflict("this task has no active operator hold to release"));
+    }
+
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth.as_ref())
+            .await
+            .map_err(internal)?;
+    let receipt_payload = with_governance(
+        json!({
+            "schema": OVERRIDE_RECEIPT_SCHEMA,
+            "action": directive,
+            "taskId": body.task_id,
+            "reason": reason,
+            "previousOverride": current.as_ref().map(|(id, action)| json!({
+                "id": id,
+                "action": action,
+            })),
+            "note": "An operator override withholds admission; it never grants it. Company OS still rechecks dependencies, gates, evidence, capacity, budgets, and authority at handoff.",
+        }),
+        &governance,
+    );
+    let origin = if auth.is_some() { "system" } else { "external" };
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'authored_admission_override_applied','task',$3,$4,'info',$5)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(body.task_id.to_string())
+    .bind(SqlxJson(receipt_payload))
+    .bind(origin)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+
+    let override_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_flywheel_admission_overrides
+             (company_id,task_id,action,reason,actor,receipt_id)
+           VALUES($1,$2,$3,$4,$5,$6)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(body.task_id)
+    .bind(&directive)
+    .bind(&reason)
+    .bind(&actor)
+    .bind(receipt_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    Ok(Json(json!({
+        "schema": OVERRIDE_RECEIPT_SCHEMA,
+        "receiptId": receipt_id,
+        "overrideId": override_id,
+        "taskId": body.task_id,
+        "action": directive,
+        "held": directive == "hold",
+    })))
+}
+
+/// Revert one prior override as a correction, naming the row it undoes. This is
+/// distinct from `release`: a release is a new forward decision ("we held it,
+/// now we deliberately let it go"), whereas a rollback records that the override
+/// should not have been applied. Both are authenticated and receipt-backed; the
+/// ledger keeps both, so the audit trail never loses the original action.
+async fn rollback_override(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<OverrideRollbackBody>,
+) -> Result<Json<Value>, ApiError> {
+    let reason = validate_reason(&body.reason)?;
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let claimed_actor = body.actor.as_deref().unwrap_or("");
+    let (actor, auth) = require_company_admin(
+        &mut tx,
+        company_id,
+        &headers,
+        claimed_actor,
+        "only an active company owner or admin may roll back an admission override",
+    )
+    .await?;
+
+    // Tenant-scoped lookup: an override id from another company must read as
+    // absent, never as a rollback target.
+    let target = sqlx::query(
+        "SELECT id, task_id, action FROM company_flywheel_admission_overrides
+          WHERE company_id = $1 AND id = $2",
+    )
+    .bind(company_id)
+    .bind(body.override_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let Some(target) = target else {
+        return Err(bad_request(
+            "override_id must identify an override in this company",
+        ));
+    };
+    let target_task: Uuid = target.get("task_id");
+    let target_action: String = target.get("action");
+    if !matches!(target_action.as_str(), "hold" | "release") {
+        return Err(bad_request(
+            "only a hold or release may be rolled back, not another rollback",
+        ));
+    }
+    let already_reverted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_flywheel_admission_overrides
+                        WHERE company_id=$1 AND supersedes_id=$2)",
+    )
+    .bind(company_id)
+    .bind(body.override_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if already_reverted {
+        return Err(conflict("this override has already been rolled back"));
+    }
+
+    let governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_POLICY, auth.as_ref())
+            .await
+            .map_err(internal)?;
+    let receipt_payload = with_governance(
+        json!({
+            "schema": OVERRIDE_RECEIPT_SCHEMA,
+            "action": "rollback",
+            "taskId": target_task,
+            "reason": reason,
+            "revertedOverride": {
+                "id": body.override_id,
+                "action": target_action,
+            },
+            "note": "Rollback reverts one operator override. Admission still rechecks dependencies, gates, evidence, capacity, budgets, and authority at handoff.",
+        }),
+        &governance,
+    );
+    let origin = if auth.is_some() { "system" } else { "external" };
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'authored_admission_override_rolled_back','task',$3,$4,'info',$5)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(target_task.to_string())
+    .bind(SqlxJson(receipt_payload))
+    .bind(origin)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+
+    let rollback_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_flywheel_admission_overrides
+             (company_id,task_id,action,supersedes_id,reason,actor,receipt_id)
+           VALUES($1,$2,'rollback',$3,$4,$5,$6)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(target_task)
+    .bind(body.override_id)
+    .bind(&reason)
+    .bind(&actor)
+    .bind(receipt_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    // Report the state the rollback restored, so the operator sees the effect
+    // rather than inferring it.
+    let restored = held_task_ids(pool, company_id)
+        .await
+        .map_err(internal)?
+        .contains(&target_task);
+    Ok(Json(json!({
+        "schema": OVERRIDE_RECEIPT_SCHEMA,
+        "receiptId": receipt_id,
+        "rollbackId": rollback_id,
+        "taskId": target_task,
+        "action": "rollback",
+        "revertedOverrideId": body.override_id,
+        "held": restored,
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -1060,6 +1536,14 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/admission-control/memory-evidence",
             get(admission_memory_evidence),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/overrides",
+            get(admission_overrides).post(apply_override),
+        )
+        .route(
+            "/api/company/companies/:company_id/admission-control/overrides/rollback",
+            post(rollback_override),
         )
 }
 
@@ -1126,6 +1610,12 @@ mod tests {
         assert_eq!(
             next_action("reconcile", "receipt_outcome_ambiguous")["kind"],
             "reconcile"
+        );
+        // A held candidate points the operator at the override they can
+        // release or roll back, not at the blockers underneath it.
+        assert_eq!(
+            next_action("held", "operator_override_hold")["kind"],
+            "review_override"
         );
     }
 
@@ -1567,5 +2057,608 @@ mod selection_decision_tests {
             .await
             .expect("foreign rows")
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::{effective_override_rows, held_task_ids, override_ledger_rows};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn company(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Override Co', '/tmp/override', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("override-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company")
+    }
+
+    async fn task(pool: &PgPool, company_id: Uuid, number: i32) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Candidate', $2) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(number)
+        .fetch_one(pool)
+        .await
+        .expect("task")
+    }
+
+    async fn receipt(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+                 (company_id, actor, action, subject_type, subject_id)
+               VALUES ($1, 'operator', 'authored_admission_override_applied', 'task', $2)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("receipt")
+    }
+
+    /// Records one ledger action exactly as the handlers do: a governance
+    /// receipt and the override row it backs.
+    async fn record(
+        pool: &PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        action: &str,
+        supersedes: Option<Uuid>,
+    ) -> Uuid {
+        let receipt_id = receipt(pool, company_id, task_id).await;
+        sqlx::query_scalar(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, supersedes_id, reason, actor, receipt_id)
+               VALUES ($1, $2, $3, $4, 'operator decision under test', 'owner', $5)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(action)
+        .bind(supersedes)
+        .bind(receipt_id)
+        .fetch_one(pool)
+        .await
+        .expect("override row")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn hold_then_release_derives_effective_state(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+        assert!(
+            held_task_ids(&pool, company_id)
+                .await
+                .expect("held")
+                .contains(&task_id),
+            "a hold withholds the candidate from admission"
+        );
+        let effective = effective_override_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0]["action"], "hold");
+        assert_eq!(effective[0]["id"].as_str().unwrap(), hold_id.to_string());
+        // The receipt travels with the projection: an override is never
+        // presented without the evidence backing it.
+        assert!(effective[0]["receipt_id"].is_string());
+        assert_eq!(effective[0]["actor"], "owner");
+
+        // A release is a forward decision that clears the hold.
+        record(&pool, company_id, task_id, "release", None).await;
+        assert!(
+            !held_task_ids(&pool, company_id)
+                .await
+                .expect("held")
+                .contains(&task_id),
+            "a release clears the operator hold"
+        );
+        let effective = effective_override_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(effective.len(), 1, "one effective override per task");
+        assert_eq!(effective[0]["action"], "release");
+
+        // The ledger keeps both actions; nothing is overwritten.
+        let ledger = override_ledger_rows(&pool, company_id)
+            .await
+            .expect("ledger");
+        assert_eq!(ledger.len(), 2);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rollback_restores_the_state_before_the_override(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+
+        record(&pool, company_id, task_id, "hold", None).await;
+        let release_id = record(&pool, company_id, task_id, "release", None).await;
+        assert!(!held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
+
+        // Rolling back the release reverts to the state the hold established --
+        // the derivation walks back to the latest action still standing.
+        record(&pool, company_id, task_id, "rollback", Some(release_id)).await;
+        assert!(
+            held_task_ids(&pool, company_id)
+                .await
+                .expect("held")
+                .contains(&task_id),
+            "reverting the release restores the hold that preceded it"
+        );
+        let effective = effective_override_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0]["action"], "hold");
+
+        // The reverted action is retained in the ledger with its rollback.
+        let ledger = override_ledger_rows(&pool, company_id)
+            .await
+            .expect("ledger");
+        assert_eq!(ledger.len(), 3);
+        let rollback = ledger
+            .iter()
+            .find(|entry| entry["action"] == "rollback")
+            .expect("rollback entry");
+        assert_eq!(
+            rollback["supersedes_id"].as_str().unwrap(),
+            release_id.to_string(),
+            "a rollback names the action it reverts"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_override_can_be_rolled_back_only_once(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+        record(&pool, company_id, task_id, "rollback", Some(hold_id)).await;
+
+        // Two operators must not both "undo" the same hold and leave an
+        // ambiguous effective state.
+        let receipt_id = receipt(&pool, company_id, task_id).await;
+        let second = sqlx::query(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, supersedes_id, reason, actor, receipt_id)
+               VALUES ($1, $2, 'rollback', $3, 'double undo', 'owner', $4)"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(hold_id)
+        .bind(receipt_id)
+        .execute(&pool)
+        .await;
+        assert!(second.is_err(), "an override is revertible at most once");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_rollback_cannot_itself_be_rolled_back(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+        let rollback_id = record(&pool, company_id, task_id, "rollback", Some(hold_id)).await;
+
+        let receipt_id = receipt(&pool, company_id, task_id).await;
+        let chained = sqlx::query(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, supersedes_id, reason, actor, receipt_id)
+               VALUES ($1, $2, 'rollback', $3, 'undo the undo', 'owner', $4)"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(rollback_id)
+        .bind(receipt_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            chained.is_err(),
+            "chained rollbacks would make the derived state unreadable"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_override_ledger_is_append_only(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+
+        let updated = sqlx::query(
+            "UPDATE company_flywheel_admission_overrides SET action='release' WHERE id=$1",
+        )
+        .bind(hold_id)
+        .execute(&pool)
+        .await;
+        assert!(updated.is_err(), "an operator action is never rewritten");
+
+        let deleted = sqlx::query("DELETE FROM company_flywheel_admission_overrides WHERE id=$1")
+            .bind(hold_id)
+            .execute(&pool)
+            .await;
+        assert!(deleted.is_err(), "an operator action is never erased");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn overrides_are_tenant_scoped(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+
+        let other = company(&pool).await;
+        assert!(effective_override_rows(&pool, other)
+            .await
+            .expect("foreign effective")
+            .is_empty());
+        assert!(override_ledger_rows(&pool, other)
+            .await
+            .expect("foreign ledger")
+            .is_empty());
+        assert!(held_task_ids(&pool, other)
+            .await
+            .expect("foreign holds")
+            .is_empty());
+
+        // A rollback may not reach across the tenant boundary to revert
+        // another company's override.
+        let other_task = task(&pool, other, 1).await;
+        let receipt_id = receipt(&pool, other, other_task).await;
+        let cross_tenant = sqlx::query(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, supersedes_id, reason, actor, receipt_id)
+               VALUES ($1, $2, 'rollback', $3, 'cross tenant undo', 'owner', $4)"#,
+        )
+        .bind(other)
+        .bind(other_task)
+        .bind(hold_id)
+        .bind(receipt_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            cross_tenant.is_err(),
+            "a rollback target must belong to the same company"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_receipt_backed_action_must_state_a_reason(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let receipt_id = receipt(&pool, company_id, task_id).await;
+
+        let blank = sqlx::query(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, reason, actor, receipt_id)
+               VALUES ($1, $2, 'hold', '   ', 'owner', $3)"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(receipt_id)
+        .execute(&pool)
+        .await;
+        assert!(blank.is_err(), "an override must say why it was applied");
+    }
+
+    // ---- Handler-level authority and receipt tests ----------------------
+    // Acceptance: every admission mutation is authenticated and receipt-backed,
+    // and viewing or claiming never grants authority.
+
+    use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
+    use super::{apply_override, rollback_override, OverrideBody, OverrideRollbackBody};
+    use crate::console::ConsoleState;
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::Json;
+
+    /// Seeds an agent with a principal token and returns the headers that
+    /// authenticate as it.
+    async fn principal(
+        pool: &PgPool,
+        company_id: Uuid,
+        name: &str,
+        role: &str,
+        token: &str,
+    ) -> HeaderMap {
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,$2,$3,'active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(role)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+             VALUES ($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(hash_principal_token(token))
+        .bind(principal_id)
+        .execute(pool)
+        .await
+        .expect("principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+        headers
+    }
+
+    fn state(pool: PgPool) -> ConsoleState {
+        ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-admission-override"),
+            Some(pool),
+        )
+    }
+
+    fn hold_body(task_id: Uuid) -> OverrideBody {
+        OverrideBody {
+            task_id,
+            directive: "hold".into(),
+            reason: "pausing parallel admission pending review".into(),
+            actor: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_authenticated_worker_cannot_override_admission(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "worker",
+            "worker",
+            "hsm_pt_override_worker",
+        )
+        .await;
+
+        let error = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(hold_body(task_id)),
+        )
+        .await
+        .expect_err("a worker principal must not hold admission");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+
+        // The refusal leaves no ledger row and no receipt behind.
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .is_empty());
+        assert!(override_ledger_rows(&pool, company_id)
+            .await
+            .expect("ledger")
+            .is_empty());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_owner_hold_is_receipt_backed_and_withholds_the_candidate(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(&pool, company_id, "owner", "owner", "hsm_pt_override_owner").await;
+
+        let response = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers.clone(),
+            Json(hold_body(task_id)),
+        )
+        .await
+        .expect("owner may hold admission")
+        .0;
+        assert_eq!(response["action"], "hold");
+        assert_eq!(response["held"], true);
+
+        // The receipt exists, is in the reserved authored_* namespace, and
+        // carries the operator's stated reason.
+        let receipt_id = Uuid::parse_str(response["receiptId"].as_str().unwrap()).unwrap();
+        let (action, payload): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT action, payload FROM governance_events WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt row");
+        assert_eq!(action, "authored_admission_override_applied");
+        assert_eq!(
+            payload["reason"],
+            "pausing parallel admission pending review"
+        );
+        assert_eq!(payload["taskId"].as_str().unwrap(), task_id.to_string());
+
+        // The ledger row is bound to that receipt, and the candidate is held.
+        let effective = effective_override_rows(&pool, company_id)
+            .await
+            .expect("rows");
+        assert_eq!(
+            effective[0]["receipt_id"].as_str().unwrap(),
+            receipt_id.to_string()
+        );
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
+
+        // A second hold on the same task is refused rather than duplicated.
+        let duplicate = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(hold_body(task_id)),
+        )
+        .await
+        .expect_err("a duplicate hold is refused");
+        assert_eq!(duplicate.0, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn releasing_a_candidate_that_is_not_held_is_refused(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "owner",
+            "owner",
+            "hsm_pt_override_release",
+        )
+        .await;
+
+        let error = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(OverrideBody {
+                task_id,
+                directive: "release".into(),
+                reason: "nothing to release".into(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect_err("a no-op release must not enter the ledger");
+        assert_eq!(error.0, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rollback_is_authenticated_and_reverts_the_hold(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "owner",
+            "owner",
+            "hsm_pt_override_rollback",
+        )
+        .await;
+
+        let applied = apply_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers.clone(),
+            Json(hold_body(task_id)),
+        )
+        .await
+        .expect("hold")
+        .0;
+        let override_id = Uuid::parse_str(applied["overrideId"].as_str().unwrap()).unwrap();
+
+        // A worker cannot undo an owner's override either.
+        let worker = principal(
+            &pool,
+            company_id,
+            "worker",
+            "worker",
+            "hsm_pt_rollback_worker",
+        )
+        .await;
+        let denied = rollback_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            worker,
+            Json(OverrideRollbackBody {
+                override_id,
+                reason: "worker attempts an undo".into(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect_err("rollback demands owner/admin authority");
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        assert!(held_task_ids(&pool, company_id)
+            .await
+            .expect("held")
+            .contains(&task_id));
+
+        let reverted = rollback_override(
+            State(state(pool.clone())),
+            Path(company_id),
+            headers,
+            Json(OverrideRollbackBody {
+                override_id,
+                reason: "the hold was applied to the wrong candidate".into(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect("owner may roll back")
+        .0;
+        assert_eq!(
+            reverted["held"], false,
+            "the rollback released the candidate"
+        );
+        assert_eq!(
+            reverted["revertedOverrideId"].as_str().unwrap(),
+            override_id.to_string()
+        );
+
+        let rollback_receipt = Uuid::parse_str(reverted["receiptId"].as_str().unwrap()).unwrap();
+        let action: String = sqlx::query_scalar(
+            "SELECT action FROM governance_events WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(rollback_receipt)
+        .fetch_one(&pool)
+        .await
+        .expect("rollback receipt");
+        assert_eq!(action, "authored_admission_override_rolled_back");
+
+        // Both the original hold and its rollback survive in the ledger.
+        assert_eq!(
+            override_ledger_rows(&pool, company_id)
+                .await
+                .expect("ledger")
+                .len(),
+            2
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_rollback_cannot_reach_across_companies(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let hold_id = record(&pool, company_id, task_id, "hold", None).await;
+
+        // A different company's owner names the first company's override.
+        let other = company(&pool).await;
+        let headers = principal(&pool, other, "owner", "owner", "hsm_pt_override_cross").await;
+        let error = rollback_override(
+            State(state(pool.clone())),
+            Path(other),
+            headers,
+            Json(OverrideRollbackBody {
+                override_id: hold_id,
+                reason: "reaching across the tenant boundary".into(),
+                actor: None,
+            }),
+        )
+        .await
+        .expect_err("an override id from another company must read as absent");
+        // Reported as an unknown id, not a server error: the boundary is a
+        // lookup rule, not a crash.
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(
+            held_task_ids(&pool, company_id)
+                .await
+                .expect("held")
+                .contains(&task_id),
+            "the original company's hold stands"
+        );
     }
 }
