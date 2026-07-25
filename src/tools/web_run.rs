@@ -411,6 +411,38 @@ pub struct SearchResponse {
 mod tests {
     use super::*;
 
+    /// Retirement-ordering guard for the four-web-surface reconciliation.
+    ///
+    /// `company_web_run` is fail-closed: with no `HSM_WEB_RUN_ENDPOINT` it
+    /// serves no traffic at all. It therefore cannot supersede the legacy web
+    /// tools until §7 endpoint pinning lands — retiring them first would leave
+    /// the agent with ZERO working web access, and the failure would only show
+    /// up as every web call erroring at runtime. Pinning the order here makes a
+    /// premature supersession slice fail in CI instead.
+    #[test]
+    fn an_endpoint_independent_web_search_must_outlive_the_fail_closed_surface() {
+        let mut registry = crate::tools::ToolRegistry::new();
+        crate::tools::register_all_tools(&mut registry);
+        let names: Vec<&str> = registry.list_tools().into_iter().map(|(n, _)| n).collect();
+
+        assert!(
+            names.contains(&"company_web_run"),
+            "the canonical governed web surface must stay registered"
+        );
+        // web_search reaches DuckDuckGo/Brave/Serper/Cloudflare directly and
+        // company_web_search reaches SearXNG (falling back to web_search);
+        // neither needs HSM_WEB_RUN_ENDPOINT.
+        assert!(
+            ["web_search", "company_web_search"]
+                .iter()
+                .any(|tool| names.contains(tool)),
+            "company_web_run is fail-closed without HSM_WEB_RUN_ENDPOINT, so retiring every \
+             endpoint-independent web search tool before §7 endpoint pinning would leave no \
+             working web access. Retire these only once the endpoint is configured and \
+             reference_count()'s citation markers are pinned against it."
+        );
+    }
+
     fn query(q: &str) -> SearchQuery {
         SearchQuery {
             q: q.to_string(),

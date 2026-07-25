@@ -351,3 +351,40 @@ pub(crate) struct SearchResponse {
 All types above are verified against the vendored upstream source at
 `third_party/nanocodex/crates/nanocodex-tools/src/web_search/wire.rs` (pinned commit
 `81386c9885c96c91fba235d634e391b198e660f1`); `TimeOperation.utc_offset` confirmed verbatim.
+
+## 9. Supersession ledger — retiring the legacy web surfaces
+
+The bead deliverable is *one* coherent web surface, not five. This section records what
+each existing surface does, what must be true before it can retire, and the ordering
+constraint that governs the whole arc.
+
+**Ordering constraint (load-bearing).** `company_web_run` is fail-closed: with no
+`HSM_WEB_RUN_ENDPOINT` / `HSM_WEB_RUN_API_KEY` it serves no traffic at all. Retiring or
+down-ranking the endpoint-independent tools before §7 pinning would leave the agent with
+zero working web access. **Supersession follows §7; it does not precede it.** Guarded by
+`web_run::tests::an_endpoint_independent_web_search_must_outlive_the_fail_closed_surface`,
+which fails in CI if every endpoint-independent search tool is unregistered.
+
+| surface | what it is | endpoint-independent | retire when |
+| --- | --- | --- | --- |
+| `web_search` | `src/tools/web_search.rs` (570 LOC). One `query` + `num_results` over DuckDuckGo / Brave / Serper / Cloudflare. | yes | §7 pinned **and** `company_web_run` proven on the same queries. Last-resort fallback, so retire it last. |
+| `company_web_search` | `company_os_tools.rs`. SearXNG JSON API, falls back to `web_search` on failure. | yes (via SearXNG or its fallback) | §7 pinned. Its fallback coupling to `web_search` must be cut in the same slice or the retirement is incomplete. |
+| `company_web_extract` | `src/tools/company_web_extract.rs` (1136 LOC). Fetches and extracts readable content from URLs via Firecrawl or a bounded direct HTTP extract. | yes | **Gap — do not assume coverage.** See below. |
+| `company_web_run` | The canonical governed surface: batched multi-vertical search, ref-based navigation, citation verification, egress gate. | **no** | — it is the target |
+| `web_ingest` | Not a search surface: the optional world-model ingestion hook (`HSM_WEB_INGEST=1`). | n/a | never — it *consumes* the others. Reconciled 2026-07-25 to recognise the Company OS surface. |
+
+### Known capability gap: extraction
+
+`company_web_extract` performs **our own** bounded fetch of an operator-supplied URL. The
+nearest `company_web_run` equivalent is the `open` command, which resolves a `ref_id` from a
+prior result *or* a URL — but the fetch is then performed **by the search backend**, not by us.
+These are not equivalent:
+
+- different egress posture — the backend fetches, so our authorized-destination policy is no
+  longer the thing performing the request;
+- different failure and size semantics than our bounded direct HTTP extract;
+- `open`-by-URL for a URL that appeared in no prior result is unconfirmed against the
+  reimplemented endpoint (it is not among the §7 questions and should be added).
+
+Treat extraction as **uncovered** until `open`-by-URL is confirmed and its egress posture is
+reconciled with §6.2. `company_web_extract` therefore retires after search does, not with it.
