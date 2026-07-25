@@ -311,6 +311,7 @@ export type HsmAdmissionState =
   | "needs_setup"
   | "running"
   | "needs_human"
+  | "held"
   | "blocked"
   | "reconcile";
 
@@ -355,6 +356,8 @@ export type HsmAdmissionDecision = {
     runId: string | null;
     receiptId: string | null;
   };
+  /** Present only while an operator override is in force for this candidate. */
+  override: HsmAdmissionOverrideEntry | null;
   execution: {
     runStatus: string | null;
     outboxStatus: string | null;
@@ -495,6 +498,59 @@ export type HsmAdmissionMemoryEvidence = {
   window_hours: number;
   truncated: boolean;
   evidence: HsmAdmissionMemoryEvidenceItem[];
+};
+
+/**
+ * `GET /api/company/companies/:id/admission-control/overrides`
+ *
+ * One authenticated operator action. `hold` withholds a candidate from
+ * admission, `release` deliberately clears a hold, and `rollback` reverts one
+ * prior override as a correction (naming it in `supersedes_id`). The ledger is
+ * append-only; effective state is derived from it.
+ */
+export type HsmAdmissionOverrideEntry = {
+  id: string;
+  task_id: string;
+  action: "hold" | "release" | "rollback";
+  /** Only on ledger rows, and only for rollbacks. */
+  supersedes_id?: string | null;
+  reason: string;
+  actor: string;
+  receipt_id: string;
+  created_at: string;
+};
+
+export type HsmAdmissionOverrides = {
+  schema: "company_os.admission_overrides.v1";
+  window_hours: number;
+  truncated: boolean;
+  /** At most one entry per task: the override in force right now. */
+  effective: HsmAdmissionOverrideEntry[];
+  ledger: HsmAdmissionOverrideEntry[];
+  authority: string;
+};
+
+/** Receipt returned by both override mutations. */
+export type HsmAdmissionOverrideReceipt = {
+  schema: "company_os.admission_override_receipt.v1";
+  receiptId: string;
+  taskId: string;
+  action: "hold" | "release" | "rollback";
+  held: boolean;
+  overrideId?: string;
+  rollbackId?: string;
+  revertedOverrideId?: string;
+};
+
+export type HsmAdmissionOverrideInput = {
+  task_id: string;
+  directive: "hold" | "release";
+  reason: string;
+};
+
+export type HsmAdmissionOverrideRollbackInput = {
+  override_id: string;
+  reason: string;
 };
 
 /** `GET /api/company/companies/:id/spend/summary` */

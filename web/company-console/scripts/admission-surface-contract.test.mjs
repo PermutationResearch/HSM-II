@@ -84,3 +84,85 @@ test("admission surface projects lease and coordination evidence read-only", () 
     assert.match(rust, new RegExp(schema.replaceAll(".", "\\.")), `rust missing ${schema}`);
   }
 });
+
+test("admission overrides are a confirmed, receipt-backed mutating surface", () => {
+  const page = read("app/workspace/mission-control/page.tsx");
+  const queries = read("app/lib/hsm-queries.ts");
+  const types = read("app/lib/hsm-api-types.ts");
+  const rust = read("../../src/company_os/admission_control.rs");
+  const countOf = (haystack, needle) => haystack.split(needle).length - 1;
+
+  // Stable browser anchors: the controls, the confirm gate, the receipt, and
+  // the ledger of overrides in force.
+  assert.match(page, /data-testid="admission-override-controls"/);
+  assert.match(page, /data-testid="admission-override-confirm"/);
+  assert.match(page, /data-testid="admission-override-receipt"/);
+  assert.match(page, /data-testid="admission-override-ledger"/);
+
+  // A held candidate must have a home in the decision queue. Grouping uses
+  // `grouped.get(state)?.push(...)`, so without a "held" bucket in STATE_ORDER
+  // a candidate the operator withheld is SILENTLY DROPPED from the page.
+  assert.match(page, /STATE_ORDER[\s\S]*?"held"/, "STATE_ORDER must include the held state");
+  assert.match(page, /\bheld:\s*\{\s*title:/, "STATE_COPY must describe the held state");
+
+  // Nothing is sent until the operator confirms the restated consequence: each
+  // mutation fires from exactly one path, the confirm handler.
+  assert.match(page, /const confirmPendingOverride/);
+  assert.equal(countOf(page, "applyOverride.mutate"), 1, "hold/release fires from one confirmed path");
+  assert.equal(countOf(page, "rollbackOverride.mutate"), 1, "rollback fires from one confirmed path");
+
+  // The override read model stays a plain query.
+  {
+    const start = queries.indexOf("export function useAdmissionOverrides");
+    assert.ok(start >= 0, "useAdmissionOverrides must exist");
+    const body = queries.slice(start, queries.indexOf("export function", start + 1));
+    assert.match(body, /useQuery/, "useAdmissionOverrides is read-only");
+    assert.doesNotMatch(body, /useMutation|method:\s*["']POST["']/);
+  }
+
+  // Exactly two admission mutations, each POSTing to its own endpoint and
+  // refreshing the read model a hold changes.
+  for (const [hook, endpoint] of [
+    ["useApplyAdmissionOverride", "admission-control/overrides"],
+    ["useRollbackAdmissionOverride", "admission-control/overrides/rollback"],
+  ]) {
+    const start = queries.indexOf(`export function ${hook}`);
+    assert.ok(start >= 0, `${hook} must exist`);
+    const body = queries.slice(start, queries.indexOf("export function", start + 1));
+    assert.match(body, /useMutation/, `${hook} mutates`);
+    assert.match(body, /method:\s*"POST"/, `${hook} POSTs`);
+    assert.match(body, new RegExp(endpoint.replaceAll("/", "\\/")), `${hook} targets ${endpoint}`);
+    assert.match(body, /invalidateAdmission/, `${hook} must refresh the admission read model`);
+    // The principal token belongs to the Console proxy, which attaches it from
+    // the HttpOnly session cookie. Browser JavaScript must never hold or send
+    // it, so no mutation may set that header itself.
+    assert.doesNotMatch(body, /x-hsm-principal-token/i, `${hook} must not send a principal token`);
+  }
+  {
+    const start = queries.indexOf("export function useApplyAdmissionOverride");
+    const body = queries.slice(start, queries.indexOf("export function", start + 1));
+    assert.doesNotMatch(body, /overrides\/rollback/, "the apply hook must not target the rollback route");
+  }
+
+  // Console types and the Rust source agree on the mutating surface's schemas.
+  for (const schema of [
+    "company_os.admission_overrides.v1",
+    "company_os.admission_override_receipt.v1",
+  ]) {
+    assert.match(types, new RegExp(schema.replaceAll(".", "\\.")), `types missing ${schema}`);
+    assert.match(rust, new RegExp(schema.replaceAll(".", "\\.")), `rust missing ${schema}`);
+  }
+
+  // The Rust side gates both mutations on owner/admin authority and mints a
+  // receipt in the reserved authored_* namespace the public lane refuses.
+  assert.match(rust, /async fn require_company_admin/);
+  assert.match(rust, /authored_admission_override_applied/);
+  assert.match(rust, /authored_admission_override_rolled_back/);
+  for (const handler of ["async fn apply_override", "async fn rollback_override"]) {
+    const start = rust.indexOf(handler);
+    assert.ok(start >= 0, `${handler} must exist`);
+    const body = rust.slice(start, rust.indexOf("\nasync fn ", start + 1));
+    assert.match(body, /require_company_admin/, `${handler} must authenticate an owner/admin`);
+    assert.match(body, /governance_events/, `${handler} must write a receipt`);
+  }
+});

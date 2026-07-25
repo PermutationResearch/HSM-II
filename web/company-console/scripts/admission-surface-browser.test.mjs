@@ -229,6 +229,18 @@ test("browser smoke: admission parallel-safety evidence renders lease and coordi
         }],
       });
     }
+    if (pathname === `/api/company/companies/${companyId}/admission-control/overrides`) {
+      // No override in force: this proof is about the read-only evidence cards.
+      // The mutating loop has its own round-trip test below.
+      return json(route, {
+        schema: "company_os.admission_overrides.v1",
+        window_hours: 24,
+        truncated: false,
+        effective: [],
+        ledger: [],
+        authority: "An operator override withholds admission; it never grants it.",
+      });
+    }
     return json(route, { error: `unexpected local proof request: ${method} ${pathname}` }, 404);
   });
 
@@ -384,6 +396,230 @@ test("browser smoke (live data): admission evidence surfaces are wired to the re
     assert.deepEqual(mutations, [], "rendering evidence must issue no mutation");
     assert.deepEqual(failedResponses, [], "no request may fail against the live backend");
     assert.deepEqual(logs, []);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      "the mobile admission surface must not overflow horizontally",
+    );
+  } finally {
+    await browser.close();
+  }
+});
+
+/**
+ * Round-trip proof for the Admission page's MUTATING surface (bead
+ * hsm-agent-flywheel-operator-rollout-bat, slice 9 backend + slice 11 Console).
+ *
+ * Drives the whole operator loop in a real browser against a controlled Company
+ * API that keeps state: hold a candidate, watch it appear in the overrides
+ * ledger, then roll that override back. It pins the three things a mutating
+ * governance surface must get right -- nothing is sent before an explicit
+ * confirm, the request carries exactly the operator's stated reason, and the
+ * browser never forges a principal token (the Console proxy attaches it from
+ * the HttpOnly session cookie).
+ *
+ * Authority, tenancy, duplicate/no-op refusal, and receipt binding are proven
+ * against live PostgreSQL by the Rust handler tests; this pins the operator's
+ * side of the loop.
+ */
+test("browser round-trip: an operator hold is confirmed, receipt-backed, and reversible", {
+  skip: !baseUrl || (!chromeExecutable && !chromeCdpUrl),
+  timeout: 45_000,
+}, async () => {
+  const browser = chromeCdpUrl
+    ? await chromium.connectOverCDP(chromeCdpUrl, { timeout: 10_000 })
+    : await chromium.launch({ headless: true, executablePath: chromeExecutable, timeout: 10_000 });
+  // Desktop viewport: below `md` the workspace sidebar is an open overlay
+  // drawer that intercepts pointer events, and a governed override is a
+  // desk-bound action. Mobile layout is still asserted at the end.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  const logs = [];
+  const posted = [];
+
+  page.on("console", (message) => {
+    if (!["error", "warning"].includes(message.type())) return;
+    if (message.location()?.url?.endsWith("/favicon.ico")) return;
+    logs.push(`${message.type()}: ${message.text()}`);
+  });
+  page.on("pageerror", (error) => logs.push(`pageerror: ${error.message}`));
+
+  const taskId = "55555555-5555-4555-8555-555555555555";
+  const holdId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const holdReceipt = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+  const rollbackReceipt = "cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
+  // Server-side truth the stub keeps, so the ledger the operator sees after a
+  // mutation is the ledger the API actually holds -- not an optimistic guess.
+  let effective = [];
+  let ledger = [];
+
+  const json = (route, payload, status = 200) => route.fulfill({
+    status,
+    contentType: "application/json",
+    body: JSON.stringify(payload),
+  });
+
+  await page.route("**/api/company/**", async (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const method = request.method();
+    const overridesPath = `/api/company/companies/${companyId}/admission-control/overrides`;
+
+    if (method === "POST" && pathname === overridesPath) {
+      posted.push({ pathname, body: request.postDataJSON(), headers: request.headers() });
+      const entry = {
+        id: holdId,
+        task_id: taskId,
+        action: "hold",
+        reason: request.postDataJSON()?.reason,
+        actor: "owner",
+        receipt_id: holdReceipt,
+        created_at: "2026-07-25T01:00:00Z",
+      };
+      effective = [entry];
+      ledger = [entry];
+      return json(route, {
+        schema: "company_os.admission_override_receipt.v1",
+        receiptId: holdReceipt,
+        overrideId: holdId,
+        taskId,
+        action: "hold",
+        held: true,
+      });
+    }
+    if (method === "POST" && pathname === `${overridesPath}/rollback`) {
+      posted.push({ pathname, body: request.postDataJSON(), headers: request.headers() });
+      effective = [];
+      ledger = [
+        { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", task_id: taskId, action: "rollback", supersedes_id: holdId, reason: request.postDataJSON()?.reason, actor: "owner", receipt_id: rollbackReceipt, created_at: "2026-07-25T01:05:00Z" },
+        ...ledger,
+      ];
+      return json(route, {
+        schema: "company_os.admission_override_receipt.v1",
+        receiptId: rollbackReceipt,
+        rollbackId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+        revertedOverrideId: holdId,
+        taskId,
+        action: "rollback",
+        held: false,
+      });
+    }
+    if (method !== "GET") return json(route, { error: `unexpected mutation ${method} ${pathname}` }, 405);
+
+    if (pathname === "/api/company/health") return json(route, { postgres_configured: true, postgres_ok: true });
+    if (pathname === "/api/company/companies") {
+      return json(route, { companies: [{ id: companyId, slug: "browser-proof", display_name: "Browser proof company", created_at: "2026-07-18T00:00:00Z" }] });
+    }
+    if (pathname === overridesPath) {
+      return json(route, {
+        schema: "company_os.admission_overrides.v1",
+        window_hours: 24,
+        truncated: false,
+        effective,
+        ledger,
+        authority: "An operator override withholds admission; it never grants it.",
+      });
+    }
+    if (pathname === `/api/company/companies/${companyId}/admission-control`) {
+      return json(route, {
+        schema: "company_os.admission_control.v1",
+        companyId,
+        generatedAt: "2026-07-25T01:00:00Z",
+        agentRef: "codex",
+        authority: "Company OS task admission and receipt ledger",
+        policy: { configured: true, autonomyEnabled: false, killSwitch: false, maxConcurrentRuns: 2, dailyBudgetCents: 5000, activeCompanyRuns: 0, dailySpendCents: 0, agentRef: "codex", agentExists: true, agentMonthlyBudgetCents: 20000, agentMonthlySpendCents: 0, updatedBy: "operator", updatedAt: "2026-07-25T00:00:00Z" },
+        summary: { total: 1, executableNow: effective.some((e) => e.action === "hold") ? 0 : 1, counts: { ready: 1, needs_setup: 0, running: 0, needs_human: 0, held: 0, blocked: 0, reconcile: 0 } },
+        decisions: [{
+          taskId,
+          beadId: "hsm-proof-1",
+          title: "Browser proof task",
+          priority: 60,
+          taskState: "open",
+          agentRef: "codex",
+          state: "ready",
+          primaryReasonCode: "admission_checks_current",
+          nextAction: { kind: "checkout", label: "Start this work" },
+          recommendation: null,
+          identity: null,
+          override: effective[0] ?? null,
+        }],
+      });
+    }
+    // Every other evidence surface is empty here; this proof is about mutation.
+    if (pathname.endsWith("/admission-control/lease-conflicts")) return json(route, { schema: "company_os.admission_lease_conflicts.v1", active_exclusive: [], recent_conflicts: [], truncated: false });
+    if (pathname.endsWith("/admission-control/coordination-evidence")) return json(route, { schema: "company_os.admission_coordination.v1", window_hours: 24, ack_deadline_minutes: 15, truncated: false, channels: [] });
+    if (pathname.endsWith("/admission-control/selection-decisions")) return json(route, { schema: "company_os.admission_selection.v1", window_hours: 24, truncated: false, decisions: [] });
+    if (pathname.endsWith("/admission-control/claims")) return json(route, { schema: "company_os.admission_claims.v1", window_hours: 24, truncated: false, claims: [] });
+    if (pathname.endsWith("/admission-control/memory-evidence")) return json(route, { schema: "company_os.admission_memory_evidence.v1", window_hours: 24, truncated: false, evidence: [] });
+    if (pathname === `/api/company/companies/${companyId}/projects`) return json(route, { projects: [] });
+    if (pathname === `/api/company/companies/${companyId}/agents`) return json(route, { agents: [] });
+    if (pathname === `/api/company/companies/${companyId}/tasks`) return json(route, { tasks: [] });
+    if (pathname === `/api/company/companies/${companyId}/memory/artifacts`) return json(route, { artifacts: [] });
+    return json(route, { error: `unexpected local proof request: ${method} ${pathname}` }, 404);
+  });
+
+  try {
+    await page.goto(`${baseUrl.replace(/\/$/, "")}/workspace/mission-control`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    const controls = page.getByTestId("admission-override-controls");
+    const ledgerCard = page.getByTestId("admission-override-ledger");
+    await controls.waitFor();
+    await ledgerCard.getByText("No operator overrides are in force.").waitFor();
+
+    // An override without a stated reason is not offerable: the reason is
+    // required by the API and lands on the receipt.
+    const holdButton = controls.getByRole("button", { name: "Hold candidate" });
+    await controls.getByLabel("Candidate to hold").selectOption(taskId);
+    assert.equal(await holdButton.isDisabled(), true, "no override may be offered without a reason");
+
+    await controls.getByPlaceholder("Required — recorded on the receipt").fill("pausing parallel admission pending review");
+    assert.equal(await holdButton.isDisabled(), false);
+
+    // Requesting a hold must NOT send anything yet.
+    await holdButton.click();
+    const confirm = page.getByTestId("admission-override-confirm");
+    await confirm.getByText(/Hold “Browser proof task”\?/).waitFor();
+    await confirm.getByText(/withholds the candidate from admission/).waitFor();
+    await confirm.getByText(/pausing parallel admission pending review/).waitFor();
+    assert.deepEqual(posted, [], "requesting an override must send nothing before confirmation");
+
+    // Confirming sends exactly one POST carrying the operator's reason.
+    await confirm.getByRole("button", { name: "Confirm hold" }).click();
+    await page.getByTestId("admission-override-receipt").getByText(new RegExp(holdReceipt)).waitFor();
+    await page.getByTestId("admission-override-receipt").getByText(/candidate is held/).waitFor();
+    assert.equal(posted.length, 1, "confirming sends exactly one request");
+    assert.deepEqual(posted[0].body, {
+      task_id: taskId,
+      directive: "hold",
+      reason: "pausing parallel admission pending review",
+    });
+    // Browser JavaScript must never forge the principal token; that is the
+    // Console proxy's job, from the HttpOnly session cookie.
+    assert.equal(posted[0].headers["x-hsm-principal-token"], undefined);
+
+    // The ledger reflects server truth after invalidation, not an optimistic guess.
+    await ledgerCard.getByText("hold", { exact: true }).waitFor();
+    await ledgerCard.getByText(/by owner/).waitFor();
+    await ledgerCard.getByText(new RegExp(holdReceipt)).waitFor();
+
+    // Roll the override back: same confirm gate, distinct endpoint and receipt.
+    await controls.getByPlaceholder("Required — recorded on the receipt").fill("held the wrong candidate");
+    await ledgerCard.getByRole("button", { name: "Roll back" }).click();
+    await confirm.getByText(/Roll back the override on “Browser proof task”\?/).waitFor();
+    assert.equal(posted.length, 1, "a rollback also sends nothing before confirmation");
+
+    await confirm.getByRole("button", { name: "Confirm rollback" }).click();
+    await page.getByTestId("admission-override-receipt").getByText(new RegExp(rollbackReceipt)).waitFor();
+    await page.getByTestId("admission-override-receipt").getByText(/candidate is not held/).waitFor();
+    assert.equal(posted.length, 2);
+    assert.equal(posted[1].pathname.endsWith("/admission-control/overrides/rollback"), true);
+    assert.deepEqual(posted[1].body, { override_id: holdId, reason: "held the wrong candidate" });
+
+    // The hold is gone from the effective list once reverted.
+    await ledgerCard.getByText("No operator overrides are in force.").waitFor();
+
+    assert.deepEqual(logs, []);
+    // The mutating surface must also survive a phone-width layout.
+    await page.setViewportSize({ width: 390, height: 900 });
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
       0,

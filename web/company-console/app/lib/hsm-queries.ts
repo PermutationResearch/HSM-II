@@ -43,6 +43,10 @@ import type {
   HsmAdmissionSelection,
   HsmAdmissionClaims,
   HsmAdmissionMemoryEvidence,
+  HsmAdmissionOverrides,
+  HsmAdmissionOverrideReceipt,
+  HsmAdmissionOverrideInput,
+  HsmAdmissionOverrideRollbackInput,
   HsmAdmissionPolicyInput,
   HsmAdmissionPolicyPreview,
   HsmCompanyHealth,
@@ -750,6 +754,73 @@ export function useAdmissionMemoryEvidence(apiBase: string, companyId: string | 
     },
     enabled: !!companyId,
     refetchInterval: 10_000,
+  });
+}
+
+export function useAdmissionOverrides(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "admission-overrides", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/overrides`),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission overrides ${r.status}`));
+      return j as HsmAdmissionOverrides;
+    },
+    enabled: !!companyId,
+    refetchInterval: 10_000,
+  });
+}
+
+/**
+ * Both override mutations change what may be admitted, so they invalidate the
+ * override ledger AND the admission read model, where a hold surfaces as the
+ * `held` state. The principal token is never held by browser JavaScript: the
+ * Console proxy attaches it from the HttpOnly session cookie.
+ */
+function invalidateAdmission(qc: ReturnType<typeof useQueryClient>, apiBase: string, companyId: string) {
+  void qc.invalidateQueries({ queryKey: ["hsm", "admission-overrides", apiBase, companyId] });
+  void qc.invalidateQueries({ queryKey: ["hsm", "admission-control", apiBase, companyId] });
+}
+
+export function useApplyAdmissionOverride(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: HsmAdmissionOverrideInput) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/overrides`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission override ${r.status}`));
+      return j as HsmAdmissionOverrideReceipt;
+    },
+    onSuccess: () => invalidateAdmission(qc, apiBase, companyId),
+  });
+}
+
+export function useRollbackAdmissionOverride(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: HsmAdmissionOverrideRollbackInput) => {
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/admission-control/overrides/rollback`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `admission override rollback ${r.status}`));
+      return j as HsmAdmissionOverrideReceipt;
+    },
+    onSuccess: () => invalidateAdmission(qc, apiBase, companyId),
   });
 }
 

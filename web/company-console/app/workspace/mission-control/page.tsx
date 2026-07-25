@@ -11,6 +11,8 @@ import { Input } from "@/app/components/ui/input";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type {
   HsmAdmissionDecision,
+  HsmAdmissionOverrideEntry,
+  HsmAdmissionOverrideReceipt,
   HsmAdmissionPolicyInput,
   HsmAdmissionState,
 } from "@/app/lib/hsm-api-types";
@@ -18,12 +20,29 @@ import {
   useAdmissionControl,
   useAdmissionCoordinationEvidence,
   useAdmissionLeaseConflicts,
+  useAdmissionOverrides,
   useAdmissionSelectionDecisions,
   useAdmissionClaims,
   useAdmissionMemoryEvidence,
+  useApplyAdmissionOverride,
   useConfirmAdmissionPolicy,
   usePreviewAdmissionPolicy,
+  useRollbackAdmissionOverride,
 } from "@/app/lib/hsm-queries";
+
+/**
+ * An override mutation the operator has requested but not yet confirmed.
+ * Overrides are authenticated and receipt-backed, so nothing is sent until the
+ * operator confirms the restated consequence.
+ */
+type PendingOverride = {
+  kind: "hold" | "release" | "rollback";
+  taskId: string;
+  title: string;
+  reason: string;
+  /** Only for a rollback: the override row being reverted. */
+  overrideId?: string;
+};
 
 const STATE_ORDER: HsmAdmissionState[] = [
   "reconcile",
@@ -31,6 +50,7 @@ const STATE_ORDER: HsmAdmissionState[] = [
   "needs_setup",
   "ready",
   "running",
+  "held",
   "blocked",
 ];
 
@@ -39,6 +59,7 @@ const STATE_COPY: Record<HsmAdmissionState, { title: string; description: string
   needs_setup: { title: "Needs setup", description: "An operator configuration or evidence refresh is required." },
   running: { title: "Running", description: "Work is already active; inspect its run and receipts." },
   needs_human: { title: "Needs your decision", description: "Company policy requires a human judgment." },
+  held: { title: "Held by you", description: "An operator override withholds this candidate. Release it or roll the override back." },
   blocked: { title: "Blocked", description: "A dependency, gate, limit, or recommendation check prevents admission." },
   reconcile: { title: "Reconcile", description: "The recorded outcome is ambiguous; do not retry blindly." },
 };
@@ -115,6 +136,13 @@ export default function WorkspaceMissionControlPage() {
   const [loadedPolicyKey, setLoadedPolicyKey] = useState<string | null>(null);
   const [previewSignature, setPreviewSignature] = useState<string | null>(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
+  const overrides = useAdmissionOverrides(apiBase, companyId);
+  const applyOverride = useApplyAdmissionOverride(apiBase, companyId ?? "");
+  const rollbackOverride = useRollbackAdmissionOverride(apiBase, companyId ?? "");
+  const [overrideTaskId, setOverrideTaskId] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+  const [pendingOverride, setPendingOverride] = useState<PendingOverride | null>(null);
+  const [overrideReceipt, setOverrideReceipt] = useState<HsmAdmissionOverrideReceipt | null>(null);
 
   const policy = admission.data?.policy;
   useEffect(() => {
@@ -153,6 +181,44 @@ export default function WorkspaceMissionControlPage() {
     return grouped;
   }, [admission.data?.decisions]);
   const nextDecision = STATE_ORDER.flatMap((state) => groups.get(state) ?? [])[0] ?? null;
+
+  const titleByTask = useMemo(() => {
+    const byTask = new Map<string, string>();
+    for (const decision of admission.data?.decisions ?? []) byTask.set(decision.taskId, decision.title);
+    return byTask;
+  }, [admission.data?.decisions]);
+  const overrideBusy = applyOverride.isPending || rollbackOverride.isPending;
+  const overrideError = applyOverride.error ?? rollbackOverride.error;
+  const trimmedOverrideReason = overrideReason.trim();
+
+  const requestOverride = (pending: Omit<PendingOverride, "reason">) => {
+    setOverrideReceipt(null);
+    setPendingOverride({ ...pending, reason: trimmedOverrideReason });
+  };
+
+  const confirmPendingOverride = () => {
+    if (!pendingOverride || !pendingOverride.reason) return;
+    const onSuccess = (receipt: HsmAdmissionOverrideReceipt) => {
+      setOverrideReceipt(receipt);
+      setPendingOverride(null);
+      setOverrideReason("");
+    };
+    if (pendingOverride.kind === "rollback" && pendingOverride.overrideId) {
+      rollbackOverride.mutate(
+        { override_id: pendingOverride.overrideId, reason: pendingOverride.reason },
+        { onSuccess },
+      );
+      return;
+    }
+    applyOverride.mutate(
+      {
+        task_id: pendingOverride.taskId,
+        directive: pendingOverride.kind === "release" ? "release" : "hold",
+        reason: pendingOverride.reason,
+      },
+      { onSuccess },
+    );
+  };
 
   if (!companyId) return <p className="pc-page-desc">Select a company in the header.</p>;
   if (admission.error) {
@@ -579,6 +645,191 @@ export default function WorkspaceMissionControlPage() {
             </CardContent>
           </Card>
         </div>
+      </section>
+
+      <section aria-labelledby="operator-overrides-title" className="space-y-4">
+        <div>
+          <h2 id="operator-overrides-title" className="text-lg font-semibold">Operator overrides</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Withhold a candidate from admission, release it again, or roll an override back. Every action is
+            authenticated and receipt-backed. An override withholds admission; it never grants it.
+          </p>
+        </div>
+
+        <Card className="border-admin-border bg-card/80" data-testid="admission-override-controls">
+          <CardHeader>
+            <CardTitle className="text-base">Hold or release a candidate</CardTitle>
+            <CardDescription>
+              A reason is required and is stored on the receipt. Releasing only clears an operator hold — it cannot
+              force a candidate past dependencies, gates, evidence, capacity, or budget.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="font-medium">Candidate</span>
+                <select
+                  className="flex h-11 w-full border border-admin-border bg-background px-3 text-sm"
+                  aria-label="Candidate to hold"
+                  value={overrideTaskId}
+                  onChange={(event) => setOverrideTaskId(event.target.value)}
+                >
+                  <option value="">Select a candidate…</option>
+                  {(admission.data?.decisions ?? []).map((decision) => (
+                    <option key={decision.taskId} value={decision.taskId}>
+                      {decision.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Reason</span>
+                <Input
+                  value={overrideReason}
+                  placeholder="Required — recorded on the receipt"
+                  maxLength={500}
+                  onChange={(event) => {
+                    setOverrideReason(event.target.value);
+                    setPendingOverride(null);
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="outline"
+                disabled={!overrideTaskId || !trimmedOverrideReason || overrideBusy}
+                onClick={() => requestOverride({
+                  kind: "hold",
+                  taskId: overrideTaskId,
+                  title: titleByTask.get(overrideTaskId) ?? overrideTaskId,
+                })}
+              >
+                Hold candidate
+              </Button>
+              {!trimmedOverrideReason ? (
+                <span className="text-xs text-muted-foreground">Give a reason to enable an override.</span>
+              ) : null}
+            </div>
+
+            {pendingOverride ? (
+              <div
+                className="space-y-3 border border-admin-border bg-background/60 p-3"
+                data-testid="admission-override-confirm"
+              >
+                <p className="font-medium">
+                  {pendingOverride.kind === "hold"
+                    ? `Hold “${pendingOverride.title}”?`
+                    : pendingOverride.kind === "release"
+                      ? `Release “${pendingOverride.title}”?`
+                      : `Roll back the override on “${pendingOverride.title}”?`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {pendingOverride.kind === "hold"
+                    ? "This withholds the candidate from admission until you release it or roll this override back."
+                    : pendingOverride.kind === "release"
+                      ? "This clears the operator hold. Company OS still rechecks every other admission condition."
+                      : "This reverts that override as a correction and keeps both actions in the ledger."}
+                  {" "}Recorded with a governance receipt. Reason: “{pendingOverride.reason}”.
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button disabled={overrideBusy} onClick={confirmPendingOverride}>
+                    {overrideBusy ? "Recording…" : `Confirm ${pendingOverride.kind}`}
+                  </Button>
+                  <Button variant="outline" disabled={overrideBusy} onClick={() => setPendingOverride(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {overrideError ? (
+              <div className="flex items-start gap-2 border border-destructive/40 bg-destructive/10 p-3" role="alert">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>{overrideError instanceof Error ? overrideError.message : String(overrideError)}</span>
+              </div>
+            ) : null}
+
+            {overrideReceipt ? (
+              <div
+                className="flex items-start gap-2 border border-admin-border bg-background/60 p-3"
+                data-testid="admission-override-receipt"
+              >
+                <ReceiptText className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Recorded {overrideReceipt.action} · receipt {overrideReceipt.receiptId} ·{" "}
+                  {overrideReceipt.held ? "candidate is held" : "candidate is not held"}
+                </span>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card className="border-admin-border bg-card/80" data-testid="admission-override-ledger">
+          <CardHeader>
+            <CardTitle className="text-base">Overrides in force</CardTitle>
+            <CardDescription>
+              {overrides.data?.authority ?? "An operator override withholds admission; it never grants it."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            {overrides.isLoading ? <p className="text-muted-foreground">Checking operator overrides…</p> : null}
+            {overrides.error ? (
+              <p role="alert" className="text-destructive">
+                {overrides.error instanceof Error ? overrides.error.message : String(overrides.error)}
+              </p>
+            ) : null}
+            {overrides.data ? (
+              overrides.data.effective.length ? (
+                <ul className="space-y-3">
+                  {overrides.data.effective.map((entry: HsmAdmissionOverrideEntry) => (
+                    <li key={entry.id} className="space-y-2 border-t border-admin-border pt-3 first:border-t-0 first:pt-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={entry.action === "hold" ? "destructive" : "outline"}>{entry.action}</Badge>
+                        <span className="font-medium">{titleByTask.get(entry.task_id) ?? entry.task_id}</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        by {entry.actor} · “{entry.reason}” · receipt {entry.receipt_id}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {entry.action === "hold" ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!trimmedOverrideReason || overrideBusy}
+                            onClick={() => requestOverride({
+                              kind: "release",
+                              taskId: entry.task_id,
+                              title: titleByTask.get(entry.task_id) ?? entry.task_id,
+                            })}
+                          >
+                            Release
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!trimmedOverrideReason || overrideBusy}
+                          onClick={() => requestOverride({
+                            kind: "rollback",
+                            taskId: entry.task_id,
+                            title: titleByTask.get(entry.task_id) ?? entry.task_id,
+                            overrideId: entry.id,
+                          })}
+                        >
+                          Roll back
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-muted-foreground">No operator overrides are in force.</p>
+              )
+            ) : null}
+          </CardContent>
+        </Card>
       </section>
 
       {admission.data ? (
