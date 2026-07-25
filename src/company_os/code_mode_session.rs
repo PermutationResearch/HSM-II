@@ -89,6 +89,18 @@ impl GovernedCodeModeSession {
         workspace_root: &str,
         tools: Arc<Tools>,
     ) -> Result<Self, String> {
+        // Pilot gate (bead `hsm-nanocodex-mcp-tool-search-ls8`, decision
+        // 2026-07-25): approved as an embedder/library capability plus one
+        // flagged company on macOS for measurement — explicitly NOT a general
+        // worker backend. Checked before any I/O so a non-pilot company cannot
+        // even open an executor session.
+        if !super::env_flags::code_mode_pilot_enabled_for(&company_id.to_string()) {
+            return Err(format!(
+                "governed code mode is a scoped measurement pilot: company {company_id} is not \
+                 listed in HSM_CODE_MODE_COMPANIES, or this host has no enforced kernel sandbox \
+                 (non-macOS is fail-closed until the Landlock/seccomp launcher lands)"
+            ));
+        }
         let (discovery, sources) = configured_discovery()?;
         let transport = HttpCodeModeTransport::open(workspace_root).await?;
         let policy = AdmittedToolsPolicy::for_registry(&tools);

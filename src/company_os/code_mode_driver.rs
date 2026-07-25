@@ -1701,3 +1701,77 @@ mod tests {
         assert_eq!(names, vec!["exec", "wait", "tool_search"]);
     }
 }
+
+/// The measurement the ls8 pilot exists to produce (decision 2026-07-25:
+/// embedder/library capability plus one flagged company on macOS, explicitly
+/// not a general worker backend).
+///
+/// Phase 6's claim is that deferring MCP tools behind `tool_search` shrinks the
+/// model's initial prompt. That claim had never been quantified — the arc was
+/// approved on an argument, not a number. This pins it against the real default
+/// registry so the pilot has a stated baseline to beat, and so a future slice
+/// that re-inflates the prompt surface fails here.
+#[cfg(test)]
+mod prompt_size_measurement {
+    use super::*;
+    use crate::tools::{register_all_tools, ToolRegistry};
+
+    fn json_bytes(values: &[serde_json::Value]) -> usize {
+        values
+            .iter()
+            .map(|v| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0))
+            .sum()
+    }
+
+    #[test]
+    fn deferring_tools_shrinks_the_initial_prompt_surface() {
+        // Baseline: every registry tool's schema, which is what a tool-calling
+        // worker carries in its prompt today.
+        let mut registry = ToolRegistry::new();
+        register_all_tools(&mut registry);
+        let catalog = registry.get_schemas();
+        let catalog_bytes = json_bytes(&catalog);
+
+        // Code mode: only exec + wait + tool_search, regardless of how many
+        // tools exist behind the search.
+        let sources = vec![
+            ("sequential-thinking".to_string(), None),
+            ("filesystem".to_string(), None),
+        ];
+        let compact = vec![
+            exec_definition(),
+            wait_definition(),
+            hsm_agent_tools::tool_search::tool_search_definition(&sources),
+        ];
+        let compact_values: Vec<serde_json::Value> = compact
+            .iter()
+            .map(|d| serde_json::to_value(d).expect("definition serializes"))
+            .collect();
+        let compact_bytes = json_bytes(&compact_values);
+
+        let reduction = 100.0 - (compact_bytes as f64 / catalog_bytes as f64 * 100.0);
+        println!(
+            "prompt surface: catalog {} tools / {} bytes -> code mode {} tools / {} bytes ({:.1}% smaller)",
+            catalog.len(),
+            catalog_bytes,
+            compact.len(),
+            compact_bytes,
+            reduction
+        );
+
+        assert_eq!(compact.len(), 3, "the initial surface is exactly the trio");
+        assert!(
+            catalog.len() > 40,
+            "baseline must be the real catalog, not an empty registry (got {})",
+            catalog.len()
+        );
+        // The pilot is only worth running if the win is large. 80% is well
+        // under the measured value and leaves room for catalog growth without
+        // making this test brittle.
+        assert!(
+            reduction > 80.0,
+            "expected a material prompt reduction, got {reduction:.1}% \
+             (catalog {catalog_bytes} bytes vs compact {compact_bytes} bytes)"
+        );
+    }
+}
