@@ -50,9 +50,9 @@
       "slices_without_contact": 1,
       "real_calls": 0,
       "status": "blocked-on-operator",
-      "blocker": "Product decision under runtime-consolidation governance, plus a backend flag. GovernedCodeModeSession is referenced by no module other than its own (verified 2026-07-25), so it has never served traffic.",
-      "cheapest_proof": "Enable the backend flag for one company and run a single governed code-mode turn end to end.",
-      "silent_failure_risk": "The prompt-size win the arc exists to deliver is unmeasured until real traffic runs through it.",
+      "blocker": "Decision TAKEN 2026-07-25 (scoped pilot, not a general backend) and the gate now exists as HSM_CODE_MODE_COMPANIES. Remaining blocker is narrower: name one company in that allowlist and run a single turn against a live executor + DB.",
+      "cheapest_proof": "Set HSM_CODE_MODE_COMPANIES to one company id on macOS and run a single governed code-mode turn end to end.",
+      "silent_failure_risk": "The 98.8% prompt-surface reduction measured in code_mode_driver::prompt_size_measurement is STATIC — schema bytes, not live traffic. It is not yet evidence about token cost, latency, or task success, and must not be cited as such until a real turn runs.",
       "verified_by": "direct check this pass",
       "waiver": ""
     }

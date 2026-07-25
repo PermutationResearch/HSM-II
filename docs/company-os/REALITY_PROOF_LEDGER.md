@@ -44,7 +44,7 @@ citation-marker risk would have surfaced at slice two rather than slice eight.
 | `web-run-endpoint` | `aua` | the operator's reimplemented web.run endpoint | 8 ⚠ waived | `HSM_WEB_RUN_ENDPOINT` / `HSM_WEB_RUN_API_KEY` unset everywhere | one `search_query` call; diff returned citation markers against `reference_count()` |
 | `admission-override-mutation` | `bat` | an authenticated owner/admin hold → rollback | 2 | needs an owner/admin principal token; mutates live state | on a scratch company: hold → confirm `held` → rollback → confirm cleared |
 | `stepfunctions-broker` | `e4q` | an installed AWS Step Functions state machine | 1 | **no state-machine ARN configured** — credentials *are* present | point the broker at one deployed state machine; run a single recovery transcript |
-| `governed-code-mode-worker` | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1 | product decision + backend flag | enable the flag for one company; run one governed code-mode turn |
+| `governed-code-mode-worker` | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1 | decision taken 2026-07-25; gate exists — now just needs a company named in `HSM_CODE_MODE_COMPANIES` | name one company on macOS; run one governed code-mode turn |
 
 ### Correction carried by this ledger
 
