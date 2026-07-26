@@ -2,11 +2,14 @@
 //!
 //! Connects to Discord, Telegram, Slack, and other messaging platforms.
 
+#[cfg(feature = "discord-gateway")]
 pub mod discord;
 pub mod matrix;
 pub mod signal;
+#[cfg(feature = "telegram-gateway")]
 pub mod telegram;
 
+#[cfg(feature = "discord-gateway")]
 pub use discord::{DiscordConfig, RealDiscordBot};
 pub use matrix::{
     MatrixConfig, MatrixMediaEvent, MatrixReactionEvent, MatrixReadReceiptEvent, RealMatrixBot,
@@ -14,6 +17,7 @@ pub use matrix::{
 pub use signal::{
     RealSignalBot, SignalConfig, SignalMediaEvent, SignalReactionEvent, SignalReadReceiptEvent,
 };
+#[cfg(feature = "telegram-gateway")]
 pub use telegram::{RealTelegramBot, TelegramConfig};
 
 #[derive(Clone, Debug, serde::Serialize)]

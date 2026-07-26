@@ -136,10 +136,10 @@ argon2 = "0.5"
 jsonwebtoken = "9"
 
 # Discord bot
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model"] }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model"], optional = true }
 
 # Telegram bot
-teloxide = { version = "0.13", features = ["macros"] }
+teloxide = { version = "0.13", features = ["macros"], optional = true }
 
 # Job scheduler (cron expressions)
 cron = "0.14"
@@ -175,6 +175,8 @@ otlp-telemetry = [
     "dep:tracing-opentelemetry",
 ]
 wasm-tools = ["dep:wasmtime"]
+discord-gateway = ["dep:serenity"]
+telegram-gateway = ["dep:teloxide"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]

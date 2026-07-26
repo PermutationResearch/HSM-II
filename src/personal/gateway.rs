@@ -11,17 +11,20 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use crate::gateways::{
-    DiscordConfig, MatrixConfig, RealDiscordBot, RealMatrixBot, RealSignalBot, RealTelegramBot,
-    SignalConfig, TelegramConfig,
-};
+#[cfg(feature = "discord-gateway")]
+use crate::gateways::{DiscordConfig, RealDiscordBot};
+use crate::gateways::{MatrixConfig, RealMatrixBot, RealSignalBot, SignalConfig};
+#[cfg(feature = "telegram-gateway")]
+use crate::gateways::{RealTelegramBot, TelegramConfig};
 use crate::personal::PairingStore;
 
 /// Unified gateway for all platforms
 pub struct Gateway {
     config: Config,
     /// Platform-specific bots
+    #[cfg(feature = "discord-gateway")]
     discord: Option<RealDiscordBot>,
+    #[cfg(feature = "telegram-gateway")]
     telegram: Option<RealTelegramBot>,
     matrix: Option<RealMatrixBot>,
     signal: Option<RealSignalBot>,
@@ -36,7 +39,9 @@ impl Gateway {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            #[cfg(feature = "discord-gateway")]
             discord: None,
+            #[cfg(feature = "telegram-gateway")]
             telegram: None,
             matrix: None,
             signal: None,
@@ -52,7 +57,22 @@ impl Gateway {
 
     /// Start all configured gateways
     pub async fn start(&mut self) -> Result<()> {
-        // Start Discord if configured
+        #[cfg(not(feature = "discord-gateway"))]
+        if self.config.discord_token.is_some() {
+            return Err(anyhow::anyhow!(
+                "Discord gateway support is not compiled; enable discord-gateway"
+            ));
+        }
+
+        #[cfg(not(feature = "telegram-gateway"))]
+        if self.config.telegram_token.is_some() {
+            return Err(anyhow::anyhow!(
+                "Telegram gateway support is not compiled; enable telegram-gateway"
+            ));
+        }
+
+        #[cfg(feature = "discord-gateway")]
+        // Start Discord if configured.
         if let Some(token) = &self.config.discord_token {
             let discord_config = DiscordConfig {
                 token: token.clone(),
@@ -76,7 +96,8 @@ impl Gateway {
             }
         }
 
-        // Start Telegram if configured
+        #[cfg(feature = "telegram-gateway")]
+        // Start Telegram if configured.
         if let Some(token) = &self.config.telegram_token {
             let telegram_config = TelegramConfig {
                 token: token.clone(),
@@ -139,13 +160,27 @@ impl Gateway {
         let sanitized = redact_secrets(message);
         match platform {
             Platform::Discord => {
+                #[cfg(feature = "discord-gateway")]
                 if let Some(discord) = &self.discord {
                     discord.send_message(channel, &sanitized).await?;
                 }
+                #[cfg(not(feature = "discord-gateway"))]
+                if self.config.discord_token.is_some() {
+                    return Err(anyhow::anyhow!(
+                        "Discord gateway support is not compiled; enable discord-gateway"
+                    ));
+                }
             }
             Platform::Telegram => {
+                #[cfg(feature = "telegram-gateway")]
                 if let Some(telegram) = &self.telegram {
                     telegram.send_message(channel, &sanitized).await?;
+                }
+                #[cfg(not(feature = "telegram-gateway"))]
+                if self.config.telegram_token.is_some() {
+                    return Err(anyhow::anyhow!(
+                        "Telegram gateway support is not compiled; enable telegram-gateway"
+                    ));
                 }
             }
             Platform::Matrix => {
@@ -180,9 +215,11 @@ impl Gateway {
 
     /// Shutdown all gateways
     pub async fn shutdown(&mut self) -> Result<()> {
+        #[cfg(feature = "discord-gateway")]
         if let Some(discord) = &mut self.discord {
             discord.shutdown().await?;
         }
+        #[cfg(feature = "telegram-gateway")]
         if let Some(telegram) = &mut self.telegram {
             telegram.shutdown().await?;
         }
