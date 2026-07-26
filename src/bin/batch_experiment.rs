@@ -339,7 +339,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         enable_llm_deliberation: true,
         enable_stigmergic_entities: true,
         llm_latency_budget_ms: 10000,
-        ollama_model: hyper_stigmergy::ollama_client::resolve_model_from_env(
+        ollama_model: hyper_stigmergy::model_config::resolve_model_from_env(
             "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
         ),
         use_real_llm,

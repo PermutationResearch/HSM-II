@@ -168,7 +168,7 @@ impl Default for InvestigationConfig {
             auto_save_interval_secs: 60,
             llm_config: ModelConfig {
                 provider: "ollama".to_string(),
-                model: crate::ollama_client::resolve_model_from_env(
+                model: crate::model_config::resolve_model_from_env(
                     "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
                 ),
                 api_url: "http://localhost:11434".to_string(),

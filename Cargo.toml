@@ -95,8 +95,8 @@ rand = "0.8"
 rand_distr = "0.4"
 
 # AI / Embeddings
-ollama-rs = { version = "0.2", features = ["stream"] }
-reqwest = { version = "0.12", features = ["json"] }
+ollama-rs = { version = "0.2", features = ["stream"], optional = true }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"], optional = true }
 
 # Utilities
@@ -179,6 +179,7 @@ discord-gateway = ["dep:serenity"]
 telegram-gateway = ["dep:teloxide"]
 email-imap = ["dep:imap", "dep:mailparse"]
 tui-surfaces = ["dep:crossterm", "dep:ratatui", "dep:reedline"]
+ollama-provider = ["dep:ollama-rs"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]
@@ -194,7 +195,7 @@ wat = "1"
 [[bin]]
 name = "hyper-stigmergy"
 path = "src/main.rs"
-required-features = ["legacy-roodb", "tui-surfaces"]
+required-features = ["legacy-roodb", "ollama-provider", "tui-surfaces"]
 
 [[bin]]
 name = "hypergraphd"
@@ -212,7 +213,7 @@ path = "src/bin/investigate.rs"
 [[bin]]
 name = "personal_agent"
 path = "src/bin/personal_agent.rs"
-required-features = ["tui-surfaces"]
+required-features = ["ollama-provider", "tui-surfaces"]
 
 [[bin]]
 name = "tui_codex_demo"
@@ -227,7 +228,7 @@ path = "src/bin/teamd.rs"
 [[bin]]
 name = "integration_test"
 path = "src/bin/integration_test.rs"
-required-features = ["email-imap", "telegram-gateway"]
+required-features = ["email-imap", "ollama-provider", "telegram-gateway"]
 
 [[bin]]
 name = "deep_test"
@@ -269,7 +270,12 @@ path = "src/bin/hsm_console.rs"
 [[bin]]
 name = "hsm_gepa"
 path = "src/bin/hsm_gepa.rs"
-required-features = ["legacy-roodb"]
+required-features = ["legacy-roodb", "ollama-provider"]
+
+[[bin]]
+name = "conductord"
+path = "src/bin/conductord.rs"
+required-features = ["ollama-provider"]
 
 [[bin]]
 name = "hsm_outer_loop"

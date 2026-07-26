@@ -671,7 +671,7 @@ impl LLMDebateCouncil {
         let client = builder.build()?;
 
         // Auto-detect model if set to "auto"
-        let fallback = crate::ollama_client::resolve_model_from_env("llama3.2");
+        let fallback = crate::model_config::resolve_model_from_env("llama3.2");
         let model = if self.config.model == "auto" {
             let tags_url = ollama_url(&self.config.endpoint, "/api/tags")?;
             match client.get(tags_url).send().await {

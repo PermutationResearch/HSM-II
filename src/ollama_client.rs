@@ -7,16 +7,22 @@
 //! - Latency budget enforcement with fallback
 
 use futures_util::StreamExt;
+#[cfg(feature = "ollama-provider")]
 use ollama_rs::generation::chat::request::ChatMessageRequest;
+#[cfg(feature = "ollama-provider")]
 use ollama_rs::generation::chat::{ChatMessage, MessageRole};
+#[cfg(feature = "ollama-provider")]
 use ollama_rs::generation::completion::request::GenerationRequest;
+#[cfg(feature = "ollama-provider")]
 use ollama_rs::Ollama;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tokio::time::{timeout, Duration, Instant};
+#[cfg(feature = "ollama-provider")]
+use tokio::time::Instant;
+use tokio::time::{timeout, Duration};
 
 const CLOUD_CHAT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const CLOUD_CHAT_TIMEOUT_SECS: u64 = 120;
@@ -125,17 +131,11 @@ fn normalize_ollama_host_port(host: &str, default_port: u16) -> (String, u16) {
     (host_no_port, default_port)
 }
 
-/// Resolve the model name from `OLLAMA_MODEL` env var (sync, no network).
+/// Resolve the model name from the provider-neutral environment contract.
 ///
-/// Returns the env var value when set and non-empty (and not `"auto"`),
-/// otherwise returns `fallback`. Use this everywhere a default model
-/// string is needed so that `export OLLAMA_MODEL=…` works globally.
-pub fn resolve_model_from_env(fallback: &str) -> String {
-    match std::env::var("OLLAMA_MODEL") {
-        Ok(m) if !m.is_empty() && m != "auto" => m,
-        _ => fallback.to_string(),
-    }
-}
+/// Kept as a compatibility re-export; new callers should use
+/// [`crate::model_config::resolve_model_from_env`] directly.
+pub use crate::model_config::resolve_model_from_env;
 
 impl OllamaConfig {
     /// Detect the best available model from Ollama.
@@ -636,6 +636,7 @@ pub struct LlmResult {
 ///
 /// Uses Arc<Mutex<_>> wrapper to ensure Send + Sync for use across threads
 pub struct OllamaClient {
+    #[cfg(feature = "ollama-provider")]
     ollama: Arc<Mutex<Ollama>>,
     config: OllamaConfig,
     /// Latency history for adaptive budgeting
@@ -662,9 +663,11 @@ impl OllamaClient {
         config.host = host;
         config.port = port;
 
+        #[cfg(feature = "ollama-provider")]
         let ollama = Ollama::new(&config.host, config.port);
 
         Self {
+            #[cfg(feature = "ollama-provider")]
             ollama: Arc::new(Mutex::new(ollama)),
             config,
             latency_history: Arc::new(RwLock::new(Vec::new())),
@@ -686,6 +689,7 @@ impl OllamaClient {
     /// Generate text with latency budget enforcement
     /// Tries local Ollama first (model may be installed locally). Falls back to cloud API only if Ollama fails.
     pub async fn generate(&self, prompt: &str) -> LlmResult {
+        #[cfg(feature = "ollama-provider")]
         let start = Instant::now();
 
         // Provider-namespaced models are cloud models, not Ollama tags. Route them
@@ -708,75 +712,81 @@ impl OllamaClient {
             }
         }
 
-        // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
-        let request = GenerationRequest::new(self.config.model.clone(), prompt.to_string())
-            .options(
-                ollama_rs::generation::options::GenerationOptions::default()
-                    .temperature(self.config.temperature as f32)
-                    .num_predict(self.config.max_tokens as i32),
-            );
-
-        let ollama = self.ollama.clone();
-
-        match async move {
-            let ollama = ollama.lock().await;
-            ollama.generate(request).await
-        }
-        .await
+        #[cfg(feature = "ollama-provider")]
         {
-            Ok(response) => {
-                let latency = start.elapsed().as_millis() as u64;
-                self.record_call(latency, response.eval_count.unwrap_or(0) as usize)
-                    .await;
-                let result = LlmResult {
-                    text: response.response,
-                    latency_ms: latency,
-                    tokens_generated: response.eval_count.unwrap_or(0) as usize,
-                    cached: false,
-                    timed_out: false,
-                    provider_finished: true,
-                };
-                crate::company_os::spawn_record_llm_spend(
-                    &self.config.model,
-                    &result.text,
-                    result.tokens_generated,
-                    result.latency_ms,
-                    result.timed_out,
-                    result.cached,
-                    crate::company_os::model_gateway::active_company_id(),
+            // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
+            let request = GenerationRequest::new(self.config.model.clone(), prompt.to_string())
+                .options(
+                    ollama_rs::generation::options::GenerationOptions::default()
+                        .temperature(self.config.temperature as f32)
+                        .num_predict(self.config.max_tokens as i32),
                 );
-                result
+
+            let ollama = self.ollama.clone();
+
+            match async move {
+                let ollama = ollama.lock().await;
+                ollama.generate(request).await
             }
-            Err(e) => {
-                let err_msg = e.to_string();
-                eprintln!("Ollama error: {}", err_msg);
-                // Fall back to cloud API if model is cloud-named and configured
-                if let Some(cloud) = get_cloud_config(&self.config.model) {
-                    let messages = vec![json!({"role": "user", "content": prompt})];
-                    if let Ok(r) = call_cloud_chat(
-                        &cloud,
-                        messages,
-                        self.config.temperature,
-                        self.config.max_tokens,
-                    )
-                    .await
-                    {
-                        self.record_call(r.latency_ms, r.tokens_generated).await;
-                        crate::company_os::spawn_record_llm_spend(
-                            &self.config.model,
-                            &r.text,
-                            r.tokens_generated,
-                            r.latency_ms,
-                            r.timed_out,
-                            r.cached,
-                            crate::company_os::model_gateway::active_company_id(),
-                        );
-                        return r;
-                    }
+            .await
+            {
+                Ok(response) => {
+                    let latency = start.elapsed().as_millis() as u64;
+                    self.record_call(latency, response.eval_count.unwrap_or(0) as usize)
+                        .await;
+                    let result = LlmResult {
+                        text: response.response,
+                        latency_ms: latency,
+                        tokens_generated: response.eval_count.unwrap_or(0) as usize,
+                        cached: false,
+                        timed_out: false,
+                        provider_finished: true,
+                    };
+                    crate::company_os::spawn_record_llm_spend(
+                        &self.config.model,
+                        &result.text,
+                        result.tokens_generated,
+                        result.latency_ms,
+                        result.timed_out,
+                        result.cached,
+                        crate::company_os::model_gateway::active_company_id(),
+                    );
+                    result
                 }
-                self.fallback_result(&err_msg)
+                Err(e) => {
+                    let err_msg = e.to_string();
+                    eprintln!("Ollama error: {}", err_msg);
+                    // Fall back to cloud API if model is cloud-named and configured
+                    if let Some(cloud) = get_cloud_config(&self.config.model) {
+                        let messages = vec![json!({"role": "user", "content": prompt})];
+                        if let Ok(r) = call_cloud_chat(
+                            &cloud,
+                            messages,
+                            self.config.temperature,
+                            self.config.max_tokens,
+                        )
+                        .await
+                        {
+                            self.record_call(r.latency_ms, r.tokens_generated).await;
+                            crate::company_os::spawn_record_llm_spend(
+                                &self.config.model,
+                                &r.text,
+                                r.tokens_generated,
+                                r.latency_ms,
+                                r.timed_out,
+                                r.cached,
+                                crate::company_os::model_gateway::active_company_id(),
+                            );
+                            return r;
+                        }
+                    }
+                    self.fallback_result(&err_msg)
+                }
             }
         }
+
+        #[cfg(not(feature = "ollama-provider"))]
+        self.fallback_result("Local Ollama support is not compiled; enable ollama-provider")
     }
 
     /// Chat with proper system/user message roles (uses /api/chat endpoint)
@@ -793,6 +803,7 @@ impl OllamaClient {
             history_pairs = history.len(),
             "llm chat"
         );
+        #[cfg(feature = "ollama-provider")]
         let start = Instant::now();
 
         // Provider-namespaced models are cloud models, not Ollama tags.
@@ -819,129 +830,136 @@ impl OllamaClient {
             }
         }
 
-        // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
-        let mut messages = vec![ChatMessage::new(
-            MessageRole::System,
-            system_prompt.to_string(),
-        )];
+        #[cfg(feature = "ollama-provider")]
+        {
+            // Local Ollama first (model may be installed, e.g. qwen3-coder:480b-cloud)
+            let mut messages = vec![ChatMessage::new(
+                MessageRole::System,
+                system_prompt.to_string(),
+            )];
 
-        for (user_msg, assistant_msg) in history {
-            messages.push(ChatMessage::new(MessageRole::User, user_msg.clone()));
+            for (user_msg, assistant_msg) in history {
+                messages.push(ChatMessage::new(MessageRole::User, user_msg.clone()));
+                messages.push(ChatMessage::new(
+                    MessageRole::Assistant,
+                    assistant_msg.clone(),
+                ));
+            }
+
             messages.push(ChatMessage::new(
-                MessageRole::Assistant,
-                assistant_msg.clone(),
+                MessageRole::User,
+                user_message.to_string(),
             ));
+
+            // Mirror generate(): enforce a generation-length cap on the chat path too.
+            // Without num_predict, a weak local model emits degenerate, very long
+            // outputs as the accumulated-context prompt grows — the e4/e5 cost blowup
+            // (≈9 calls but 42k tokens / 110s). num_predict bounds completion to
+            // max_tokens, the same cap generate() already applies.
+            let request = ChatMessageRequest::new(self.config.model.clone(), messages).options(
+                ollama_rs::generation::options::GenerationOptions::default()
+                    .temperature(self.config.temperature as f32)
+                    .num_predict(self.config.max_tokens as i32),
+            );
+
+            let ollama = self.ollama.clone();
+            let budget = Duration::from_millis(self.config.latency_budget_ms.max(5_000));
+
+            let result = match timeout(budget, async move {
+                let ollama = ollama.lock().await;
+                ollama.send_chat_messages(request).await
+            })
+            .await
+            {
+                Ok(Ok(response)) => {
+                    let latency = start.elapsed().as_millis() as u64;
+                    let provider_finished = response.final_data.is_some();
+                    self.record_call(
+                        latency,
+                        response
+                            .final_data
+                            .as_ref()
+                            .map(|d| d.eval_count as usize)
+                            .unwrap_or(0),
+                    )
+                    .await;
+
+                    let result = LlmResult {
+                        text: response.message.content,
+                        latency_ms: latency,
+                        tokens_generated: response
+                            .final_data
+                            .as_ref()
+                            .map(|d| d.eval_count as usize)
+                            .unwrap_or(0),
+                        cached: false,
+                        timed_out: false,
+                        provider_finished,
+                    };
+                    crate::company_os::spawn_record_llm_spend(
+                        &self.config.model,
+                        &result.text,
+                        result.tokens_generated,
+                        result.latency_ms,
+                        result.timed_out,
+                        result.cached,
+                        crate::company_os::model_gateway::active_company_id(),
+                    );
+                    result
+                }
+                Ok(Err(e)) => {
+                    let err_msg = e.to_string();
+                    eprintln!("Ollama chat error: {}", err_msg);
+                    // Fall back to cloud API if model is cloud-named and configured
+                    if let Some(cloud) = get_cloud_config(&self.config.model) {
+                        let mut api_messages =
+                            vec![json!({"role": "system", "content": system_prompt})];
+                        for (user_msg, assistant_msg) in history {
+                            api_messages.push(json!({"role": "user", "content": user_msg}));
+                            api_messages
+                                .push(json!({"role": "assistant", "content": assistant_msg}));
+                        }
+                        api_messages.push(json!({"role": "user", "content": user_message}));
+                        if let Ok(r) = call_cloud_chat(
+                            &cloud,
+                            api_messages,
+                            self.config.temperature,
+                            self.config.max_tokens,
+                        )
+                        .await
+                        {
+                            self.record_call(r.latency_ms, r.tokens_generated).await;
+                            crate::company_os::spawn_record_llm_spend(
+                                &self.config.model,
+                                &r.text,
+                                r.tokens_generated,
+                                r.latency_ms,
+                                r.timed_out,
+                                r.cached,
+                                crate::company_os::model_gateway::active_company_id(),
+                            );
+                            return r;
+                        }
+                    }
+                    self.fallback_result(&err_msg)
+                }
+                Err(_) => {
+                    let secs = self.config.latency_budget_ms / 1000;
+                    eprintln!(
+                        "Ollama chat timed out after {}s (OLLAMA_LATENCY_BUDGET_MS)",
+                        secs
+                    );
+                    self.fallback_result(&format!(
+                        "Ollama chat timed out after {secs}s (OLLAMA_LATENCY_BUDGET_MS)"
+                    ))
+                }
+            };
+
+            result
         }
 
-        messages.push(ChatMessage::new(
-            MessageRole::User,
-            user_message.to_string(),
-        ));
-
-        // Mirror generate(): enforce a generation-length cap on the chat path too.
-        // Without num_predict, a weak local model emits degenerate, very long
-        // outputs as the accumulated-context prompt grows — the e4/e5 cost blowup
-        // (≈9 calls but 42k tokens / 110s). num_predict bounds completion to
-        // max_tokens, the same cap generate() already applies.
-        let request = ChatMessageRequest::new(self.config.model.clone(), messages).options(
-            ollama_rs::generation::options::GenerationOptions::default()
-                .temperature(self.config.temperature as f32)
-                .num_predict(self.config.max_tokens as i32),
-        );
-
-        let ollama = self.ollama.clone();
-        let budget = Duration::from_millis(self.config.latency_budget_ms.max(5_000));
-
-        let result = match timeout(budget, async move {
-            let ollama = ollama.lock().await;
-            ollama.send_chat_messages(request).await
-        })
-        .await
-        {
-            Ok(Ok(response)) => {
-                let latency = start.elapsed().as_millis() as u64;
-                let provider_finished = response.final_data.is_some();
-                self.record_call(
-                    latency,
-                    response
-                        .final_data
-                        .as_ref()
-                        .map(|d| d.eval_count as usize)
-                        .unwrap_or(0),
-                )
-                .await;
-
-                let result = LlmResult {
-                    text: response.message.content,
-                    latency_ms: latency,
-                    tokens_generated: response
-                        .final_data
-                        .as_ref()
-                        .map(|d| d.eval_count as usize)
-                        .unwrap_or(0),
-                    cached: false,
-                    timed_out: false,
-                    provider_finished,
-                };
-                crate::company_os::spawn_record_llm_spend(
-                    &self.config.model,
-                    &result.text,
-                    result.tokens_generated,
-                    result.latency_ms,
-                    result.timed_out,
-                    result.cached,
-                    crate::company_os::model_gateway::active_company_id(),
-                );
-                result
-            }
-            Ok(Err(e)) => {
-                let err_msg = e.to_string();
-                eprintln!("Ollama chat error: {}", err_msg);
-                // Fall back to cloud API if model is cloud-named and configured
-                if let Some(cloud) = get_cloud_config(&self.config.model) {
-                    let mut api_messages =
-                        vec![json!({"role": "system", "content": system_prompt})];
-                    for (user_msg, assistant_msg) in history {
-                        api_messages.push(json!({"role": "user", "content": user_msg}));
-                        api_messages.push(json!({"role": "assistant", "content": assistant_msg}));
-                    }
-                    api_messages.push(json!({"role": "user", "content": user_message}));
-                    if let Ok(r) = call_cloud_chat(
-                        &cloud,
-                        api_messages,
-                        self.config.temperature,
-                        self.config.max_tokens,
-                    )
-                    .await
-                    {
-                        self.record_call(r.latency_ms, r.tokens_generated).await;
-                        crate::company_os::spawn_record_llm_spend(
-                            &self.config.model,
-                            &r.text,
-                            r.tokens_generated,
-                            r.latency_ms,
-                            r.timed_out,
-                            r.cached,
-                            crate::company_os::model_gateway::active_company_id(),
-                        );
-                        return r;
-                    }
-                }
-                self.fallback_result(&err_msg)
-            }
-            Err(_) => {
-                let secs = self.config.latency_budget_ms / 1000;
-                eprintln!(
-                    "Ollama chat timed out after {}s (OLLAMA_LATENCY_BUDGET_MS)",
-                    secs
-                );
-                self.fallback_result(&format!(
-                    "Ollama chat timed out after {secs}s (OLLAMA_LATENCY_BUDGET_MS)"
-                ))
-            }
-        };
-
-        result
+        #[cfg(not(feature = "ollama-provider"))]
+        self.fallback_result("Local Ollama support is not compiled; enable ollama-provider")
     }
 
     /// Generate with fallback on timeout
@@ -977,15 +995,21 @@ impl OllamaClient {
         if is_cloud_model(&self.config.model) && get_cloud_config(&self.config.model).is_some() {
             return true;
         }
-        let ollama = self.ollama.clone();
-        matches!(
-            timeout(Duration::from_secs(2), async move {
-                let ollama = ollama.lock().await;
-                ollama.list_local_models().await
-            })
-            .await,
-            Ok(Ok(_))
-        )
+        #[cfg(feature = "ollama-provider")]
+        {
+            let ollama = self.ollama.clone();
+            matches!(
+                timeout(Duration::from_secs(2), async move {
+                    let ollama = ollama.lock().await;
+                    ollama.list_local_models().await
+                })
+                .await,
+                Ok(Ok(_))
+            )
+        }
+
+        #[cfg(not(feature = "ollama-provider"))]
+        false
     }
 
     /// Get average latency from history

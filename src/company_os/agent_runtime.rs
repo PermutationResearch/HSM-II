@@ -23,7 +23,7 @@ const ALL_PROVIDERS: &[&str] = &[
 
 /// JSON blob merged into `GET /api/company/health` as `agent_runtime`.
 pub fn agent_runtime_status_json() -> Value {
-    let ollama_model = crate::ollama_client::resolve_model_from_env("llama3.2");
+    let ollama_model = crate::model_config::resolve_model_from_env("llama3.2");
     let ollama_host = std::env::var("OLLAMA_HOST")
         .or_else(|_| std::env::var("OLLAMA_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());

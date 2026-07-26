@@ -1,5 +1,5 @@
 //! Comprehensive integration test: verify every HSM-II component
-//! respects the OLLAMA_MODEL environment variable.
+//! respects the provider-neutral model environment contract.
 //!
 //! Run: OLLAMA_MODEL="qwen3-coder:480b-cloud" cargo test --test model_resolution
 //!
@@ -30,12 +30,13 @@ macro_rules! assert_model {
 #[test]
 fn all_components_respect_ollama_model_env() {
     let _lock = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("HSM_AGENT_CHAT_MODEL");
     std::env::set_var("OLLAMA_MODEL", TARGET);
 
     // ── 1. Core resolver ───────────────────────────────────────
     assert_model!(
         "resolve_model_from_env()",
-        ollama_client::resolve_model_from_env("should-not-see-this")
+        model_config::resolve_model_from_env("should-not-see-this")
     );
 
     // ── 2. OllamaConfig ────────────────────────────────────────
@@ -46,9 +47,12 @@ fn all_components_respect_ollama_model_env() {
     let sim = scenario_simulator::ScenarioSimulatorConfig::default();
     assert_model!("ScenarioSimulatorConfig.model", sim.model);
 
-    // ── 4. OptimizationConfig ───────────────────────────────────
-    let opt = optimize_anything::OptimizationConfig::default();
-    assert_model!("OptimizationConfig.model", opt.model);
+    // ── 4. OptimizationConfig (historical Ollama adapter) ───────
+    #[cfg(feature = "ollama-provider")]
+    {
+        let opt = optimize_anything::OptimizationConfig::default();
+        assert_model!("OptimizationConfig.model", opt.model);
+    }
 
     // ── 5. BatchConfig ──────────────────────────────────────────
     let batch = batch_runner::BatchConfig::default();
@@ -92,9 +96,10 @@ fn all_components_respect_ollama_model_env() {
 #[test]
 fn fallback_works_when_env_unset() {
     let _lock = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("HSM_AGENT_CHAT_MODEL");
     std::env::remove_var("OLLAMA_MODEL");
 
-    let val = ollama_client::resolve_model_from_env("my-fallback");
+    let val = model_config::resolve_model_from_env("my-fallback");
     assert_eq!(val, "my-fallback", "Should use fallback when env unset");
 
     // Restore
@@ -104,9 +109,10 @@ fn fallback_works_when_env_unset() {
 #[test]
 fn auto_value_treated_as_unset() {
     let _lock = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("HSM_AGENT_CHAT_MODEL");
     std::env::set_var("OLLAMA_MODEL", "auto");
 
-    let val = ollama_client::resolve_model_from_env("expected-fallback");
+    let val = model_config::resolve_model_from_env("expected-fallback");
     assert_eq!(
         val, "expected-fallback",
         "OLLAMA_MODEL='auto' should use fallback"
@@ -119,9 +125,10 @@ fn auto_value_treated_as_unset() {
 #[test]
 fn empty_env_uses_fallback() {
     let _lock = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("HSM_AGENT_CHAT_MODEL");
     std::env::set_var("OLLAMA_MODEL", "");
 
-    let val = ollama_client::resolve_model_from_env("expected-fallback");
+    let val = model_config::resolve_model_from_env("expected-fallback");
     assert_eq!(
         val, "expected-fallback",
         "OLLAMA_MODEL='' should use fallback"

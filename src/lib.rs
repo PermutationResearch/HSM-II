@@ -13,6 +13,7 @@ pub mod cypher_parser;
 pub mod database;
 pub mod delegation;
 pub mod disk_backed_vector_index;
+#[cfg(feature = "ollama-provider")]
 pub mod dspy;
 pub mod dspy_session;
 pub mod embedded_graph_store;
@@ -20,7 +21,7 @@ pub mod embedding_index;
 pub mod experiment;
 pub mod external_connectors;
 pub mod federation;
-#[cfg(feature = "legacy-roodb")]
+#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
 pub mod gepa;
 pub mod hyper_stigmergy;
 pub mod hypergraph;
@@ -28,6 +29,7 @@ pub mod kuramoto;
 pub mod loop_main;
 pub mod memory;
 pub mod meta_graph;
+pub mod model_config;
 pub mod object_storage;
 pub mod optimizer;
 pub mod prolog_embedding_bridge;
@@ -373,10 +375,11 @@ pub use persistence::LadybugDb;
 pub use persistence::{ContextSnapshotRow, CouncilDecisionRow, HsmSqliteStore, TrustEdgeRow};
 
 pub use disk_backed_vector_index::DiskBackedVectorIndex;
-#[cfg(feature = "legacy-roodb")]
+#[cfg(all(feature = "legacy-roodb", feature = "ollama-provider"))]
 pub use dspy::{
     bootstrap_demonstrations, optimize_all_signatures, optimize_signature, persist_trace,
 };
+#[cfg(feature = "ollama-provider")]
 pub use dspy::{
     infer_failure_metadata, run_signature, run_signature_traced, Demonstration, DspyContext,
     DspyMutationStyle, DspySignature, OptimizationResult, ResolvedSignature, SignatureStore,
@@ -440,8 +443,10 @@ pub use dream::{
     TemporalMotif,
 };
 
-// optimize_anything
+// optimize_anything (historical Ollama-backed research adapter)
+#[cfg(feature = "ollama-provider")]
 pub mod optimize_anything;
+#[cfg(feature = "ollama-provider")]
 pub use optimize_anything::{
     evaluate_synthesis, session_from_json, Artifact, Candidate, EvalResult, Evaluator,
     KeywordEvaluator, LlmJudgeEvaluator, OptimizationConfig, OptimizationMode, OptimizationSession,

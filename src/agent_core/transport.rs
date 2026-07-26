@@ -144,47 +144,58 @@ impl Transport for DirectTransport {
         messages: &[Message],
         config: &ModelConfig,
     ) -> Result<TransportResponse, TransportError> {
-        use ollama_rs::generation::chat::request::ChatMessageRequest;
-        use ollama_rs::{
-            generation::chat::{ChatMessage, MessageRole},
-            Ollama,
-        };
+        #[cfg(feature = "ollama-provider")]
+        {
+            use ollama_rs::generation::chat::request::ChatMessageRequest;
+            use ollama_rs::{
+                generation::chat::{ChatMessage, MessageRole},
+                Ollama,
+            };
 
-        let ollama = Ollama::new(config.api_url.clone(), 11434);
+            let ollama = Ollama::new(config.api_url.clone(), 11434);
 
-        let chat_messages: Vec<ChatMessage> = messages
-            .iter()
-            .map(|m| {
-                let role = match m.role {
-                    super::Role::System => MessageRole::System,
-                    super::Role::User => MessageRole::User,
-                    super::Role::Assistant => MessageRole::Assistant,
-                    super::Role::Tool => MessageRole::Tool,
-                };
-                ChatMessage::new(role, m.content.clone())
-            })
-            .collect();
-
-        let request = ChatMessageRequest::new(config.model.clone(), chat_messages);
-
-        match ollama.send_chat_messages(request).await {
-            Ok(response) => {
-                let tool_calls = parse_tool_calls_from_content(&response.message.content);
-                Ok(TransportResponse {
-                    content: response.message.content,
-                    tool_calls: if tool_calls.is_empty() {
-                        None
-                    } else {
-                        Some(tool_calls)
-                    },
-                    usage: Usage {
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        total_tokens: 0,
-                    },
+            let chat_messages: Vec<ChatMessage> = messages
+                .iter()
+                .map(|m| {
+                    let role = match m.role {
+                        super::Role::System => MessageRole::System,
+                        super::Role::User => MessageRole::User,
+                        super::Role::Assistant => MessageRole::Assistant,
+                        super::Role::Tool => MessageRole::Tool,
+                    };
+                    ChatMessage::new(role, m.content.clone())
                 })
+                .collect();
+
+            let request = ChatMessageRequest::new(config.model.clone(), chat_messages);
+
+            match ollama.send_chat_messages(request).await {
+                Ok(response) => {
+                    let tool_calls = parse_tool_calls_from_content(&response.message.content);
+                    Ok(TransportResponse {
+                        content: response.message.content,
+                        tool_calls: if tool_calls.is_empty() {
+                            None
+                        } else {
+                            Some(tool_calls)
+                        },
+                        usage: Usage {
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                            total_tokens: 0,
+                        },
+                    })
+                }
+                Err(e) => Err(TransportError::ModelError(format!("{:?}", e))),
             }
-            Err(e) => Err(TransportError::ModelError(format!("{:?}", e))),
+        }
+
+        #[cfg(not(feature = "ollama-provider"))]
+        {
+            let _ = (messages, config);
+            Err(TransportError::ConnectionError(
+                "direct Ollama transport is not compiled; enable ollama-provider".into(),
+            ))
         }
     }
 }

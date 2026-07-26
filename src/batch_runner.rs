@@ -152,7 +152,7 @@ impl Default for BatchConfig {
             enable_llm_deliberation: true,
             enable_stigmergic_entities: true,
             use_real_llm: false, // Default to simulation for reproducibility
-            ollama_model: crate::ollama_client::resolve_model_from_env(
+            ollama_model: crate::model_config::resolve_model_from_env(
                 "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
             ),
             llm_latency_budget_ms: 5000,

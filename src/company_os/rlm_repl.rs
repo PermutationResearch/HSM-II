@@ -1035,7 +1035,7 @@ fn resolve_worker_llm_model(default_model: &str) -> String {
         }
     }
     if env_truthy("HSM_WORKER_PREFER_OLLAMA") {
-        return crate::ollama_client::resolve_model_from_env("qwen3.5:4b");
+        return crate::model_config::resolve_model_from_env("qwen3.5:4b");
     }
     let t = default_model.trim();
     if t.contains(":free") {

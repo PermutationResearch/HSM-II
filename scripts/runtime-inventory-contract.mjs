@@ -64,6 +64,62 @@ if (metadataResult.status !== 0) {
   failures.push(`cargo metadata failed: ${metadataResult.stderr.trim()}`);
 }
 
+// Gate 6/7 canonical dependency lane: concrete edge adapters must stay absent
+// from the default Company OS/root build. Cargo metadata alone only proves a
+// declaration is optional; the resolved tree proves feature unification did
+// not pull it back in transitively.
+const defaultTreeResult = spawnSync(
+  "cargo",
+  [
+    "tree",
+    "-p",
+    "hyper-stigmergy",
+    "--no-default-features",
+    "--edges",
+    "normal",
+    "--prefix",
+    "none",
+    "--format",
+    "{p}",
+  ],
+  { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+);
+const forbiddenDefaultAdapterPackages = [
+  "crossterm",
+  "imap",
+  "mailparse",
+  "ollama-rs",
+  "opentelemetry",
+  "opentelemetry-otlp",
+  "opentelemetry_sdk",
+  "ratatui",
+  "reedline",
+  "rust-s3",
+  "serenity",
+  "teloxide",
+  "tracing-opentelemetry",
+  "wasmtime",
+];
+let resolvedForbiddenDefaultAdapters = [];
+if (defaultTreeResult.status !== 0) {
+  failures.push(`default cargo tree failed: ${defaultTreeResult.stderr.trim()}`);
+} else {
+  const resolved = new Set(
+    defaultTreeResult.stdout
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/)[0])
+      .filter(Boolean),
+  );
+  resolvedForbiddenDefaultAdapters = forbiddenDefaultAdapterPackages.filter((name) =>
+    resolved.has(name),
+  );
+  if (resolvedForbiddenDefaultAdapters.length) {
+    failures.push(
+      `canonical default dependency lane includes concrete adapters: ${resolvedForbiddenDefaultAdapters.join(", ")}`,
+    );
+  }
+}
+
 let rustBins = [];
 let corePackage = null;
 let adaptersPackage = null;
@@ -561,6 +617,7 @@ const report = {
   company_core_source_files: companyCoreSourceFiles.length,
   company_api_source_files: companyApiSourceFiles.length,
   api_contract_source_files: apiContractSourceFiles.length,
+  forbidden_default_adapter_packages: resolvedForbiddenDefaultAdapters,
   failures,
   passed: failures.length === 0,
 };

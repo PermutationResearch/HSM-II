@@ -6,6 +6,7 @@
 //! - Context for conversation management
 //! - Cross-model handoffs with thinking preservation
 
+#[cfg(feature = "ollama-provider")]
 use ollama_rs::{
     generation::chat::request::ChatMessageRequest,
     generation::chat::{ChatMessage, MessageRole as OllamaRole},
@@ -39,7 +40,7 @@ impl Model {
 
     /// Create with DeepSeek-R1 abliterated default (respects OLLAMA_MODEL env var)
     pub fn deepseek_abliterated() -> Self {
-        Self::ollama(crate::ollama_client::resolve_model_from_env(
+        Self::ollama(crate::model_config::resolve_model_from_env(
             "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
         ))
     }
@@ -262,61 +263,73 @@ pub async fn complete(
     context: &Context,
     options: CompleteOptions,
 ) -> Result<Response, PiAiError> {
-    let ollama = Ollama::new(model.api_url.clone(), 11434);
+    #[cfg(not(feature = "ollama-provider"))]
+    {
+        let _ = (model, context, options);
+        return Err(PiAiError::ModelError(
+            "Ollama compatibility adapter is not compiled; enable ollama-provider".into(),
+        ));
+    }
 
-    // Build messages for Ollama
-    let messages: Vec<ChatMessage> = context
-        .messages
-        .iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::System => OllamaRole::System,
-                Role::User => OllamaRole::User,
-                Role::Assistant => OllamaRole::Assistant,
-                Role::Tool => OllamaRole::Tool,
-            };
+    #[cfg(feature = "ollama-provider")]
+    {
+        let ollama = Ollama::new(model.api_url.clone(), 11434);
 
-            // Include thinking as context for other models
-            let content = if let Some(thinking) = &m.thinking {
-                format!("{}\n\n<thinking>{}</thinking>", m.content, thinking)
-            } else {
-                m.content.clone()
-            };
+        // Build messages for Ollama
+        let messages: Vec<ChatMessage> = context
+            .messages
+            .iter()
+            .map(|m| {
+                let role = match m.role {
+                    Role::System => OllamaRole::System,
+                    Role::User => OllamaRole::User,
+                    Role::Assistant => OllamaRole::Assistant,
+                    Role::Tool => OllamaRole::Tool,
+                };
 
-            ChatMessage::new(role, content)
-        })
-        .collect();
+                // Include thinking as context for other models
+                let content = if let Some(thinking) = &m.thinking {
+                    format!("{}\n\n<thinking>{}</thinking>", m.content, thinking)
+                } else {
+                    m.content.clone()
+                };
 
-    let request = ChatMessageRequest::new(model.name.clone(), messages);
-
-    // Non-streaming completion
-    match ollama.send_chat_messages(request).await {
-        Ok(response) => {
-            let content = response.message.content;
-
-            // Parse thinking blocks
-            let (content, thinking) = if model.supports_thinking && options.thinking_enabled {
-                parse_thinking(&content)
-            } else {
-                (content, None)
-            };
-
-            Ok(Response {
-                content,
-                thinking,
-                usage: Usage {
-                    prompt_tokens: 0, // Ollama doesn't return these
-                    completion_tokens: 0,
-                    total_tokens: 0,
-                },
-                finish_reason: Some("stop".to_string()),
+                ChatMessage::new(role, content)
             })
+            .collect();
+
+        let request = ChatMessageRequest::new(model.name.clone(), messages);
+
+        // Non-streaming completion
+        match ollama.send_chat_messages(request).await {
+            Ok(response) => {
+                let content = response.message.content;
+
+                // Parse thinking blocks
+                let (content, thinking) = if model.supports_thinking && options.thinking_enabled {
+                    parse_thinking(&content)
+                } else {
+                    (content, None)
+                };
+
+                Ok(Response {
+                    content,
+                    thinking,
+                    usage: Usage {
+                        prompt_tokens: 0, // Ollama doesn't return these
+                        completion_tokens: 0,
+                        total_tokens: 0,
+                    },
+                    finish_reason: Some("stop".to_string()),
+                })
+            }
+            Err(e) => Err(PiAiError::ModelError(e.to_string())),
         }
-        Err(e) => Err(PiAiError::ModelError(e.to_string())),
     }
 }
 
 /// Parse thinking blocks from content
+#[cfg(any(feature = "ollama-provider", test))]
 fn parse_thinking(content: &str) -> (String, Option<String>) {
     if !content.contains("<think>") {
         return (content.to_string(), None);
@@ -371,90 +384,101 @@ pub async fn complete_streaming<F>(
 where
     F: FnMut(&str, bool), // (token, is_thinking)
 {
-    let ollama = Ollama::new(model.api_url.clone(), 11434);
+    #[cfg(not(feature = "ollama-provider"))]
+    {
+        let _ = (model, context, options, &mut on_token);
+        return Err(PiAiError::ModelError(
+            "Ollama compatibility adapter is not compiled; enable ollama-provider".into(),
+        ));
+    }
 
-    let messages: Vec<ChatMessage> = context
-        .messages
-        .iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::System => OllamaRole::System,
-                Role::User => OllamaRole::User,
-                Role::Assistant => OllamaRole::Assistant,
-                Role::Tool => OllamaRole::Tool,
-            };
+    #[cfg(feature = "ollama-provider")]
+    {
+        let ollama = Ollama::new(model.api_url.clone(), 11434);
 
-            let content = if let Some(thinking) = &m.thinking {
-                format!("{}\n\n<thinking>{}</thinking>", m.content, thinking)
-            } else {
-                m.content.clone()
-            };
+        let messages: Vec<ChatMessage> = context
+            .messages
+            .iter()
+            .map(|m| {
+                let role = match m.role {
+                    Role::System => OllamaRole::System,
+                    Role::User => OllamaRole::User,
+                    Role::Assistant => OllamaRole::Assistant,
+                    Role::Tool => OllamaRole::Tool,
+                };
 
-            ChatMessage::new(role, content)
-        })
-        .collect();
+                let content = if let Some(thinking) = &m.thinking {
+                    format!("{}\n\n<thinking>{}</thinking>", m.content, thinking)
+                } else {
+                    m.content.clone()
+                };
 
-    let request = ChatMessageRequest::new(model.name.clone(), messages);
-
-    use tokio_stream::StreamExt;
-
-    let mut full_content = String::new();
-    let mut in_thinking = false;
-
-    match ollama.send_chat_messages_stream(request).await {
-        Ok(mut stream) => {
-            while let Some(result) = stream.next().await {
-                match result {
-                    Ok(chunk) => {
-                        let token = chunk.message.content;
-
-                        // Track thinking state
-                        if token.contains("<think>") {
-                            in_thinking = true;
-                            let after = token.split("<think>").nth(1).unwrap_or("");
-                            if !after.is_empty() {
-                                on_token(after, true);
-                                full_content.push_str(after);
-                            }
-                        } else if token.contains("</think>") {
-                            in_thinking = false;
-                            let before = token.split("</think>").next().unwrap_or("");
-                            if !before.is_empty() {
-                                on_token(before, true);
-                                full_content.push_str(before);
-                            }
-                            let after = token.split("</think>").nth(1).unwrap_or("");
-                            if !after.is_empty() {
-                                on_token(after, false);
-                                full_content.push_str(after);
-                            }
-                        } else {
-                            on_token(&token, in_thinking);
-                            full_content.push_str(&token);
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            let (content, thinking) = if model.supports_thinking && options.thinking_enabled {
-                parse_thinking(&full_content)
-            } else {
-                (full_content, None)
-            };
-
-            Ok(Response {
-                content,
-                thinking,
-                usage: Usage {
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                    total_tokens: 0,
-                },
-                finish_reason: Some("stop".to_string()),
+                ChatMessage::new(role, content)
             })
+            .collect();
+
+        let request = ChatMessageRequest::new(model.name.clone(), messages);
+
+        use tokio_stream::StreamExt;
+
+        let mut full_content = String::new();
+        let mut in_thinking = false;
+
+        match ollama.send_chat_messages_stream(request).await {
+            Ok(mut stream) => {
+                while let Some(result) = stream.next().await {
+                    match result {
+                        Ok(chunk) => {
+                            let token = chunk.message.content;
+
+                            // Track thinking state
+                            if token.contains("<think>") {
+                                in_thinking = true;
+                                let after = token.split("<think>").nth(1).unwrap_or("");
+                                if !after.is_empty() {
+                                    on_token(after, true);
+                                    full_content.push_str(after);
+                                }
+                            } else if token.contains("</think>") {
+                                in_thinking = false;
+                                let before = token.split("</think>").next().unwrap_or("");
+                                if !before.is_empty() {
+                                    on_token(before, true);
+                                    full_content.push_str(before);
+                                }
+                                let after = token.split("</think>").nth(1).unwrap_or("");
+                                if !after.is_empty() {
+                                    on_token(after, false);
+                                    full_content.push_str(after);
+                                }
+                            } else {
+                                on_token(&token, in_thinking);
+                                full_content.push_str(&token);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                let (content, thinking) = if model.supports_thinking && options.thinking_enabled {
+                    parse_thinking(&full_content)
+                } else {
+                    (full_content, None)
+                };
+
+                Ok(Response {
+                    content,
+                    thinking,
+                    usage: Usage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        total_tokens: 0,
+                    },
+                    finish_reason: Some("stop".to_string()),
+                })
+            }
+            Err(e) => Err(PiAiError::ModelError(e.to_string())),
         }
-        Err(e) => Err(PiAiError::ModelError(e.to_string())),
     }
 }
 

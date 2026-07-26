@@ -116,7 +116,7 @@ async fn post_test_model(
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
             std::env::var("DEFAULT_LLM_MODEL")
-                .unwrap_or_else(|_| crate::ollama_client::resolve_model_from_env("llama3.2"))
+                .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("llama3.2"))
         });
 
     let client = LlmClient::new().map_err(|e| {

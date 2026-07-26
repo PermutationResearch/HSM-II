@@ -30,7 +30,7 @@ impl Default for OptimizationConfig {
             max_iterations: 10,
             population_size: 5,
             temperature: 0.7,
-            model: crate::ollama_client::resolve_model_from_env(
+            model: crate::model_config::resolve_model_from_env(
                 "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
             ),
             enable_reflection: true,

@@ -407,7 +407,7 @@ pub struct LlmRequest {
 impl Default for LlmRequest {
     fn default() -> Self {
         Self {
-            model: crate::ollama_client::resolve_model_from_env("gpt-4o-mini"),
+            model: crate::model_config::resolve_model_from_env("gpt-4o-mini"),
             messages: Vec::new(),
             temperature: 0.7,
             max_tokens: Some(2000),
@@ -666,7 +666,7 @@ impl LlmClient {
             providers,
             retry_config: crate::llm::policy::retry_config_from_env(),
             default_model: std::env::var("DEFAULT_LLM_MODEL")
-                .unwrap_or_else(|_| crate::ollama_client::resolve_model_from_env("gpt-4o-mini")),
+                .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini")),
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
             breaker_open_until_ms: Arc::new(AtomicU64::new(0)),
@@ -1198,7 +1198,7 @@ impl LlmClient {
             || lowered.contains("openrouter/")
             || m.contains(":free");
         if looks_cloud {
-            let local = crate::ollama_client::resolve_model_from_env("qwen3.5:4b");
+            let local = crate::model_config::resolve_model_from_env("qwen3.5:4b");
             // OpenRouter-style ids in OLLAMA_MODEL are not valid Ollama tags.
             if local.contains(":free") || local.contains('/') {
                 return "qwen3.5:4b".to_string();

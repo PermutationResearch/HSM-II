@@ -20,9 +20,8 @@
 //! ```
 
 use super::{CouncilDecision, CouncilId};
-use crate::ollama_client::{
-    resolve_model_from_env, try_cloud_chat_env, OllamaClient, OllamaConfig,
-};
+use crate::model_config::resolve_model_from_env;
+use crate::ollama_client::{try_cloud_chat_env, OllamaClient, OllamaConfig};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
