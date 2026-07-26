@@ -32,13 +32,21 @@ use tokio::time::timeout;
 
 const MAX_TOOL_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MCP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_REQUEST_BYTES: usize = 256 * 1024;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_RESPONSE_BYTES: usize = 256 * 1024;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_TABLE_ELEMENTS: usize = 10_000;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_INSTANCES: usize = 4;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_TABLES: usize = 4;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_MEMORIES: usize = 2;
+#[cfg(feature = "wasm-tools")]
 const MAX_WASM_FUEL: u64 = 10_000_000;
 
 /// Tool execution context
@@ -821,6 +829,7 @@ impl ToolExecutor {
         decode_external_tool_response(&body)
     }
 
+    #[cfg(feature = "wasm-tools")]
     async fn execute_wasm_tool(
         &self,
         tool_name: &str,
@@ -964,6 +973,20 @@ impl ToolExecutor {
         })?;
 
         decode_external_tool_response(&body)
+    }
+
+    #[cfg(not(feature = "wasm-tools"))]
+    async fn execute_wasm_tool(
+        &self,
+        _tool_name: &str,
+        _args: &serde_json::Value,
+        _module_path: &str,
+        _entrypoint: &str,
+        _capabilities: &[WasmCapability],
+    ) -> Result<String, ToolError> {
+        Err(ToolError::InvalidArguments(
+            "wasm tool support is not compiled; enable wasm-tools".to_string(),
+        ))
     }
 
     fn enforce_endpoint_allowed(&self, endpoint: &str) -> Result<(), ToolError> {
@@ -1754,6 +1777,7 @@ fn external_value_to_string(value: &serde_json::Value) -> String {
     }
 }
 
+#[cfg(feature = "wasm-tools")]
 fn unpack_wasm_ptr_len(packed: i64) -> Result<(usize, usize), ToolError> {
     let packed = packed as u64;
     let ptr = (packed & 0xFFFF_FFFF) as usize;
@@ -1766,6 +1790,7 @@ fn unpack_wasm_ptr_len(packed: i64) -> Result<(usize, usize), ToolError> {
         .ok_or_else(|| ToolError::ValidationError("wasm response pointer overflow".to_string()))
 }
 
+#[cfg(feature = "wasm-tools")]
 fn wasm_capability_label(capability: &WasmCapability) -> &'static str {
     match capability {
         WasmCapability::ReadWorkspace => "read_workspace",
@@ -2031,6 +2056,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "wasm-tools")]
     #[tokio::test]
     async fn blocks_secret_echo_and_records_audit() {
         let mut context = ToolContext::default();
@@ -2335,6 +2361,7 @@ mod tests {
         let _ = std::fs::remove_dir(&workspace);
     }
 
+    #[cfg(feature = "wasm-tools")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wasm_runtime_denies_ambient_context_and_enforces_deadline_store_and_pointer_limits() {
         let _env = approval_env_lock().lock().await;
