@@ -891,23 +891,32 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn opposing_concurrent_renames_do_not_deadlock(pool: PgPool) {
         let company_id = company(&pool).await;
-        // a->b and b->a race. Sorted lock ordering means they queue on the
-        // same first lock rather than each holding one and waiting.
-        let left = {
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                acquire_rename(&pool, company_id, "agent-left", "x/a.rs", "x/b.rs", 600).await
-            })
+        // a->b and b->a race. Sorted lock ordering means both transactions
+        // take the SAME first advisory lock, so they queue on it instead of
+        // each holding one and waiting on the other (the deadlock the guard
+        // exists to prevent).
+        //
+        // Driven with `join!` on the test's own task rather than two detached
+        // `tokio::spawn`s: the two renames still run concurrently and genuinely
+        // contend on the advisory lock, but there is no detached task whose
+        // scheduling and `JoinError` surface add a failure mode unrelated to
+        // what is under test. This mirrors the sibling advisory-lock deadlock
+        // test (`sender_and_idempotency_names_cannot_deadlock_advisory_locks`),
+        // which is stable under parallel test threads where the prior
+        // `spawn`-based form flaked. The bounded timeout is the real assertion
+        // that there is NO deadlock: a guard regression surfaces here as a
+        // fast, legible failure instead of hanging the whole test harness.
+        let race = async {
+            tokio::join!(
+                acquire_rename(&pool, company_id, "agent-left", "x/a.rs", "x/b.rs", 600),
+                acquire_rename(&pool, company_id, "agent-right", "x/b.rs", "x/a.rs", 600),
+            )
         };
-        let right = {
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                acquire_rename(&pool, company_id, "agent-right", "x/b.rs", "x/a.rs", 600).await
-            })
-        };
-        // Both must RESOLVE (no deadlock/timeout); exactly one may acquire.
-        let left = left.await.unwrap().unwrap();
-        let right = right.await.unwrap().unwrap();
+        let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(30), race)
+            .await
+            .expect("opposing renames must resolve, not deadlock");
+        let left = left.unwrap();
+        let right = right.unwrap();
         let acquired = [&left, &right]
             .iter()
             .filter(|outcome| matches!(outcome, AcquireOutcome::Acquired(_)))
