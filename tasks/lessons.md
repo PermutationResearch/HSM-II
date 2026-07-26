@@ -23,6 +23,13 @@ Track repeated mistakes and the guardrails that prevent them.
 
 ## Latest Entry
 
+- **Date:** 2026-07-25
+- **Trigger (user correction or failure):** The user warned that a skill/flywheel loop could turn agents into “skilled automata” following reinforced grooves while the product continued to describe the score as advisory and the model as free.
+- **Root cause:** Authority analysis considered direct database mutations but underweighted attention and exposure as causal links. The audit also found that the historical CASS loop had been conflated with the canonical selector, while projection-only operator holds and default imperative learned-rule injection were described more strongly than the code justified.
+- **Preventive rule:** For every adaptive loop, trace both mutation authority and evidence/exposure causality. Keep canonical admission independent of selectors, calibration, memory, and learned skills; persist the unselected denominator; make learned instructions authority-free and opt-in; never claim a projection governs execution without a transactional race test.
+- **Applied in files/areas:** `docs/company-os/FLYWHEEL_ANTI_LOCK_IN_CONTRACT.md`, runtime-inventory anti-coupling and legacy-edge ratchets, canonical admission/hold tests, learned-rule shadow defaults, and Flywheel exposure evidence.
+- **Verification that rule worked:** `node scripts/runtime-inventory-contract.mjs` reports no learned/advisory coupling in canonical admission or selector scoring and no growth in the remaining legacy personal-agent edges. Permissioned canonical-admission (17/17), dynamics (10/10), and slate-integrity (2/2) suites passed; independent final reviews found no Critical/Important admission or exposure defects.
+
 - **Date:** 2026-07-22
 - **Trigger (user correction or failure):** The user reported that the supposedly opened tldraw canvas did not open and subsequent attempts showed only a blank board.
 - **Root cause:** `open` exit code 0 and a frontmost Electron process were mistaken for document-load evidence; the legacy JSON file was rejected, and the first live API calls addressed an untitled document with the wrong identifier.
