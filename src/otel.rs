@@ -8,16 +8,23 @@
 //!   - `HSM_OTEL_SERVICE_NAME` — service name in traces (default: `hsm-ii`)
 //!   - `HSM_OTEL_ENABLED` — set to `1` to enable (default: disabled)
 
+#[cfg(feature = "otlp-telemetry")]
 use opentelemetry::trace::TracerProvider;
+#[cfg(feature = "otlp-telemetry")]
 use opentelemetry_otlp::WithExportConfig;
+#[cfg(feature = "otlp-telemetry")]
 use opentelemetry_sdk::trace::SdkTracerProvider;
+#[cfg(feature = "otlp-telemetry")]
 use opentelemetry_sdk::Resource;
+#[cfg(feature = "otlp-telemetry")]
 use tracing_subscriber::prelude::*;
 
+#[cfg(feature = "otlp-telemetry")]
 pub struct OtelGuard {
     provider: SdkTracerProvider,
 }
 
+#[cfg(feature = "otlp-telemetry")]
 impl Drop for OtelGuard {
     fn drop(&mut self) {
         if let Err(e) = self.provider.shutdown() {
@@ -26,10 +33,14 @@ impl Drop for OtelGuard {
     }
 }
 
+#[cfg(not(feature = "otlp-telemetry"))]
+pub struct OtelGuard;
+
 /// Initialize OpenTelemetry tracing. Returns a guard that flushes on drop.
 ///
 /// If `HSM_OTEL_ENABLED` is not `1` or the OTLP endpoint is unreachable,
 /// this returns `None` and tracing falls back to the default subscriber.
+#[cfg(feature = "otlp-telemetry")]
 pub fn init_otel_tracing() -> Option<OtelGuard> {
     let enabled = std::env::var("HSM_OTEL_ENABLED").unwrap_or_default() == "1";
     if !enabled {
@@ -76,4 +87,9 @@ pub fn init_otel_tracing() -> Option<OtelGuard> {
 
     eprintln!("[otel] OTLP tracing enabled → {endpoint}");
     Some(guard)
+}
+
+#[cfg(not(feature = "otlp-telemetry"))]
+pub fn init_otel_tracing() -> Option<OtelGuard> {
+    None
 }

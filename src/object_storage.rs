@@ -26,9 +26,10 @@ pub struct BlobPutResult {
 }
 
 pub fn s3_enabled() -> bool {
-    env::var("HSM_OBJECT_STORE")
-        .map(|v| v.trim().eq_ignore_ascii_case("s3"))
-        .unwrap_or(false)
+    cfg!(feature = "s3-object-storage")
+        && env::var("HSM_OBJECT_STORE")
+            .map(|v| v.trim().eq_ignore_ascii_case("s3"))
+            .unwrap_or(false)
 }
 
 pub fn load_s3_config() -> Result<S3Config, String> {
@@ -125,6 +126,7 @@ fn company_level_key(
     )
 }
 
+#[cfg(feature = "s3-object-storage")]
 async fn put_bytes_at_key(key: &str, body: &[u8]) -> Result<BlobPutResult, String> {
     let cfg = load_s3_config()?;
     let region = s3::Region::Custom {
@@ -156,6 +158,11 @@ async fn put_bytes_at_key(key: &str, body: &[u8]) -> Result<BlobPutResult, Strin
         bucket: cfg.bucket.clone(),
         bytes: body.len(),
     })
+}
+
+#[cfg(not(feature = "s3-object-storage"))]
+async fn put_bytes_at_key(_key: &str, _body: &[u8]) -> Result<BlobPutResult, String> {
+    Err("S3 object storage support is not compiled; enable s3-object-storage".to_string())
 }
 
 /// Task-scoped JSON blob (agent-chat turns, per-task traces).
