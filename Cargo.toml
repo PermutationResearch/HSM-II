@@ -3,7 +3,7 @@ name = "hyper-stigmergy"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
-default-run = "hyper-stigmergy"
+default-run = "hsm_console"
 
 [workspace]
 members = [
@@ -163,7 +163,9 @@ lbug = { version = "0.15.2", optional = true }
 pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 
 [features]
-default = ["legacy-roodb"]
+# The canonical Company OS build is Postgres-only. Historical RooDB consumers
+# remain available only through their explicit feature-gated binaries below.
+default = []
 legacy-roodb = ["dep:mysql_async"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
@@ -176,6 +178,16 @@ axum = { version = "0.7", features = ["json"] }
 tokio-test = "0.4"
 tower = { version = "0.4", features = ["util"] }
 wat = "1"
+
+[[bin]]
+name = "hyper-stigmergy"
+path = "src/main.rs"
+required-features = ["legacy-roodb"]
+
+[[bin]]
+name = "hypergraphd"
+path = "src/bin/hypergraphd.rs"
+required-features = ["legacy-roodb"]
 
 [[bin]]
 name = "batch_experiment"
@@ -241,6 +253,7 @@ path = "src/bin/hsm_console.rs"
 [[bin]]
 name = "hsm_gepa"
 path = "src/bin/hsm_gepa.rs"
+required-features = ["legacy-roodb"]
 
 [[bin]]
 name = "hsm_outer_loop"
