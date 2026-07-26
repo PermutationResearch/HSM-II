@@ -111,6 +111,7 @@ pub mod server;
 pub mod scenario_simulator;
 
 // Codex-style TUI - Dark minimalist terminal aesthetic
+#[cfg(feature = "tui-surfaces")]
 pub mod tui_codex_style;
 
 // SQLite-backed subsystem store (HsmSqliteStore — not LadybugDB / lbug)
