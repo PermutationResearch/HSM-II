@@ -1,0 +1,1363 @@
+//! Governed copy-on-write workspace clones.
+//!
+//! The y5x clone lifecycle, extracted from `vcs_broker` as one responsibility:
+//! the copy-on-write primitive and its probe-and-degrade backend contract, the
+//! vault-level filesystem half (prepare, digest-verify, exclusive-rename
+//! promote), and the capability-scoped ledger half (register on provision, and
+//! ledger-first teardown on deprovision).
+//!
+//! This module is a child of `vcs_broker` and deliberately reaches into its
+//! private surface (`VcsBrokerVault` internals, the broker-private directory
+//! and content-tree helpers) via `use super::*`. The trust boundary is
+//! unchanged: everything here still runs inside the broker and validates the
+//! same invariants it did in the parent file.
+
+use super::*;
+
+/// Evidence of a materialized copy-on-write workspace clone: its governed slug,
+/// the backend that served it, the content digest (proven equal to the parent
+/// snapshot), and the published clone's device/inode identity. The
+/// capability-scoped ledger-registration slice consumes this to record the clone
+/// lineage + backend receipt.
+#[derive(Clone, Debug)]
+pub struct VcsBrokerCloneReceipt {
+    clone_slug: String,
+    backend: WorkspaceCloneBackend,
+    content_digest: String,
+    device: u64,
+    inode: u64,
+}
+
+impl VcsBrokerCloneReceipt {
+    /// The governed published slug of the materialized clone.
+    pub fn clone_slug(&self) -> &str {
+        &self.clone_slug
+    }
+
+    /// The copy-on-write backend that served the clone.
+    pub fn backend(&self) -> WorkspaceCloneBackend {
+        self.backend
+    }
+
+    /// The clone's content digest, proven equal to the parent snapshot's.
+    pub fn content_digest(&self) -> &str {
+        &self.content_digest
+    }
+
+    /// Device identity of the published clone (successor lineage for the ledger).
+    pub fn device(&self) -> u64 {
+        self.device
+    }
+
+    /// Inode identity of the published clone (successor lineage for the ledger).
+    pub fn inode(&self) -> u64 {
+        self.inode
+    }
+}
+
+/// A governed request to provision an isolated copy-on-write clone of a parent
+/// published workspace. The identity fields are the CLONE's own scope — its
+/// agent, generation, and slug — under which the caller (the orchestrator
+/// forking the subagent) has already issued a capability; the ledger
+/// registration asserts it and never creates it.
+#[derive(Clone, Debug)]
+pub struct VcsBrokerCloneRequest {
+    pub capability_hash: String,
+    pub company_id: Uuid,
+    pub repository_id: Uuid,
+    pub repository_generation: u64,
+    pub task_id: Uuid,
+    pub run_id: Uuid,
+    pub agent_id: String,
+    pub generation: u64,
+    pub backend: VcsBackendKind,
+    pub parent_slug: String,
+    pub clone_slug: String,
+    pub force_fallback: bool,
+}
+
+struct VcsBrokerPreparedClone {
+    publication_directory: std::fs::File,
+    prepared_root: PathBuf,
+    clone_name: std::ffi::CString,
+    prepared_name: std::ffi::CString,
+    clone_slug: String,
+    backend: WorkspaceCloneBackend,
+    content_digest: String,
+    successor_device: u64,
+    successor_inode: u64,
+}
+
+impl VcsBrokerVault {
+    /// Provisions an isolated copy-on-write clone of an existing published
+    /// workspace under the governed `published/` root. The clone is a faithful
+    /// snapshot of its parent (digest-verified), lands as a private broker
+    /// directory under its own governed slug, and is promoted with the same
+    /// exclusive-rename discipline as an initial publication. This is the
+    /// filesystem half of governed clone provisioning; capability-scoped ledger
+    /// registration of the clone lineage + backend is layered on separately.
+    pub fn clone_published_workspace(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+        force_fallback: bool,
+    ) -> Result<VcsBrokerCloneReceipt, String> {
+        let prepared = self.prepare_clone_content(parent_slug, clone_slug, force_fallback)?;
+        self.promote_prepared_clone(prepared)
+    }
+
+    fn prepare_clone_content(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+        force_fallback: bool,
+    ) -> Result<VcsBrokerPreparedClone, String> {
+        if !is_governed_workspace_slug(parent_slug) {
+            return Err("VCS broker clone parent is not a governed workspace slug".to_string());
+        }
+        if !is_governed_workspace_slug(clone_slug) {
+            return Err("VCS broker clone target is not a governed workspace slug".to_string());
+        }
+        if parent_slug == clone_slug {
+            return Err("VCS broker clone slug must differ from its parent".to_string());
+        }
+        let parent_root = self.published.join(parent_slug);
+        validate_private_broker_directory(
+            &parent_root,
+            self.broker_uid,
+            self.broker_gid,
+            "clone parent workspace",
+        )?;
+        let parent_digest = digest_broker_content_root(&parent_root)?;
+        let clone_target = self.published.join(clone_slug);
+        if std::fs::symlink_metadata(&clone_target).is_ok() {
+            return Err("VCS broker clone target workspace already exists".to_string());
+        }
+        let prepared = self.published.join(format!(".clone-{clone_slug}"));
+        if std::fs::symlink_metadata(&prepared).is_ok() {
+            return Err("VCS broker prepared clone already exists".to_string());
+        }
+        // The primitive materializes `prepared` itself (clonefile requires a
+        // non-existent destination; the fallback creates it) and re-validates it
+        // as a private broker directory.
+        let backend = clone_broker_content_tree_cow(
+            &parent_root,
+            &prepared,
+            self.broker_uid,
+            self.broker_gid,
+            force_fallback,
+        )?;
+        // A clone must reproduce the parent snapshot exactly, or it is not a
+        // faithful isolated copy — tear it down rather than promote a drift.
+        let clone_digest = digest_broker_content_root(&prepared)?;
+        if clone_digest != parent_digest {
+            let _ = std::fs::remove_dir_all(&prepared);
+            return Err(format!(
+                "VCS broker clone content does not match its parent snapshot (parent {parent_digest}, clone {clone_digest})"
+            ));
+        }
+        sync_directory(&prepared)?;
+        let successor = std::fs::symlink_metadata(&prepared)
+            .map_err(|error| format!("VCS broker clone successor identity failed: {error}"))?;
+        let publication_directory =
+            open_broker_directory(&self.published, "clone publication parent")?;
+        let clone_name = direct_child_c_string(&clone_target, &self.published, "clone workspace")?;
+        let prepared_name = direct_child_c_string(&prepared, &self.published, "prepared clone")?;
+        Ok(VcsBrokerPreparedClone {
+            publication_directory,
+            prepared_root: prepared,
+            clone_name,
+            prepared_name,
+            clone_slug: clone_slug.to_string(),
+            backend,
+            content_digest: clone_digest,
+            successor_device: successor.dev(),
+            successor_inode: successor.ino(),
+        })
+    }
+
+    fn promote_prepared_clone(
+        &self,
+        prepared: VcsBrokerPreparedClone,
+    ) -> Result<VcsBrokerCloneReceipt, String> {
+        let VcsBrokerPreparedClone {
+            publication_directory,
+            prepared_root,
+            clone_name,
+            prepared_name,
+            clone_slug,
+            backend,
+            content_digest,
+            successor_device,
+            successor_inode,
+        } = prepared;
+        let clone_target = self.published.join(&clone_slug);
+        let visible_parent = std::fs::symlink_metadata(&self.published)
+            .map_err(|error| format!("VCS broker clone parent recheck failed: {error}"))?;
+        let retained_parent = publication_directory
+            .metadata()
+            .map_err(|error| format!("VCS broker clone parent descriptor failed: {error}"))?;
+        if visible_parent.dev() != retained_parent.dev()
+            || visible_parent.ino() != retained_parent.ino()
+        {
+            return Err("VCS broker clone parent identity changed before rename".to_string());
+        }
+        if std::fs::symlink_metadata(&clone_target).is_ok() {
+            return Err("VCS broker clone target appeared before rename".to_string());
+        }
+        let successor = std::fs::symlink_metadata(&prepared_root)
+            .map_err(|error| format!("VCS broker clone successor recheck failed: {error}"))?;
+        if successor.dev() != successor_device || successor.ino() != successor_inode {
+            return Err("VCS broker clone successor identity changed before rename".to_string());
+        }
+        #[cfg(target_os = "macos")]
+        if unsafe {
+            libc::renameatx_np(
+                publication_directory.as_raw_fd(),
+                prepared_name.as_ptr(),
+                publication_directory.as_raw_fd(),
+                clone_name.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        } != 0
+        {
+            return Err(format!(
+                "VCS broker clone exclusive publication failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        return Err("VCS broker clone publication requires macOS RENAME_EXCL".to_string());
+        sync_directory(&self.published)?;
+        validate_private_broker_directory(
+            &clone_target,
+            self.broker_uid,
+            self.broker_gid,
+            "clone workspace",
+        )?;
+        let published = std::fs::symlink_metadata(&clone_target)
+            .map_err(|error| format!("VCS broker published clone identity failed: {error}"))?;
+        if published.dev() != successor_device || published.ino() != successor_inode {
+            return Err("VCS broker published clone identity is ambiguous".to_string());
+        }
+        Ok(VcsBrokerCloneReceipt {
+            clone_slug,
+            backend,
+            content_digest,
+            device: successor_device,
+            inode: successor_inode,
+        })
+    }
+
+    /// Tears down a governed published workspace — e.g. a clone whose ledger
+    /// registration failed — so no ungoverned artifact is left behind. Idempotent
+    /// (a missing target is a no-op) and refuses a non-governed slug.
+    pub fn remove_published_workspace(&self, slug: &str) -> Result<(), String> {
+        if !is_governed_workspace_slug(slug) {
+            return Err("VCS broker published workspace slug is not governed".to_string());
+        }
+        let target = self.published.join(slug);
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => validate_private_broker_directory(
+                &target,
+                self.broker_uid,
+                self.broker_gid,
+                "published workspace teardown",
+            )?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(format!(
+                    "VCS broker published workspace teardown metadata failed: {error}"
+                ))
+            }
+        }
+        std::fs::remove_dir_all(&target)
+            .map_err(|error| format!("VCS broker published workspace teardown failed: {error}"))?;
+        sync_directory(&self.published)
+    }
+}
+
+/// Whether `slug` is a governed workspace slug (`workspace-<32 lowercase hex>`,
+/// as produced by `WorkspaceIdentity::slug`). Clone provisioning accepts only
+/// governed slugs as parent/target, so a clone can never name an arbitrary
+/// `published/` child or escape via path separators.
+fn is_governed_workspace_slug(slug: &str) -> bool {
+    slug.strip_prefix("workspace-").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Copy-on-write backend that materialized a workspace clone. The broker records
+/// it so a degrade to a slower path — a cross-device destination, a non-CoW
+/// filesystem, or a forced fallback — is explicit and receiptable, never silent.
+/// This is the y5x "probe-and-degrade, never assume" contract made observable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceCloneBackend {
+    /// APFS `clonefile(2)`: a single-syscall, O(metadata) whole-tree clone.
+    AppleClonefile,
+    /// Linux reflink (`FICLONE`): O(metadata) per file on XFS/BTRFS/ext4. A
+    /// later, Linux-verifiable slice; today non-macOS degrades to
+    /// [`Self::RecursiveCopy`].
+    LinuxReflink,
+    /// Universal recursive copy: the always-available fallback when no native
+    /// copy-on-write primitive applies, or when one is forced for coverage.
+    RecursiveCopy,
+}
+
+impl WorkspaceCloneBackend {
+    /// Stable machine slug for workspace-ledger rows and governance receipts.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::AppleClonefile => "apple_clonefile",
+            Self::LinuxReflink => "linux_reflink",
+            Self::RecursiveCopy => "recursive_copy",
+        }
+    }
+
+    /// Whether a native copy-on-write primitive served the clone, as opposed to
+    /// the full-byte recursive fallback.
+    pub fn is_copy_on_write(self) -> bool {
+        matches!(self, Self::AppleClonefile | Self::LinuxReflink)
+    }
+}
+
+/// Materializes `destination` as an isolated clone of the broker-owned,
+/// already-validated `source` content tree, preferring a native copy-on-write
+/// primitive and degrading to the validated recursive copy when none applies.
+///
+/// Fixed probe order ("never assume"):
+///   1. APFS `clonefile(2)` on macOS — the whole tree in one syscall.
+///   2. Linux reflink — a later slice; today non-macOS falls through to (3).
+///   3. Recursive copy — the universal fallback ([`copy_broker_content_tree`]),
+///      which re-applies the entry/byte budget and symlink-containment rules.
+///
+/// A cross-device or non-CoW source makes the native primitive report
+/// `ENOTSUP`/`EXDEV`; that degrades to the recursive copy and is surfaced through
+/// the returned backend so the caller can receipt it rather than assume a fast
+/// clone happened. `force_fallback` takes the recursive path unconditionally,
+/// giving deterministic coverage of the degrade path on any filesystem
+/// (including APFS, where the native path would otherwise always win).
+///
+/// `source` MUST be a broker-private, already-validated tree: the native clone
+/// reproduces it faithfully without re-walking, so no unvalidated content is
+/// introduced. `destination` MUST NOT exist and its parent MUST be broker-owned;
+/// the materialized clone is re-checked to be a private broker directory before
+/// it is returned.
+pub fn clone_broker_content_tree_cow(
+    source: &Path,
+    destination: &Path,
+    broker_uid: u32,
+    broker_gid: u32,
+    force_fallback: bool,
+) -> Result<WorkspaceCloneBackend, String> {
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Err("VCS broker workspace clone destination already exists".to_string());
+    }
+    if !force_fallback {
+        if let Some(backend) = try_native_workspace_clone(source, destination)? {
+            // Defense in depth: a native clone must land as a private broker
+            // directory, exactly like a freshly provisioned workspace. Keep the
+            // clone atomic — a rejected clone leaves no partial tree behind.
+            if let Err(error) = validate_private_broker_directory(
+                destination,
+                broker_uid,
+                broker_gid,
+                "workspace clone",
+            ) {
+                let _ = std::fs::remove_dir_all(destination);
+                return Err(error);
+            }
+            sync_directory(destination)?;
+            return Ok(backend);
+        }
+    }
+    create_private_broker_directory(destination, broker_uid, broker_gid, "workspace clone")?;
+    let mut budget = BrokerContentBudget::default();
+    if let Err(error) = copy_broker_content_tree(source, source, destination, &mut budget) {
+        // Atomic fallback: a rejected copy (forbidden metadata, budget overflow,
+        // uncontained symlink) leaves no partial clone for a retry to trip on.
+        let _ = std::fs::remove_dir_all(destination);
+        return Err(error);
+    }
+    sync_directory(destination)?;
+    Ok(WorkspaceCloneBackend::RecursiveCopy)
+}
+
+/// Attempts the platform-native copy-on-write clone. `Ok(None)` is the only
+/// non-fatal miss — a non-CoW filesystem or a cross-device source — and means
+/// "degrade to the recursive copy"; `Err` is a real failure the caller must not
+/// paper over.
+#[cfg(target_os = "macos")]
+fn try_native_workspace_clone(
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    let source_c = path_c_string(source, "workspace clone source")?;
+    let destination_c = path_c_string(destination, "workspace clone destination")?;
+    // flags 0: clone the tree as-is, preserving symlinks as symlinks and the
+    // source's broker-private owner and mode.
+    let result = unsafe { libc::clonefile(source_c.as_ptr(), destination_c.as_ptr(), 0) };
+    if result == 0 {
+        return Ok(Some(WorkspaceCloneBackend::AppleClonefile));
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Non-CoW filesystem or a cross-device destination: degrade, don't fail.
+        // (On macOS EOPNOTSUPP == ENOTSUP, so ENOTSUP covers both.)
+        Some(libc::ENOTSUP) | Some(libc::EXDEV) => Ok(None),
+        _ => Err(format!("VCS broker workspace clonefile failed: {error}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn try_native_workspace_clone(
+    _source: &Path,
+    _destination: &Path,
+) -> Result<Option<WorkspaceCloneBackend>, String> {
+    // Linux reflink (FICLONE) is a later, Linux-verifiable slice. Until then the
+    // universal recursive copy is the complete, correct behavior on this host.
+    Ok(None)
+}
+
+/// A `CString` of a full filesystem path for the raw clone syscalls, rejecting
+/// an interior NUL rather than silently truncating.
+fn path_c_string(path: &Path, label: &str) -> Result<std::ffi::CString, String> {
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes().to_owned())
+        .map_err(|error| format!("VCS broker {label} path is not valid: {error}"))
+}
+
+/// End-to-end governed clone provisioning: materializes an isolated copy-on-write
+/// clone of a published parent workspace, then registers it in the durable ledger
+/// under the clone's own scoped capability. If ledger registration fails, the
+/// just-materialized clone is torn down so no ungoverned published workspace is
+/// left behind (full concurrent clone/teardown race handling is a later slice).
+/// Returns the clone receipt (slug, backend, digest, identity).
+pub async fn provision_governed_workspace_clone(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<VcsBrokerCloneReceipt, String> {
+    let receipt = vault.clone_published_workspace(
+        &request.parent_slug,
+        &request.clone_slug,
+        request.force_fallback,
+    )?;
+    // Parent lineage for the ledger: the parent published workspace is stable
+    // across the clone (cloning never mutates it).
+    let parent_root = vault.published_root().join(&request.parent_slug);
+    let parent = std::fs::symlink_metadata(&parent_root)
+        .map_err(|error| format!("VCS broker clone parent lineage stat failed: {error}"))?;
+    if let Err(error) =
+        register_workspace_clone_ledger(pool, request, &receipt, parent.dev(), parent.ino()).await
+    {
+        // Registration was refused (e.g. missing clone capability): remove the
+        // ungoverned clone so the filesystem and ledger stay consistent.
+        let _ = vault.remove_published_workspace(&request.clone_slug);
+        return Err(error);
+    }
+    Ok(receipt)
+}
+
+/// Registers a materialized clone in the durable ledger through the governed
+/// broker role: SET LOCAL ROLE hsm_vcs_broker, then the capability-asserting
+/// SECURITY DEFINER function. A missing or expired clone capability is refused
+/// there, and the whole write rolls back.
+async fn register_workspace_clone_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    receipt: &VcsBrokerCloneReceipt,
+    parent_device: u64,
+    parent_inode: u64,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let parent_device = i64::try_from(parent_device)
+        .map_err(|_| "VCS broker clone parent device exceeds the database range".to_string())?;
+    let parent_inode = i64::try_from(parent_inode)
+        .map_err(|_| "VCS broker clone parent inode exceeds the database range".to_string())?;
+    let clone_device = i64::try_from(receipt.device())
+        .map_err(|_| "VCS broker clone device exceeds the database range".to_string())?;
+    let clone_inode = i64::try_from(receipt.inode())
+        .map_err(|_| "VCS broker clone inode exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker clone ledger transaction failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_register_workspace_clone(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.parent_slug.as_str())
+    .bind(request.clone_slug.as_str())
+    .bind(receipt.backend().slug())
+    .bind(receipt.content_digest())
+    .bind(parent_device)
+    .bind(parent_inode)
+    .bind(clone_device)
+    .bind(clone_inode)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone ledger registration failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone ledger commit failed: {error}"))?;
+    Ok(())
+}
+
+/// Governed teardown of a provisioned clone: transitions the ledger row to
+/// torn_down (recording the retirement authoritatively) and then removes the
+/// published clone directory. Ledger-first, so the ledger never claims a live
+/// clone that is already gone; a filesystem removal that fails after the ledger
+/// transition leaves an orphan dir for a later reconciliation sweep rather than a
+/// ledger that over-claims a live clone. Idempotent.
+pub async fn deprovision_governed_workspace_clone(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    teardown_workspace_clone_ledger(pool, request).await?;
+    vault.remove_published_workspace(&request.clone_slug)?;
+    Ok(())
+}
+
+/// Transitions a clone's ledger row to torn_down through the governed broker
+/// role: SET LOCAL ROLE hsm_vcs_broker, then the capability-asserting SECURITY
+/// DEFINER teardown function. Idempotent for an already torn-down clone.
+async fn teardown_workspace_clone_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker clone teardown transaction failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_teardown_workspace_clone(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.clone_slug.as_str())
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone ledger teardown failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone teardown commit failed: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::company_os::vcs_broker::tests::broker_vault_fixture;
+    use sqlx::PgPool;
+
+    fn effective_broker_identity() -> (u32, u32) {
+        (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
+    }
+
+    /// A broker-private source content tree: a 0700 root holding a 0600 file and
+    /// a nested 0700 directory with its own 0600 file.
+    fn broker_private_source_tree(root: &Path, uid: u32, gid: u32) -> PathBuf {
+        let source = root.join("source");
+        super::create_private_broker_directory(&source, uid, gid, "test source").unwrap();
+        std::fs::write(source.join("a.txt"), "original\n").unwrap();
+        std::fs::set_permissions(source.join("a.txt"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let nested = source.join("nested");
+        super::create_private_broker_directory(&nested, uid, gid, "test nested").unwrap();
+        std::fs::write(nested.join("b.txt"), "nested\n").unwrap();
+        std::fs::set_permissions(nested.join("b.txt"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        source
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_clone_uses_native_clonefile_and_isolates_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+
+        let clone = root.path().join("clone");
+        let backend =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap();
+        assert_eq!(backend, super::WorkspaceCloneBackend::AppleClonefile);
+        assert!(backend.is_copy_on_write());
+
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("nested/b.txt")).unwrap(),
+            "nested\n"
+        );
+
+        // Copy-on-write isolation: mutating or extending the clone must not reach
+        // the source snapshot — the whole point of per-subagent isolation.
+        std::fs::write(clone.join("a.txt"), "mutated-in-clone\n").unwrap();
+        std::fs::write(clone.join("c-new.txt"), "clone-only\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(!source.join("c-new.txt").exists());
+    }
+
+    #[test]
+    fn workspace_clone_forced_fallback_is_faithful_and_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+
+        let clone = root.path().join("clone-fallback");
+        let backend =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, true).unwrap();
+        assert_eq!(backend, super::WorkspaceCloneBackend::RecursiveCopy);
+        assert!(!backend.is_copy_on_write());
+
+        assert_eq!(
+            std::fs::read_to_string(clone.join("a.txt")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("nested/b.txt")).unwrap(),
+            "nested\n"
+        );
+        // A recursive copy is inherently independent of its source.
+        std::fs::write(clone.join("a.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.txt")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[test]
+    fn workspace_clone_fallback_inherits_content_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+        // Forbidden VCS metadata the recursive copy must reject, proving the
+        // fallback inherits the same containment rules as initial provisioning.
+        super::create_private_broker_directory(&source.join(".git"), uid, gid, "test forbidden")
+            .unwrap();
+
+        let clone = root.path().join("clone-forbidden");
+        let error =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, true).unwrap_err();
+        assert!(
+            error.contains("forbidden VCS metadata"),
+            "unexpected error: {error}"
+        );
+        // The rejected clone is atomic — no partial tree is left behind.
+        assert!(!clone.exists());
+    }
+
+    #[test]
+    fn workspace_clone_refuses_an_existing_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let (uid, gid) = effective_broker_identity();
+        let source = broker_private_source_tree(root.path(), uid, gid);
+        let clone = root.path().join("clone-existing");
+        super::create_private_broker_directory(&clone, uid, gid, "pre-existing").unwrap();
+
+        let error =
+            super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap_err();
+        assert!(
+            error.contains("already exists"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// Materializes a governed published parent workspace (a 0700 broker dir
+    /// with a 0600 file) directly under the vault's `published/` root, without
+    /// the full envelope/snapshot machinery.
+    fn published_parent_workspace(
+        vault: &VcsBrokerVault,
+        uid: u32,
+        gid: u32,
+        slug: &str,
+    ) -> PathBuf {
+        let parent = vault.published_root().join(slug);
+        super::create_private_broker_directory(&parent, uid, gid, "test parent").unwrap();
+        std::fs::write(parent.join("file.txt"), "parent-content\n").unwrap();
+        std::fs::set_permissions(
+            parent.join("file.txt"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        parent
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_published_workspace_uses_clonefile_and_isolates() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let receipt = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, false)
+            .unwrap();
+        assert_eq!(
+            receipt.backend(),
+            super::WorkspaceCloneBackend::AppleClonefile
+        );
+        assert_eq!(receipt.clone_slug(), clone_slug);
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        let clone_root = vault.published_root().join(&clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        // Isolation: mutating the clone must not reach the parent workspace.
+        std::fs::write(clone_root.join("file.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(parent.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_forced_fallback_is_faithful_and_isolated() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let receipt = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, true)
+            .unwrap();
+        assert_eq!(
+            receipt.backend(),
+            super::WorkspaceCloneBackend::RecursiveCopy
+        );
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        let clone_root = vault.published_root().join(&clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        std::fs::write(clone_root.join("file.txt"), "mutated\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(parent.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_rejects_ungoverned_slugs() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+
+        // An ungoverned target slug (path separator) must be refused before any
+        // filesystem work — a clone can never name an arbitrary published child.
+        let error = vault
+            .clone_published_workspace(&parent_slug, "../escape", true)
+            .unwrap_err();
+        assert!(
+            error.contains("governed workspace slug"),
+            "unexpected error: {error}"
+        );
+        // An ungoverned parent slug is likewise refused.
+        let error = vault
+            .clone_published_workspace("not-a-workspace", &clone_slug, true)
+            .unwrap_err();
+        assert!(
+            error.contains("governed workspace slug"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn clone_published_workspace_refuses_existing_target() {
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent_slug = format!("workspace-{}", "a".repeat(32));
+        let clone_slug = format!("workspace-{}", "b".repeat(32));
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &parent_slug);
+        super::create_private_broker_directory(
+            &vault.published_root().join(&clone_slug),
+            identity.uid(),
+            identity.gid(),
+            "pre-existing clone",
+        )
+        .unwrap();
+
+        let error = vault
+            .clone_published_workspace(&parent_slug, &clone_slug, false)
+            .unwrap_err();
+        assert!(
+            error.contains("already exists"),
+            "unexpected error: {error}"
+        );
+    }
+
+    struct CloneLedgerScope {
+        company_id: Uuid,
+        repository_id: Uuid,
+        task_id: Uuid,
+        run_id: Uuid,
+        parent_slug: String,
+        clone_slug: String,
+    }
+
+    /// Sets up the FK prerequisites for a clone-ledger registration — a company,
+    /// task, agent run, and a registered repository (generation 7) — and derives
+    /// governed parent/clone workspace slugs. Does NOT issue the clone
+    /// capability; each test issues (or withholds) it to exercise the gate.
+    async fn clone_ledger_scope(pool: &PgPool, marker: &str) -> CloneLedgerScope {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(marker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let task_id = sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO tasks (company_id, title, display_number)
+               VALUES ($1, 'Clone provisioning', 1) RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO agent_runs (company_id, task_id) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let repository_id = Uuid::new_v4();
+        let parent = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+            crate::company_os::vcs_backend::RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            run_id,
+            "parent-agent",
+            3,
+        )
+        .unwrap();
+        let clone = crate::company_os::vcs_backend::WorkspaceIdentity::new(
+            crate::company_os::vcs_backend::RepositoryIdentity::new(company_id, repository_id),
+            task_id,
+            run_id,
+            "clone-agent",
+            3,
+        )
+        .unwrap();
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',42,98,7,$4)")
+            .bind(company_id)
+            .bind(repository_id)
+            .bind(format!("/broker/repositories/{repository_id}"))
+            .bind("0".repeat(64))
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        admin.commit().await.unwrap();
+        CloneLedgerScope {
+            company_id,
+            repository_id,
+            task_id,
+            run_id,
+            parent_slug: parent.slug().to_string(),
+            clone_slug: clone.slug().to_string(),
+        }
+    }
+
+    /// Issues the clone's own scoped capability (agent `clone-agent`, generation
+    /// 3, the clone's slug) — the per-clone capability the broker asserts.
+    async fn issue_clone_capability(
+        pool: &PgPool,
+        scope: &CloneLedgerScope,
+        capability_hash: &str,
+    ) {
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"SELECT company_vcs_workspace_admin_issue_capability(
+               $1,$2,$3,7,$4,$5,'clone-agent',3,'git',$6, now() + interval '1 hour')"#,
+        )
+        .bind(capability_hash)
+        .bind(scope.company_id)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind(&scope.clone_slug)
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        admin.commit().await.unwrap();
+    }
+
+    /// Registers the clone through the governed broker path: SET LOCAL ROLE
+    /// hsm_vcs_broker, then the capability-asserting SECURITY DEFINER function.
+    async fn register_clone(
+        pool: &PgPool,
+        scope: &CloneLedgerScope,
+        capability_hash: &str,
+        clone_backend: &str,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let result = sqlx::query(
+            r#"SELECT company_vcs_broker_register_workspace_clone(
+               $1,$2,$3,7,$4,$5,'clone-agent',3,'git',$6,$7,$8,$9,10,20,30,40)"#,
+        )
+        .bind(capability_hash)
+        .bind(scope.company_id)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind(&scope.parent_slug)
+        .bind(&scope.clone_slug)
+        .bind(clone_backend)
+        .bind("0".repeat(64))
+        .execute(&mut *tx)
+        .await;
+        match result {
+            Ok(_) => {
+                tx.commit().await.unwrap();
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_records_row_and_created_event(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-ok").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+
+        let (parent, clone_backend, state): (String, String, String) = sqlx::query_as(
+            "SELECT parent_workspace_slug, clone_backend, state
+               FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(parent, scope.parent_slug);
+        assert_eq!(clone_backend, "apple_clonefile");
+        assert_eq!(state, "created");
+
+        // Exactly one append-only 'created' event carries the backend slug.
+        let (kind, event_backend): (String, String) = sqlx::query_as(
+            "SELECT kind, evidence->>'clone_backend'
+               FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kind, "created");
+        assert_eq!(event_backend, "apple_clonefile");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_without_capability_is_refused(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-nocap").await;
+        // No capability issued for the clone scope -> assert_capability refuses.
+        let error = register_clone(&pool, &scope, &"c".repeat(64), "recursive_copy")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("capability"),
+            "unexpected error: {error}"
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_is_idempotent(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-idem").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+        // An identical re-registration collapses to a no-op: still one row, one
+        // event, no second receipt.
+        register_clone(&pool, &scope, &"c".repeat(64), "apple_clonefile")
+            .await
+            .unwrap();
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_workspace_clone_direct_dml_is_blocked(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-ledger-dml").await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        // A direct INSERT (bypassing the SECURITY DEFINER function) must be
+        // refused by the ledger DML guard even as the broker role.
+        let error = sqlx::query(
+            r#"INSERT INTO company_vcs_broker_workspace_clones
+               (company_id, clone_workspace_slug, parent_workspace_slug, repository_id,
+                repository_generation, task_id, run_id, agent_id, generation, backend,
+                clone_backend, content_digest, parent_device, parent_inode,
+                clone_device, clone_inode)
+               VALUES ($1,$2,$3,$4,7,$5,$6,'clone-agent',3,'git','apple_clonefile',$7,10,20,30,40)"#,
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .bind(&scope.parent_slug)
+        .bind(scope.repository_id)
+        .bind(scope.task_id)
+        .bind(scope.run_id)
+        .bind("0".repeat(64))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        // The broker role has EXECUTE on the register function but NO table-DML
+        // grant, so a direct write is refused at the privilege check; the
+        // direct-DML trigger guard is the second layer (for the ledger owner).
+        let message = error.to_string();
+        assert!(
+            message.contains("permission denied")
+                || message.contains("direct Company OS VCS ledger DML is not permitted"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_governed_workspace_clone_materializes_and_registers(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-wire-ok").await;
+        issue_clone_capability(&pool, &scope, &"c".repeat(64)).await;
+
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        let parent =
+            published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+        let parent_digest = super::digest_broker_content_root(&parent).unwrap();
+
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            // Forced fallback keeps the backend deterministic across filesystems.
+            force_fallback: true,
+        };
+        let receipt = super::provision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        assert_eq!(receipt.clone_slug(), scope.clone_slug);
+        assert_eq!(receipt.content_digest(), parent_digest);
+
+        // Filesystem: the clone is published under its own slug and faithful.
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        assert_eq!(
+            std::fs::read_to_string(clone_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+
+        // Ledger: exactly one clone row + 'created' event carrying the backend.
+        let (clone_backend, state): (String, String) = sqlx::query_as(
+            "SELECT clone_backend, state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clone_backend, "recursive_copy");
+        assert_eq!(state, "created");
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn provision_governed_workspace_clone_tears_down_on_ledger_refusal(pool: PgPool) {
+        let scope = clone_ledger_scope(&pool, "clone-wire-noreg").await;
+        // Deliberately DO NOT issue the clone capability: registration is refused
+        // AFTER the clone is materialized, so the clone must be torn down.
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            force_fallback: true,
+        };
+        let error = super::provision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("capability"), "unexpected error: {error}");
+        // No ungoverned artifact survives: the published clone is gone and the
+        // ledger has no row.
+        assert!(!vault.published_root().join(&scope.clone_slug).exists());
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clones WHERE company_id=$1",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    /// Provisions a governed clone end-to-end and returns the live vault (with
+    /// its backing TempDir kept alive), scope, and request so a test can then
+    /// deprovision it. Uses the forced fallback for a deterministic backend.
+    async fn provisioned_clone(
+        pool: &PgPool,
+        marker: &str,
+    ) -> (
+        tempfile::TempDir,
+        VcsBrokerVault,
+        CloneLedgerScope,
+        super::VcsBrokerCloneRequest,
+    ) {
+        let scope = clone_ledger_scope(pool, marker).await;
+        issue_clone_capability(pool, &scope, &"c".repeat(64)).await;
+        let root = broker_vault_fixture();
+        let identity = std::fs::metadata(root.path()).unwrap();
+        let vault = VcsBrokerVault::open(root.path(), identity.uid(), identity.gid()).unwrap();
+        published_parent_workspace(&vault, identity.uid(), identity.gid(), &scope.parent_slug);
+        let request = super::VcsBrokerCloneRequest {
+            capability_hash: "c".repeat(64),
+            company_id: scope.company_id,
+            repository_id: scope.repository_id,
+            repository_generation: 7,
+            task_id: scope.task_id,
+            run_id: scope.run_id,
+            agent_id: "clone-agent".to_string(),
+            generation: 3,
+            backend: VcsBackendKind::Git,
+            parent_slug: scope.parent_slug.clone(),
+            clone_slug: scope.clone_slug.clone(),
+            force_fallback: true,
+        };
+        super::provision_governed_workspace_clone(&vault, pool, &request)
+            .await
+            .unwrap();
+        (root, vault, scope, request)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_governed_workspace_clone_transitions_and_removes(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-ok").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        assert!(clone_root.exists());
+
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+
+        // Filesystem: the published clone is gone.
+        assert!(!clone_root.exists());
+        // Ledger: state torn_down, with a 'created' then 'torn_down' event trail.
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "torn_down");
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 ORDER BY sequence",
+        )
+        .bind(scope.company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kinds, vec!["created".to_string(), "torn_down".to_string()]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_without_capability_is_refused(pool: PgPool) {
+        let (_root, vault, scope, mut request) =
+            provisioned_clone(&pool, "clone-teardown-nocap").await;
+        // A capability hash that was never issued -> teardown refused, before any
+        // mutation.
+        request.capability_hash = "d".repeat(64);
+        let error = super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("capability"), "unexpected error: {error}");
+        // Nothing changed: the clone is still published and the ledger 'created'.
+        assert!(vault.published_root().join(&scope.clone_slug).exists());
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "created");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deprovision_is_idempotent(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-teardown-idem").await;
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        // A second teardown is a no-op: no error, still torn_down, one torn_down
+        // event (no duplicate receipt).
+        super::deprovision_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "torn_down");
+        let torn: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND kind='torn_down'",
+        )
+        .bind(scope.company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(torn, 1);
+    }
+}
