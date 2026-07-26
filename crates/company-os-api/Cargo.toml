@@ -10,6 +10,8 @@ path = "src/lib.rs"
 
 [dependencies]
 company-os-core = { path = "../company-os-core" }
-serde = { version = "1.0", features = ["derive"] }
+hsm-api-contract = { path = "../hsm-api-contract" }
 serde_json = "1.0"
+
+[dev-dependencies]
 uuid = { version = "1.6", features = ["v4", "serde"] }

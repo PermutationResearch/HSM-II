@@ -71,6 +71,7 @@ let cliPackage = null;
 let runtimePackage = null;
 let companyCorePackage = null;
 let companyApiPackage = null;
+let apiContractPackage = null;
 let metadataPackages = [];
 if (metadataResult.status === 0) {
   const metadata = JSON.parse(metadataResult.stdout);
@@ -82,6 +83,7 @@ if (metadataResult.status === 0) {
   runtimePackage = metadata.packages.find((entry) => entry.name === "hsm-agent-runtime");
   companyCorePackage = metadata.packages.find((entry) => entry.name === "company-os-core");
   companyApiPackage = metadata.packages.find((entry) => entry.name === "company-os-api");
+  apiContractPackage = metadata.packages.find((entry) => entry.name === "hsm-api-contract");
   rustBins = metadata.packages
     .flatMap((entry) => entry.targets)
     .filter((target) => target.kind.includes("bin"))
@@ -108,6 +110,9 @@ if (!companyCorePackage) {
 }
 if (!companyApiPackage) {
   failures.push("company-os-api package is missing from Cargo metadata");
+}
+if (!apiContractPackage) {
+  failures.push("hsm-api-contract package is missing from Cargo metadata");
 }
 
 const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
@@ -357,11 +362,37 @@ const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null)
   .map((dependency) => dependency.name)
   .sort();
-const expectedCompanyApiDependencies = ["company-os-core", "serde", "serde_json", "uuid"];
+const expectedCompanyApiDependencies = ["company-os-core", "hsm-api-contract", "serde_json"];
 if (JSON.stringify(companyApiDependencies) !== JSON.stringify(expectedCompanyApiDependencies)) {
   failures.push(
     `company-os-api direct dependencies changed: expected ${expectedCompanyApiDependencies.join(", ")}; got ${companyApiDependencies.join(", ")}`,
   );
+}
+
+const apiContractDependencies = (apiContractPackage?.dependencies ?? [])
+  .filter((dependency) => dependency.kind === null)
+  .map((dependency) => dependency.name)
+  .sort();
+const expectedApiContractDependencies = ["chrono", "hsm-core", "serde", "serde_json", "uuid"];
+if (JSON.stringify(apiContractDependencies) !== JSON.stringify(expectedApiContractDependencies)) {
+  failures.push(
+    `hsm-api-contract direct dependencies changed: expected ${expectedApiContractDependencies.join(", ")}; got ${apiContractDependencies.join(", ")}`,
+  );
+}
+
+const apiContractSourceRoot = join(root, "crates/hsm-api-contract/src");
+const apiContractSourceFiles = existsSync(apiContractSourceRoot) ? rustFiles(apiContractSourceRoot) : [];
+const forbiddenApiContractSource = [
+  /\bsqlx::/,
+  /\baxum::/,
+  /\bcompany_os_(?:api|core)::/,
+  /\bhyper_stigmergy::/,
+  /\b(?:Ollama|OpenRouter|Anthropic|Bedrock)(?:Client|Config|Provider|Transport)\b/,
+];
+for (const file of apiContractSourceFiles) {
+  const source = readFileSync(file, "utf8");
+  const match = forbiddenApiContractSource.find((pattern) => pattern.test(source));
+  if (match) failures.push(`hsm-api-contract source coupling ${match} in ${relative(root, file)}`);
 }
 
 const companyCoreSourceRoot = join(root, "crates/company-os-core/src");
@@ -417,8 +448,8 @@ const ownershipFacades = [
   ["src/company_os/task_admission.rs", /^\s*pub use company_os_core::task_admission::\*;\s*$/m],
   ["src/company_os/tenant.rs", /^\s*pub use company_os_core::tenant::\*;\s*$/m],
   ["src/company_os/worker_lane.rs", /^\s*pub use company_os_api::worker_lane::\*;\s*$/m],
-  ["crates/hsm-api-contract/src/tasks.rs", /^\s*pub use company_os_api::tasks::\*;\s*$/m],
-  ["crates/hsm-api-contract/src/worker_events.rs", /^\s*pub use company_os_api::worker_events::\*;\s*$/m],
+  ["crates/company-os-api/src/tasks.rs", /^\s*pub use hsm_api_contract::tasks::\*;\s*$/m],
+  ["crates/company-os-api/src/worker_events.rs", /^\s*pub use hsm_api_contract::worker_events::\*;\s*$/m],
 ];
 for (const [path, delegation] of ownershipFacades) {
   const source = existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : "";
@@ -526,8 +557,10 @@ const report = {
   cli_workspace_dependencies: cliWorkspaceDependencies,
   company_core_direct_dependencies: companyCoreDependencies,
   company_api_direct_dependencies: companyApiDependencies,
+  api_contract_direct_dependencies: apiContractDependencies,
   company_core_source_files: companyCoreSourceFiles.length,
   company_api_source_files: companyApiSourceFiles.length,
+  api_contract_source_files: apiContractSourceFiles.length,
   failures,
   passed: failures.length === 0,
 };

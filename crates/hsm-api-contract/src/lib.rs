@@ -20,9 +20,11 @@
 //! practice. As more callers are added, move the next-most-touched endpoint's
 //! types here.
 
+pub mod control_plane;
 pub mod gateway;
 pub mod tasks;
 
+pub use control_plane::*;
 pub use gateway::{Attachment, Message, Platform};
 pub use hsm_core::{
     Agent, AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
