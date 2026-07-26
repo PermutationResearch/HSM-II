@@ -23,6 +23,7 @@ pub mod harness_verification_gate;
 pub mod heartbeat;
 pub mod hsm_cron;
 pub mod hypergraph_client;
+#[cfg(feature = "email-imap")]
 pub mod integrated_agent;
 pub mod kairos;
 pub mod kb_manifest;
@@ -41,6 +42,7 @@ pub use enhanced_agent::{
     AgentMetrics, AgentResponse, ContributionType, EnhancedAgentConfig, EnhancedPersonalAgent,
     JouleWorkRecord, MessageContext, WorldStats,
 };
+#[cfg(feature = "email-imap")]
 pub use integrated_agent::{
     integrated_home, AgentComponents, ComponentStatus, IntegratedAgentConfig,
     IntegratedPersonalAgent,
@@ -48,6 +50,7 @@ pub use integrated_agent::{
 pub use kb_manifest::{load_kb_manifest_report, KbManifestReport};
 
 /// Full-stack agent: same as [`IntegratedPersonalAgent`] (shared `EnhancedPersonalAgent` core + integration layer).
+#[cfg(feature = "email-imap")]
 pub type UnifiedPersonalAgent = IntegratedPersonalAgent;
 pub use business_pack::{
     validate_pack_yaml_file, BusinessPack, BusinessPersona, CompanyProfile, PackValidationReport,

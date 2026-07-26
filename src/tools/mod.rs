@@ -84,6 +84,7 @@ pub mod apple_container_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
+#[cfg(feature = "email-imap")]
 pub mod email_tools;
 pub mod git_tools;
 pub mod schema_catalog_tools;
@@ -205,6 +206,7 @@ pub use skill_md_tools::register_skill_md_tools;
 
 // MiroFish-inspired prediction tool
 pub mod prediction_tool;
+#[cfg(feature = "email-imap")]
 pub use email_tools::{MaildirListTool, MaildirReadTool, ReadEmlTool};
 pub use prediction_tool::PredictionTool;
 
@@ -1330,7 +1332,10 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(PredictionTool::new()));
 
     // Email: .eml + Maildir (attachments / paperclip inventory)
-    registry.register(Arc::new(ReadEmlTool::new()));
-    registry.register(Arc::new(MaildirListTool::new()));
-    registry.register(Arc::new(MaildirReadTool::new()));
+    #[cfg(feature = "email-imap")]
+    {
+        registry.register(Arc::new(ReadEmlTool::new()));
+        registry.register(Arc::new(MaildirListTool::new()));
+        registry.register(Arc::new(MaildirReadTool::new()));
+    }
 }

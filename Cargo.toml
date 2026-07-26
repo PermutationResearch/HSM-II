@@ -151,8 +151,8 @@ num_cpus = "1.16"
 base64 = "0.21"
 ed25519-dalek = "2.2"
 aes-gcm = "0.10"
-mailparse = "0.16"
-imap = "3.0.0-alpha.15"
+mailparse = { version = "0.16", optional = true }
+imap = { version = "3.0.0-alpha.15", optional = true }
 
 reedline = "0.10"
 
@@ -177,6 +177,7 @@ otlp-telemetry = [
 wasm-tools = ["dep:wasmtime"]
 discord-gateway = ["dep:serenity"]
 telegram-gateway = ["dep:teloxide"]
+email-imap = ["dep:imap", "dep:mailparse"]
 # Native Ladybug graph (`lbug` crate): bundled build needs several GB free disk and CMake.
 # Alternatively set LBUG_LIBRARY_DIR + LBUG_INCLUDE_DIR (and LBUG_SHARED=1 for dynamic link); see docs on docs.rs/crate/lbug.
 lbug = ["dep:lbug"]
@@ -223,6 +224,7 @@ path = "src/bin/teamd.rs"
 [[bin]]
 name = "integration_test"
 path = "src/bin/integration_test.rs"
+required-features = ["email-imap", "telegram-gateway"]
 
 [[bin]]
 name = "deep_test"
@@ -255,6 +257,7 @@ path = "src/bin/hsm_business_pack.rs"
 [[bin]]
 name = "hsm_inbox_draft"
 path = "src/bin/hsm_inbox_draft.rs"
+required-features = ["email-imap"]
 
 [[bin]]
 name = "hsm_console"

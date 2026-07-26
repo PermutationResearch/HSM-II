@@ -54,6 +54,7 @@ pub mod coder_assistant;
 pub mod communication;
 pub mod council;
 pub mod dks;
+#[cfg(feature = "email-imap")]
 pub mod email;
 pub mod governance;
 pub mod graph_runtime;
@@ -348,6 +349,7 @@ pub use llm::{
 };
 
 // Email agent integration
+#[cfg(feature = "email-imap")]
 pub use email::{
     classifier::{Category, Classification, EmailClassifier, Priority},
     client::{EmailClient, EmailProvider, ImapConfig, ImapFetchedMessage, SmtpConfig},

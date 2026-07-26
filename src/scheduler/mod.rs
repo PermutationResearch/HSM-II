@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+#[cfg(feature = "email-imap")]
 pub mod gardening;
 pub mod worker;
 
