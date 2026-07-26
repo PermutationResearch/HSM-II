@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::bead_correlation::close_readiness;
+use super::bead_correlation::close_readiness_tx;
 use super::{no_db, work_package_governance::resolve_principal_tx};
 use crate::console::ConsoleState;
 
@@ -123,6 +123,41 @@ async fn append_event_tx(
     Ok(())
 }
 
+async fn lock_task_state_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar(
+        r#"SELECT state
+           FROM tasks
+           WHERE company_id=$1 AND id=$2
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())
+}
+
+async fn exact_link_exists_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    bead_id: &str,
+    task_id: Uuid,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')",
+    )
+    .bind(company_id)
+    .bind(bead_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Atomically attach a Beads claim intent to another Company OS transaction.
 /// This prepares external work only; the caller must still execute `br` and
 /// settle the observation through the trusted executor endpoint.
@@ -139,14 +174,12 @@ pub(crate) async fn prepare_claim_tx(
     if bead_id.is_empty() || bead_id.len() > 128 || actor.is_empty() || !valid_key(key) {
         return Err("invalid outbox identity".into());
     }
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')",
-    )
-    .bind(request.company_id).bind(bead_id).bind(request.task_id)
-    .fetch_one(&mut **tx).await.map_err(|error| error.to_string())?;
-    if !linked {
-        return Err("operation refused: bead is not linked to this Company OS task".into());
-    }
+    // Take the canonical shared task lock before any outbox-specific row lock.
+    // The outer transaction may already hold its own domain rows, but task
+    // admission takes this same lock before deciding execution eligibility.
+    let task_state = lock_task_state_tx(tx, request.company_id, request.task_id)
+        .await?
+        .ok_or_else(|| "task_not_found".to_string())?;
     let hash = request_hash(&request);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
         .bind(request.company_id.to_string())
@@ -162,6 +195,12 @@ pub(crate) async fn prepare_claim_tx(
             return Err("idempotency key is bound to a different Beads operation".into());
         }
         return Ok((existing, false));
+    }
+    if task_state != "open" {
+        return Err("claim_task_not_open".into());
+    }
+    if !exact_link_exists_tx(tx, request.company_id, bead_id, request.task_id).await? {
+        return Err("bead_task_not_linked".into());
     }
     let receipt_id: Uuid = sqlx::query_scalar(
         "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'authored_bead_outbox_prepared','bead',$3,$4,'info','system') RETURNING id",
@@ -195,18 +234,25 @@ pub async fn prepare(
     if bead_id.is_empty() || bead_id.len() > 128 || actor.is_empty() || !valid_key(key) {
         return Err("invalid outbox identity".into());
     }
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')",
-    )
-    .bind(request.company_id).bind(bead_id).bind(request.task_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
-    if !linked {
-        return Err("operation refused: bead is not linked to this Company OS task".into());
-    }
+    let hash = request_hash(&request);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    // Keep this as the transaction's first row lock. Task admission uses the
+    // same row lock, making admission and new external claims mutually
+    // exclusive decisions over one task state.
+    let task_state = lock_task_state_tx(&mut tx, request.company_id, request.task_id)
+        .await?
+        .ok_or_else(|| "task_not_found".to_string())?;
+
     if request.operation == Operation::Close {
+        let linked =
+            exact_link_exists_tx(&mut tx, request.company_id, bead_id, request.task_id).await?;
+        if !linked {
+            return Err("operation refused: bead is not linked to this Company OS task".into());
+        }
         let run_id = request
             .run_id
             .ok_or_else(|| "close refused: correlated successful run_id is required".to_string())?;
-        let ready = close_readiness(pool, request.company_id, bead_id)
+        let ready = close_readiness_tx(&mut tx, request.company_id, bead_id)
             .await
             .map_err(|e| e.to_string())?;
         if !ready.ready {
@@ -219,7 +265,7 @@ pub async fn prepare(
         .bind(bead_id)
         .bind(request.task_id)
         .bind(run_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
         if !exact_run {
@@ -228,8 +274,6 @@ pub async fn prepare(
             );
         }
     }
-    let hash = request_hash(&request);
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
         .bind(request.company_id.to_string())
         .bind(key)
@@ -240,6 +284,14 @@ pub async fn prepare(
         .bind(request.company_id).bind(key).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())? {
         if existing.request_hash != hash { return Err("idempotency key is bound to a different Beads operation".into()); }
         tx.commit().await.map_err(|e| e.to_string())?; return Ok((existing, false));
+    }
+    if request.operation == Operation::Claim {
+        if task_state != "open" {
+            return Err("claim_task_not_open".into());
+        }
+        if !exact_link_exists_tx(&mut tx, request.company_id, bead_id, request.task_id).await? {
+            return Err("bead_task_not_linked".into());
+        }
     }
     let receipt_id: Uuid = sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'authored_bead_outbox_prepared','bead',$3,$4,'info','system') RETURNING id")
         .bind(request.company_id).bind(actor).bind(bead_id).bind(sqlx::types::Json(json!({"schema":"company_os.bead_outbox.v1","operation":request.operation.as_str(),"task_id":request.task_id,"run_id":request.run_id,"idempotency_key":key}))).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
@@ -473,7 +525,14 @@ pub async fn settle_execution(
             if observation.gate_evidence_digest.is_none() {
                 return Err("close settlement requires governed gate evidence digest".into());
             }
-            let ready = close_readiness(pool, company_id, &operation.bead_id)
+            if !exact_link_exists_tx(&mut tx, company_id, &operation.bead_id, operation.task_id)
+                .await?
+            {
+                return Err(
+                    "close settlement refused: exact bead/task link is no longer available".into(),
+                );
+            }
+            let ready = close_readiness_tx(&mut tx, company_id, &operation.bead_id)
                 .await
                 .map_err(|error| error.to_string())?;
             if !ready.ready {
@@ -486,7 +545,7 @@ pub async fn settle_execution(
             .bind(&operation.bead_id)
             .bind(operation.task_id)
             .bind(operation.run_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
             if !exact_run {
@@ -1026,6 +1085,124 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn claim_replay_survives_active_task_but_new_claim_is_refused(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-active-claim").await;
+        for bead_id in ["hsm-claim-replay", "hsm-claim-new"] {
+            link_bead_to_task(&pool, company_id, bead_id, task_id, "test", "owner")
+                .await
+                .unwrap();
+        }
+
+        let replay_request = PrepareRequest {
+            company_id,
+            bead_id: "hsm-claim-replay",
+            task_id,
+            run_id: None,
+            operation: Operation::Claim,
+            idempotency_key: "claim-replay-active",
+            actor: "owner",
+        };
+        let (original, created) = prepare(&pool, replay_request.clone()).await.unwrap();
+        assert!(created);
+
+        sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (replay, replay_created) = prepare(&pool, replay_request).await.unwrap();
+        assert!(!replay_created);
+        assert_eq!(replay.id, original.id);
+
+        let error = prepare(
+            &pool,
+            PrepareRequest {
+                company_id,
+                bead_id: "hsm-claim-new",
+                task_id,
+                run_id: None,
+                operation: Operation::Claim,
+                idempotency_key: "claim-new-active",
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "claim_task_not_open");
+
+        let operation_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_bead_outbox_prepared'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(operation_count, 1, "refusal must not write an operation");
+        assert_eq!(receipt_count, 1, "replay and refusal must mint no receipt");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn embedded_claim_replay_survives_active_task_without_a_receipt(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-embedded-replay").await;
+        link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-embedded-replay",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let request = PrepareRequest {
+            company_id,
+            bead_id: "hsm-embedded-replay",
+            task_id,
+            run_id: None,
+            operation: Operation::Claim,
+            idempotency_key: "embedded-replay-active",
+            actor: "owner",
+        };
+
+        let mut create_tx = pool.begin().await.unwrap();
+        let (original, created) = prepare_claim_tx(&mut create_tx, request.clone())
+            .await
+            .unwrap();
+        assert!(created);
+        create_tx.commit().await.unwrap();
+        sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut replay_tx = pool.begin().await.unwrap();
+        let (replay, replay_created) = prepare_claim_tx(&mut replay_tx, request).await.unwrap();
+        replay_tx.commit().await.unwrap();
+        assert!(!replay_created);
+        assert_eq!(replay.id, original.id);
+
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_bead_outbox_prepared'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn execution_boundaries_lost_success_and_duplicates_converge(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-execution").await;
         link_bead_to_task(
@@ -1321,6 +1498,183 @@ mod tests {
         assert_eq!(detail["operation"]["id"], prepared.id.to_string());
         assert_eq!(detail["events"].as_array().unwrap().len(), 1);
         assert_eq!(detail["attempts"].as_array().unwrap().len(), 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn close_lifecycle_completes_with_a_single_connection_pool(pool: PgPool) {
+        use std::time::Duration;
+
+        let (company_id, task_id) = seed(&pool, "bead-outbox-close-single-connection").await;
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,finished_at,external_system) VALUES($1,$2,'success',now(),'test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-outbox-close-single",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        stamp_completion(
+            &pool,
+            company_id,
+            "hsm-outbox-close-single",
+            run_id,
+            "owner",
+        )
+        .await
+        .unwrap();
+
+        let single_connection_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("single-connection pool");
+        let (prepared, created) = tokio::time::timeout(
+            Duration::from_secs(3),
+            prepare(
+                &single_connection_pool,
+                PrepareRequest {
+                    company_id,
+                    bead_id: "hsm-outbox-close-single",
+                    task_id,
+                    run_id: Some(run_id),
+                    operation: Operation::Close,
+                    idempotency_key: "close-single-connection",
+                    actor: "owner",
+                },
+            ),
+        )
+        .await
+        .expect("close preparation must not wait for a second connection")
+        .unwrap();
+        assert!(created);
+
+        begin_execution(
+            &single_connection_pool,
+            company_id,
+            prepared.id,
+            "close-single-execution",
+            "console",
+            "v1",
+        )
+        .await
+        .unwrap();
+        let (settled, recorded) = tokio::time::timeout(
+            Duration::from_secs(3),
+            settle_execution(
+                &single_connection_pool,
+                company_id,
+                prepared.id,
+                ExecutionObservation {
+                    classification: "applied".into(),
+                    external_status: Some("closed".into()),
+                    exit_code: Some(0),
+                    result_digest: Some("a".repeat(64)),
+                    gate_evidence_digest: Some("b".repeat(64)),
+                },
+            ),
+        )
+        .await
+        .expect("close settlement must not wait for a second connection")
+        .unwrap();
+        assert!(recorded);
+        assert_eq!(settled.status, "applied");
+        single_connection_pool.close().await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn close_settlement_rechecks_the_exact_link(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-close-link-recheck").await;
+        let bead_id = "hsm-outbox-close-link-recheck";
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,finished_at,external_system) VALUES($1,$2,'success',now(),'test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        link_bead_to_task(&pool, company_id, bead_id, task_id, "test", "owner")
+            .await
+            .unwrap();
+        stamp_completion(&pool, company_id, bead_id, run_id, "owner")
+            .await
+            .unwrap();
+        let (prepared, _) = prepare(
+            &pool,
+            PrepareRequest {
+                company_id,
+                bead_id,
+                task_id,
+                run_id: Some(run_id),
+                operation: Operation::Close,
+                idempotency_key: "close-link-recheck",
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        begin_execution(
+            &pool,
+            company_id,
+            prepared.id,
+            "close-link-recheck-execution",
+            "console",
+            "v1",
+        )
+        .await
+        .unwrap();
+
+        // Simulate corruption beneath the database guard to prove settlement
+        // independently revalidates the exact link instead of trusting only
+        // the surviving aggregate completion row.
+        sqlx::query(
+            "ALTER TABLE bead_task_correlations DISABLE TRIGGER bead_task_correlations_append_only",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "DELETE FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked'",
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "ALTER TABLE bead_task_correlations ENABLE TRIGGER bead_task_correlations_append_only",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let error = settle_execution(
+            &pool,
+            company_id,
+            prepared.id,
+            ExecutionObservation {
+                classification: "applied".into(),
+                external_status: Some("closed".into()),
+                exit_code: Some(0),
+                result_digest: Some("a".repeat(64)),
+                gate_evidence_digest: Some("b".repeat(64)),
+            },
+        )
+        .await
+        .expect_err("settlement must refuse a missing exact link");
+        assert!(error.contains("exact bead/task link"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

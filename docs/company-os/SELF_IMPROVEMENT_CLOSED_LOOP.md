@@ -1,18 +1,21 @@
-# Self-improvement: the closed continuous-learning loop
+# Self-improvement: observable learning with governed promotion
 
-This is the "Compound" arm of the Four-C's thesis — the hill-climbing machine.
-It runs on the automation timer (no human POST required) and closes every arrow
-that used to terminate in a dashboard or a table nobody read.
+This is the "Compound" arm of the Four-C's thesis. The automation timer keeps
+the evidence loop live, but it does not silently turn observed correlations
+into behavioral authority. Generation, replay, and effectiveness measurement
+run continuously; application and model-visible prompt evidence are separate,
+explicit controls.
 
 ## What it optimizes (and what it does NOT)
 
-It synthesizes **prompts, tool descriptions, and skills** from real failures and
-injects them back into the agent's context. **It does not train or fine-tune
-model weights** — there is no weight-training path in this repo. "Learning" here
-means optimizing the scaffolding around frozen models: the prompt/skill/tool
-context, plus model/routing choices. That is the honest and correct framing.
+It synthesizes candidate **prompts, tool descriptions, and skills** from real
+failures. **It does not train or fine-tune model weights** — there is no
+weight-training path in this repo. "Learning" here means producing and
+evaluating proposed changes to the scaffolding around frozen models. A proposal
+does not become an instruction merely because the system generated or replayed
+it.
 
-## The loop (all automatic)
+## The loop
 
 Driven each tick from `automation_tick` →
 `self_improvement::run_self_improvement_cycle`
@@ -30,17 +33,21 @@ Driven each tick from `automation_tick` →
 3. **Replay-gate** — `replay_proposal_core`: statistical recurrence check +
    trace-replay eval. High-impact surfaces (`system_policy`,
    `global_system_prompt`) and reasoning errors are hard-blocked.
-4. **Apply (auto-eligible, low-impact only)** — `apply_proposal_core` under the
-   synthetic verifier `self_improvement_daemon` (distinct from the origin agent,
-   satisfying separation-of-duties). Writes a `self_improvement_skills` row and a
-   memory row, and auto-promotes to git canonical via `try_compound_to_git`.
-   High-impact surfaces still require an explicit human `force`.
-5. **Consume at runtime** — `append_learned_skills_section` injects the
-   currently-applied skills into the worker prompt in
-   `build_worker_context_prefix`
-   ([http_worker.rs](../../src/company_os/http_worker.rs)). **This is why an
-   applied fix changes the next run's behavior** — previously the skill table was
-   write-only. `HSM_SELF_IMPROVEMENT_INJECT_SKILLS=0` disables.
+4. **Apply (governed, default manual)** — authenticated manual application
+   remains available. Autonomous application of replay-passed, low-impact
+   proposals is default-off and requires
+   `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY=1`. The historical
+   `HSM_SELF_IMPROVEMENT_AUTO_APPLY=0` remains a global operator kill switch for
+   both paths. High-impact surfaces still require an explicit human `force`.
+5. **Expose as evidence (default off)** —
+   `append_learned_skills_section` can add currently applied skills to the
+   worker context in `build_worker_context_prefix`
+   ([http_worker.rs](../../src/company_os/http_worker.rs)), but only when
+   `HSM_SELF_IMPROVEMENT_INJECT_LEARNED_EVIDENCE=1`. The bounded block declares
+   `instruction_authority=none`, includes proposal/evidence/version provenance,
+   and cannot override policy, holds, admission, receipts, or tool contracts.
+   The former `HSM_SELF_IMPROVEMENT_INJECT_SKILLS` switch is retired and ignored;
+   it cannot re-enable the old instruction-like rendering path.
 6. **Measure + roll back + re-enqueue** — `effectiveness_sweep` measures matured
    applies (`check_effectiveness_core`); if a patch did not reduce its failure
    class (`score < HSM_SI_EFFECTIVENESS_MIN`, default 0.5, after
@@ -48,26 +55,36 @@ Driven each tick from `automation_tick` →
    marks the proposal `rolled_back`, **deletes its skill row** (so it stops being
    injected), and leaves a `system`-origin receipt. Because `generate_proposals`
    ignores `rejected`/`rolled_back` proposals, the failure is **re-opened for a
-   fresh proposal** next cycle. The effectiveness score is now a control signal,
-   not a terminal report.
+   fresh proposal** next cycle. The effectiveness score governs rollback of the
+   applied artifact; it does not change task admission or Flywheel selector
+   weights.
 
 ## Tunables
 
 | Env | Default | Effect |
 |---|---|---|
-| `HSM_SELF_IMPROVEMENT_AUTO_CYCLE` | on | master switch for the timer loop |
-| `HSM_SI_CYCLE_LIMIT` | 10 | proposals generated/replayed/applied per company per tick |
+| `HSM_SELF_IMPROVEMENT_AUTO_CYCLE` | on | master switch for generation, replay, and effectiveness measurement |
+| `HSM_SI_CYCLE_LIMIT` | 10 | proposals generated/replayed (and, when opted in, applied) per company per tick |
+| `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY` | off | opt in to daemon application of eligible low-impact proposals |
+| `HSM_SELF_IMPROVEMENT_AUTO_APPLY` | on | global operator kill switch; set `0` to refuse manual and autonomous application |
 | `HSM_SI_LLM_PROPOSALS` | off | use the model to synthesize patches from evidence (vs template) |
 | `HSM_SI_LLM_MODEL` | gpt-4o-mini | model for synthesis |
-| `HSM_SELF_IMPROVEMENT_INJECT_SKILLS` | on | inject applied skills into worker prompts |
-| `HSM_SI_INJECT_LIMIT` | 8 | max skills injected per prompt |
+| `HSM_SELF_IMPROVEMENT_INJECT_LEARNED_EVIDENCE` | off | expose applied skills as bounded, explicitly non-authoritative evidence |
+| `HSM_SELF_IMPROVEMENT_INJECT_SKILLS` | ignored (retired) | no effect; replaced by `HSM_SELF_IMPROVEMENT_INJECT_LEARNED_EVIDENCE` |
+| `HSM_SI_INJECT_LIMIT` | 8 | max learned evidence items exposed per prompt |
 | `HSM_SI_EFFECTIVENESS_MIN` | 0.5 | rollback threshold |
 | `HSM_SI_EFFECTIVENESS_WINDOW_HOURS` | 24 | maturation window before measuring |
 
 ## Invariants
 
+- Autonomous apply and learned-evidence injection are independently default-off.
 - Auto-apply never touches high-impact surfaces — those keep the human gate.
+- Learned evidence has no instruction, admission, selector, lease, or receipt authority.
+- Calibration and effectiveness observations cannot mutate selector weights or
+  canonical task admission.
 - Every internal receipt this loop writes sets `origin='system'` explicitly
   (the table defaults to `external`; see [[ATG_TASK_GRAPH]]).
-- The loop is fail-soft: per-company / per-proposal errors are logged and
-  skipped; one bad company never stalls the tick.
+- Individual generate, replay, apply, and effectiveness operation errors are
+  logged and skipped where their call sites handle them. Company enumeration
+  and per-company proposal/ready-queue query failures propagate and fail the
+  current cycle; the loop is not globally fail-soft.

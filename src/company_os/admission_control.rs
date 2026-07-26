@@ -15,7 +15,9 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Row, Transaction};
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -1058,18 +1060,9 @@ const MAX_OVERRIDE_ROWS: i64 = 100;
 const OVERRIDE_WINDOW_HOURS: i32 = 24;
 const MAX_OVERRIDE_REASON: usize = 500;
 
-/// Effective operator override per task: the latest hold/release that has not
-/// been rolled back. Effective state is DERIVED from the append-only ledger,
-/// never stored, so the receipt trail and the operator's view cannot disagree.
-const EFFECTIVE_OVERRIDE_SQL: &str = r#"SELECT DISTINCT ON (o.task_id)
-                  o.id, o.task_id, o.action, o.reason, o.actor, o.receipt_id, o.created_at
-             FROM company_flywheel_admission_overrides o
-            WHERE o.company_id = $1
-              AND o.action IN ('hold','release')
-              AND NOT EXISTS (
-                    SELECT 1 FROM company_flywheel_admission_overrides r
-                     WHERE r.company_id = o.company_id AND r.supersedes_id = o.id)
-            ORDER BY o.task_id, o.created_at DESC, o.id DESC"#;
+/// Effective state is DERIVED from the append-only ledger using the exact
+/// canonical predicate enforced by `company-os-core` admission.
+const EFFECTIVE_OVERRIDE_SQL: &str = super::task_admission::EFFECTIVE_OPERATOR_OVERRIDE_SQL;
 
 #[derive(Clone, Debug, Deserialize)]
 struct OverrideBody {
@@ -1148,6 +1141,7 @@ fn override_row_json(row: &sqlx::postgres::PgRow) -> Value {
         "reason": row.get::<String, _>("reason"),
         "actor": row.get::<String, _>("actor"),
         "receipt_id": row.get::<Uuid, _>("receipt_id"),
+        "ledger_sequence": row.get::<i64, _>("ledger_sequence"),
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
     })
 }
@@ -1167,6 +1161,7 @@ async fn effective_override_rows(
 
 /// Task ids currently withheld by an operator hold, for the admission read
 /// model. Derived from the same ledger expression as the projection.
+#[cfg(test)]
 async fn held_task_ids(pool: &PgPool, company_id: Uuid) -> Result<HashSet<Uuid>, sqlx::Error> {
     let sql =
         format!("SELECT task_id FROM ({EFFECTIVE_OVERRIDE_SQL}) effective WHERE action='hold'");
@@ -1198,11 +1193,12 @@ async fn effective_override_for_task_tx(
 /// Recent override ledger entries, including rollbacks, over a bounded window.
 async fn override_ledger_rows(pool: &PgPool, company_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, task_id, action, supersedes_id, reason, actor, receipt_id, created_at
+        "SELECT id, task_id, action, supersedes_id, reason, actor, receipt_id,
+                ledger_sequence, created_at
            FROM company_flywheel_admission_overrides
           WHERE company_id = $1
             AND created_at > now() - make_interval(hours => $3)
-          ORDER BY created_at DESC, id DESC
+          ORDER BY ledger_sequence DESC
           LIMIT $2",
     )
     .bind(company_id)
@@ -1284,14 +1280,15 @@ async fn apply_override(
     .await?;
 
     // Resolve the task explicitly: a bare FK violation would surface as a 500.
-    let task_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE company_id=$1 AND id=$2)")
-            .bind(company_id)
-            .bind(body.task_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(internal)?;
-    if !task_exists {
+    let task = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(body.task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if task.is_none() {
         return Err(bad_request("task_id must identify a task in this company"));
     }
 
@@ -1402,8 +1399,13 @@ async fn rollback_override(
     // Tenant-scoped lookup: an override id from another company must read as
     // absent, never as a rollback target.
     let target = sqlx::query(
-        "SELECT id, task_id, action FROM company_flywheel_admission_overrides
-          WHERE company_id = $1 AND id = $2",
+        "SELECT override_row.id, override_row.task_id, override_row.action
+           FROM company_flywheel_admission_overrides override_row
+           JOIN tasks task
+             ON task.company_id=override_row.company_id
+            AND task.id=override_row.task_id
+          WHERE override_row.company_id=$1 AND override_row.id=$2
+          FOR UPDATE OF task",
     )
     .bind(company_id)
     .bind(body.override_id)
@@ -1484,14 +1486,15 @@ async fn rollback_override(
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-
-    // Report the state the rollback restored, so the operator sees the effect
-    // rather than inferring it.
-    let restored = held_task_ids(pool, company_id)
+    // Derive the state produced by this rollback while its task-row lock is
+    // still held. A later writer may proceed after commit, but cannot rewrite
+    // what this mutation reports as its own result.
+    let restored = effective_override_for_task_tx(&mut tx, company_id, target_task)
         .await
         .map_err(internal)?
-        .contains(&target_task);
+        .is_some_and(|(_, action)| action == "hold");
+    tx.commit().await.map_err(internal)?;
+
     Ok(Json(json!({
         "schema": OVERRIDE_RECEIPT_SCHEMA,
         "receiptId": receipt_id,
@@ -2130,6 +2133,58 @@ mod override_tests {
         .expect("override row")
     }
 
+    async fn record_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        company_id: Uuid,
+        task_id: Uuid,
+        action: &str,
+        supersedes: Option<Uuid>,
+    ) -> Uuid {
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
+                 (company_id, actor, action, subject_type, subject_id)
+               VALUES ($1, 'operator', 'authored_admission_override_applied', 'task', $2)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&mut **tx)
+        .await
+        .expect("transactional receipt");
+        sqlx::query_scalar(
+            r#"INSERT INTO company_flywheel_admission_overrides
+                 (company_id, task_id, action, supersedes_id, reason, actor, receipt_id)
+               VALUES ($1, $2, $3, $4, 'forced interleaving', 'owner', $5)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(action)
+        .bind(supersedes)
+        .bind(receipt_id)
+        .fetch_one(&mut **tx)
+        .await
+        .expect("transactional override")
+    }
+
+    async fn wait_for_database_clock_after(pool: &PgPool, instant: chrono::DateTime<chrono::Utc>) {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                let current: chrono::DateTime<chrono::Utc> =
+                    sqlx::query_scalar("SELECT clock_timestamp()")
+                        .fetch_one(pool)
+                        .await
+                        .expect("database clock");
+                if current > instant {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("database clock must advance");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn hold_then_release_derives_effective_state(pool: PgPool) {
         let company_id = company(&pool).await;
@@ -2218,6 +2273,143 @@ mod override_tests {
             release_id.to_string(),
             "a rollback names the action it reverts"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn task_lock_order_not_transaction_start_time_determines_effective_override(
+        pool: PgPool,
+    ) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        record(&pool, company_id, task_id, "hold", None).await;
+
+        let mut earlier_started = pool.begin().await.expect("earlier transaction");
+        let earlier_started_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT transaction_timestamp()")
+                .fetch_one(&mut *earlier_started)
+                .await
+                .expect("earlier transaction timestamp");
+        wait_for_database_clock_after(&pool, earlier_started_at).await;
+        let mut later_started = pool.begin().await.expect("later transaction");
+        let later_started_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT transaction_timestamp()")
+                .fetch_one(&mut *later_started)
+                .await
+                .expect("later transaction timestamp");
+        assert!(later_started_at > earlier_started_at);
+
+        sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *later_started)
+            .await
+            .expect("later transaction acquires the task lock first");
+        let release_id = record_tx(&mut later_started, company_id, task_id, "release", None).await;
+        later_started.commit().await.expect("release commits");
+
+        sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *earlier_started)
+            .await
+            .expect("earlier transaction acquires the task lock second");
+        let hold_id = record_tx(&mut earlier_started, company_id, task_id, "hold", None).await;
+        earlier_started.commit().await.expect("hold commits");
+
+        let (release_created_at, hold_created_at): (
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+        ) = sqlx::query_as(
+            "SELECT release.created_at,hold.created_at
+               FROM company_flywheel_admission_overrides release,
+                    company_flywheel_admission_overrides hold
+              WHERE release.id=$1 AND hold.id=$2",
+        )
+        .bind(release_id)
+        .bind(hold_id)
+        .fetch_one(&pool)
+        .await
+        .expect("interleaved timestamps");
+        assert!(
+            hold_created_at < release_created_at,
+            "transaction timestamps intentionally disagree with causal task-lock order"
+        );
+        let (release_sequence, hold_sequence): (i64, i64) = sqlx::query_as(
+            "SELECT release.ledger_sequence,hold.ledger_sequence
+               FROM company_flywheel_admission_overrides release,
+                    company_flywheel_admission_overrides hold
+              WHERE release.id=$1 AND hold.id=$2",
+        )
+        .bind(release_id)
+        .bind(hold_id)
+        .fetch_one(&pool)
+        .await
+        .expect("interleaved ledger sequence");
+        assert!(
+            hold_sequence > release_sequence,
+            "the INSERT after the second task-lock acquisition is causally newer"
+        );
+        let effective = effective_override_rows(&pool, company_id)
+            .await
+            .expect("effective override");
+        assert_eq!(effective[0]["id"], hold_id.to_string());
+        assert_eq!(effective[0]["action"], "hold");
+
+        // The same rule applies to a rollback begun before, but serialized
+        // after, the release it corrects.
+        let mut earlier_rollback = pool.begin().await.expect("earlier rollback transaction");
+        let earlier_rollback_started_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT transaction_timestamp()")
+                .fetch_one(&mut *earlier_rollback)
+                .await
+                .expect("earlier rollback timestamp");
+        wait_for_database_clock_after(&pool, earlier_rollback_started_at).await;
+        let mut later_release = pool.begin().await.expect("later release transaction");
+        sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *later_release)
+            .await
+            .expect("later release acquires task lock first");
+        let second_release =
+            record_tx(&mut later_release, company_id, task_id, "release", None).await;
+        later_release
+            .commit()
+            .await
+            .expect("second release commits");
+
+        sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *earlier_rollback)
+            .await
+            .expect("earlier rollback acquires task lock second");
+        let rollback_id = record_tx(
+            &mut earlier_rollback,
+            company_id,
+            task_id,
+            "rollback",
+            Some(second_release),
+        )
+        .await;
+        earlier_rollback.commit().await.expect("rollback commits");
+        let (release_sequence, rollback_sequence): (i64, i64) = sqlx::query_as(
+            "SELECT release.ledger_sequence,rollback.ledger_sequence
+               FROM company_flywheel_admission_overrides release,
+                    company_flywheel_admission_overrides rollback
+              WHERE release.id=$1 AND rollback.id=$2",
+        )
+        .bind(second_release)
+        .bind(rollback_id)
+        .fetch_one(&pool)
+        .await
+        .expect("rollback ledger sequence");
+        assert!(rollback_sequence > release_sequence);
+        let restored = effective_override_rows(&pool, company_id)
+            .await
+            .expect("rollback effective override");
+        assert_eq!(restored[0]["id"], hold_id.to_string());
+        assert_eq!(restored[0]["action"], "hold");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2504,6 +2696,143 @@ mod override_tests {
         .await
         .expect_err("a duplicate hold is refused");
         assert_eq!(duplicate.0, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admission_task_lock_serializes_a_concurrent_operator_hold(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "owner",
+            "owner",
+            "hsm_pt_override_admission_race",
+        )
+        .await;
+
+        let mut admission_tx = pool.begin().await.expect("admission transaction");
+        let admitted = crate::company_os::task_admission::check_task_readiness_tx(
+            &mut admission_tx,
+            company_id,
+            task_id,
+            "worker-a",
+        )
+        .await
+        .expect("admission query");
+        assert_eq!(
+            admitted,
+            Ok(crate::company_os::task_admission::TaskAdmissionKind::Fresh)
+        );
+
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *admission_tx)
+            .await
+            .expect("admission backend pid");
+        let contender_name = format!("hsm-override-lock-{}", Uuid::new_v4());
+        let contender_options = pool
+            .connect_options()
+            .as_ref()
+            .clone()
+            .application_name(&contender_name);
+        let hold_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(contender_options)
+            .await
+            .expect("hold contender pool");
+        let contender_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&hold_pool)
+            .await
+            .expect("hold backend pid");
+        let hold = tokio::spawn(async move {
+            apply_override(
+                State(state(hold_pool.clone())),
+                Path(company_id),
+                headers,
+                Json(hold_body(task_id)),
+            )
+            .await
+        });
+        let waiting_query = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let evidence: Option<String> = sqlx::query_scalar(
+                    r#"SELECT activity.query
+                         FROM pg_stat_activity activity
+                        WHERE activity.pid=$1
+                          AND activity.wait_event_type='Lock'
+                          AND $2=ANY(pg_blocking_pids(activity.pid))"#,
+                )
+                .bind(contender_pid)
+                .bind(blocker_pid)
+                .fetch_optional(&pool)
+                .await
+                .expect("inspect lock wait");
+                if let Some(query) = evidence {
+                    break query;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("hold backend must be blocked by admission backend");
+        assert!(
+            waiting_query.contains("FROM tasks") && waiting_query.contains("FOR UPDATE"),
+            "the waiting backend must be executing the task-row lock query: {waiting_query}"
+        );
+
+        admission_tx.commit().await.expect("finish prior admission");
+        hold.await
+            .expect("hold task")
+            .expect("hold after admission")
+            .0;
+
+        let mut retry_tx = pool.begin().await.expect("retry transaction");
+        let retry = crate::company_os::task_admission::check_task_readiness_tx(
+            &mut retry_tx,
+            company_id,
+            task_id,
+            "worker-b",
+        )
+        .await
+        .expect("retry admission");
+        assert_eq!(
+            retry,
+            Err(crate::company_os::task_admission::TaskAdmissionRefusal::OperatorHeld),
+            "once the waiting hold commits there is no post-hold admission"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn override_mutation_completes_with_one_database_connection(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id, 1).await;
+        let headers = principal(
+            &pool,
+            company_id,
+            "owner",
+            "owner",
+            "hsm_pt_override_single_connection",
+        )
+        .await;
+        let single_connection_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(1))
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("single-connection pool");
+
+        let _response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            apply_override(
+                State(state(single_connection_pool)),
+                Path(company_id),
+                headers,
+                Json(hold_body(task_id)),
+            ),
+        )
+        .await
+        .expect("override must not wait for a second connection")
+        .expect("single-connection hold");
     }
 
     #[sqlx::test(migrations = "./migrations")]

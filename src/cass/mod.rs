@@ -287,6 +287,7 @@ pub struct RelatedSkill {
     pub strength: f64,
 }
 
+#[cfg(any(feature = "legacy-roodb", test))]
 pub(crate) fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }

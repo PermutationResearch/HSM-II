@@ -481,6 +481,101 @@ for (const file of companyApiSourceFiles) {
   if (match) failures.push(`company-os-api source coupling ${match} in ${relative(root, file)}`);
 }
 
+// System-dynamics safety: learned advice may shape context, but it must never
+// become an input to the transactional authority predicate. Tests may seed
+// advisory rows to prove non-interference, so this check intentionally scans
+// production code only.
+const canonicalAdmissionPath = join(root, "crates/company-os-core/src/task_admission.rs");
+const canonicalAdmissionSource = readFileSync(canonicalAdmissionPath, "utf8");
+const canonicalAdmissionProduction = canonicalAdmissionSource.split("#[cfg(test)]", 1)[0];
+const forbiddenAdmissionAuthoritySource = [
+  // `company_flywheel_admission_overrides` is deliberately excluded: unlike
+  // selector/calibration evidence, the append-only operator hold ledger is a
+  // canonical admission input.
+  /\bcompany_flywheel_(?!admission_overrides\b)/,
+  /\b(?:flywheel_selector|flywheel_calibration)\b/,
+  /\b(?:company_skills|self_improvement_(?:proposals|applies|skills)|trace_skill_promotions)\b/,
+  /\b(?:CASS|SkillBank|apply_skill_credit|update_skill_outcomes)\b/,
+  /\bcrate::(?:cass|personal|skill)\b/,
+];
+if (!forbiddenAdmissionAuthoritySource[0].test("FROM company_flywheel_selection_decisions")) {
+  failures.push("canonical admission Flywheel-table guard does not match real advisory table names");
+}
+if (forbiddenAdmissionAuthoritySource[0].test("FROM company_flywheel_admission_overrides")) {
+  failures.push("canonical admission Flywheel-table guard rejects the authoritative operator-hold ledger");
+}
+for (const pattern of forbiddenAdmissionAuthoritySource) {
+  if (pattern.test(canonicalAdmissionProduction)) {
+    failures.push(`canonical task admission consumes advisory/learned state: ${pattern}`);
+  }
+}
+
+// The selector may compare task-declared skill refs with active-agent declared
+// capabilities. It may not silently close the loop by reading promoted skills,
+// calibration outcomes, or legacy CASS credit inside ranking.
+const flywheelSelectorSource = readFileSync(join(root, "src/company_os/flywheel_selector.rs"), "utf8");
+const selectorScoreStart = flywheelSelectorSource.indexOf("fn required_skills");
+const selectorScoreEnd = flywheelSelectorSource.indexOf("async fn recommendations");
+if (selectorScoreStart < 0 || selectorScoreEnd <= selectorScoreStart) {
+  failures.push("flywheel selector scoring boundary could not be located");
+} else {
+  const selectorScoringSource = flywheelSelectorSource.slice(selectorScoreStart, selectorScoreEnd);
+  const forbiddenLearnedSelectorSource = [
+    /\bcompany_skills\b/,
+    /\bself_improvement_skills\b/,
+    /\btrace_skill_promotions\b/,
+    /\bflywheel_calibration\b/,
+    /\b(?:CASS|SkillBank|apply_skill_credit|update_skill_outcomes)\b/,
+    /\bcrate::(?:cass|personal|skill)\b/,
+  ];
+  for (const pattern of forbiddenLearnedSelectorSource) {
+    if (pattern.test(selectorScoringSource)) {
+      failures.push(`flywheel scoring consumes learned/calibration state: ${pattern}`);
+    }
+  }
+}
+
+// Calibration remains a read-only shadow observer. Test fixtures legitimately
+// insert outcomes, so exclude the test module from this mutation guard.
+const flywheelCalibrationSource = readFileSync(join(root, "src/company_os/flywheel_calibration.rs"), "utf8");
+const flywheelCalibrationProduction = flywheelCalibrationSource.split("#[cfg(test)]", 1)[0];
+if (/\b(?:INSERT\s+INTO|UPDATE\s+[A-Za-z_]|DELETE\s+FROM)\b/i.test(flywheelCalibrationProduction)) {
+  failures.push("flywheel calibration production path mutates runtime state");
+}
+
+// Gate 6/7 shrink-only ratchet. These are the remaining canonical composition
+// edges to the historical EnhancedPersonalAgent loop. New files and growth are
+// forbidden while the recorded callers migrate onto the small agent crates.
+const legacyPersonalEdgeBudgets = new Map([
+  ["src/bin/hsm_console.rs", 1],
+  ["src/console/mod.rs", 9],
+  ["src/company_os/company_ralph.rs", 7],
+  ["src/company_os/http_api.rs", 6],
+  ["src/company_os/http_worker.rs", 4],
+  ["src/company_os/mod.rs", 4],
+  ["src/company_os/native_runtime_adapter.rs", 6],
+  ["src/company_os/trace_router.rs", 2],
+]);
+const canonicalCompositionFiles = [
+  join(root, "src/bin/hsm_console.rs"),
+  join(root, "src/console/mod.rs"),
+  ...rustFiles(join(root, "src/company_os")),
+];
+const legacyPersonalEdges = {};
+for (const file of canonicalCompositionFiles) {
+  const path = relative(root, file);
+  const source = readFileSync(file, "utf8");
+  const count = (source.match(/\b(?:crate::personal|hyper_stigmergy::personal|EnhancedPersonalAgent)\b/g) ?? []).length;
+  if (count === 0) continue;
+  legacyPersonalEdges[path] = count;
+  const budget = legacyPersonalEdgeBudgets.get(path);
+  if (budget === undefined) {
+    failures.push(`new canonical edge to historical personal-agent loop: ${path} (${count})`);
+  } else if (count > budget) {
+    failures.push(`canonical personal-agent edges grew in ${path}: ${count} > ${budget}`);
+  }
+}
+
 for (const packageName of [
   "hsm-agent-adapters",
   "hsm-agent-context",
@@ -618,6 +713,7 @@ const report = {
   company_api_source_files: companyApiSourceFiles.length,
   api_contract_source_files: apiContractSourceFiles.length,
   forbidden_default_adapter_packages: resolvedForbiddenDefaultAdapters,
+  legacy_personal_agent_edges: legacyPersonalEdges,
   failures,
   passed: failures.length === 0,
 };

@@ -24,7 +24,7 @@ use crate::console::ConsoleState;
 use super::work_package_governance::{
     governance_context_tx, resolve_principal_tx, with_governance, SCOPE_TASKS,
 };
-use super::{no_db, verify_company};
+use super::{db_err, no_db, verify_company};
 
 pub const SELECTOR_VERSION: &str = "hsm.flywheel.selector.v1";
 const MAX_RECOMMENDATIONS: i64 = 50;
@@ -490,9 +490,15 @@ pub(crate) async fn rank_ready_tasks(
            WHERE t.company_id=$1 AND t.state='open' AND t.requires_human=false
              AND (t.checked_out_by IS NULL OR t.checked_out_until < now())
              AND NOT EXISTS(SELECT 1 FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='running')
+             AND NOT EXISTS(
+                 SELECT 1
+                 FROM ({effective_overrides}) effective
+                 WHERE effective.task_id=t.id AND effective.action='hold'
+             )
              AND {gate}
            ORDER BY t.priority DESC,t.created_at ASC LIMIT $2"#,
         gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        effective_overrides = super::task_admission::EFFECTIVE_OPERATOR_OVERRIDE_SQL,
     );
     let rows = sqlx::query_as::<_, CandidateRow>(&sql)
         .bind(company_id)
@@ -675,16 +681,18 @@ async fn record_selection(
     }
     // The score is always recomputed by this server after retry serialization.
     // A caller can record an observation, never submit a score or take work.
-    let mut recommendation = rank_ready_tasks(pool, company_id, agent, MAX_RECOMMENDATIONS)
+    let recommendations = rank_ready_tasks(pool, company_id, agent, MAX_RECOMMENDATIONS)
         .await
         .map_err(|error| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":error.to_string()})),
             )
-        })?
-        .into_iter()
+        })?;
+    let mut recommendation = recommendations
+        .iter()
         .find(|candidate| candidate.task_id == body.task_id)
+        .cloned()
         .ok_or_else(|| {
             (
                 StatusCode::CONFLICT,
@@ -710,7 +718,7 @@ async fn record_selection(
         serde_json::to_value(context).unwrap_or_else(|_| json!({"error":"serialization_failed"})),
     );
     let admission_agent = recommendation.agent_ref.as_deref().unwrap_or(&actor);
-    let admission = super::task_admission::check_checkout_admission_tx(
+    let admission = super::task_admission::check_task_readiness_tx(
         &mut tx,
         company_id,
         recommendation.task_id,
@@ -812,6 +820,15 @@ async fn record_selection(
     .bind(&actor).bind(receipt_id)
     .fetch_one(&mut *tx).await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    super::flywheel_dynamics::persist_selection_slate_tx(
+        &mut tx,
+        company_id,
+        decision_id,
+        recommendation.task_id,
+        &recommendations,
+    )
+    .await
+    .map_err(|error| db_err("persist flywheel selection slate", error))?;
     tx.commit().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1142,10 +1159,10 @@ async fn prepare_selected_claim(
         .await?);
     }
 
-    // Re-enter the same canonical admission lock used by every execution
-    // path. This is an observation only: preparing an external claim intent
-    // does not mutate the task into in_progress.
-    match super::task_admission::check_checkout_admission_tx(
+    // Re-enter the shared canonical admission lock for readiness. This is an
+    // observation only: preparing an external claim intent does not mutate the
+    // task into in_progress or grant execution authority.
+    match super::task_admission::check_task_readiness_tx(
         &mut tx,
         company_id,
         decision.task_id,
@@ -1303,6 +1320,10 @@ pub fn router() -> Router<ConsoleState> {
             post(prepare_selected_claim),
         )
 }
+
+#[cfg(test)]
+#[path = "flywheel_selector/slate_integrity_tests.rs"]
+mod slate_integrity_tests;
 
 #[cfg(test)]
 mod tests {

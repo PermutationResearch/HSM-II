@@ -73,6 +73,7 @@ pub mod external_adapter;
 mod flat_intake;
 pub(crate) mod flywheel_calibration;
 pub(crate) mod flywheel_context;
+pub(crate) mod flywheel_dynamics;
 pub(crate) mod flywheel_selector;
 mod gepa_service;
 pub mod goal_graph;

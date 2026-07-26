@@ -28,6 +28,19 @@ pub const FRONTIER_DEPENDENCY_GATE_SQL: &str = r#"
     )
 "#;
 
+/// Effective operator override per task. This is the canonical derivation used
+/// by both admission enforcement and operator projections.
+pub const EFFECTIVE_OPERATOR_OVERRIDE_SQL: &str = r#"SELECT DISTINCT ON (o.task_id)
+                  o.id, o.task_id, o.action, o.reason, o.actor, o.receipt_id,
+                  o.ledger_sequence, o.created_at
+             FROM company_flywheel_admission_overrides o
+            WHERE o.company_id = $1
+              AND o.action IN ('hold','release')
+              AND NOT EXISTS (
+                    SELECT 1 FROM company_flywheel_admission_overrides r
+                     WHERE r.company_id = o.company_id AND r.supersedes_id = o.id)
+            ORDER BY o.task_id, o.ledger_sequence DESC"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskAdmissionKind {
     Fresh,
@@ -51,6 +64,8 @@ pub enum TaskAdmissionRefusal {
     DependencyBlocked,
     CheckedOut,
     RunningExecution,
+    OperatorHeld,
+    ExternalClaimUnsettled,
 }
 
 impl TaskAdmissionRefusal {
@@ -62,8 +77,16 @@ impl TaskAdmissionRefusal {
             Self::DependencyBlocked => "dependency_blocked",
             Self::CheckedOut => "active_checkout",
             Self::RunningExecution => "running_execution",
+            Self::OperatorHeld => "operator_held",
+            Self::ExternalClaimUnsettled => "external_claim_unsettled",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdmissionPurpose {
+    Readiness,
+    Execution,
 }
 
 #[derive(FromRow)]
@@ -82,6 +105,42 @@ pub async fn check_checkout_admission_tx(
     task_id: Uuid,
     requested_agent: &str,
 ) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
+    check_task_admission_tx(
+        tx,
+        company_id,
+        task_id,
+        requested_agent,
+        AdmissionPurpose::Execution,
+    )
+    .await
+}
+
+/// Lock and evaluate whether a task is ready for advisory selection or for
+/// preparing a server-owned external claim. Readiness does not grant execution
+/// authority and therefore does not require that claim to have settled yet.
+pub async fn check_task_readiness_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_agent: &str,
+) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
+    check_task_admission_tx(
+        tx,
+        company_id,
+        task_id,
+        requested_agent,
+        AdmissionPurpose::Readiness,
+    )
+    .await
+}
+
+async fn check_task_admission_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_agent: &str,
+    purpose: AdmissionPurpose,
+) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
     let Some(task) = sqlx::query_as::<_, AdmissionTaskRow>(
         r#"SELECT state, requires_human, checked_out_by, checked_out_until
            FROM tasks
@@ -95,6 +154,18 @@ pub async fn check_checkout_admission_tx(
     else {
         return Ok(Err(TaskAdmissionRefusal::NotFound));
     };
+
+    let hold_sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM ({EFFECTIVE_OPERATOR_OVERRIDE_SQL}) effective WHERE task_id=$2 AND action='hold')"
+    );
+    let operator_held: bool = sqlx::query_scalar(&hold_sql)
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if operator_held {
+        return Ok(Err(TaskAdmissionRefusal::OperatorHeld));
+    }
 
     if task.requires_human {
         return Ok(Err(TaskAdmissionRefusal::RequiresHuman));
@@ -180,6 +251,58 @@ pub async fn check_checkout_admission_tx(
         }
     }
 
+    if purpose == AdmissionPurpose::Execution {
+        // A task may be linked and selected before its server-owned claim
+        // settles, but it cannot execute until every exact link observes the
+        // latest exact claim as definitively applied. Reconciliation mutates
+        // external_observation on the operation, so that is the authoritative
+        // observation rather than an attempt-result join.
+        let external_claims_settled: bool = sqlx::query_scalar(
+            r#"SELECT NOT EXISTS (
+                   SELECT 1
+                   FROM bead_task_correlations correlation
+                   WHERE correlation.company_id=$1
+                     AND correlation.task_id=$2
+                     AND correlation.phase='linked'
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM company_bead_outbox_operations operation
+                         WHERE operation.company_id=correlation.company_id
+                           AND operation.task_id=correlation.task_id
+                           AND operation.bead_id=correlation.bead_id
+                           AND operation.operation='claim'
+                           AND operation.id=(
+                               SELECT latest.id
+                               FROM company_bead_outbox_operations latest
+                               WHERE latest.company_id=correlation.company_id
+                                 AND latest.task_id=correlation.task_id
+                                 AND latest.bead_id=correlation.bead_id
+                                 AND latest.operation='claim'
+                               ORDER BY latest.ledger_sequence DESC
+                               LIMIT 1
+                           )
+                           AND operation.status='applied'
+                           AND operation.external_observation->>'classification'
+                               IN ('applied','lost_success')
+                           AND operation.external_observation->>'external_status'='in_progress'
+                           AND EXISTS (
+                               SELECT 1
+                               FROM company_bead_outbox_events event
+                               WHERE event.operation_id=operation.id
+                                 AND event.kind IN ('applied','reconciled_applied')
+                           )
+                     )
+               )"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !external_claims_settled {
+            return Ok(Err(TaskAdmissionRefusal::ExternalClaimUnsettled));
+        }
+    }
+
     Ok(Ok(kind))
 }
 
@@ -211,6 +334,496 @@ mod tests {
         .await
         .unwrap();
         (company_id, predecessor, successor)
+    }
+
+    async fn record_operator_override(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        action: &str,
+        supersedes_id: Option<Uuid>,
+    ) -> Uuid {
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,'operator','authored_admission_override_applied','task',$2,'{}','info','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            r#"INSERT INTO company_flywheel_admission_overrides(
+                   company_id,task_id,action,supersedes_id,reason,actor,receipt_id
+               ) VALUES($1,$2,$3,$4,'operator decision under test','operator',$5)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(action)
+        .bind(supersedes_id)
+        .bind(receipt_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn link_task(pool: &sqlx::PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
+        sqlx::query(
+            r#"INSERT INTO bead_task_correlations(
+                   company_id,bead_id,task_id,phase,provenance,created_by
+               ) VALUES($1,$2,$3,'linked','test','test')"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_claim_operation(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        bead_id: &str,
+        status: &str,
+        classification: Option<&str>,
+        external_status: Option<&str>,
+        event_kind: Option<&str>,
+    ) -> Uuid {
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let operation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_operations(
+                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
+                   status,receipt_id,created_by,external_observation
+               ) VALUES(
+                   $1,$2,$3,'claim',$4,'test-request-hash',$5,$6,'test',
+                   CASE WHEN $7::text IS NULL THEN NULL ELSE jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification',$7::text,
+                       'external_status',$8::text
+                   ) END
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .bind(format!("test-claim-{}", Uuid::new_v4()))
+        .bind(status)
+        .bind(receipt_id)
+        .bind(classification)
+        .bind(external_status)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if let Some(event_kind) = event_kind {
+            sqlx::query(
+                "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,$2)",
+            )
+            .bind(operation_id)
+            .bind(event_kind)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        operation_id
+    }
+
+    async fn execution_admission(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+    ) -> Result<TaskAdmissionKind, TaskAdmissionRefusal> {
+        let mut tx = pool.begin().await.unwrap();
+        let result = check_checkout_admission_tx(&mut tx, company_id, task_id, "worker-a")
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        result
+    }
+
+    async fn readiness_admission(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+    ) -> Result<TaskAdmissionKind, TaskAdmissionRefusal> {
+        let mut tx = pool.begin().await.unwrap();
+        let result = check_task_readiness_tx(&mut tx, company_id, task_id, "worker-a")
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        result
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn linked_task_is_ready_before_claim_settles_but_cannot_execute(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-linked-without-claim").await;
+        link_task(&pool, company_id, task_id, "hsm-linked-without-claim").await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::ExternalClaimUnsettled)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn unsettled_or_inconsistent_claim_evidence_refuses_execution(pool: sqlx::PgPool) {
+        let cases = [
+            (
+                "admission-claim-prepared",
+                "hsm-claim-prepared",
+                "prepared",
+                None,
+                None,
+                Some("prepared"),
+            ),
+            (
+                "admission-claim-nondefinitive",
+                "hsm-claim-nondefinitive",
+                "reconciliation_required",
+                Some("lost_success"),
+                Some("in_progress"),
+                Some("reconciled_applied"),
+            ),
+            (
+                "admission-claim-wrong-observation",
+                "hsm-claim-wrong-observation",
+                "applied",
+                Some("ambiguous"),
+                Some("in_progress"),
+                Some("applied"),
+            ),
+            (
+                "admission-claim-wrong-status",
+                "hsm-claim-wrong-status",
+                "applied",
+                Some("applied"),
+                Some("open"),
+                Some("applied"),
+            ),
+            (
+                "admission-claim-wrong-event",
+                "hsm-claim-wrong-event",
+                "applied",
+                Some("applied"),
+                Some("in_progress"),
+                Some("executing"),
+            ),
+        ];
+        for (slug, bead_id, status, classification, external_status, event_kind) in cases {
+            let (company_id, _, task_id) = seed_company_and_tasks(&pool, slug).await;
+            link_task(&pool, company_id, task_id, bead_id).await;
+            insert_claim_operation(
+                &pool,
+                company_id,
+                task_id,
+                bead_id,
+                status,
+                classification,
+                external_status,
+                event_kind,
+            )
+            .await;
+
+            assert_eq!(
+                execution_admission(&pool, company_id, task_id).await,
+                Err(TaskAdmissionRefusal::ExternalClaimUnsettled),
+                "case {slug} must refuse execution"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn causally_newer_unsettled_claim_invalidates_older_settlement(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-newer-unsettled-claim").await;
+        let bead_id = "hsm-newer-unsettled-claim";
+        link_task(&pool, company_id, task_id, bead_id).await;
+
+        // Begin this transaction first. Its `now()` value will be older even
+        // though its claim INSERT happens after the settled claim below.
+        let mut early_transaction = pool.begin().await.unwrap();
+        let _: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *early_transaction)
+            .await
+            .unwrap();
+
+        let settled = insert_claim_operation(
+            &pool,
+            company_id,
+            task_id,
+            bead_id,
+            "applied",
+            Some("applied"),
+            Some("in_progress"),
+            Some("applied"),
+        )
+        .await;
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(&mut *early_transaction)
+        .await
+        .unwrap();
+        let unsettled: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_operations(
+                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
+                   status,receipt_id,created_by
+               ) VALUES($1,$2,$3,'claim',$4,'test-request-hash','prepared',$5,'test')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .bind(format!("test-claim-{}", Uuid::new_v4()))
+        .bind(receipt_id)
+        .fetch_one(&mut *early_transaction)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'prepared')",
+        )
+        .bind(unsettled)
+        .execute(&mut *early_transaction)
+        .await
+        .unwrap();
+        early_transaction.commit().await.unwrap();
+
+        let ordering: (bool, bool) = sqlx::query_as(
+            r#"SELECT unsettled.created_at < settled.created_at,
+                      unsettled.ledger_sequence > settled.ledger_sequence
+               FROM company_bead_outbox_operations unsettled
+               JOIN company_bead_outbox_operations settled ON settled.id=$2
+               WHERE unsettled.id=$1"#,
+        )
+        .bind(unsettled)
+        .bind(settled)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            ordering.0,
+            "transaction time must demonstrate the inversion"
+        );
+        assert!(ordering.1, "ledger sequence must preserve INSERT order");
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::ExternalClaimUnsettled)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn applied_in_progress_claim_with_applied_event_admits(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-applied-claim").await;
+        let bead_id = "hsm-applied-claim";
+        link_task(&pool, company_id, task_id, bead_id).await;
+        insert_claim_operation(
+            &pool,
+            company_id,
+            task_id,
+            bead_id,
+            "applied",
+            Some("applied"),
+            Some("in_progress"),
+            Some("applied"),
+        )
+        .await;
+
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn lost_success_with_reconciled_applied_event_admits(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-reconciled-claim").await;
+        let bead_id = "hsm-reconciled-claim";
+        link_task(&pool, company_id, task_id, bead_id).await;
+        insert_claim_operation(
+            &pool,
+            company_id,
+            task_id,
+            bead_id,
+            "applied",
+            Some("lost_success"),
+            Some("in_progress"),
+            Some("reconciled_applied"),
+        )
+        .await;
+
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn every_linked_bead_must_have_a_settled_claim(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-every-linked-bead").await;
+        link_task(&pool, company_id, task_id, "hsm-linked-a").await;
+        link_task(&pool, company_id, task_id, "hsm-linked-b").await;
+        insert_claim_operation(
+            &pool,
+            company_id,
+            task_id,
+            "hsm-linked-a",
+            "applied",
+            Some("applied"),
+            Some("in_progress"),
+            Some("applied"),
+        )
+        .await;
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::ExternalClaimUnsettled)
+        );
+
+        insert_claim_operation(
+            &pool,
+            company_id,
+            task_id,
+            "hsm-linked-b",
+            "applied",
+            Some("lost_success"),
+            Some("in_progress"),
+            Some("reconciled_applied"),
+        )
+        .await;
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn unlinked_task_execution_admission_is_unchanged(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-unlinked-unchanged").await;
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn effective_operator_hold_refuses_readiness_and_execution(pool: sqlx::PgPool) {
+        let (company_id, _, task_id) =
+            seed_company_and_tasks(&pool, "admission-operator-hold").await;
+        record_operator_override(&pool, company_id, task_id, "hold", None).await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::OperatorHeld)
+        );
+        assert_eq!(
+            execution_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::OperatorHeld)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn release_clears_only_the_hold_and_ordinary_readiness_still_applies(pool: sqlx::PgPool) {
+        let (company_id, predecessor, task_id) =
+            seed_company_and_tasks(&pool, "admission-operator-release").await;
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(predecessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_operator_override(&pool, company_id, task_id, "hold", None).await;
+        assert_eq!(
+            readiness_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::OperatorHeld)
+        );
+
+        record_operator_override(&pool, company_id, task_id, "release", None).await;
+        assert_eq!(
+            readiness_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::DependencyBlocked),
+            "release clears the operator hold but never grants readiness"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn rollback_recomputes_the_hold_without_granting_admission(pool: sqlx::PgPool) {
+        let (company_id, predecessor, task_id) =
+            seed_company_and_tasks(&pool, "admission-operator-rollback").await;
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(predecessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let hold_id = record_operator_override(&pool, company_id, task_id, "hold", None).await;
+        record_operator_override(&pool, company_id, task_id, "rollback", Some(hold_id)).await;
+        assert_eq!(
+            readiness_admission(&pool, company_id, task_id).await,
+            Err(TaskAdmissionRefusal::DependencyBlocked),
+            "rolling back a hold only removes that hold"
+        );
+
+        let restored_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'restored hold','open',3) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        record_operator_override(&pool, company_id, restored_task, "hold", None).await;
+        let release_id =
+            record_operator_override(&pool, company_id, restored_task, "release", None).await;
+        record_operator_override(
+            &pool,
+            company_id,
+            restored_task,
+            "rollback",
+            Some(release_id),
+        )
+        .await;
+        assert_eq!(
+            execution_admission(&pool, company_id, restored_task).await,
+            Err(TaskAdmissionRefusal::OperatorHeld),
+            "rolling back a release restores the preceding hold"
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]

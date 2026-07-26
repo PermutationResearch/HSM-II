@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::future::Future;
 
+mod external_dispatch;
+
 const NATIVE_RECEIPT_DRAIN_MAX_EVENTS: usize = 1_024;
 const NATIVE_RECEIPT_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const NATIVE_LIVE_RECEIPT_FAILED_CODE: &str = "native_live_receipt_failed";
@@ -1817,21 +1819,6 @@ pub(crate) async fn execute_worker_inner_for_surface(
         })
         .unwrap_or_else(|| "worker-agent-loop".to_string());
 
-    super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &actor).await?;
-
-    let agent_run_profile = super::agents::resolve_run_profile_for_task(
-        pool,
-        task.company_id,
-        &actor,
-        task.owner_persona.as_deref(),
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
     let skill_slug = body
         .skill_slug
         .as_deref()
@@ -1840,87 +1827,13 @@ pub(crate) async fn execute_worker_inner_for_surface(
         .map(|s| s.to_string())
         .unwrap_or_else(|| "operator-chat".to_string());
 
-    if agent_run_profile
-        .adapter_type
-        .as_deref()
-        .map(|s| s.trim().eq_ignore_ascii_case("external"))
-        .unwrap_or(false)
+    if let Some(response) =
+        external_dispatch::try_dispatch(pool, task_id, &task, &body, &actor, &skill_slug).await?
     {
-        let external_adapter_config = agent_run_profile.adapter_config.clone();
-        let role_instruction_contract = external_adapter_config
-            .get("role_instruction_contract")
-            .cloned()
-            .unwrap_or(Value::Null);
-        let desired_skills = external_adapter_config
-            .get("skills")
-            .or_else(|| {
-                external_adapter_config
-                    .get("paperclip")
-                    .and_then(|paperclip| paperclip.get("skills"))
-            })
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        let local_writeback_auth = json!({
-            "required": true,
-            "scope": "company_agent",
-            "company_id": task.company_id,
-            "company_agent_id": agent_run_profile.agent_id,
-            "token_source": "company_tenant_jwt_keys"
-        });
-        let system_context_addon = agent_run_profile.system_context_addon.clone();
-        let base_prompt = body.prompt.clone().unwrap_or_else(|| {
-            format!(
-                "Execute this task through the external runner.\n\nTitle: {}\n\nSpecification:\n{}",
-                task.title,
-                task.specification
-                    .as_deref()
-                    .unwrap_or("(no specification)")
-            )
-        });
-        let wake = super::external_adapter::ExternalWakeBody {
-            task_id: Some(task_id),
-            company_agent_id: agent_run_profile.agent_id,
-            external_run_id: None,
-            adapter_config: Some(external_adapter_config.clone()),
-            actor: Some(actor.clone()),
-            prompt: Some(base_prompt),
-            context: Some(json!({
-                "source": "execute-worker",
-                "skill_slug": skill_slug,
-                "task_title": task.title,
-                "task_specification": task.specification,
-                "checked_out_by": task.checked_out_by,
-                "owner_persona": task.owner_persona,
-                "agent_run_profile": {
-                    "resolved": agent_run_profile.resolved,
-                    "agent_id": agent_run_profile.agent_id,
-                    "matched_as": agent_run_profile.matched_as,
-                    "matched_agent_name": agent_run_profile.matched_agent_name,
-                    "adapter_type": agent_run_profile.adapter_type,
-                },
-            })),
-            instructions_bundle: Some(json!({
-                "schema": "hsm.company_os.external_runner.instructions.v1",
-                "role_instruction_contract": role_instruction_contract,
-                "system_context_addon": system_context_addon,
-                "local_writeback_auth": local_writeback_auth,
-            })),
-            skills: Some(desired_skills),
-        };
-        let response = super::external_adapter::dispatch_external_wake(pool, task.company_id, wake)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": format!("external adapter dispatch failed: {e}") })),
-                )
-            })?;
-        return Ok(Json(json!({
-            "status": "running",
-            "execution_mode": "external_adapter",
-            "external_adapter": response,
-        })));
+        return Ok(response);
     }
+
+    super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &actor).await?;
 
     // Assemble the base task instruction
     let base_task = body

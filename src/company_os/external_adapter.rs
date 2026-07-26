@@ -568,7 +568,7 @@ impl std::fmt::Display for ExternalDispatchError {
 impl std::error::Error for ExternalDispatchError {}
 
 impl ExternalDispatchError {
-    fn status_code(&self) -> StatusCode {
+    pub(super) fn status_code(&self) -> StatusCode {
         match self {
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,
@@ -674,7 +674,7 @@ fn external_wake_request_identity(
     wake_plan: &ExternalAdapterWakePlan,
     body: &ExternalWakeBody,
 ) -> Value {
-    json!({
+    let mut identity = json!({
         "adapter_config": adapter_config,
         "wake_plan": wake_plan,
         "actor": clean_opt_string(&body.actor),
@@ -682,11 +682,20 @@ fn external_wake_request_identity(
         "context": body.context.clone().unwrap_or_else(|| json!({})),
         "instructions_bundle": body.instructions_bundle.clone().unwrap_or(Value::Null),
         "skills": body.skills.clone().unwrap_or(Value::Null),
-    })
+    });
+    if body.task_id.is_some() {
+        let identity = identity
+            .as_object_mut()
+            .expect("external wake request identity is an object");
+        identity.remove("actor");
+        identity.insert("company_agent_id".to_string(), json!(body.company_agent_id));
+    }
+    identity
 }
 
 fn stored_external_wake_request_identity(run: &ExternalRunRow) -> Value {
-    run.meta
+    let mut identity = run
+        .meta
         .0
         .pointer("/external_adapter/request_identity")
         .cloned()
@@ -706,7 +715,15 @@ fn stored_external_wake_request_identity(run: &ExternalRunRow) -> Value {
                 "instructions_bundle": external.get("instructions_bundle").cloned().unwrap_or(Value::Null),
                 "skills": external.get("skills").cloned().unwrap_or(Value::Null),
             })
-        })
+        });
+    if run.task_id.is_some() {
+        let identity = identity
+            .as_object_mut()
+            .expect("stored external wake request identity is an object");
+        identity.remove("actor");
+        identity.insert("company_agent_id".to_string(), json!(run.company_agent_id));
+    }
+    identity
 }
 
 fn ensure_existing_wake_matches_request(
@@ -953,6 +970,72 @@ async fn ensure_wake_refs(
         }
     }
     Ok(())
+}
+
+async fn canonical_task_bound_wake_actor(
+    pool: &PgPool,
+    company_id: Uuid,
+    company_agent_id: Option<Uuid>,
+) -> Result<Option<String>, ExternalDispatchError> {
+    let Some(company_agent_id) = company_agent_id else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(
+        r#"SELECT name
+           FROM company_agents
+           WHERE id=$1
+             AND company_id=$2
+             AND btrim(name) <> ''"#,
+    )
+    .bind(company_agent_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| dispatch_database_error(error, "canonicalize task-bound wake actor"))
+}
+
+async fn load_external_run_by_external_id(
+    pool: &PgPool,
+    company_id: Uuid,
+    external_run_id: &str,
+    operation: &'static str,
+) -> Result<Option<ExternalRunRow>, ExternalDispatchError> {
+    sqlx::query_as::<_, ExternalRunRow>(
+        r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
+           FROM agent_runs
+           WHERE company_id = $1
+             AND external_system = 'external_adapter'
+             AND external_run_id = $2"#,
+    )
+    .bind(company_id)
+    .bind(external_run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| dispatch_database_error(error, operation))
+}
+
+async fn replay_exact_external_wake(
+    pool: &PgPool,
+    company_id: Uuid,
+    external_run_id: &str,
+    body: &ExternalWakeBody,
+    request_identity: &Value,
+    wake_plan: &ExternalAdapterWakePlan,
+    diagnostics: &ExternalAdapterDiagnostics,
+    operation: &'static str,
+) -> Result<Option<Value>, ExternalDispatchError> {
+    let Some(existing) =
+        load_external_run_by_external_id(pool, company_id, external_run_id, operation).await?
+    else {
+        return Ok(None);
+    };
+    ensure_existing_wake_matches_request(&existing, body, request_identity)?;
+    ensure_existing_wake_is_replayable(pool, &existing).await?;
+    Ok(Some(idempotent_wake_response(
+        &existing,
+        wake_plan,
+        diagnostics,
+    )))
 }
 
 fn validate_wake_request_config(
@@ -1407,7 +1490,7 @@ async fn record_wake_sent(
 pub async fn dispatch_external_wake(
     pool: &PgPool,
     company_id: Uuid,
-    body: ExternalWakeBody,
+    mut body: ExternalWakeBody,
 ) -> Result<Value, ExternalDispatchError> {
     let adapter_config = body_adapter_config(&body);
     let cfg = parse_config(&adapter_config).map_err(|_| {
@@ -1422,8 +1505,18 @@ pub async fn dispatch_external_wake(
             diagnostics.checks
         )));
     }
-    ensure_wake_refs(pool, company_id, &body).await?;
-    let request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
+    if body.task_id.is_none() {
+        // Notification-only wakes retain their original validation ordering:
+        // invalid references refuse even when an explicit replay key exists.
+        ensure_wake_refs(pool, company_id, &body).await?;
+    } else {
+        // Caller-authored actor text is never task execution authority or
+        // attribution. Canonicalize it before every replay-identity lookup;
+        // fresh creation re-resolves and locks the active row below.
+        body.actor =
+            canonical_task_bound_wake_actor(pool, company_id, body.company_agent_id).await?;
+    }
+    let mut request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
     let explicit_ext_run_id = clean_opt_string(&body.external_run_id);
     let base_ext_run_id = explicit_ext_run_id.clone().unwrap_or_else(|| {
         format!(
@@ -1435,24 +1528,19 @@ pub async fn dispatch_external_wake(
     });
 
     let ext_run_id = if explicit_ext_run_id.is_some() {
-        if let Some(existing) = sqlx::query_as::<_, ExternalRunRow>(
-            r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
-               FROM agent_runs
-               WHERE company_id = $1 AND external_system = 'external_adapter' AND external_run_id = $2"#,
+        if let Some(response) = replay_exact_external_wake(
+            pool,
+            company_id,
+            &base_ext_run_id,
+            &body,
+            &request_identity,
+            &wake_plan,
+            &diagnostics,
+            "lookup explicit wake idempotency key",
         )
-        .bind(company_id)
-        .bind(&base_ext_run_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| dispatch_database_error(error, "lookup explicit wake idempotency key"))?
+        .await?
         {
-            ensure_existing_wake_matches_request(&existing, &body, &request_identity)?;
-            ensure_existing_wake_is_replayable(pool, &existing).await?;
-            return Ok(idempotent_wake_response(
-                &existing,
-                &wake_plan,
-                &diagnostics,
-            ));
+            return Ok(response);
         }
         base_ext_run_id
     } else if body.task_id.is_some() {
@@ -1491,11 +1579,78 @@ pub async fn dispatch_external_wake(
         base_ext_run_id
     };
 
-    let meta = external_adapter_meta(&adapter_config, &wake_plan, &diagnostics, &body);
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| dispatch_database_error(error, "begin wake creation transaction"))?;
+    if let Some(task_id) = body.task_id {
+        let Some(company_agent_id) = body.company_agent_id else {
+            return Err(ExternalDispatchError::Conflict(
+                "task-bound external wake requires an active company_agent_id".to_string(),
+            ));
+        };
+        let resolved_agent_name: Option<String> = sqlx::query_scalar(
+            r#"SELECT name
+               FROM company_agents
+               WHERE id=$1
+                 AND company_id=$2
+                 AND status='active'
+                 AND btrim(name) <> ''
+               FOR SHARE"#,
+        )
+        .bind(company_agent_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            dispatch_database_error(error, "resolve task-bound external wake agent")
+        })?;
+        let Some(resolved_agent_name) = resolved_agent_name else {
+            return Err(ExternalDispatchError::Conflict(
+                "task-bound external wake requires an active company_agent_id".to_string(),
+            ));
+        };
+        body.actor = Some(resolved_agent_name.clone());
+        request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
+
+        let refusal = match super::task_admission::check_checkout_admission_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            &resolved_agent_name,
+        )
+        .await
+        .map_err(|error| dispatch_database_error(error, "admit task-bound external wake"))?
+        {
+            Ok(_) => None,
+            Err(refusal) => Some(refusal),
+        };
+        if let Some(refusal) = refusal {
+            tx.rollback().await.map_err(|error| {
+                dispatch_database_error(error, "roll back refused task-bound external wake")
+            })?;
+            if let Some(response) = replay_exact_external_wake(
+                pool,
+                company_id,
+                &ext_run_id,
+                &body,
+                &request_identity,
+                &wake_plan,
+                &diagnostics,
+                "lookup concurrently admitted external wake",
+            )
+            .await?
+            {
+                return Ok(response);
+            }
+            return Err(ExternalDispatchError::Conflict(format!(
+                "external task admission refused: {}",
+                refusal.code()
+            )));
+        }
+    }
+
+    let meta = external_adapter_meta(&adapter_config, &wake_plan, &diagnostics, &body);
     let inserted = sqlx::query_as::<_, ExternalRunRow>(
         r#"INSERT INTO agent_runs
            (company_id, task_id, company_agent_id, external_run_id, external_system, status, summary, meta)
@@ -1516,24 +1671,22 @@ pub async fn dispatch_external_wake(
             tx.rollback().await.map_err(|error| {
                 dispatch_database_error(error, "roll back duplicate wake creation")
             })?;
-            let existing = sqlx::query_as::<_, ExternalRunRow>(
-                r#"SELECT id, company_id, task_id, company_agent_id, external_run_id, status, meta
-                   FROM agent_runs
-                   WHERE company_id = $1
-                     AND external_system = 'external_adapter'
-                     AND external_run_id = $2"#,
-            )
-            .bind(company_id)
-            .bind(&ext_run_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|error| dispatch_database_error(error, "load duplicate wake"))?;
-            ensure_existing_wake_matches_request(&existing, &body, &request_identity)?;
-            ensure_existing_wake_is_replayable(pool, &existing).await?;
-            return Ok(idempotent_wake_response(
-                &existing,
+            if let Some(response) = replay_exact_external_wake(
+                pool,
+                company_id,
+                &ext_run_id,
+                &body,
+                &request_identity,
                 &wake_plan,
                 &diagnostics,
+                "load duplicate wake",
+            )
+            .await?
+            {
+                return Ok(response);
+            }
+            return Err(ExternalDispatchError::Conflict(
+                "external adapter duplicate wake disappeared before replay".to_string(),
             ));
         }
         Err(error) => {
@@ -2257,7 +2410,71 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("seed task");
+        sqlx::query(
+            "INSERT INTO company_agents(id,company_id,name,role,status) VALUES($1,$2,'external-worker','worker','active')",
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .expect("seed active external company agent");
         (company_id, task_id)
+    }
+
+    async fn link_wake_task(pool: &PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
+        sqlx::query(
+            r#"INSERT INTO bead_task_correlations(
+                   company_id,bead_id,task_id,phase,provenance,created_by
+               ) VALUES($1,$2,$3,'linked','test','test')"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .expect("link external wake task");
+    }
+
+    async fn settle_wake_claim(pool: &PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed settled claim receipt");
+        let operation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_operations(
+                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
+                   status,receipt_id,created_by,external_observation
+               ) VALUES(
+                   $1,$2,$3,'claim',$4,'test-request-hash','applied',$5,'test',
+                   jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification','applied',
+                       'external_status','in_progress'
+                   )
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .bind(format!("test-external-claim-{}", Uuid::new_v4()))
+        .bind(receipt_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed settled claim operation");
+        sqlx::query(
+            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'applied')",
+        )
+        .bind(operation_id)
+        .execute(pool)
+        .await
+        .expect("seed settled claim event");
     }
 
     async fn seed_overdue_bridged_run(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
@@ -2295,6 +2512,7 @@ mod tests {
     fn noop_wake(task_id: Uuid) -> ExternalWakeBody {
         ExternalWakeBody {
             task_id: Some(task_id),
+            company_agent_id: Some(task_id),
             adapter_config: Some(json!({"mode": "noop"})),
             ..ExternalWakeBody::default()
         }
@@ -2670,6 +2888,225 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn task_bound_wake_actor_is_canonicalized_before_persistence_and_replay(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-canonical-task-actor").await;
+        let external_run_id = "external-canonical-task-actor-key";
+        let mut first_body = noop_wake(task_id);
+        first_body.external_run_id = Some(external_run_id.to_string());
+        first_body.actor = Some("forged-client-actor".to_string());
+
+        let first = dispatch_external_wake(&pool, company_id, first_body)
+            .await
+            .expect("dispatch task-bound wake with canonical actor");
+        assert_eq!(first["idempotent"], false);
+        assert_eq!(
+            first["run"]["meta"]["external_adapter"]["actor"],
+            "external-worker"
+        );
+        assert_eq!(
+            first["run"]["meta"]["external_adapter"]["request_identity"]["company_agent_id"],
+            json!(task_id)
+        );
+        assert!(first["run"]["meta"]["external_adapter"]["request_identity"]
+            .get("actor")
+            .is_none());
+
+        sqlx::query("UPDATE company_agents SET name='renamed-external-worker' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("rename active company agent");
+
+        let mut replay_body = noop_wake(task_id);
+        replay_body.external_run_id = Some(external_run_id.to_string());
+        replay_body.actor = Some("different-forged-client-actor".to_string());
+        let replay = dispatch_external_wake(&pool, company_id, replay_body)
+            .await
+            .expect("caller actor text cannot alter canonical replay identity");
+        assert_eq!(replay["idempotent"], true);
+        assert_eq!(replay["run"]["id"], first["run"]["id"]);
+        assert_eq!(
+            replay["run"]["meta"]["external_adapter"]["actor"], "external-worker",
+            "the original attested actor remains a run metadata snapshot"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn taskless_wake_validates_references_before_explicit_replay(pool: PgPool) {
+        let (company_id, company_agent_id) =
+            seed_wake_task(&pool, "external-taskless-reference-order").await;
+        let external_run_id = "external-taskless-reference-order-key";
+        let first = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                company_agent_id: Some(company_agent_id),
+                external_run_id: Some(external_run_id.to_string()),
+                adapter_config: Some(json!({"mode": "noop"})),
+                actor: Some("notification-source".to_string()),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await
+        .expect("dispatch taskless notification wake");
+        assert_eq!(first["idempotent"], false);
+
+        let invalid_replay = dispatch_external_wake(
+            &pool,
+            company_id,
+            ExternalWakeBody {
+                company_agent_id: Some(Uuid::new_v4()),
+                external_run_id: Some(external_run_id.to_string()),
+                adapter_config: Some(json!({"mode": "noop"})),
+                actor: Some("notification-source".to_string()),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await
+        .expect_err("taskless invalid reference must refuse before replay lookup");
+        assert_eq!(invalid_replay.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            invalid_replay.to_string(),
+            "company_agent_id not in company"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fresh_task_bound_wake_requires_active_company_agent(pool: PgPool) {
+        let (missing_company_id, missing_task_id) =
+            seed_wake_task(&pool, "external-missing-company-agent").await;
+        let missing = dispatch_external_wake(
+            &pool,
+            missing_company_id,
+            ExternalWakeBody {
+                task_id: Some(missing_task_id),
+                adapter_config: Some(json!({"mode": "noop"})),
+                ..ExternalWakeBody::default()
+            },
+        )
+        .await
+        .expect_err("missing company agent must refuse");
+        assert_eq!(missing.status_code(), StatusCode::CONFLICT);
+        assert_eq!(
+            missing.to_string(),
+            "task-bound external wake requires an active company_agent_id"
+        );
+
+        let (inactive_company_id, inactive_task_id) =
+            seed_wake_task(&pool, "external-inactive-company-agent").await;
+        sqlx::query("UPDATE company_agents SET status='inactive' WHERE id=$1")
+            .bind(inactive_task_id)
+            .execute(&pool)
+            .await
+            .expect("deactivate external company agent");
+        let inactive =
+            dispatch_external_wake(&pool, inactive_company_id, noop_wake(inactive_task_id))
+                .await
+                .expect_err("inactive company agent must refuse");
+        assert_eq!(inactive.status_code(), StatusCode::CONFLICT);
+        assert_eq!(
+            inactive.to_string(),
+            "task-bound external wake requires an active company_agent_id"
+        );
+
+        for company_id in [missing_company_id, inactive_company_id] {
+            let run_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='external_adapter'",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count refused external runs");
+            assert_eq!(run_count, 0);
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn linked_task_bound_wake_requires_settled_external_claim(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-linked-claim-admission").await;
+        let bead_id = "hsm-external-linked-claim-admission";
+        link_wake_task(&pool, company_id, task_id, bead_id).await;
+
+        let unsettled = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect_err("unsettled linked task must refuse execution");
+        assert_eq!(unsettled.status_code(), StatusCode::CONFLICT);
+        assert_eq!(
+            unsettled.to_string(),
+            "external task admission refused: external_claim_unsettled"
+        );
+        let refused_runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='external_adapter'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count unsettled external runs");
+        assert_eq!(refused_runs, 0);
+
+        settle_wake_claim(&pool, company_id, task_id, bead_id).await;
+        let admitted = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("settled linked task is admitted");
+        assert_eq!(admitted["idempotent"], false);
+        assert_eq!(admitted["run"]["company_agent_id"], json!(task_id));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_identical_task_bound_wakes_replay_one_run(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-concurrent-identical-admission").await;
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+        let spawn_dispatch = |barrier: std::sync::Arc<tokio::sync::Barrier>| {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                dispatch_external_wake(&pool, company_id, noop_wake(task_id)).await
+            })
+        };
+        let first = spawn_dispatch(barrier.clone());
+        let second = spawn_dispatch(barrier.clone());
+        barrier.wait().await;
+        let first = first
+            .await
+            .expect("first concurrent wake joins")
+            .expect("first concurrent wake succeeds");
+        let second = second
+            .await
+            .expect("second concurrent wake joins")
+            .expect("second concurrent wake succeeds");
+
+        assert_eq!(first["run"]["id"], second["run"]["id"]);
+        let replay_flags = [
+            first["idempotent"].as_bool(),
+            second["idempotent"].as_bool(),
+        ];
+        assert_eq!(
+            replay_flags
+                .iter()
+                .filter(|flag| **flag == Some(false))
+                .count(),
+            1
+        );
+        assert_eq!(
+            replay_flags
+                .iter()
+                .filter(|flag| **flag == Some(true))
+                .count(),
+            1
+        );
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='external_adapter'",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count concurrent external runs");
+        assert_eq!(run_count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn active_idempotency_rejects_changed_wake_identity(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-active-identity").await;
         let explicit_key = "external-active-identity-key";
@@ -2684,6 +3121,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 external_run_id: Some(explicit_key.to_string()),
                 adapter_config: Some(json!({
                     "mode": "webhook",
@@ -2704,6 +3142,7 @@ mod tests {
             implicit_company_id,
             ExternalWakeBody {
                 task_id: Some(implicit_task_id),
+                company_agent_id: Some(implicit_task_id),
                 adapter_config: Some(json!({
                     "mode": "bridged",
                     "url": "https://runner.invalid/changed"
@@ -2756,6 +3195,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 adapter_config: Some(json!({
                     "mode": "webhook",
                     "url": "https://runner.example/wake",
@@ -2791,6 +3231,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 adapter_config: Some(json!({
                     "mode": "webhook",
                     "url": "https://runner.example/wake",
@@ -2947,6 +3388,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 external_run_id: Some(external_run_id.to_string()),
                 adapter_config: Some(json!({"mode": "noop"})),
                 ..ExternalWakeBody::default()
@@ -3003,6 +3445,7 @@ mod tests {
         let external_run_id = "wake-sent-receipt-pending";
         let body = ExternalWakeBody {
             task_id: Some(task_id),
+            company_agent_id: Some(task_id),
             external_run_id: Some(external_run_id.to_string()),
             ..ExternalWakeBody::default()
         };
@@ -3166,6 +3609,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 external_run_id: Some(external_run_id),
                 adapter_config: Some(json!({
                     "mode": "webhook",
@@ -3180,6 +3624,7 @@ mod tests {
             company_id,
             ExternalWakeBody {
                 task_id: Some(task_id),
+                company_agent_id: Some(task_id),
                 adapter_config: Some(json!({
                     "mode": "webhook",
                     "url": "https://runner.invalid/wake"

@@ -1,8 +1,11 @@
 use super::http_worker::{
     build_worker_context_prefix, company_os_clarification_policy_markdown,
-    company_worker_exec_identity_markdown, truncate_worker_log, ExecuteTaskRow,
+    company_worker_exec_identity_markdown, truncate_worker_log,
 };
 use super::*;
+
+mod auto_dispatch;
+use auto_dispatch::claim_auto_dispatch;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -37,6 +40,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(super::flywheel_selector::router())
         .merge(super::flywheel_context::router())
         .merge(super::flywheel_calibration::router())
+        .merge(super::flywheel_dynamics::router())
         .merge(super::goal_graph::router())
         .merge(super::model_governance::router())
         .merge(dead_star::router())
@@ -697,7 +701,7 @@ mod background_scheduler_regression_tests {
         .await
         .expect("install failure trigger");
 
-        let result = claim_auto_dispatch(&pool, task_id, company_id, "operator").await;
+        let result = claim_auto_dispatch(&pool, task_id, company_id).await;
         assert!(
             result.is_err(),
             "receipt failure must fail the dispatch claim"
@@ -737,10 +741,10 @@ mod background_scheduler_regression_tests {
         .await
         .expect("seed dependency");
 
-        let blocked = claim_auto_dispatch(&pool, task_id, company_id, "operator")
+        let blocked = claim_auto_dispatch(&pool, task_id, company_id)
             .await
             .expect("blocked claim query");
-        assert_eq!(blocked, None);
+        assert!(blocked.is_none());
         sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
             .bind(predecessor)
             .execute(&pool)
@@ -751,17 +755,17 @@ mod background_scheduler_regression_tests {
             .execute(&pool)
             .await
             .expect("raise human gate");
-        let human = claim_auto_dispatch(&pool, task_id, company_id, "operator")
+        let human = claim_auto_dispatch(&pool, task_id, company_id)
             .await
             .expect("human-gated claim query");
-        assert_eq!(human, None);
+        assert!(human.is_none());
 
         sqlx::query("UPDATE tasks SET requires_human=false WHERE id=$1")
             .bind(task_id)
             .execute(&pool)
             .await
             .expect("clear human gate for test");
-        let admitted = claim_auto_dispatch(&pool, task_id, company_id, "operator")
+        let admitted = claim_auto_dispatch(&pool, task_id, company_id)
             .await
             .expect("ready claim query");
         assert!(admitted.is_some());
@@ -1193,49 +1197,6 @@ mod background_scheduler_regression_tests {
     }
 }
 
-/// Auto-dispatch tasks that have an assigned agent (checked_out_by set) but are still
-/// in state='open' and have not been picked up by a recent agent run.
-/// Limits to 3 tasks per tick across all companies to avoid thundering herd.
-async fn claim_auto_dispatch(
-    pool: &PgPool,
-    task_id: Uuid,
-    company_id: Uuid,
-    actor: &str,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let sql = format!(
-        r#"WITH claimed AS (
-               UPDATE tasks AS t SET state='in_progress', updated_at=now()
-               WHERE t.id=$1 AND t.company_id=$2 AND t.state='open'
-                 AND t.requires_human=false
-                 AND {dependency_gate}
-                 AND NOT EXISTS (
-                     SELECT 1 FROM agent_runs running
-                     WHERE running.company_id=t.company_id
-                       AND running.task_id=t.id
-                       AND running.status='running'
-                 )
-               RETURNING id, company_id
-           ), created_run AS (
-               INSERT INTO agent_runs(company_id, task_id, external_system, status)
-               SELECT company_id, id, 'hsm_auto', 'running' FROM claimed
-               RETURNING id, company_id, task_id
-           )
-           INSERT INTO governance_events
-               (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           SELECT company_id, $3, 'task_auto_dispatched', 'task', task_id::text,
-                  jsonb_build_object('source','auto_dispatch','run_id',id), 'info', 'system'
-           FROM created_run
-           RETURNING (payload->>'run_id')::uuid"#,
-        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
-    );
-    sqlx::query_scalar(&sql)
-        .bind(task_id)
-        .bind(company_id)
-        .bind(actor)
-        .fetch_optional(pool)
-        .await
-}
-
 async fn finalize_auto_dispatch(
     pool: &PgPool,
     run_id: Uuid,
@@ -1438,10 +1399,6 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
     struct EligibleTask {
         id: Uuid,
         company_id: Uuid,
-        title: String,
-        checked_out_by: String,
-        /// True when the task declares required skills via capability_refs.
-        has_capability_refs: bool,
     }
     // Frontier cap: how many ready tasks one tick may dispatch (ATG execution
     // engine throttle). Guardrails-tunable via env; default preserves the
@@ -1466,11 +1423,7 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
         .map(|v: i64| v.clamp(1, 20))
         .unwrap_or(3);
     let eligible_sql = format!(
-        r#"SELECT t.id, t.company_id, t.title,
-                  COALESCE(t.checked_out_by, t.owner_persona) AS checked_out_by,
-                  (t.capability_refs IS NOT NULL
-                   AND jsonb_typeof(t.capability_refs) = 'array'
-                   AND jsonb_array_length(t.capability_refs) > 0) AS has_capability_refs
+        r#"SELECT t.id, t.company_id
            FROM tasks t
            WHERE t.state = 'open'
              -- eligible if assigned via checked_out_by or owner_persona
@@ -1509,47 +1462,34 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
 
     for task_meta in eligible {
         let task_id = task_meta.id;
-        let actor = task_meta.checked_out_by.clone();
-
-        // Load the execution context before claiming so a read failure cannot
-        // leave a running ledger entry with no worker launch.
-        let task_row = sqlx::query_as::<_, ExecuteTaskRow>(
-            r#"SELECT title, specification, checked_out_by, owner_persona,
-                      company_id, goal_ancestry, context_notes, capability_refs,
-                      primary_goal_id, parent_task_id
-               FROM tasks WHERE id = $1 AND company_id = $2"#,
-        )
-        .bind(task_id)
-        .bind(task_meta.company_id)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(target: "hsm_company_automation", task_id = %task_id, error = %e, "failed to load task row");
-            None
-        });
-        let Some(task_row) = task_row else { continue };
-
-        let run_id = match claim_auto_dispatch(pool, task_id, task_meta.company_id, &actor).await {
-            Ok(Some(run_id)) => run_id,
+        let claim = match claim_auto_dispatch(pool, task_id, task_meta.company_id).await {
+            Ok(Some(claim)) => claim,
             Ok(None) => continue,
             Err(error) => {
                 tracing::error!(target: "hsm_company_automation", %task_id, %error, "auto-dispatch claim ledger transaction failed");
                 continue;
             }
         };
+        let run_id = claim.run_id;
+        let actor = claim.actor;
+        let task_row = claim.task;
 
         tracing::info!(
             target: "hsm_company_automation",
             task_id = %task_id,
             actor = %actor,
-            title = %task_meta.title,
+            title = %task_row.title,
             "auto-dispatching eligible task"
         );
 
         // Skill-based routing: if the task declares required skills, warn when the
         // assigned agent has no matching entries in company_skills. We don't block
         // dispatch (to avoid starving tasks) but the log makes mismatches visible.
-        if task_meta.has_capability_refs {
+        if task_row
+            .capability_refs
+            .as_array()
+            .is_some_and(|refs| !refs.is_empty())
+        {
             let match_count: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*)::bigint
                    FROM company_skills cs

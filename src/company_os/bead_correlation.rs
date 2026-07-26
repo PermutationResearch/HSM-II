@@ -92,8 +92,8 @@ async fn insert_receipt_tx(
     .await
 }
 
-async fn fetch_link(
-    pool: &PgPool,
+async fn fetch_link_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     bead_id: &str,
     task_id: Uuid,
@@ -105,12 +105,13 @@ async fn fetch_link(
     .bind(company_id)
     .bind(bead_id)
     .bind(task_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
 }
 
-/// Link a bead to a Company OS task. Idempotent: an existing link is returned
-/// unchanged and no duplicate receipt is written. A new link mints an
+/// Link a bead to a Company OS task. Exact-request idempotent: an existing link
+/// is returned only when its provenance and resolved creator also match; a
+/// tuple replay with changed evidence is refused. A new link mints an
 /// `authored_bead_link` receipt in the same transaction and binds it to the
 /// row, so even the link itself is receipt-backed.
 pub async fn link_bead_to_task(
@@ -121,11 +122,40 @@ pub async fn link_bead_to_task(
     provenance: &str,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
-    if let Some(existing) = fetch_link(pool, company_id, bead_id, task_id).await? {
+    let mut tx = pool.begin().await?;
+    // Canonical execution admission locks this exact row first. Taking the
+    // same lock before inspecting or creating a link prevents a first-time
+    // link from racing an open task into active execution.
+    let task_state: Option<String> = sqlx::query_scalar(
+        r#"SELECT state
+           FROM tasks
+           WHERE company_id=$1 AND id=$2
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let task_state =
+        task_state.ok_or_else(|| CorrelationError::Invalid("task_not_found".to_string()))?;
+
+    // Exact replay wins over current task state: the link was authorized when
+    // first written and replay must neither fail nor mint another receipt.
+    if let Some(existing) = fetch_link_tx(&mut tx, company_id, bead_id, task_id).await? {
+        if existing.provenance != provenance || existing.created_by != created_by {
+            return Err(CorrelationError::Refused(
+                "bead_link_idempotency_mismatch".to_string(),
+            ));
+        }
+        tx.commit().await?;
         return Ok((existing, false));
     }
+    if task_state != "open" {
+        return Err(CorrelationError::Refused(
+            "bead_link_task_not_open".to_string(),
+        ));
+    }
 
-    let mut tx = pool.begin().await?;
     let receipt_id = insert_receipt_tx(
         &mut tx,
         company_id,
@@ -141,11 +171,10 @@ pub async fn link_bead_to_task(
     )
     .await?;
 
-    let inserted: Option<BeadCorrelation> = sqlx::query_as(
+    let inserted: BeadCorrelation = sqlx::query_as(
         r#"INSERT INTO bead_task_correlations
                (company_id, bead_id, task_id, receipt_id, phase, provenance, created_by)
            VALUES ($1, $2, $3, $4, 'linked', $5, $6)
-           ON CONFLICT (company_id, bead_id, task_id) WHERE phase = 'linked' DO NOTHING
            RETURNING *"#,
     )
     .bind(company_id)
@@ -154,7 +183,7 @@ pub async fn link_bead_to_task(
     .bind(receipt_id)
     .bind(provenance)
     .bind(created_by)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| match &e {
         sqlx::Error::Database(db) if db.constraint().is_some() => {
@@ -166,21 +195,8 @@ pub async fn link_bead_to_task(
         _ => CorrelationError::Db(e),
     })?;
 
-    match inserted {
-        Some(row) => {
-            tx.commit().await?;
-            Ok((row, true))
-        }
-        None => {
-            // Lost a race to a concurrent linker: discard our receipt with the
-            // transaction and return the winner's row.
-            tx.rollback().await?;
-            let existing = fetch_link(pool, company_id, bead_id, task_id)
-                .await?
-                .ok_or_else(|| CorrelationError::Refused("link vanished during race".into()))?;
-            Ok((existing, false))
-        }
-    }
+    tx.commit().await?;
+    Ok((inserted, true))
 }
 
 /// Stamp a bead completion from a finished run. Atomic and idempotent: the
@@ -305,6 +321,37 @@ pub struct CloseReadiness {
     pub ready: bool,
 }
 
+const CLOSE_READINESS_SQL: &str = r#"SELECT
+       COUNT(*) FILTER (WHERE phase = 'linked') AS linked_tasks,
+       COUNT(*) FILTER (WHERE phase = 'completed') AS completed_runs,
+       COUNT(*) FILTER (WHERE phase = 'completed' AND outcome = 'success') AS successful_runs
+   FROM bead_task_correlations
+   WHERE company_id = $1 AND bead_id = $2"#;
+
+fn close_readiness_from_row(row: sqlx::postgres::PgRow, bead_id: &str) -> CloseReadiness {
+    let successful: i64 = row.get("successful_runs");
+    CloseReadiness {
+        bead_id: bead_id.to_string(),
+        linked_tasks: row.get("linked_tasks"),
+        completed_runs: row.get("completed_runs"),
+        successful_runs: successful,
+        ready: successful > 0,
+    }
+}
+
+pub(crate) async fn close_readiness_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    bead_id: &str,
+) -> Result<CloseReadiness, sqlx::Error> {
+    let row = sqlx::query(CLOSE_READINESS_SQL)
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(close_readiness_from_row(row, bead_id))
+}
+
 /// Close policy input: a program bead is closeable when at least one
 /// correlated run finished successfully. Errored/cancelled runs are evidence
 /// of work, not of completion.
@@ -313,26 +360,12 @@ pub async fn close_readiness(
     company_id: Uuid,
     bead_id: &str,
 ) -> Result<CloseReadiness, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT
-               COUNT(*) FILTER (WHERE phase = 'linked') AS linked_tasks,
-               COUNT(*) FILTER (WHERE phase = 'completed') AS completed_runs,
-               COUNT(*) FILTER (WHERE phase = 'completed' AND outcome = 'success') AS successful_runs
-           FROM bead_task_correlations
-           WHERE company_id = $1 AND bead_id = $2"#,
-    )
-    .bind(company_id)
-    .bind(bead_id)
-    .fetch_one(pool)
-    .await?;
-    let successful: i64 = row.get("successful_runs");
-    Ok(CloseReadiness {
-        bead_id: bead_id.to_string(),
-        linked_tasks: row.get("linked_tasks"),
-        completed_runs: row.get("completed_runs"),
-        successful_runs: successful,
-        ready: successful > 0,
-    })
+    let row = sqlx::query(CLOSE_READINESS_SQL)
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(close_readiness_from_row(row, bead_id))
 }
 
 #[derive(Debug, Serialize)]
@@ -804,6 +837,143 @@ mod tests {
             receipt_count(&pool, company_id, LINK_RECEIPT_ACTION).await,
             1
         );
+
+        for (provenance, actor) in [("changed", "alice"), ("test", "mallory")] {
+            let error = link_bead_to_task(
+                &pool,
+                company_id,
+                "hsm-test-abc",
+                task_id,
+                provenance,
+                actor,
+            )
+            .await
+            .expect_err("changed replay evidence must be refused");
+            assert!(matches!(
+                error,
+                CorrelationError::Refused(ref code)
+                    if code == "bead_link_idempotency_mismatch"
+            ));
+        }
+        assert_eq!(
+            receipt_count(&pool, company_id, LINK_RECEIPT_ACTION).await,
+            1,
+            "mismatched replays must not mint receipts"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn link_replay_survives_active_task_but_new_link_is_refused(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id).await;
+        let (original, created) = link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-link-replay",
+            task_id,
+            "test",
+            "alice",
+        )
+        .await
+        .expect("initial link");
+        assert!(created);
+
+        sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("activate task");
+
+        let (replay, replay_created) = link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-link-replay",
+            task_id,
+            "test",
+            "alice",
+        )
+        .await
+        .expect("replay link");
+        assert!(!replay_created);
+        assert_eq!(replay.id, original.id);
+
+        let error = link_bead_to_task(&pool, company_id, "hsm-link-new", task_id, "test", "alice")
+            .await
+            .expect_err("new link on active task must be refused");
+        assert!(matches!(
+            error,
+            CorrelationError::Refused(ref code) if code == "bead_link_task_not_open"
+        ));
+
+        let links: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM bead_task_correlations WHERE company_id=$1 AND phase='linked'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("link count");
+        assert_eq!(links, 1, "refusal must not write a link");
+        assert_eq!(
+            receipt_count(&pool, company_id, LINK_RECEIPT_ACTION).await,
+            1,
+            "replay and refusal must mint no receipt"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn link_waits_for_admission_task_lock_and_observes_active_state(pool: PgPool) {
+        use std::time::Duration;
+
+        let company_id = company(&pool).await;
+        let task_id = task(&pool, company_id).await;
+        let mut admission_tx = pool.begin().await.expect("admission tx");
+        sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *admission_tx)
+            .await
+            .expect("admission task lock");
+
+        let linker_pool = pool.clone();
+        let mut linker = tokio::spawn(async move {
+            link_bead_to_task(
+                &linker_pool,
+                company_id,
+                "hsm-link-lock-race",
+                task_id,
+                "test",
+                "alice",
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut linker)
+                .await
+                .is_err(),
+            "link must wait while canonical admission owns the task lock"
+        );
+
+        sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .execute(&mut *admission_tx)
+            .await
+            .expect("admit task");
+        admission_tx.commit().await.expect("commit admission");
+
+        let error = linker
+            .await
+            .expect("linker task")
+            .expect_err("link must observe admitted state");
+        assert!(matches!(
+            error,
+            CorrelationError::Refused(ref code) if code == "bead_link_task_not_open"
+        ));
+        assert_eq!(
+            receipt_count(&pool, company_id, LINK_RECEIPT_ACTION).await,
+            0
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -944,6 +1114,12 @@ mod tests {
                 .execute(&pool)
                 .await;
         assert!(update.is_err(), "in-place mutation must be refused");
+
+        let delete = sqlx::query("DELETE FROM bead_task_correlations WHERE id = $1")
+            .bind(row.id)
+            .execute(&pool)
+            .await;
+        assert!(delete.is_err(), "direct evidence deletion must be refused");
     }
 
     #[sqlx::test(migrations = "./migrations")]

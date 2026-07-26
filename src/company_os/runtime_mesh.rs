@@ -2,18 +2,36 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{types::Json as SqlxJson, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::{no_db, verify_company};
+use super::work_package_governance::{
+    governance_context_tx, resolve_principal_tx, with_governance, SCOPE_TASKS,
+};
+use super::{db_err, no_db, verify_company};
+
+type ApiError = (StatusCode, Json<Value>);
+
+enum DispatchPrincipalSource<'a> {
+    Request(&'a HeaderMap),
+    Internal(&'static str),
+}
+
+fn sanitize_principal_error(context: &str, error: ApiError) -> ApiError {
+    if error.0.is_server_error() {
+        db_err(context, error.1 .0)
+    } else {
+        error
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct MeshDaemonRow {
@@ -92,12 +110,7 @@ async fn get_mesh_pairing(
     .bind(company_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| db_err("runtime_mesh.get_pairing", error))?;
 
     let now = chrono::Utc::now();
     let nodes: Vec<Value> = rows.iter().map(|r| daemon_mesh_json(r, now)).collect();
@@ -150,12 +163,9 @@ pub(crate) async fn dispatch_task_to_executor(
     company_id: Uuid,
     task_id: Uuid,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
-    let row = pick_executor_daemon(pool, company_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let row = pick_executor_daemon(pool, company_id)
+        .await
+        .map_err(|error| db_err("runtime_mesh.pick_internal_executor", error))?;
     let Some((device_id, agent_ref, backend)) = row else {
         return Err((
             StatusCode::CONFLICT,
@@ -173,6 +183,7 @@ pub(crate) async fn dispatch_task_to_executor(
         &agent_ref,
         backend.as_deref(),
         true,
+        DispatchPrincipalSource::Internal("execution_controller"),
     )
     .await
 }
@@ -218,60 +229,94 @@ async fn dispatch_task_inner(
     agent_ref: &str,
     execution_backend: Option<&str>,
     checkout: bool,
-) -> Result<Value, (StatusCode, Json<Value>)> {
-    let daemon_ok = sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT id FROM runtime_daemons
+    principal_source: DispatchPrincipalSource<'_>,
+) -> Result<Value, ApiError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("runtime_mesh.begin_dispatch", error))?;
+    let (dispatcher_actor, auth) = match principal_source {
+        DispatchPrincipalSource::Request(headers) => {
+            resolve_principal_tx(&mut tx, company_id, headers, "", "operator")
+                .await
+                .map_err(|error| {
+                    sanitize_principal_error("runtime_mesh.resolve_principal", error)
+                })?
+        }
+        DispatchPrincipalSource::Internal(actor) => (
+            actor.to_string(),
+            Some(json!({
+                "auth_mode": "internal_system",
+                "authenticated_principal": actor,
+            })),
+        ),
+    };
+    let governance = governance_context_tx(
+        &mut tx,
+        company_id,
+        &dispatcher_actor,
+        SCOPE_TASKS,
+        auth.as_ref(),
+    )
+    .await
+    .map_err(|error| db_err("runtime_mesh.governance_context", error))?;
+    let daemon = sqlx::query_as::<_, (Uuid, String)>(
+        r#"SELECT id,agent_ref FROM runtime_daemons
            WHERE company_id = $1 AND device_id = $2 AND agent_ref = $3
              AND status IN ('online', 'idle')
-             AND last_heartbeat_at >= now() - interval '60 seconds'"#,
+             AND last_heartbeat_at >= now() - interval '60 seconds'
+           FOR UPDATE"#,
     )
     .bind(company_id)
     .bind(device_id)
     .bind(agent_ref)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| db_err("runtime_mesh.resolve_daemon", error))?;
 
-    if daemon_ok.is_none() {
+    let Some((daemon_id, canonical_agent_ref)) = daemon else {
         return Err((
             StatusCode::CONFLICT,
             Json(
                 json!({ "error": "daemon not online", "device_id": device_id, "agent_ref": agent_ref }),
             ),
         ));
-    }
+    };
 
-    let updated = sqlx::query_scalar::<_, Uuid>(
-        r#"UPDATE tasks SET owner_persona = $3, updated_at = now()
-           WHERE id = $1 AND company_id = $2 RETURNING id"#,
+    let admission = super::task_admission::check_checkout_admission_tx(
+        &mut tx,
+        company_id,
+        task_id,
+        &canonical_agent_ref,
     )
-    .bind(task_id)
-    .bind(company_id)
-    .bind(agent_ref)
-    .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| db_err("runtime_mesh.check_admission", error))?;
+    let admission_kind = match admission {
+        Ok(kind) => kind,
+        Err(refusal) => {
+            let status = if refusal == super::task_admission::TaskAdmissionRefusal::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            };
+            return Err((
+                status,
+                Json(json!({
+                    "error": if status == StatusCode::NOT_FOUND {
+                        "task not found"
+                    } else {
+                        "task admission refused"
+                    },
+                    "reason": refusal.code(),
+                })),
+            ));
+        }
+    };
 
-    if updated.is_none() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "task not found" })),
-        ));
-    }
-
-    if checkout {
-        let _ = sqlx::query(
+    let task_update = if checkout {
+        sqlx::query(
             r#"UPDATE tasks SET
+                 owner_persona = $3,
                  checked_out_by = $3,
                  checked_out_until = NOW() + INTERVAL '1 hour',
                  state = CASE WHEN state IN ('open','todo','backlog') THEN 'in_progress' ELSE state END,
@@ -280,37 +325,105 @@ async fn dispatch_task_inner(
         )
         .bind(task_id)
         .bind(company_id)
-        .bind(agent_ref)
-        .execute(pool)
-        .await;
+        .bind(&canonical_agent_ref)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("runtime_mesh.update_checkout", error))?
+    } else {
+        sqlx::query(
+            r#"UPDATE tasks SET owner_persona=$3,updated_at=now()
+               WHERE id=$1 AND company_id=$2"#,
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .bind(&canonical_agent_ref)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("runtime_mesh.update_owner", error))?
+    };
+    if task_update.rows_affected() != 1 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found", "reason": "task_not_found" })),
+        ));
     }
 
     if let Some(backend) = execution_backend.filter(|s| !s.is_empty()) {
-        let _ = sqlx::query(
-            r#"UPDATE runtime_daemons SET execution_backend = $4
-               WHERE company_id = $1 AND device_id = $2 AND agent_ref = $3"#,
+        let backend_update = sqlx::query(
+            r#"UPDATE runtime_daemons SET execution_backend=$2
+               WHERE id=$1 AND company_id=$3"#,
         )
-        .bind(company_id)
-        .bind(device_id)
-        .bind(agent_ref)
+        .bind(daemon_id)
         .bind(backend)
-        .execute(pool)
-        .await;
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("runtime_mesh.update_backend", error))?;
+        if backend_update.rows_affected() != 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "daemon not online", "device_id": device_id })),
+            ));
+        }
     }
+
+    let origin = if matches!(
+        governance.get("auth_mode").and_then(Value::as_str),
+        Some("principal_token" | "internal_system")
+    ) {
+        "system"
+    } else {
+        "external"
+    };
+    let receipt_payload = with_governance(
+        json!({
+            "schema": "company_os.runtime_mesh_task_dispatch.v1",
+            "task_id": task_id,
+            "daemon_id": daemon_id,
+            "device_id": device_id,
+            "executor_agent_ref": canonical_agent_ref,
+            "admission_kind": admission_kind.as_str(),
+            "checkout": checkout,
+            "execution_backend": execution_backend,
+            "dispatcher_actor": dispatcher_actor,
+        }),
+        &governance,
+    );
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events(
+               company_id,actor,action,subject_type,subject_id,payload,severity,origin
+           ) VALUES(
+               $1,$2,'authored_runtime_mesh_task_dispatched','task',$3,$4,'info',$5
+           ) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&dispatcher_actor)
+    .bind(task_id.to_string())
+    .bind(SqlxJson(receipt_payload))
+    .bind(origin)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("runtime_mesh.insert_dispatch_receipt", error))?;
+
+    tx.commit()
+        .await
+        .map_err(|error| db_err("runtime_mesh.commit_dispatch", error))?;
 
     Ok(json!({
         "ok": true,
         "task_id": task_id,
-        "owner_persona": agent_ref,
+        "owner_persona": canonical_agent_ref,
         "device_id": device_id,
         "execution_backend": execution_backend,
         "mesh_role": "executor",
+        "receipt_id": receipt_id,
     }))
 }
 
 async fn post_dispatch_task(
     State(st): State<ConsoleState>,
     Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<DispatchTaskBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -322,12 +435,9 @@ async fn post_dispatch_task(
     let (device_id, agent_ref) = match (body.device_id, body.agent_ref) {
         (Some(d), Some(a)) if !d.trim().is_empty() && !a.trim().is_empty() => (d, a),
         _ if auto => {
-            let picked = pick_executor_daemon(pool, company_id).await.map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
+            let picked = pick_executor_daemon(pool, company_id)
+                .await
+                .map_err(|error| db_err("runtime_mesh.pick_request_executor", error))?;
             let Some((d, a, _)) = picked else {
                 return Err((
                     StatusCode::CONFLICT,
@@ -354,6 +464,7 @@ async fn post_dispatch_task(
         agent_ref.trim(),
         body.execution_backend.as_deref(),
         body.checkout.unwrap_or(true),
+        DispatchPrincipalSource::Request(&headers),
     )
     .await?;
     Ok(Json(out))
@@ -369,4 +480,395 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/tasks/:task_id/dispatch",
             post(post_dispatch_task),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn seed_mesh_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks(
+                   company_id,title,state,owner_persona,display_number
+               ) VALUES($1,'Mesh task','open','original-owner',1)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed task");
+        sqlx::query(
+            r#"INSERT INTO runtime_daemons(
+                   company_id,device_id,agent_ref,status,metadata,
+                   execution_backend,execution_endpoint,last_heartbeat_at
+               ) VALUES(
+                   $1,'device-a','executor-a','online',
+                   '{"mesh_role":"executor"}','original-backend',
+                   'http://executor-a',now()
+               )"#,
+        )
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .expect("seed executor daemon");
+        (company_id, task_id)
+    }
+
+    async fn link_task(pool: &PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
+        sqlx::query(
+            r#"INSERT INTO bead_task_correlations(
+                   company_id,bead_id,task_id,phase,provenance,created_by
+               ) VALUES($1,$2,$3,'linked','test','test')"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .expect("link task to bead");
+    }
+
+    async fn settle_claim(pool: &PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed claim receipt");
+        let operation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_operations(
+                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
+                   status,receipt_id,created_by,external_observation
+               ) VALUES(
+                   $1,$2,$3,'claim',$4,'test-request-hash','applied',$5,'test',
+                   jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification','applied',
+                       'external_status','in_progress'
+                   )
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(bead_id)
+        .bind(task_id)
+        .bind(format!("test-claim-{}", Uuid::new_v4()))
+        .bind(receipt_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed applied claim");
+        sqlx::query(
+            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'applied')",
+        )
+        .bind(operation_id)
+        .execute(pool)
+        .await
+        .expect("seed applied claim event");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mesh_dispatch_is_atomic_and_governed_when_checkout_is_disabled(pool: PgPool) {
+        let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-external-claim").await;
+        let bead_id = "hsm-mesh-dispatch-external-claim";
+        link_task(&pool, company_id, task_id, bead_id).await;
+
+        let refusal = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("new-backend"),
+            false,
+            DispatchPrincipalSource::Internal("test_dispatcher"),
+        )
+        .await
+        .expect_err("unsettled linked task must be refused");
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+        assert_eq!(
+            refusal.1 .0.get("reason").and_then(Value::as_str),
+            Some("external_claim_unsettled")
+        );
+        let refused_state: (String, Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT t.state,t.owner_persona,t.checked_out_by,d.execution_backend
+                   FROM tasks t
+                   JOIN runtime_daemons d ON d.company_id=t.company_id AND d.device_id='device-a'
+                   WHERE t.id=$1 AND t.company_id=$2"#,
+            )
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load refusal state");
+        assert_eq!(
+            refused_state,
+            (
+                "open".to_owned(),
+                Some("original-owner".to_owned()),
+                None,
+                Some("original-backend".to_owned())
+            ),
+            "admission refusal must not partially reassign task or daemon"
+        );
+
+        settle_claim(&pool, company_id, task_id, bead_id).await;
+        let admitted = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("new-backend"),
+            false,
+            DispatchPrincipalSource::Internal("test_dispatcher"),
+        )
+        .await
+        .expect("settled claim dispatch");
+        assert_eq!(
+            admitted.get("owner_persona").and_then(Value::as_str),
+            Some("executor-a")
+        );
+        let committed_state: (String, Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT t.state,t.owner_persona,t.checked_out_by,d.execution_backend
+                   FROM tasks t
+                   JOIN runtime_daemons d ON d.company_id=t.company_id AND d.device_id='device-a'
+                   WHERE t.id=$1 AND t.company_id=$2"#,
+            )
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load committed state");
+        assert_eq!(
+            committed_state,
+            (
+                "open".to_owned(),
+                Some("executor-a".to_owned()),
+                None,
+                Some("new-backend".to_owned())
+            ),
+            "checkout=false still requires admission but preserves task lifecycle state"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mesh_dispatch_renews_same_executor_and_refuses_a_different_executor(pool: PgPool) {
+        let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-renewal").await;
+        dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("backend-a"),
+            true,
+            DispatchPrincipalSource::Internal("test_dispatcher"),
+        )
+        .await
+        .expect("fresh executor dispatch");
+        dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("backend-a-renewed"),
+            true,
+            DispatchPrincipalSource::Internal("test_dispatcher"),
+        )
+        .await
+        .expect("same executor renewal");
+
+        sqlx::query(
+            r#"INSERT INTO runtime_daemons(
+                   company_id,device_id,agent_ref,status,metadata,
+                   execution_backend,execution_endpoint,last_heartbeat_at
+               ) VALUES(
+                   $1,'device-b','executor-b','online',
+                   '{"mesh_role":"executor"}','backend-b',
+                   'http://executor-b',now()
+               )"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed different executor");
+        let refusal = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-b",
+            "executor-b",
+            Some("backend-b-mutated"),
+            true,
+            DispatchPrincipalSource::Internal("test_dispatcher"),
+        )
+        .await
+        .expect_err("different executor must not steal an active checkout");
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+
+        let task_state: (String, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT state,owner_persona,checked_out_by FROM tasks WHERE id=$1 AND company_id=$2",
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load renewed task");
+        assert_eq!(
+            task_state,
+            (
+                "in_progress".to_owned(),
+                Some("executor-a".to_owned()),
+                Some("executor-a".to_owned())
+            )
+        );
+        let backend_b: Option<String> = sqlx::query_scalar(
+            "SELECT execution_backend FROM runtime_daemons WHERE company_id=$1 AND device_id='device-b'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load refused daemon backend");
+        assert_eq!(backend_b.as_deref(), Some("backend-b"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mesh_dispatch_receipt_failure_rolls_back_every_mutation(pool: PgPool) {
+        let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-receipt-rollback").await;
+        sqlx::query(
+            r#"CREATE FUNCTION fail_mesh_dispatch_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW.action = 'authored_runtime_mesh_task_dispatched' THEN
+                   RAISE EXCEPTION 'mesh dispatch receipt unavailable';
+                 END IF;
+                 RETURN NEW;
+               END $$"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install receipt failure function");
+        sqlx::query(
+            r#"CREATE TRIGGER fail_mesh_dispatch_receipt
+               BEFORE INSERT ON governance_events
+               FOR EACH ROW EXECUTE FUNCTION fail_mesh_dispatch_receipt()"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install receipt failure trigger");
+
+        let result = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("mutated-backend"),
+            true,
+            DispatchPrincipalSource::Internal("execution_controller"),
+        )
+        .await;
+        assert!(result.is_err(), "receipt failure must fail dispatch");
+        let state: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            r#"SELECT t.state,t.owner_persona,t.checked_out_by,d.execution_backend
+               FROM tasks t
+               JOIN runtime_daemons d ON d.company_id=t.company_id AND d.device_id='device-a'
+               WHERE t.id=$1 AND t.company_id=$2"#,
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load rolled-back state");
+        assert_eq!(
+            state,
+            (
+                "open".to_owned(),
+                Some("original-owner".to_owned()),
+                None,
+                Some("original-backend".to_owned())
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mesh_dispatch_receipt_uses_authenticated_dispatcher_not_executor(pool: PgPool) {
+        let (company_id, task_id) = seed_mesh_task(&pool, "mesh-dispatch-principal").await;
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'dispatch-owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed dispatcher principal");
+        let token = "hsmp_mesh_dispatch_owner";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens(
+                   company_id,principal,token_hash,created_by,principal_kind,principal_id
+               ) VALUES($1,'dispatch-owner',$2,'test','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("seed dispatcher token");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+
+        let result = dispatch_task_inner(
+            &pool,
+            company_id,
+            task_id,
+            "device-a",
+            "executor-a",
+            Some("principal-backend"),
+            true,
+            DispatchPrincipalSource::Request(&headers),
+        )
+        .await
+        .expect("authenticated mesh dispatch");
+        let receipt_id = result
+            .get("receipt_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("response receipt id");
+        let (actor, payload, origin): (String, SqlxJson<Value>, String) = sqlx::query_as(
+            r#"SELECT actor,payload,origin FROM governance_events
+               WHERE id=$1 AND company_id=$2
+                 AND action='authored_runtime_mesh_task_dispatched'"#,
+        )
+        .bind(receipt_id)
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load dispatch receipt");
+        assert_eq!(actor, "dispatch-owner");
+        assert_eq!(payload.0["dispatcher_actor"], "dispatch-owner");
+        assert_eq!(payload.0["executor_agent_ref"], "executor-a");
+        assert_eq!(payload.0["admission_kind"], "fresh");
+        assert_eq!(
+            payload.0["governance"]["authenticated_principal"],
+            "dispatch-owner"
+        );
+        assert_eq!(origin, "system");
+    }
 }

@@ -1712,14 +1712,13 @@ async fn post_task_decision(
     };
     // `auto` releases a human decision back to the queue; it does not start
     // work. Only the checkout boundary can move an admitted task in progress.
-    // Re-use the exact locked admission predicate after the controlled update
-    // so an unfinished predecessor/running execution rolls back the release.
+    // Re-use the locked readiness predicate after the controlled update so an
+    // unfinished predecessor/running execution rolls back the release.
     if decision == "auto" {
-        let admission = super::task_admission::check_checkout_admission_tx(
-            &mut tx, company_id, task_id, &actor,
-        )
-        .await
-        .map_err(task_db_err)?;
+        let admission =
+            super::task_admission::check_task_readiness_tx(&mut tx, company_id, task_id, &actor)
+                .await
+                .map_err(task_db_err)?;
         if let Err(refusal) = admission {
             // Keep the rejection receipt but discard the speculative release:
             // a failed readiness check must not leave a task looking runnable.
@@ -4172,6 +4171,59 @@ mod governance_adoption_tests {
                 .unwrap();
         assert_eq!(stored.0, "open");
         assert_eq!(stored.1.as_deref(), Some("policy:auto:first"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn human_decision_auto_release_uses_readiness_before_claim_settlement(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "decision-linked-readiness").await;
+        crate::company_os::bead_correlation::link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-decision-linked-readiness",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE tasks SET state='waiting_admin',requires_human=true WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let headers = owner_headers(&pool, company_id, "owner").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-decision-linked-readiness"),
+            Some(pool.clone()),
+        );
+
+        let released = post_task_decision(
+            State(state),
+            headers,
+            Path(task_id),
+            Json(PostTaskDecisionBody {
+                decision_mode: "auto".into(),
+                actor: "owner".into(),
+                reason: "release linked work for server-owned claim preparation".into(),
+            }),
+        )
+        .await
+        .expect("readiness permits release before external claim settlement");
+
+        assert_eq!(released.0["task"]["state"], "open");
+        assert_eq!(released.0["task"]["requires_human"], false);
+        let claim_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            claim_count, 0,
+            "readiness must not prepare or settle a claim"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
