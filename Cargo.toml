@@ -44,7 +44,6 @@ hsm-api-contract = { path = "crates/hsm-api-contract" }
 # Embeddable agent lifecycle + capability-gated provider transport (nanocodex
 # adoption Phases 1-2); the monolith supplies the base HTTP service and the
 # dispatch-intent journal binding in company_os::agent_transport_adapter.
-hsm-agent-adapters = { path = "crates/hsm-agent-adapters" }
 hsm-agent-context = { path = "crates/hsm-agent-context" }
 hsm-agent-core = { path = "crates/hsm-agent-core" }
 hsm-agent-runtime = { path = "crates/hsm-agent-runtime" }
