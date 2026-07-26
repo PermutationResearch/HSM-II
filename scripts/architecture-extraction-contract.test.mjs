@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -39,15 +40,61 @@ test("A2 research workspace member owns research-module migration metadata", () 
   }
 });
 
-test("A7 RooDB/MySQL is optional and root lib can compile without it", () => {
-  const cargoToml = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+test("A7 manifest keeps RooDB/MySQL default-off with representative public cfg gates", () => {
+  const metadata = JSON.parse(
+    execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }),
+  );
+  const rootPackage = metadata.packages.find(
+    (pkg) => pkg.name === "hyper-stigmergy" && pkg.manifest_path === join(repoRoot, "Cargo.toml"),
+  );
   const lib = readFileSync(join(repoRoot, "src/lib.rs"), "utf8");
   const lcmStorage = readFileSync(join(repoRoot, "src/lcm/storage.rs"), "utf8");
   const ledger = readFileSync(join(repoRoot, "docs/company-os/ARCHITECTURE_EXTRACTION_LEDGER.md"), "utf8");
 
-  assert.match(cargoToml, /legacy-roodb\s*=\s*\[/);
-  assert.match(cargoToml, /mysql_async = \{[^}]*optional = true/);
-  assert.match(cargoToml, /default = \[[^\]]*"legacy-roodb"/);
+  assert.notEqual(rootPackage, undefined, "root hyper-stigmergy package missing from Cargo metadata");
+  const mysqlDependencies = rootPackage.dependencies.filter(
+    (dependency) =>
+      dependency.name === "mysql_async" && dependency.rename === null && dependency.kind === null,
+  );
+  assert.ok(
+    mysqlDependencies.length > 0,
+    "root must declare an unrenamed normal mysql_async dependency",
+  );
+  assert.ok(
+    mysqlDependencies.every((dependency) => dependency.optional),
+    "every unrenamed normal mysql_async dependency declaration must be optional",
+  );
+  assert.ok(
+    rootPackage.features["legacy-roodb"]?.includes("dep:mysql_async"),
+    "legacy-roodb must explicitly enable dep:mysql_async",
+  );
+  assert.ok(Object.hasOwn(rootPackage.features, "default"), "root default feature set is missing");
+
+  const reachableDefaultFeatures = new Set();
+  const pendingFeatures = ["default"];
+  while (pendingFeatures.length > 0) {
+    const feature = pendingFeatures.pop();
+    if (reachableDefaultFeatures.has(feature)) continue;
+    reachableDefaultFeatures.add(feature);
+    for (const edge of rootPackage.features[feature] ?? []) {
+      const activatesMysqlAsync =
+        edge === "dep:mysql_async" || edge === "mysql_async" || edge.startsWith("mysql_async/");
+      assert.equal(
+        activatesMysqlAsync,
+        false,
+        `default-reachable feature ${feature} must not activate mysql_async via ${edge}`,
+      );
+      if (!edge.startsWith("dep:") && !edge.includes("/")) pendingFeatures.push(edge);
+    }
+  }
+  assert.equal(
+    reachableDefaultFeatures.has("legacy-roodb"),
+    false,
+    "legacy-roodb must not be directly or transitively reachable from default",
+  );
   assert.match(lib, /#\[cfg\(feature = "legacy-roodb"\)\]\s*pub mod database;/);
   assert.match(lcmStorage, /#\[cfg\(feature = "legacy-roodb"\)\]\s*pub struct RooStorage/);
   assert.match(ledger, /check --lib --no-default-features/);
