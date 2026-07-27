@@ -150,7 +150,7 @@ async fn settlement_wins_over_concurrent_generic_telemetry(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-pending-telemetry-race").await;
     let run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','test') RETURNING id",
+        "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm') RETURNING id",
     )
     .bind(company_id)
     .bind(task_id)

@@ -310,6 +310,10 @@ async fn check_task_admission_tx(
 mod tests {
     use super::*;
 
+    mod claim_operation_fixture;
+
+    use claim_operation_fixture::insert_claim_operation;
+
     async fn seed_company_and_tasks(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
@@ -382,64 +386,6 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-    }
-
-    async fn insert_claim_operation(
-        pool: &sqlx::PgPool,
-        company_id: Uuid,
-        task_id: Uuid,
-        bead_id: &str,
-        status: &str,
-        classification: Option<&str>,
-        external_status: Option<&str>,
-        event_kind: Option<&str>,
-    ) -> Uuid {
-        let receipt_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO governance_events(
-                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
-               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let operation_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_bead_outbox_operations(
-                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-                   status,receipt_id,created_by,external_observation
-               ) VALUES(
-                   $1,$2,$3,'claim',$4,'test-request-hash',$5,$6,'test',
-                   CASE WHEN $7::text IS NULL THEN NULL ELSE jsonb_build_object(
-                       'schema','company_os.bead_outbox_observation.v1',
-                       'classification',$7::text,
-                       'external_status',$8::text
-                   ) END
-               ) RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .bind(task_id)
-        .bind(format!("test-claim-{}", Uuid::new_v4()))
-        .bind(status)
-        .bind(receipt_id)
-        .bind(classification)
-        .bind(external_status)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if let Some(event_kind) = event_kind {
-            sqlx::query(
-                "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,$2)",
-            )
-            .bind(operation_id)
-            .bind(event_kind)
-            .execute(pool)
-            .await
-            .unwrap();
-        }
-        operation_id
     }
 
     async fn execution_admission(
@@ -882,7 +828,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','test')",
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm')",
         )
         .bind(company_id)
         .bind(task_id)

@@ -6,6 +6,7 @@ use super::{ContextDag, DagNode, NodeId};
 #[cfg(feature = "legacy-roodb")]
 use crate::database::RooDb;
 use async_trait::async_trait;
+#[cfg(feature = "legacy-roodb")]
 use chrono::Utc;
 #[cfg(feature = "legacy-roodb")]
 use mysql_async::prelude::*;
@@ -15,6 +16,7 @@ use regex::Regex;
 use serde_json;
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(feature = "legacy-roodb")]
 use std::sync::Arc;
 
 /// Trait for LCM storage backends

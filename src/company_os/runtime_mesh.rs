@@ -550,14 +550,9 @@ mod tests {
         let operation_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_bead_outbox_operations(
                    company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-                   status,receipt_id,created_by,external_observation
+                   status,receipt_id,created_by
                ) VALUES(
-                   $1,$2,$3,'claim',$4,'test-request-hash','applied',$5,'test',
-                   jsonb_build_object(
-                       'schema','company_os.bead_outbox_observation.v1',
-                       'classification','applied',
-                       'external_status','in_progress'
-                   )
+                   $1,$2,$3,'claim',$4,'test-request-hash','prepared',$5,'test'
                ) RETURNING id"#,
         )
         .bind(company_id)
@@ -566,6 +561,54 @@ mod tests {
         .bind(format!("test-claim-{}", Uuid::new_v4()))
         .bind(receipt_id)
         .fetch_one(pool)
+        .await
+        .expect("seed applied claim");
+        let attempt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_bead_outbox_attempts(
+                   operation_id,attempt_number,execution_key,executor_identity,
+                   executor_version,expected_before,expected_after
+               ) VALUES($1,1,$2,'test','test','open','in_progress')
+               RETURNING id"#,
+        )
+        .bind(operation_id)
+        .bind(format!("test-execution-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("seed claim attempt");
+        sqlx::query("UPDATE company_bead_outbox_operations SET status='executing' WHERE id=$1")
+            .bind(operation_id)
+            .execute(pool)
+            .await
+            .expect("seed executing claim");
+        sqlx::query(
+            r#"INSERT INTO company_bead_outbox_attempt_results(
+                   attempt_id,resolution_hash,classification,external_status,detail
+               ) VALUES(
+                   $1,repeat('0',64),'applied','in_progress',
+                   jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification','applied',
+                       'external_status','in_progress'
+                   )
+               )"#,
+        )
+        .bind(attempt_id)
+        .execute(pool)
+        .await
+        .expect("seed applied claim result");
+        sqlx::query(
+            r#"UPDATE company_bead_outbox_operations
+               SET status='applied',
+                   external_observation=jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification','applied',
+                       'external_status','in_progress'
+                   ),
+                   resolution_hash=repeat('0',64)
+               WHERE id=$1"#,
+        )
+        .bind(operation_id)
+        .execute(pool)
         .await
         .expect("seed applied claim");
         sqlx::query(

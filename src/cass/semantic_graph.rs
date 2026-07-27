@@ -346,6 +346,7 @@ impl Default for SemanticGraph {
     }
 }
 
+#[cfg(feature = "legacy-roodb")]
 fn current_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()

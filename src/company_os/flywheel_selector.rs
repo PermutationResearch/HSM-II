@@ -99,6 +99,8 @@ struct ExistingDecision {
     receipt_id: Uuid,
     task_id: Uuid,
     agent_ref: Option<String>,
+    company_agent_id: Option<Uuid>,
+    requested_agent_ref: Option<String>,
     created_by: String,
     recommendation: SqlxJson<Value>,
 }
@@ -428,21 +430,38 @@ fn score_candidate(
     })
 }
 
-async fn load_agent_skills(
+struct ResolvedActiveAgent {
+    id: Uuid,
+    name: String,
+    skills: BTreeSet<String>,
+}
+
+async fn resolve_active_agent(
     pool: &PgPool,
     company_id: Uuid,
     agent_ref: &str,
-) -> Result<Option<BTreeSet<String>>, sqlx::Error> {
-    let row: Option<(Option<String>, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT capabilities,adapter_config FROM company_agents
-           WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'"#,
+) -> Result<Option<ResolvedActiveAgent>, sqlx::Error> {
+    let requested = agent_ref.trim();
+    let rows: Vec<(Uuid, String, Option<String>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,name,capabilities,adapter_config FROM company_agents
+           WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'
+           ORDER BY CASE WHEN name=$2 THEN 0 ELSE 1 END,id"#,
     )
     .bind(company_id)
-    .bind(agent_ref.trim())
-    .fetch_optional(pool)
+    .bind(requested)
+    .fetch_all(pool)
     .await?;
-    Ok(row.map(|(capabilities, adapter_config)| {
-        agent_skills(capabilities.as_deref(), &adapter_config.0)
+    let row = match rows.as_slice() {
+        [] => return Ok(None),
+        [only] => only,
+        [exact, ..] if exact.1 == requested => exact,
+        _ => return Ok(None),
+    };
+    let (id, name, capabilities, adapter_config) = row;
+    Ok(Some(ResolvedActiveAgent {
+        id: *id,
+        name: name.clone(),
+        skills: agent_skills(capabilities.as_deref(), &adapter_config.0),
     }))
 }
 
@@ -452,32 +471,71 @@ pub(crate) async fn rank_ready_tasks(
     agent_ref: Option<&str>,
     limit: i64,
 ) -> Result<Vec<FlywheelRecommendation>, sqlx::Error> {
-    let explicit_agent_skills = match agent_ref.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(agent) => match load_agent_skills(pool, company_id, agent).await? {
-            Some(skills) => Some(skills),
+    let resolved_agent = match agent_ref.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(agent) => match resolve_active_agent(pool, company_id, agent).await? {
+            Some(agent) => Some(agent),
             None => return Ok(Vec::new()),
         },
         None => None,
     };
+    let canonical_agent_ref = resolved_agent.as_ref().map(|agent| agent.name.as_str());
+    let explicit_agent_id = resolved_agent.as_ref().map(|agent| agent.id);
+    let explicit_agent_skills = resolved_agent.as_ref().map(|agent| &agent.skills);
     let sql = format!(
-        r#"SELECT t.id,t.title,t.owner_persona,
-                  (SELECT a.capabilities FROM company_agents a WHERE a.company_id=t.company_id AND a.status='active' AND lower(a.name)=lower(t.owner_persona) LIMIT 1) AS owner_capabilities,
-                  (SELECT a.adapter_config FROM company_agents a WHERE a.company_id=t.company_id AND a.status='active' AND lower(a.name)=lower(t.owner_persona) LIMIT 1) AS owner_adapter_config,
+        r#"SELECT t.id,t.title,owner_agent.name AS owner_persona,
+                  owner_agent.capabilities AS owner_capabilities,
+                  owner_agent.adapter_config AS owner_adapter_config,
                   t.priority,t.due_at,t.created_at,t.capability_refs,
                   (SELECT count(*)::bigint FROM task_dependencies d WHERE d.company_id=t.company_id AND d.depends_on_task_id=t.id) AS downstream_dependents,
                   (SELECT count(*)::bigint FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='error') AS failed_attempts,
-                  (SELECT count(*)::bigint FROM tasks active_task
+                  (SELECT count(*)::bigint
+                     FROM tasks active_task
+                     CROSS JOIN LATERAL (
+                       SELECT COALESCE(
+                                CASE
+                                  WHEN active_task.checked_out_by IS NOT NULL
+                                   AND (active_task.checked_out_until IS NULL OR active_task.checked_out_until >= now())
+                                  THEN active_task.checked_out_by
+                                END,
+                                active_task.owner_persona
+                              ) AS agent_ref
+                     ) active_identity
+                     JOIN LATERAL (
+                       SELECT candidate.id
+                       FROM (
+                         SELECT a.id,a.name,
+                                count(*) OVER () AS folded_match_count,
+                                bool_or(a.name=active_identity.agent_ref) OVER () AS has_exact_match
+                         FROM company_agents a
+                         WHERE a.company_id=active_task.company_id
+                           AND a.status='active'
+                           AND lower(a.name)=lower(active_identity.agent_ref)
+                       ) candidate
+                       WHERE candidate.name=active_identity.agent_ref
+                          OR (NOT candidate.has_exact_match AND candidate.folded_match_count=1)
+                       ORDER BY CASE WHEN candidate.name=active_identity.agent_ref THEN 0 ELSE 1 END,
+                                candidate.id
+                       LIMIT 1
+                     ) active_agent ON true
                      WHERE active_task.company_id=t.company_id
                        AND active_task.state='in_progress'
-                       AND COALESCE(active_task.checked_out_by,active_task.owner_persona,'')=
-                           COALESCE(t.checked_out_by,t.owner_persona,'')) AS active_runs_for_owner,
+                       AND active_agent.id=COALESCE($4,owner_agent.id)) AS active_runs_for_owner,
                   (SELECT count(*)::bigint FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.status='running') AS active_company_runs,
                   (SELECT (p.autonomy_enabled AND NOT p.kill_switch) FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS autonomy_allowed,
                   (SELECT max_concurrent_runs::bigint FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS max_concurrent_runs,
                   (SELECT round(daily_budget_usd * 100)::bigint FROM company_autonomy_policies p WHERE p.company_id=t.company_id AND daily_budget_usd > 0) AS daily_budget_cents,
                   (SELECT COALESCE(round(sum(se.amount) * 100),0)::bigint FROM spend_events se WHERE se.company_id=t.company_id AND se.created_at >= date_trunc('day',now())) AS daily_spend_cents,
-                  (SELECT a.budget_monthly_cents::bigint FROM company_agents a WHERE a.company_id=t.company_id AND a.status='active' AND lower(a.name)=lower(COALESCE($3,COALESCE(t.checked_out_by,t.owner_persona,''))) AND a.budget_monthly_cents > 0) AS agent_budget_cents,
-                  (SELECT COALESCE(round(sum(se.amount) * 100),0)::bigint FROM spend_events se WHERE se.company_id=t.company_id AND lower(se.agent_ref)=lower(COALESCE($3,COALESCE(t.checked_out_by,t.owner_persona,''))) AND se.created_at >= date_trunc('month',now())) AS agent_spend_cents
+                  (SELECT a.budget_monthly_cents::bigint
+                     FROM company_agents a
+                    WHERE a.company_id=t.company_id
+                      AND a.status='active'
+                      AND a.budget_monthly_cents > 0
+                      AND a.id=COALESCE($4,owner_agent.id)) AS agent_budget_cents,
+                  (SELECT COALESCE(round(sum(se.amount) * 100),0)::bigint
+                     FROM spend_events se
+                    WHERE se.company_id=t.company_id
+                      AND se.agent_ref=COALESCE($3,owner_agent.name)
+                      AND se.created_at >= date_trunc('month',now())) AS agent_spend_cents
                   ,bead.bead_id,
                   evidence.snapshot_digest AS bead_snapshot_digest,
                   evidence.captured_at AS bead_captured_at,
@@ -486,6 +544,23 @@ pub(crate) async fn rank_ready_tasks(
                   evidence.capacity_summary AS bead_capacity_summary,
                   evidence.source_revision AS bead_source_revision
            FROM tasks t
+           LEFT JOIN LATERAL (
+             SELECT candidate.id,candidate.name,candidate.capabilities,
+                    candidate.adapter_config,candidate.budget_monthly_cents
+             FROM (
+               SELECT a.id,a.name,a.capabilities,a.adapter_config,a.budget_monthly_cents,
+                      count(*) OVER () AS folded_match_count,
+                      bool_or(a.name=t.owner_persona) OVER () AS has_exact_match
+               FROM company_agents a
+               WHERE a.company_id=t.company_id
+                 AND a.status='active'
+                 AND lower(a.name)=lower(t.owner_persona)
+             ) candidate
+             WHERE candidate.name=t.owner_persona
+                OR (NOT candidate.has_exact_match AND candidate.folded_match_count=1)
+             ORDER BY CASE WHEN candidate.name=t.owner_persona THEN 0 ELSE 1 END,candidate.id
+             LIMIT 1
+           ) owner_agent ON true
            LEFT JOIN LATERAL (
              SELECT correlation.bead_id
              FROM bead_task_correlations correlation
@@ -500,6 +575,7 @@ pub(crate) async fn rank_ready_tasks(
            ) evidence ON true
            WHERE t.company_id=$1 AND t.state='open' AND t.requires_human=false
              AND (t.checked_out_by IS NULL OR t.checked_out_until < now())
+             AND ($4 IS NOT NULL OR t.owner_persona IS NULL OR btrim(t.owner_persona)='' OR owner_agent.id IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='running')
              AND NOT EXISTS(
                  SELECT 1
@@ -514,7 +590,8 @@ pub(crate) async fn rank_ready_tasks(
     let rows = sqlx::query_as::<_, CandidateRow>(&sql)
         .bind(company_id)
         .bind(limit.clamp(1, MAX_RECOMMENDATIONS))
-        .bind(agent_ref.map(str::trim).filter(|value| !value.is_empty()))
+        .bind(canonical_agent_ref)
+        .bind(explicit_agent_id)
         .fetch_all(pool)
         .await?;
     let evaluated_at = Utc::now();
@@ -532,8 +609,8 @@ pub(crate) async fn rank_ready_tasks(
             };
             score_candidate(
                 row,
-                agent_ref,
-                explicit_agent_skills.as_ref().or(owner_skills.as_ref()),
+                canonical_agent_ref,
+                explicit_agent_skills.or(owner_skills.as_ref()),
                 evaluated_at,
             )
         })
@@ -556,27 +633,31 @@ async fn recommendations(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let agent = query
+    let requested_agent = query
         .agent_ref
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if agent.is_some()
-        && load_agent_skills(pool, company_id, agent.unwrap())
-            .await
-            .map_err(|error| {
-                (
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": error.to_string()})),
-                )
-            })?
-            .is_none()
-    {
-        return Err((
-            axum::http::StatusCode::NOT_FOUND,
-            Json(json!({"error":"active agent not found"})),
-        ));
-    }
+    let resolved_agent = match requested_agent {
+        Some(agent) => Some(
+            resolve_active_agent(pool, company_id, agent)
+                .await
+                .map_err(|error| {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": error.to_string()})),
+                    )
+                })?
+                .ok_or_else(|| {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        Json(json!({"error":"active agent not found or ambiguous"})),
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    let agent = resolved_agent.as_ref().map(|agent| agent.name.as_str());
     let rows = rank_ready_tasks(pool, company_id, agent, query.limit)
         .await
         .map_err(|error| {
@@ -617,7 +698,7 @@ async fn record_selection(
             ),
         ));
     }
-    let agent = body
+    let requested_agent = body
         .agent_ref
         .as_deref()
         .map(str::trim)
@@ -651,7 +732,7 @@ async fn record_selection(
             )
         })?;
     let existing = sqlx::query_as::<_, ExistingDecision>(
-        r#"SELECT id,receipt_id,task_id,agent_ref,created_by,recommendation
+        r#"SELECT id,receipt_id,task_id,agent_ref,company_agent_id,requested_agent_ref,created_by,recommendation
            FROM company_flywheel_selection_decisions
            WHERE company_id=$1 AND idempotency_key=$2"#,
     )
@@ -666,8 +747,21 @@ async fn record_selection(
         )
     })?;
     if let Some(existing) = existing {
+        // New decisions have immutable agent identity, so preserve an omitted
+        // request as exactly `None` even when owner resolution populated
+        // `agent_ref`. Historical decisions have no immutable identity and can
+        // only replay against their exact persisted agent_ref. Case-folding
+        // here would let one exact-case principal reuse another principal's key.
+        let persisted_request = if existing.company_agent_id.is_some() {
+            existing.requested_agent_ref.as_deref()
+        } else {
+            existing
+                .requested_agent_ref
+                .as_deref()
+                .or(existing.agent_ref.as_deref())
+        };
         if existing.task_id != body.task_id
-            || existing.agent_ref.as_deref() != agent
+            || persisted_request != requested_agent
             || existing.created_by != actor
         {
             return Err((
@@ -690,6 +784,26 @@ async fn record_selection(
             "replayed":true,
         })));
     }
+    let resolved_agent = match requested_agent {
+        Some(agent) => Some(
+            resolve_active_agent(pool, company_id, agent)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
+                    )
+                })?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"active agent not found or ambiguous"})),
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    let agent = resolved_agent.as_ref().map(|agent| agent.name.as_str());
     // The score is always recomputed by this server after retry serialization.
     // A caller can record an observation, never submit a score or take work.
     let recommendations = rank_ready_tasks(pool, company_id, agent, MAX_RECOMMENDATIONS)
@@ -710,6 +824,28 @@ async fn record_selection(
                 Json(json!({"error":"task is not currently recommendable"})),
             )
         })?;
+    let decision_agent = match recommendation.agent_ref.as_deref() {
+        Some(agent_ref) => Some(
+            resolve_active_agent(pool, company_id, agent_ref)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
+                    )
+                })?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({"error":"recommended agent identity is no longer unique and active"})),
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    if let Some(decision_agent) = decision_agent.as_ref() {
+        recommendation.agent_ref = Some(decision_agent.name.clone());
+    }
     let context = super::flywheel_context::build_selector_context(
         pool,
         company_id,
@@ -819,10 +955,12 @@ async fn record_selection(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
     let decision_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions
-           (company_id,task_id,agent_ref,idempotency_key,selector_version,score,score_components,required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id"#,
+           (company_id,task_id,agent_ref,company_agent_id,requested_agent_ref,idempotency_key,selector_version,score,score_components,required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id"#,
     )
     .bind(company_id).bind(recommendation.task_id).bind(&recommendation.agent_ref)
+    .bind(decision_agent.as_ref().map(|agent| agent.id))
+    .bind(requested_agent)
     .bind(idempotency_key).bind(recommendation.selector_version).bind(recommendation.score)
     .bind(SqlxJson(serde_json::to_value(&recommendation.score_components).unwrap_or_else(|_| json!([]))))
     .bind(SqlxJson(json!(recommendation.required_skills))).bind(SqlxJson(json!(recommendation.matched_skills)))
@@ -1285,6 +1423,10 @@ mod slate_integrity_tests;
 mod claim_preparation_tests;
 
 #[cfg(test)]
+#[path = "flywheel_selector/decision_identity_tests.rs"]
+mod decision_identity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{
@@ -1516,7 +1658,7 @@ mod tests {
             "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Active','in_progress',2,'worker-a') RETURNING id",
         )
         .bind(company_id).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','test')")
+        sqlx::query("INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm')")
             .bind(company_id).bind(active).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'worker-a','llm',0.50)")
             .bind(company_id).execute(&pool).await.unwrap();

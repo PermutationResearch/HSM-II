@@ -1196,12 +1196,12 @@ mod rerun_execution_lease_tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO agent_runs (company_id,task_id,external_system,status,started_at) VALUES ($1,$2,'hsm','running',now()-interval '12 minutes')",
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs (company_id,task_id,external_system,status,started_at) VALUES ($1,$2,'hsm','running',now()-interval '12 minutes') RETURNING id",
         )
         .bind(company_id)
         .bind(task_a)
-        .execute(&pool)
+        .fetch_one(&pool)
         .await
         .unwrap();
         let mut unrelated_tx = pool.begin().await.unwrap();
@@ -1214,15 +1214,11 @@ mod rerun_execution_lease_tests {
             "a run that predates the rerun claim cannot extend its execution lease"
         );
         unrelated_tx.rollback().await.unwrap();
-
-        let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs (company_id,task_id,external_system,status,started_at) VALUES ($1,$2,'hsm','running',now()-interval '10 minutes') RETURNING id",
-        )
-        .bind(company_id)
-        .bind(task_a)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE agent_runs SET started_at=now()-interval '10 minutes' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let mut live_tx = pool.begin().await.unwrap();
         let live = claim_trace_rerun_tx(&mut live_tx, company_id, promotion_id, task_b)

@@ -1722,23 +1722,16 @@ pub async fn dispatch_external_wake(
                 "task-bound external wake requires an existing company task".to_string(),
             ));
         }
-        if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
-            .await
-            .map_err(|error| dispatch_database_error(error, "admit external wake capacity"))?
-            .is_some_and(|capacity| !capacity.available())
-        {
-            return Err(ExternalDispatchError::Conflict(
-                "external task admission refused: company_capacity_unavailable".to_string(),
-            ));
-        }
+        // Resolve an advisory name without retaining an agent-row lock. The
+        // exact row is locked and revalidated only after dependency admission
+        // and the company policy mutex, preserving the canonical lock order.
         let resolved_agent_name: Option<String> = sqlx::query_scalar(
             r#"SELECT name
                FROM company_agents
                WHERE id=$1
                  AND company_id=$2
                  AND status='active'
-                 AND btrim(name) <> ''
-               FOR SHARE"#,
+                 AND btrim(name) <> ''"#,
         )
         .bind(company_agent_id)
         .bind(company_id)
@@ -1752,9 +1745,6 @@ pub async fn dispatch_external_wake(
                 "task-bound external wake requires an active company_agent_id".to_string(),
             ));
         };
-        body.actor = Some(resolved_agent_name.clone());
-        request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
-
         let refusal = match super::task_admission::check_checkout_admission_tx(
             &mut tx,
             company_id,
@@ -1790,7 +1780,63 @@ pub async fn dispatch_external_wake(
                 refusal.code()
             )));
         }
+        body.actor = Some(resolved_agent_name.clone());
+        request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
 
+        if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
+            .await
+            .map_err(|error| dispatch_database_error(error, "admit external wake capacity"))?
+            .is_some_and(|capacity| !capacity.available())
+        {
+            return Err(ExternalDispatchError::Conflict(
+                "external task admission refused: company_capacity_unavailable".to_string(),
+            ));
+        }
+        if super::company_capacity::authoritative_running_task_exists_tx(
+            &mut tx, company_id, task_id,
+        )
+        .await
+        .map_err(|error| dispatch_database_error(error, "guard external wake task authority"))?
+        {
+            tx.rollback().await.map_err(|error| {
+                dispatch_database_error(error, "roll back occupied task-bound external wake")
+            })?;
+            if let Some(response) = replay_exact_external_wake(
+                pool,
+                company_id,
+                &ext_run_id,
+                &body,
+                &request_identity,
+                &wake_plan,
+                &diagnostics,
+                "lookup concurrently admitted authoritative wake",
+            )
+            .await?
+            {
+                return Ok(response);
+            }
+            return Err(ExternalDispatchError::Conflict(
+                "external task admission refused: authoritative_execution_running".to_string(),
+            ));
+        }
+        let locked_agent_name: Option<String> = sqlx::query_scalar(
+            r#"SELECT name
+               FROM company_agents
+               WHERE id=$1 AND company_id=$2 AND status='active' AND name=$3
+                 AND btrim(name) <> ''
+               FOR SHARE"#,
+        )
+        .bind(company_agent_id)
+        .bind(company_id)
+        .bind(&resolved_agent_name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| dispatch_database_error(error, "lock task-bound external wake agent"))?;
+        if locked_agent_name.is_none() {
+            return Err(ExternalDispatchError::Conflict(
+                "task-bound external wake agent changed during admission".to_string(),
+            ));
+        }
         snapshot_lane::reset_for_external_admission(&mut tx, company_id, task_id).await?;
     }
 
@@ -2776,6 +2822,7 @@ mod tests {
     use super::*;
 
     mod cross_lane_snapshot_regression_tests;
+    mod task_authority_tests;
     mod test_support;
     use test_support::{
         reject_external_event, reject_external_governance_action, settle_wake_claim,

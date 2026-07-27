@@ -70,6 +70,7 @@ struct AgentRow {
 struct DecisionRow {
     task_id: Uuid,
     agent_ref: Option<String>,
+    company_agent_id: Option<Uuid>,
     bead_id: Option<String>,
     created_at: DateTime<Utc>,
 }
@@ -235,7 +236,7 @@ async fn validate_decision_tx(
         return Ok((None, None));
     };
     let decision = sqlx::query_as::<_, DecisionRow>(
-        r#"SELECT task_id,agent_ref,
+        r#"SELECT task_id,agent_ref,company_agent_id,
                   recommendation->'bead_evidence'->>'bead_id' AS bead_id,
                   created_at
            FROM company_flywheel_selection_decisions
@@ -255,7 +256,9 @@ async fn validate_decision_tx(
             "selection decision is bound to a different task",
         ));
     }
-    if decision.agent_ref.as_deref() != Some(request.actor.trim()) {
+    if decision.company_agent_id != Some(request.principal_id)
+        || decision.agent_ref.as_deref() != Some(request.actor.trim())
+    {
         return Err(ClaimPreparationError::Forbidden(
             "selection decision belongs to another principal",
         ));

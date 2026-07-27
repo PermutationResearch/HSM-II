@@ -26,6 +26,9 @@ const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state
 const NATIVE_WORKER_LEASE_HEARTBEAT_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(60);
 
+#[cfg(test)]
+type PrivateRecoveryTestAgent = EnhancedPersonalAgent;
+
 const NATIVE_WORKER_ACTIVE_RUN_SQL: &str = r#"SELECT id,
               meta->>'dispatch_generation',
               meta->>'execution_backend',
@@ -337,6 +340,26 @@ async fn begin_native_worker_dispatch(
     .await
 }
 
+#[cfg(test)]
+pub(crate) async fn begin_native_worker_dispatch_for_test(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    begin_native_worker_dispatch(
+        pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        actor,
+        "native_hermes",
+        super::worker_lane::WorkerLane::Full,
+    )
+    .await
+    .map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn begin_native_worker_dispatch_with_resume(
     pool: &PgPool,
@@ -461,6 +484,19 @@ async fn begin_native_worker_dispatch_with_resume(
     if !matches!(task_state.as_str(), "open" | "in_progress") {
         return Err(sqlx::Error::RowNotFound);
     }
+    // Fresh execution admission locks every predecessor before the shared
+    // company policy mutex. This is the canonical target -> predecessors ->
+    // policy -> run order used by every task-bound execution lane.
+    if task_state == "open" {
+        match super::task_admission::check_checkout_admission_tx(
+            &mut tx, company_id, task_id, actor,
+        )
+        .await?
+        {
+            Ok(_) => {}
+            Err(_) => return Err(sqlx::Error::RowNotFound),
+        }
+    }
     if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
         .await?
         .is_some_and(|capacity| !capacity.available())
@@ -475,21 +511,13 @@ async fn begin_native_worker_dispatch_with_resume(
             .bind(candidate_identity.dispatch_generation)
             .fetch_all(&mut *tx)
             .await?;
-    // A fresh native request is another task-admission entry point, not an
-    // exception to it. Run this after superseding a best-effort auto-dispatch
-    // attempt (the cancellation rolls back if admission refuses) so the
-    // canonical running-execution guard sees the authoritative final lane.
-    // Existing in-progress work follows the separate lease/recovery branch
-    // above and is not re-admitted as a fresh claim.
-    if task_state == "open" {
-        match super::task_admission::check_checkout_admission_tx(
-            &mut tx, company_id, task_id, actor,
-        )
+    // Native execution intentionally supersedes only the best-effort auto
+    // lane. Any remaining authoritative row belongs to another execution
+    // lane and makes this start illegal, including task renewals.
+    if super::company_capacity::authoritative_running_task_exists_tx(&mut tx, company_id, task_id)
         .await?
-        {
-            Ok(_) => {}
-            Err(_) => return Err(sqlx::Error::RowNotFound),
-        }
+    {
+        return Err(sqlx::Error::RowNotFound);
     }
     let claimed_task: Option<Uuid> = sqlx::query_scalar(NATIVE_WORKER_TASK_START_SQL)
         .bind(task_id)
@@ -3420,159 +3448,3 @@ pub fn router() -> Router<ConsoleState> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod personal_recovery_tests {
-    use super::tests::seed_native_receipt_task;
-    use super::*;
-    use crate::personal::{
-        gateway::{Message, Platform},
-        EnhancedPersonalAgent,
-    };
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_reclaim_replays_private_provider_response_through_fresh_agent_loop(
-        pool: PgPool,
-    ) {
-        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
-        std::env::set_var(
-            "HSM_COMPANY_CREDENTIALS_KEY",
-            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        );
-        std::env::set_var(
-            "HSM_COMPANY_CREDENTIALS_KEY_ID",
-            "native-reclaim-agent-loop-test",
-        );
-
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-reclaim-agent-loop-response").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start original native worker");
-
-        // This is the state that survived the first process after the
-        // provider gave an explicit terminal response but before it could
-        // settle the worker. It deliberately contains no provider capability
-        // that could authorize a second network request.
-        let first_scope = native_worker_private_tool_cycle_scope(
-            pool.clone(),
-            company_id,
-            task_id,
-            first.identity(),
-            first.native_session_id().to_string(),
-        )
-        .expect("construct original private scope");
-        let mut original_registry = crate::tools::registry::ToolRegistry::new_with_permissions(
-            crate::tools::tool_permissions::ToolPermissionContext::permissive(),
-        );
-        original_registry.set_private_tool_cycle_journal_scope(first_scope);
-        assert!(original_registry
-            .checkpoint_private_provider_dispatch_intent(0)
-            .await
-            .expect("persist first-process provider intent"));
-        let final_message = "Recovered final response without a second provider request.";
-        original_registry
-            .checkpoint_private_provider_accepted_response(
-                0,
-                &format!(
-                    r#"{{"tool":"finalize_response","parameters":{{"message":"{final_message}"}}}}"#
-                ),
-            )
-            .await
-            .expect("persist first-process accepted provider response");
-        drop(original_registry);
-
-        sqlx::query(
-            "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
-        )
-        .bind(first.identity().run_id)
-        .execute(&pool)
-        .await
-        .expect("expire crashed worker lease");
-        let reclaimed = begin_native_worker_dispatch_with_resume(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-            true,
-        )
-        .await
-        .expect("reclaim exact native run");
-        assert!(reclaimed.reclaimed());
-        assert_eq!(reclaimed.identity().run_id, first.identity().run_id);
-        assert_eq!(reclaimed.native_session_id(), first.native_session_id());
-
-        // Fresh construction models the replacement worker process: it has no
-        // in-memory conversation or provider state, only the authenticated
-        // reclaimed run/session journal.
-        let home = tempfile::tempdir().expect("fresh agent home");
-        let mut recovered_agent = EnhancedPersonalAgent::initialize_fresh(home.path())
-            .await
-            .expect("construct replacement agent");
-        recovered_agent
-            .tool_registry
-            .set_private_tool_cycle_journal_scope(
-                native_worker_private_tool_cycle_scope(
-                    pool.clone(),
-                    company_id,
-                    task_id,
-                    reclaimed.identity(),
-                    reclaimed.native_session_id().to_string(),
-                )
-                .expect("construct reclaimed private scope"),
-            );
-        let usage_before = recovered_agent.llm.usage_snapshot();
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            recovered_agent.handle_message(Message {
-                id: format!("reclaimed-worker-{task_id}"),
-                platform: Platform::Web,
-                channel_id: "company-os".to_string(),
-                channel_name: Some("company-os".to_string()),
-                user_id: "worker-test".to_string(),
-                user_name: "worker-test".to_string(),
-                content: "/agent ## Your execution identity\ncontinue recovered task".to_string(),
-                timestamp: Utc::now(),
-                attachments: Vec::new(),
-                reply_to: None,
-                thread_workspace_root: None,
-            }),
-        )
-        .await
-        .expect("replayed provider response must not wait on a provider")
-        .expect("fresh agent loop completes from private replay");
-        assert!(reply.starts_with(final_message));
-        assert_eq!(
-            recovered_agent.llm.usage_snapshot(),
-            usage_before,
-            "the fresh process must consume the encrypted response without llm.chat"
-        );
-
-        let public_records: serde_json::Value = sqlx::query_scalar(
-            "SELECT jsonb_agg(public_metadata) FROM company_tool_cycle_checkpoints WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3",
-        )
-        .bind(company_id)
-        .bind(reclaimed.identity().run_id)
-        .bind(reclaimed.native_session_id())
-        .fetch_one(&pool)
-        .await
-        .expect("load public replay records");
-        let public_text = public_records.to_string();
-        assert!(public_text.contains("provider_resume_receipt"));
-        assert!(!public_text.contains(final_message));
-        assert!(!public_text.contains("native-provider-key"));
-
-        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-    }
-}

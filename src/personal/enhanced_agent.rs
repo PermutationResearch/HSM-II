@@ -1855,7 +1855,9 @@ impl EnhancedPersonalAgent {
 
         // Post-chat belief extraction: learn business facts from conversation
         // Runs every 3rd message to avoid excessive LLM calls
-        if self.messages_since_reflection % 3 == 0 {
+        if !self.tool_registry.private_tool_cycle_journal_scope_active()
+            && self.messages_since_reflection % 3 == 0
+        {
             let extracted_count = crate::onboard::post_chat_extract_and_store(
                 &self.llm,
                 &mut self.world,
@@ -3106,7 +3108,10 @@ impl EnhancedPersonalAgent {
             break;
         }
 
-        if final_content.is_empty() && !tools_executed.is_empty() {
+        if final_content.is_empty()
+            && !tools_executed.is_empty()
+            && !self.tool_registry.private_tool_cycle_journal_scope_active()
+        {
             let finalize_query = if is_company_os_worker {
                 "You have already gathered enough tool evidence. Produce the final answer now. \
                  Do not call any more tools. If the original task includes a Company OS \
@@ -4335,6 +4340,7 @@ impl EnhancedPersonalAgent {
     }
 
     /// Finish a turn handled outside `handle_message` (integration-layer commands).
+    #[cfg(feature = "email-imap")]
     pub(crate) async fn finalize_integration_turn(
         &mut self,
         msg: &Message,

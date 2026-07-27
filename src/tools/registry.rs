@@ -1437,6 +1437,13 @@ impl ToolRegistry {
         lock_unpoisoned(&self.shared.private_tool_cycle_calls).clear();
     }
 
+    /// Company OS native workers use a private provider journal as the sole
+    /// authority for provider I/O. Ancillary personal-agent learning paths
+    /// must not issue unjournaled provider calls while this scope is active.
+    pub(crate) fn private_tool_cycle_journal_scope_active(&self) -> bool {
+        lock_unpoisoned(&self.shared.private_tool_cycle_run).is_some()
+    }
+
     /// Bind one deterministic native agent-loop turn to its eventual tool call.
     /// When the private run scope is configured, `execute` rejects any call that
     /// was not bound here before it can reach the tool implementation.

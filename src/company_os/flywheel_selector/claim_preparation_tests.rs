@@ -12,13 +12,13 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     sqlx::query("INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,2,10)")
             .bind(company_id).execute(&pool).await.unwrap();
     let agent_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'worker-a','active',1000) RETURNING id",
+            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'Worker-A','active',1000) RETURNING id",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
     let token = "hsmp_flywheel_claim_worker";
-    sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker-a',$2,'test','company_agent',$3)")
+    sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'Worker-A',$2,'test','company_agent',$3)")
             .bind(company_id).bind(hash_principal_token(token)).bind(agent_id).execute(&pool).await.unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,'worker-a') RETURNING id",
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,'Worker-A') RETURNING id",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
     link_bead_to_task(
         &pool,
@@ -58,6 +58,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     )
     .await;
     assert_eq!(selection_status, StatusCode::OK, "{selection}");
+    assert_eq!(selection["recommendation"]["agent_ref"], "Worker-A");
     let decision_id: Uuid = serde_json::from_value(selection["decision_id"].clone()).unwrap();
 
     link_bead_to_task(
@@ -437,16 +438,17 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         .unwrap();
     let decision_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions(
-                   company_id,task_id,agent_ref,idempotency_key,selector_version,score,
+                   company_id,task_id,agent_ref,company_agent_id,idempotency_key,selector_version,score,
                    score_components,required_skills,matched_skills,capability_fit,
                    recommendation,created_by,receipt_id)
-               VALUES($1,$2,'worker-direct','retrofit-selection','test.selector',999999,
+               VALUES($1,$2,'worker-direct',$3,'retrofit-selection','test.selector',999999,
                       '[]','[]','[]','exact',
                       '{"bead_evidence":{"bead_id":"hsm-direct-claim"}}',
-                      'worker-direct',$3) RETURNING id"#,
+                      'worker-direct',$4) RETURNING id"#,
     )
     .bind(company_id)
     .bind(task_id)
+    .bind(agent_id)
     .bind(decision_receipt)
     .fetch_one(&pool)
     .await
@@ -490,6 +492,14 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
     .unwrap();
     assert_eq!(unchanged_counts, (1, 0));
 
+    let case_agent_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,status,budget_monthly_cents)
+           VALUES($1,'WORKER-DIRECT','active',1000) RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let case_receipt: Uuid = sqlx::query_scalar(
             r#"INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
                VALUES($1,'WORKER-DIRECT','authored_flywheel_selection_recorded','task',$2,'{}','info','system') RETURNING id"#,
@@ -501,16 +511,17 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         .unwrap();
     let case_decision: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions(
-                   company_id,task_id,agent_ref,idempotency_key,selector_version,score,
+                   company_id,task_id,agent_ref,company_agent_id,idempotency_key,selector_version,score,
                    score_components,required_skills,matched_skills,capability_fit,
                    recommendation,created_by,receipt_id)
-               VALUES($1,$2,'WORKER-DIRECT','case-collision-selection','test.selector',1,
+               VALUES($1,$2,'WORKER-DIRECT',$3,'case-collision-selection','test.selector',1,
                       '[]','[]','[]','exact',
                       '{"bead_evidence":{"bead_id":"hsm-direct-claim"}}',
-                      'WORKER-DIRECT',$3) RETURNING id"#,
+                      'WORKER-DIRECT',$4) RETURNING id"#,
     )
     .bind(company_id)
     .bind(task_id)
+    .bind(case_agent_id)
     .bind(case_receipt)
     .fetch_one(&pool)
     .await

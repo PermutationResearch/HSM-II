@@ -73,3 +73,27 @@ pub(crate) async fn lock_company_capacity_tx(
         occupied_other_tasks,
     }))
 }
+
+/// Observe whether the target already has a running execution with canonical
+/// task-lifecycle authority. Callers hold the target task and company policy
+/// locks before this query, so every canonical lane sees the preceding lane's
+/// commit before it can insert another running row for the same task.
+pub(crate) async fn authoritative_running_task_exists_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM agent_runs run
+               WHERE run.company_id=$1 AND run.task_id=$2 AND run.status='running'
+                 AND run.external_system IN ('hsm','hsm_auto','external_adapter')
+                 AND COALESCE(run.meta->>'task_lifecycle_authority','canonical') <> 'none'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await
+}

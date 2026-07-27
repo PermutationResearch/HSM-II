@@ -61,15 +61,6 @@ async fn unified_receipts_mask_every_pending_run_payload(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("seed pending run");
-    let ordinary_run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
-    )
-    .bind(company_id)
-    .bind(task_id)
-    .fetch_one(&pool)
-    .await
-    .expect("seed ordinary run");
-
     append_event(
         &pool,
         company_id,
@@ -90,6 +81,14 @@ async fn unified_receipts_mask_every_pending_run_payload(pool: PgPool) {
         json!({"result":"NONTERMINAL_SECRET"}),
     )
     .await;
+    let ordinary_run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(company_id,task_id,status,meta) VALUES($1,$2,'running','{"task_lifecycle_authority":"none","result_classification":"observational_nonterminal"}'::jsonb) RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed ordinary run");
     append_event(
         &pool,
         company_id,

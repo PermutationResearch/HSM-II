@@ -3,8 +3,10 @@ use crate::tools::{Tool, ToolCall, ToolOutput};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod personal_recovery_tests;
 mod settlement_projection_regression_tests;
 mod snapshot_tenant_regression_tests;
+mod task_authority_trigger_tests;
 
 struct RecoveredJournalTool {
     executions: Arc<AtomicUsize>,

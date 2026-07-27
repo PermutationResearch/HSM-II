@@ -60,7 +60,9 @@ const HARNESS_START_INSERT_SQL: &str = r#"INSERT INTO agent_runs (company_id, ta
               jsonb_build_object(
                   'harness_owner_id', $4::text,
                   'harness_lease_expires_at_epoch_ms',
-                  (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $5::bigint
+                  (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $5::bigint,
+                  'task_lifecycle_authority', 'none',
+                  'result_classification', 'observational_nonterminal'
               )
        FROM tasks
        WHERE id = $2 AND company_id = $1
@@ -2360,7 +2362,9 @@ mod tests {
                    jsonb_build_object(
                        'harness_owner_id',$3::text,
                        'harness_lease_expires_at_epoch_ms',
-                       (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $4::bigint
+                       (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $4::bigint,
+                       'task_lifecycle_authority','none',
+                       'result_classification','observational_nonterminal'
                    )
                )
                RETURNING id"#,
@@ -2939,6 +2943,8 @@ not-json
         assert!(sql.contains(
             "'harness_lease_expires_at_epoch_ms', (extract(epoch FROM clock_timestamp()) * 1000)::bigint + $5::bigint"
         ));
+        assert!(sql.contains("'task_lifecycle_authority', 'none'"));
+        assert!(sql.contains("'result_classification', 'observational_nonterminal'"));
         assert!(sql.contains("RETURNING id, (meta->>'harness_lease_expires_at_epoch_ms')::bigint"));
         assert!(!sql.contains("'harness_lease_expires_at_epoch_ms', $5::bigint"));
     }
@@ -3111,6 +3117,8 @@ not-json
             .as_str()
             .expect("owner identity must be durable");
         Uuid::parse_str(owner_id).expect("owner identity must be a UUID");
+        assert_eq!(meta.0["task_lifecycle_authority"], "none");
+        assert_eq!(meta.0["result_classification"], "observational_nonterminal");
         let expires_at_ms = meta.0["harness_lease_expires_at_epoch_ms"]
             .as_i64()
             .expect("lease deadline must be a durable integer");
@@ -3125,7 +3133,7 @@ not-json
     ) {
         sqlx::query(
             r#"UPDATE agent_runs
-               SET meta = jsonb_build_object(
+               SET meta = meta || jsonb_build_object(
                    'harness_owner_id', $2::text,
                    'harness_lease_expires_at_epoch_ms', $3::bigint
                )
@@ -3154,7 +3162,7 @@ not-json
     ) -> i64 {
         sqlx::query_scalar(
             r#"UPDATE agent_runs
-               SET meta = jsonb_build_object(
+               SET meta = meta || jsonb_build_object(
                    'harness_owner_id', $2::text,
                    'harness_lease_expires_at_epoch_ms',
                    floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 2000

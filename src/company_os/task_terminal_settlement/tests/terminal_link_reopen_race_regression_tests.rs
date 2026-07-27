@@ -168,7 +168,7 @@ async fn terminal_settlement_refuses_a_mismatched_snapshot_identity(pool: PgPool
     )
     .await;
     let wrong_run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','test') RETURNING id",
+        "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm') RETURNING id",
     )
     .bind(company_id)
     .bind(task_id)

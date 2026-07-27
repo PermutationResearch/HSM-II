@@ -831,12 +831,13 @@ mod tests {
         .expect("task")
     }
 
-    async fn run_in_task(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
+    async fn run_in_task(pool: &PgPool, company_id: Uuid, task_id: Uuid, status: &str) -> Uuid {
         sqlx::query_scalar(
-            "INSERT INTO agent_runs (company_id, task_id) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO agent_runs (company_id,task_id,status,finished_at) VALUES ($1,$2,$3,CASE WHEN $3='running' THEN NULL ELSE now() END) RETURNING id",
         )
         .bind(company_id)
         .bind(task_id)
+        .bind(status)
         .fetch_one(pool)
         .await
         .expect("run")
@@ -931,8 +932,8 @@ mod tests {
     async fn provisioning_a_branch_workspace_clones_and_links(pool: PgPool) {
         let company_id = company(&pool).await;
         let task_id = task(&pool, company_id).await;
-        let parent_run = run_in_task(&pool, company_id, task_id).await;
-        let branch_run = run_in_task(&pool, company_id, task_id).await;
+        let parent_run = run_in_task(&pool, company_id, task_id, "success").await;
+        let branch_run = run_in_task(&pool, company_id, task_id, "running").await;
         let repository_id = Uuid::new_v4();
         let parent_slug = WorkspaceIdentity::new(
             RepositoryIdentity::new(company_id, repository_id),
