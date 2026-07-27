@@ -1710,6 +1710,27 @@ pub async fn dispatch_external_wake(
                 "task-bound external wake requires an active company_agent_id".to_string(),
             ));
         };
+        let task_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+                .bind(task_id)
+                .bind(company_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| dispatch_database_error(error, "lock task-bound external wake"))?;
+        if task_exists.is_none() {
+            return Err(ExternalDispatchError::Conflict(
+                "task-bound external wake requires an existing company task".to_string(),
+            ));
+        }
+        if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
+            .await
+            .map_err(|error| dispatch_database_error(error, "admit external wake capacity"))?
+            .is_some_and(|capacity| !capacity.available())
+        {
+            return Err(ExternalDispatchError::Conflict(
+                "external task admission refused: company_capacity_unavailable".to_string(),
+            ));
+        }
         let resolved_agent_name: Option<String> = sqlx::query_scalar(
             r#"SELECT name
                FROM company_agents

@@ -461,6 +461,12 @@ async fn begin_native_worker_dispatch_with_resume(
     if !matches!(task_state.as_str(), "open" | "in_progress") {
         return Err(sqlx::Error::RowNotFound);
     }
+    if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
+        .await?
+        .is_some_and(|capacity| !capacity.available())
+    {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let superseded_auto_dispatch_runs: Vec<Uuid> =
         sqlx::query_scalar(NATIVE_WORKER_SUPERSEDE_AUTO_DISPATCH_SQL)
             .bind(task_id)

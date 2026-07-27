@@ -195,6 +195,7 @@ async fn close_operation_matches_pending_task_tx(
 pub(crate) async fn prepare_claim_tx(
     tx: &mut Transaction<'_, Postgres>,
     request: PrepareRequest<'_>,
+    governed_request_hash: &str,
 ) -> Result<(OutboxOperation, bool), String> {
     if request.operation != Operation::Claim {
         return Err("embedded outbox preparation supports claims only".into());
@@ -237,7 +238,13 @@ pub(crate) async fn prepare_claim_tx(
         "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'authored_bead_outbox_prepared','bead',$3,$4,'info','system') RETURNING id",
     )
     .bind(request.company_id).bind(actor).bind(bead_id)
-    .bind(sqlx::types::Json(json!({"schema":"company_os.bead_outbox.v1","operation":"claim","task_id":request.task_id,"idempotency_key":key})))
+    .bind(sqlx::types::Json(json!({
+        "schema":"company_os.bead_outbox.v1",
+        "operation":"claim",
+        "task_id":request.task_id,
+        "idempotency_key":key,
+        "claim_preparation_request_hash":governed_request_hash,
+    })))
     .fetch_one(&mut **tx).await.map_err(|error| error.to_string())?;
     let row = sqlx::query_as::<_, OutboxOperation>(
         "INSERT INTO company_bead_outbox_operations(company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,receipt_id,created_by) VALUES($1,$2,$3,NULL,'claim',$4,$5,$6,$7) RETURNING id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash",
@@ -248,14 +255,14 @@ pub(crate) async fn prepare_claim_tx(
         tx,
         row.id,
         "prepared",
-        json!({"receipt_id":receipt_id,"via":"flywheel_selection"}),
+        json!({"receipt_id":receipt_id,"via":"governed_claim_preparation"}),
     )
     .await
     .map_err(|error| error.to_string())?;
     Ok((row, true))
 }
 
-pub async fn prepare(
+async fn prepare_operation(
     pool: &PgPool,
     request: PrepareRequest<'_>,
 ) -> Result<(OutboxOperation, bool), String> {
@@ -345,6 +352,24 @@ pub async fn prepare(
     .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok((row, true))
+}
+
+async fn prepare_close(
+    pool: &PgPool,
+    request: PrepareRequest<'_>,
+) -> Result<(OutboxOperation, bool), String> {
+    if request.operation != Operation::Close {
+        return Err("generic outbox preparation supports close only".into());
+    }
+    prepare_operation(pool, request).await
+}
+
+#[cfg(test)]
+pub(crate) async fn prepare(
+    pool: &PgPool,
+    request: PrepareRequest<'_>,
+) -> Result<(OutboxOperation, bool), String> {
+    prepare_operation(pool, request).await
 }
 
 pub async fn begin_execution(
@@ -939,7 +964,13 @@ async fn post_prepare(
     tx.commit()
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let (row, created) = prepare(
+    if kind == Operation::Claim {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "claim preparation requires the governed /flywheel/claim-offers endpoint",
+        ));
+    }
+    let (row, created) = prepare_close(
         pool,
         PrepareRequest {
             company_id,
@@ -1560,9 +1591,10 @@ mod tests {
         };
 
         let mut create_tx = pool.begin().await.unwrap();
-        let (original, created) = prepare_claim_tx(&mut create_tx, request.clone())
-            .await
-            .unwrap();
+        let (original, created) =
+            prepare_claim_tx(&mut create_tx, request.clone(), "governed-test-hash")
+                .await
+                .unwrap();
         assert!(created);
         create_tx.commit().await.unwrap();
         sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
@@ -1573,7 +1605,10 @@ mod tests {
             .unwrap();
 
         let mut replay_tx = pool.begin().await.unwrap();
-        let (replay, replay_created) = prepare_claim_tx(&mut replay_tx, request).await.unwrap();
+        let (replay, replay_created) =
+            prepare_claim_tx(&mut replay_tx, request, "governed-test-hash")
+                .await
+                .unwrap();
         replay_tx.commit().await.unwrap();
         assert!(!replay_created);
         assert_eq!(replay.id, original.id);
@@ -1845,6 +1880,27 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
         let state = ConsoleState::new("/tmp/hsm-outbox-query".into(), Some(pool.clone()));
+
+        let legacy_claim = post_prepare(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(PrepareBody {
+                bead_id: "hsm-outbox-visible".into(),
+                task_id,
+                run_id: None,
+                operation: "claim".into(),
+                idempotency_key: "legacy-public-claim".into(),
+                actor: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(legacy_claim.0, StatusCode::CONFLICT);
+        assert_eq!(
+            legacy_claim.1 .0["error"],
+            "claim preparation requires the governed /flywheel/claim-offers endpoint"
+        );
 
         let unauthenticated = get_operations(
             State(state.clone()),

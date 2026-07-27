@@ -63,6 +63,17 @@ struct RecordBeadEvidenceBody {
 #[derive(Debug, Deserialize)]
 struct PrepareClaimBody {
     idempotency_key: String,
+    #[serde(default)]
+    bead_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirectClaimOfferBody {
+    task_id: Uuid,
+    bead_id: String,
+    idempotency_key: String,
+    #[serde(default)]
+    selection_decision_id: Option<Uuid>,
 }
 
 #[derive(Debug, FromRow, Serialize)]
@@ -885,21 +896,6 @@ async fn record_bead_evidence(
             Json(json!({"error":"bounded current Beads/bv evidence required"})),
         ));
     }
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')",
-    )
-    .bind(company_id)
-    .bind(bead_id)
-    .bind(body.task_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    if !linked {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"Bead evidence is not linked to this task"})),
-        ));
-    }
     let canonical = json!([
         "hsm.flywheel.bead_evidence.v1",
         company_id,
@@ -918,6 +914,39 @@ async fn record_bead_evidence(
             Json(json!({"error":error.to_string()})),
         )
     })?;
+    let task_exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR KEY SHARE")
+            .bind(company_id)
+            .bind(body.task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+    if task_exists.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"task not found"})),
+        ));
+    }
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')",
+    )
+    .bind(company_id)
+    .bind(bead_id)
+    .bind(body.task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    if !linked {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"Bead evidence is not linked to this task"})),
+        ));
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
         .bind(company_id.to_string())
         .bind(bead_id)
@@ -966,48 +995,186 @@ async fn record_bead_evidence(
     ))
 }
 
-async fn persist_claim_refusal(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+fn claim_preparation_error(
+    error: super::claim_preparation::ClaimPreparationError,
+) -> (StatusCode, Json<Value>) {
+    use super::claim_preparation::ClaimPreparationError;
+
+    match error {
+        ClaimPreparationError::BadRequest(message) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error":message})))
+        }
+        ClaimPreparationError::NotFound(message) => {
+            (StatusCode::NOT_FOUND, Json(json!({"error":message})))
+        }
+        ClaimPreparationError::Forbidden(message) => {
+            (StatusCode::FORBIDDEN, Json(json!({"error":message})))
+        }
+        ClaimPreparationError::Conflict { message, reason } => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":message,"reason":reason})),
+        ),
+        ClaimPreparationError::Internal(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":message})),
+        ),
+    }
+}
+
+struct AuthenticatedClaimActor {
+    actor: String,
+    principal_token_id: Uuid,
+    principal_id: Uuid,
+}
+
+async fn authenticated_claim_actor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
-    decision_id: Uuid,
-    task_id: Uuid,
-    actor: &str,
-    reason: &str,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    sqlx::query(
-        r#"INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-           VALUES($1,$2,'authored_flywheel_claim_refused','flywheel_selection',$3,$4,'warning','system')"#,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedClaimActor, (StatusCode, Json<Value>)> {
+    let (actor, auth) = resolve_principal_tx(tx, company_id, headers, "", "agent").await?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"claim preparation requires an authenticated principal token"})),
+        ));
+    }
+    let principal_token_id = auth
+        .as_ref()
+        .and_then(|value| value.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"authenticated principal token identity required"})),
+            )
+        })?;
+    let principal_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT principal_id FROM company_principal_tokens
+           WHERE company_id=$1 AND id=$2 AND principal_kind='company_agent'
+             AND status='active' AND (expires_at IS NULL OR expires_at>now())"#,
     )
     .bind(company_id)
-    .bind(actor)
-    .bind(decision_id.to_string())
-    .bind(SqlxJson(json!({
-        "schema":"hsm.flywheel.claim_refusal.v1",
-        "decision_id":decision_id,
-        "task_id":task_id,
-        "reason":reason,
-    })))
-    .execute(&mut *tx)
+    .bind(principal_token_id)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":error.to_string()})),
         )
+    })?
+    .flatten();
+    let principal_id = principal_id.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active company-agent principal identity required"})),
+        )
     })?;
-    tx.commit().await.map_err(|error| {
+    Ok(AuthenticatedClaimActor {
+        actor,
+        principal_token_id,
+        principal_id,
+    })
+}
+
+async fn finish_claim_preparation(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    result: Result<
+        super::claim_preparation::ClaimPreparationOutcome,
+        super::claim_preparation::ClaimPreparationError,
+    >,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    match result {
+        Ok(outcome) => {
+            tx.commit().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+            Ok(prepared_claim_response(outcome))
+        }
+        Err(error) => {
+            let has_refusal_receipt = matches!(
+                error,
+                super::claim_preparation::ClaimPreparationError::Conflict {
+                    reason: Some(_),
+                    ..
+                }
+            );
+            if has_refusal_receipt {
+                tx.commit().await.map_err(|commit_error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":commit_error.to_string()})),
+                    )
+                })?;
+            }
+            Err(claim_preparation_error(error))
+        }
+    }
+}
+
+fn prepared_claim_response(
+    outcome: super::claim_preparation::ClaimPreparationOutcome,
+) -> (StatusCode, Json<Value>) {
+    let status = if outcome.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    (
+        status,
+        Json(json!({
+            "operation":outcome.operation,
+            "created":outcome.created,
+            "task_mutated":false,
+            "next":"trusted executor must run br claim and observe the outbox result",
+        })),
+    )
+}
+
+async fn prepare_claim_offer(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<DirectClaimOfferBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":error.to_string()})),
         )
     })?;
-    Ok((
-        StatusCode::CONFLICT,
-        Json(json!({"error":"flywheel claim refused","reason":reason})),
-    ))
+    let authenticated = authenticated_claim_actor(&mut tx, company_id, &headers).await?;
+    let outcome = super::claim_preparation::prepare_claim_tx(
+        &mut tx,
+        super::claim_preparation::ClaimPreparationRequest {
+            company_id,
+            task_id: body.task_id,
+            bead_id: &body.bead_id,
+            idempotency_key: &body.idempotency_key,
+            actor: &authenticated.actor,
+            principal_token_id: authenticated.principal_token_id,
+            principal_id: authenticated.principal_id,
+            selection_decision_id: body.selection_decision_id,
+        },
+    )
+    .await;
+    finish_claim_preparation(tx, outcome).await
 }
 
-async fn prepare_selected_claim(
+async fn prepare_selected_claim_shared(
     State(st): State<ConsoleState>,
     Path((company_id, decision_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -1022,104 +1189,16 @@ async fn prepare_selected_claim(
             Json(json!({"error":error.to_string()})),
         )
     })?;
-    let (actor, auth) = resolve_principal_tx(&mut tx, company_id, &headers, "", "agent").await?;
-    if auth
-        .as_ref()
-        .and_then(|value| value.get("auth_mode"))
-        .and_then(Value::as_str)
-        != Some("principal_token")
-    {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(
-                json!({"error":"selection claim handoff requires an authenticated principal token"}),
-            ),
-        ));
-    }
-    let decision = sqlx::query_as::<_, ExistingDecision>(
-        "SELECT id,receipt_id,task_id,agent_ref,created_by,recommendation FROM company_flywheel_selection_decisions WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(decision_id).bind(company_id).fetch_optional(&mut *tx).await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
-    .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"selection decision not found"}))))?;
-    let Some(agent_ref) = decision.agent_ref.as_deref() else {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"selection decision has no bound agent"})),
-        ));
-    };
-    if !agent_ref.eq_ignore_ascii_case(&actor) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"selection decision belongs to another principal"})),
-        ));
-    }
-
-    if let Some(existing) = sqlx::query_as::<_, super::bead_outbox::OutboxOperation>(
-        r#"SELECT operation.id,operation.company_id,operation.bead_id,operation.task_id,operation.run_id,operation.operation,operation.idempotency_key,operation.request_hash,operation.status,operation.receipt_id,operation.created_by,operation.external_observation,operation.resolution_hash
-           FROM company_flywheel_claim_handoffs handoff JOIN company_bead_outbox_operations operation ON operation.id=handoff.operation_id
-           WHERE handoff.company_id=$1 AND handoff.decision_id=$2"#,
-    ).bind(company_id).bind(decision_id).fetch_optional(&mut *tx).await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))? {
-        if existing.idempotency_key != body.idempotency_key.trim() {
-            return Err((StatusCode::CONFLICT, Json(json!({"error":"selection decision is bound to a different claim handoff"}))));
-        }
-        tx.commit().await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-        return Ok((StatusCode::OK, Json(json!({"operation":existing,"created":false,"task_mutated":false}))));
-    }
-
-    let bead = decision
-        .recommendation
-        .0
-        .get("bead_evidence")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let expires_at = bead
-        .get("expires_at")
-        .and_then(Value::as_str)
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc));
-    let snapshot_digest = bead
-        .get("snapshot_digest")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let gates = bead.get("gate_summary").and_then(Value::as_object);
-    if bead.get("status").and_then(Value::as_str) != Some("current")
-        || expires_at.is_none_or(|expires_at| expires_at <= Utc::now())
-        || gates
-            .and_then(|value| value.get("all_required_passed"))
-            .and_then(Value::as_bool)
-            != Some(true)
-        || gates
-            .and_then(|value| value.get("critical"))
-            .and_then(Value::as_i64)
-            != Some(0)
-    {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "beads_evidence_not_current",
-        )
-        .await?);
-    }
-    let bead_id = bead.get("bead_id").and_then(Value::as_str).ok_or_else(|| {
-        (
-            StatusCode::CONFLICT,
-            Json(json!({"error":"selection decision lacks Bead correlation"})),
-        )
-    })?;
-    let latest_evidence: Option<(String, DateTime<Utc>, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT snapshot_digest,expires_at,gate_summary
-           FROM company_flywheel_bead_evidence
-           WHERE company_id=$1 AND task_id=$2 AND bead_id=$3
-           ORDER BY captured_at DESC,id DESC LIMIT 1 FOR SHARE"#,
+    let authenticated = authenticated_claim_actor(&mut tx, company_id, &headers).await?;
+    // The recommendation contributes only its immutable Bead identity as
+    // guided provenance. Score, rank, ordering, gate projections, and all
+    // other selector output remain non-authoritative for claim legality.
+    let (task_id, decision_bead_id): (Uuid, Option<String>) = sqlx::query_as(
+        r#"SELECT task_id,recommendation->'bead_evidence'->>'bead_id'
+           FROM company_flywheel_selection_decisions WHERE company_id=$1 AND id=$2"#,
     )
     .bind(company_id)
-    .bind(decision.task_id)
-    .bind(bead_id)
+    .bind(decision_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| {
@@ -1127,178 +1206,50 @@ async fn prepare_selected_claim(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":error.to_string()})),
         )
-    })?;
-    let Some((latest_digest, latest_expires_at, latest_gates)) = latest_evidence else {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "beads_evidence_missing",
-        )
-        .await?);
-    };
-    if latest_digest != snapshot_digest
-        || latest_expires_at <= Utc::now()
-        || latest_gates
-            .0
-            .get("all_required_passed")
-            .and_then(Value::as_bool)
-            != Some(true)
-        || latest_gates.0.get("critical").and_then(Value::as_i64) != Some(0)
-    {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "beads_evidence_superseded",
-        )
-        .await?);
-    }
-
-    // Re-enter the shared canonical admission lock for readiness. This is an
-    // observation only: preparing an external claim intent does not mutate the
-    // task into in_progress or grant execution authority.
-    match super::task_admission::check_task_readiness_tx(
-        &mut tx,
-        company_id,
-        decision.task_id,
-        agent_ref,
-    )
-    .await
-    .map_err(|error| {
+    })?
+    .ok_or_else(|| {
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })? {
-        Ok(super::task_admission::TaskAdmissionKind::Fresh) => {}
-        Ok(super::task_admission::TaskAdmissionKind::Renewal) => {
-            return Err(persist_claim_refusal(
-                tx,
-                company_id,
-                decision_id,
-                decision.task_id,
-                &actor,
-                "task_not_fresh",
-            )
-            .await?);
-        }
-        Err(refusal) => {
-            return Err(persist_claim_refusal(
-                tx,
-                company_id,
-                decision_id,
-                decision.task_id,
-                &actor,
-                refusal.code(),
-            )
-            .await?);
-        }
-    }
-
-    let policy: Option<(bool, bool, i32, Option<i64>)> = sqlx::query_as(
-        "SELECT autonomy_enabled,kill_switch,max_concurrent_runs,CASE WHEN daily_budget_usd > 0 THEN round(daily_budget_usd*100)::bigint END FROM company_autonomy_policies WHERE company_id=$1 FOR SHARE",
-    ).bind(company_id).fetch_optional(&mut *tx).await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    let Some((autonomy_enabled, kill_switch, max_concurrent, daily_budget_cents)) = policy else {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "capacity_policy_missing",
-        )
-        .await?);
-    };
-    let active_runs: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM agent_runs WHERE company_id=$1 AND status='running'",
-    )
-    .bind(company_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"selection decision not found"})),
         )
     })?;
-    if !autonomy_enabled || kill_switch || active_runs >= i64::from(max_concurrent) {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "company_capacity_unavailable",
-        )
-        .await?);
-    }
-    let daily_spend_cents: i64 = sqlx::query_scalar("SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events WHERE company_id=$1 AND created_at >= date_trunc('day',now())")
-        .bind(company_id).fetch_one(&mut *tx).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    if daily_budget_cents.is_some_and(|limit| daily_spend_cents >= limit) {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "company_daily_budget_exhausted",
-        )
-        .await?);
-    }
-    let agent_budget: Option<i64> = sqlx::query_scalar("SELECT budget_monthly_cents::bigint FROM company_agents WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'")
-        .bind(company_id).bind(agent_ref).fetch_optional(&mut *tx).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?.flatten();
-    let agent_spend: i64 = sqlx::query_scalar("SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events WHERE company_id=$1 AND lower(agent_ref)=lower($2) AND created_at >= date_trunc('month',now())")
-        .bind(company_id).bind(agent_ref).fetch_one(&mut *tx).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    if agent_budget.is_some_and(|limit| limit > 0 && agent_spend >= limit) {
-        return Err(persist_claim_refusal(
-            tx,
-            company_id,
-            decision_id,
-            decision.task_id,
-            &actor,
-            "agent_monthly_budget_exhausted",
-        )
-        .await?);
-    }
-
-    let (operation, created) = super::bead_outbox::prepare_claim_tx(
+    let decision_bead_id = decision_bead_id
+        .filter(|bead_id| !bead_id.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"selection decision has no immutable Bead provenance"})),
+            )
+        })?;
+    let bead_id = if let Some(requested_bead_id) = body.bead_id.as_deref() {
+        let requested_bead_id = requested_bead_id.trim();
+        if requested_bead_id != decision_bead_id {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"requested Bead does not match selection decision provenance"}),
+                ),
+            ));
+        }
+        requested_bead_id.to_string()
+    } else {
+        decision_bead_id
+    };
+    let outcome = super::claim_preparation::prepare_claim_tx(
         &mut tx,
-        super::bead_outbox::PrepareRequest {
+        super::claim_preparation::ClaimPreparationRequest {
             company_id,
-            bead_id,
-            task_id: decision.task_id,
-            run_id: None,
-            operation: super::bead_outbox::Operation::Claim,
+            task_id,
+            bead_id: &bead_id,
             idempotency_key: &body.idempotency_key,
-            actor: &actor,
+            actor: &authenticated.actor,
+            principal_token_id: authenticated.principal_token_id,
+            principal_id: authenticated.principal_id,
+            selection_decision_id: Some(decision_id),
         },
     )
-    .await
-    .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
-    sqlx::query("INSERT INTO company_flywheel_claim_handoffs(decision_id,company_id,operation_id) VALUES($1,$2,$3)")
-        .bind(decision_id).bind(company_id).bind(operation.id).execute(&mut *tx).await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    tx.commit().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            json!({"operation":operation,"created":created,"task_mutated":false,"next":"trusted executor must run br claim and observe the outbox result"}),
-        ),
-    ))
+    .await;
+    finish_claim_preparation(tx, outcome).await
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -1317,13 +1268,21 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/flywheel/selection-decisions/:decision_id/prepare-claim",
-            post(prepare_selected_claim),
+            post(prepare_selected_claim_shared),
+        )
+        .route(
+            "/api/company/companies/:company_id/flywheel/claim-offers",
+            post(prepare_claim_offer),
         )
 }
 
 #[cfg(test)]
 #[path = "flywheel_selector/slate_integrity_tests.rs"]
 mod slate_integrity_tests;
+
+#[cfg(test)]
+#[path = "flywheel_selector/claim_preparation_tests.rs"]
+mod claim_preparation_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1334,7 +1293,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    async fn selection_request(
+    pub(super) async fn selection_request(
         state: ConsoleState,
         company_id: Uuid,
         body: Value,
@@ -1358,7 +1317,7 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    async fn bead_evidence_request(
+    pub(super) async fn bead_evidence_request(
         state: ConsoleState,
         company_id: Uuid,
         body: Value,
@@ -1383,7 +1342,7 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    async fn claim_request(
+    pub(super) async fn claim_request(
         state: ConsoleState,
         company_id: Uuid,
         decision_id: Uuid,
@@ -1408,6 +1367,31 @@ mod tests {
                     ))
                     .unwrap(),
             )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    pub(super) async fn direct_claim_request(
+        state: ConsoleState,
+        company_id: Uuid,
+        body: Value,
+        principal_token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/company/companies/{company_id}/flywheel/claim-offers"
+            ))
+            .header("content-type", "application/json");
+        if let Some(token) = principal_token {
+            request = request.header("x-hsm-principal-token", token);
+        }
+        let response = router()
+            .with_state(state)
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -1682,245 +1666,6 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: PgPool) {
-        use crate::company_os::bead_correlation::link_bead_to_task;
-        use crate::company_os::work_package_governance::hash_principal_token;
-
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('flywheel-claim-handoff','Flywheel Claim Handoff') RETURNING id",
-        ).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,2,10)")
-            .bind(company_id).execute(&pool).await.unwrap();
-        let agent_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'worker-a','active',1000) RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        let token = "hsmp_flywheel_claim_worker";
-        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker-a',$2,'test','company_agent',$3)")
-            .bind(company_id).bind(hash_principal_token(token)).bind(agent_id).execute(&pool).await.unwrap();
-        let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,'worker-a') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        link_bead_to_task(
-            &pool,
-            company_id,
-            "hsm-claim-handoff",
-            task_id,
-            "test",
-            "owner",
-        )
-        .await
-        .unwrap();
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
-            Some(pool.clone()),
-        );
-        let now = Utc::now();
-        let (evidence_status, evidence) = bead_evidence_request(
-            state.clone(),
-            company_id,
-            json!({
-                "bead_id":"hsm-claim-handoff",
-                "task_id":task_id,
-                "captured_at":now,
-                "expires_at":now + chrono::Duration::hours(1),
-                "gate_summary":{"all_required_passed":true,"critical":0,"bv_drift":"pass"},
-                "capacity_summary":{"agents":2,"estimated_days":1.0},
-                "source_revision":"beads-history:claim-ready"
-            }),
-            true,
-        )
-        .await;
-        assert_eq!(evidence_status, StatusCode::CREATED, "{evidence}");
-        let (selection_status, selection) = selection_request(
-            state.clone(),
-            company_id,
-            json!({"task_id":task_id,"agent_ref":"worker-a","idempotency_key":"selection-claim-1"}),
-        )
-        .await;
-        assert_eq!(selection_status, StatusCode::OK, "{selection}");
-        let decision_id: Uuid = serde_json::from_value(selection["decision_id"].clone()).unwrap();
-
-        let (anonymous, _) = claim_request(
-            state.clone(),
-            company_id,
-            decision_id,
-            "claim-handoff-1",
-            None,
-        )
-        .await;
-        assert_eq!(anonymous, StatusCode::UNAUTHORIZED);
-
-        let first_state = state.clone();
-        let second_state = state.clone();
-        let (first, second) = tokio::join!(
-            claim_request(
-                first_state,
-                company_id,
-                decision_id,
-                "claim-handoff-1",
-                Some(token)
-            ),
-            claim_request(
-                second_state,
-                company_id,
-                decision_id,
-                "claim-handoff-1",
-                Some(token)
-            ),
-        );
-        let statuses = [first.0, second.0];
-        assert!(statuses.contains(&StatusCode::CREATED));
-        assert!(statuses.contains(&StatusCode::OK));
-        assert_eq!(first.1["operation"]["id"], second.1["operation"]["id"]);
-        assert_eq!(first.1["task_mutated"], false);
-        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(task_state, "open", "outbox intent is not task authority");
-        let operation_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1 AND bead_id='hsm-claim-handoff'",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        let handoff_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_flywheel_claim_handoffs WHERE company_id=$1 AND decision_id=$2",
-        ).bind(company_id).bind(decision_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(operation_count, 1);
-        assert_eq!(handoff_count, 1);
-
-        let (conflict, _) = claim_request(
-            state,
-            company_id,
-            decision_id,
-            "different-claim-key",
-            Some(token),
-        )
-        .await;
-        assert_eq!(conflict, StatusCode::CONFLICT);
-
-        let superseded_task: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Superseded evidence','open',2,'worker-a') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        link_bead_to_task(
-            &pool,
-            company_id,
-            "hsm-claim-superseded",
-            superseded_task,
-            "test",
-            "owner",
-        )
-        .await
-        .unwrap();
-        let evidence_time = Utc::now();
-        let (current_status, current_body) = bead_evidence_request(
-            ConsoleState::new(
-                std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
-                Some(pool.clone()),
-            ),
-            company_id,
-            json!({
-                "bead_id":"hsm-claim-superseded","task_id":superseded_task,
-                "captured_at":evidence_time,"expires_at":evidence_time + chrono::Duration::hours(1),
-                "gate_summary":{"all_required_passed":true,"critical":0},
-                "capacity_summary":{"agents":2},"source_revision":"supersession:old"
-            }),
-            true,
-        )
-        .await;
-        assert_eq!(current_status, StatusCode::CREATED, "{current_body}");
-        let superseded_state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
-            Some(pool.clone()),
-        );
-        let (superseded_selection_status, superseded_selection) = selection_request(
-            superseded_state.clone(), company_id,
-            json!({"task_id":superseded_task,"agent_ref":"worker-a","idempotency_key":"selection-superseded"}),
-        ).await;
-        assert_eq!(
-            superseded_selection_status,
-            StatusCode::OK,
-            "{superseded_selection}"
-        );
-        let superseded_decision: Uuid =
-            serde_json::from_value(superseded_selection["decision_id"].clone()).unwrap();
-        let newer_time = Utc::now();
-        let (newer_status, newer_body) = bead_evidence_request(
-            superseded_state.clone(),
-            company_id,
-            json!({
-                "bead_id":"hsm-claim-superseded","task_id":superseded_task,
-                "captured_at":newer_time,"expires_at":newer_time + chrono::Duration::hours(1),
-                "gate_summary":{"all_required_passed":false,"critical":1},
-                "capacity_summary":{"agents":2},"source_revision":"supersession:new"
-            }),
-            true,
-        )
-        .await;
-        assert_eq!(newer_status, StatusCode::CREATED, "{newer_body}");
-        let (superseded_claim, superseded_body) = claim_request(
-            superseded_state,
-            company_id,
-            superseded_decision,
-            "superseded-claim",
-            Some(token),
-        )
-        .await;
-        assert_eq!(superseded_claim, StatusCode::CONFLICT);
-        assert_eq!(superseded_body["reason"], "beads_evidence_superseded");
-
-        let stale_task: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Stale evidence','open',3,'worker-a') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        link_bead_to_task(
-            &pool,
-            company_id,
-            "hsm-claim-stale",
-            stale_task,
-            "test",
-            "owner",
-        )
-        .await
-        .unwrap();
-        let stale_receipt: Uuid = sqlx::query_scalar(
-            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,'test','authored_flywheel_bead_evidence_recorded','bead','hsm-claim-stale','{}','info','system') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        sqlx::query(
-            r#"INSERT INTO company_flywheel_bead_evidence(company_id,bead_id,task_id,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
-               VALUES($1,'hsm-claim-stale',$2,$3,now()-interval '2 hours',now()-interval '1 hour','{"all_required_passed":true,"critical":0}','{}','stale:test','test',$4)"#,
-        ).bind(company_id).bind(stale_task).bind("a".repeat(64)).bind(stale_receipt)
-        .execute(&pool).await.unwrap();
-        let stale_state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
-            Some(pool.clone()),
-        );
-        let (stale_selection_status, stale_selection) = selection_request(
-            stale_state.clone(), company_id,
-            json!({"task_id":stale_task,"agent_ref":"worker-a","idempotency_key":"selection-stale-evidence"}),
-        ).await;
-        assert_eq!(stale_selection_status, StatusCode::OK, "{stale_selection}");
-        assert_eq!(
-            stale_selection["recommendation"]["bead_evidence"]["status"],
-            "stale"
-        );
-        let stale_decision: Uuid =
-            serde_json::from_value(stale_selection["decision_id"].clone()).unwrap();
-        let (stale_claim, stale_body) = claim_request(
-            stale_state,
-            company_id,
-            stale_decision,
-            "stale-claim",
-            Some(token),
-        )
-        .await;
-        assert_eq!(stale_claim, StatusCode::CONFLICT);
-        assert_eq!(stale_body["reason"], "beads_evidence_not_current");
-        let refusal_receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_flywheel_claim_refused'",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(refusal_receipts, 2);
     }
 
     #[sqlx::test(migrations = "./migrations")]
