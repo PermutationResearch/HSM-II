@@ -1137,8 +1137,43 @@ async fn receipts(
         return Err(no_db());
     };
     let run_events = sqlx::query(
-        r#"SELECT run_id::text AS subject_id, event_type AS kind, phase, ts::text, payload
-           FROM run_execution_events WHERE company_id = $1 ORDER BY ts DESC LIMIT 100"#,
+        r#"SELECT event.run_id::text AS subject_id,
+                  CASE
+                    WHEN run.status='settlement_pending'
+                     AND event.event_type IN (
+                         'external_adapter_runner_completed',
+                         'execution_complete',
+                         'assistant_message'
+                     )
+                    THEN 'execution_settlement_pending'
+                    ELSE event.event_type
+                  END AS kind,
+                  CASE
+                    WHEN run.status='settlement_pending'
+                     AND event.event_type IN (
+                         'external_adapter_runner_completed',
+                         'execution_complete',
+                         'assistant_message'
+                     )
+                    THEN 'settlement_pending'
+                    ELSE event.phase
+                  END AS phase,
+                  event.ts::text AS ts,
+                  CASE
+                    WHEN run.status='settlement_pending'
+                    THEN jsonb_build_object(
+                        'external_close_required', true,
+                        'result_withheld_until_settlement', true
+                    )
+                    ELSE event.payload
+                  END AS payload
+           FROM run_execution_events event
+           JOIN agent_runs run
+             ON run.id=event.run_id
+            AND run.company_id=event.company_id
+           WHERE event.company_id = $1
+           ORDER BY event.ts DESC
+           LIMIT 100"#,
     )
     .bind(company_id)
     .fetch_all(pool)
@@ -1615,3 +1650,7 @@ pub fn router() -> Router<ConsoleState> {
             get(agent_budget_status),
         )
 }
+
+#[cfg(test)]
+#[path = "paperclip_parity/receipts_tests.rs"]
+mod receipts_tests;

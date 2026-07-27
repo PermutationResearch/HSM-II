@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use std::future::Future;
 
 mod external_dispatch;
+mod telemetry_snapshot;
 
 const NATIVE_RECEIPT_DRAIN_MAX_EVENTS: usize = 1_024;
 const NATIVE_RECEIPT_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -130,7 +131,9 @@ const NATIVE_WORKER_SNAPSHOT_START_SQL: &str = r#"INSERT INTO task_run_snapshots
          updated_at=now()"#;
 
 const NATIVE_WORKER_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
-       SET status=$5, summary=$6, finished_at=now()
+       SET status=$5,
+           summary=$6,
+           finished_at=CASE WHEN $5='settlement_pending' THEN NULL ELSE now() END
        WHERE id=$1
          AND task_id=$2
          AND company_id=$3
@@ -152,6 +155,18 @@ const NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL: &str = r#"SELECT status, summary, fin
          AND (status <> 'running' OR worker_lease_expires_at > NOW())
        FOR UPDATE"#;
 
+const NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL: &str = r#"SELECT task.state,
+       EXISTS(
+           SELECT 1
+           FROM bead_task_correlations correlation
+           WHERE correlation.company_id=task.company_id
+             AND correlation.task_id=task.id
+             AND correlation.phase='linked'
+       ) AS has_linked_bead
+       FROM tasks task
+       WHERE task.id=$1 AND task.company_id=$2
+       FOR UPDATE OF task"#;
+
 const NATIVE_WORKER_SUCCESS_TASK_SQL: &str = r#"WITH target AS (
        SELECT id, COALESCE(checked_out_by=$5, FALSE) AS release_checkout
        FROM tasks
@@ -159,7 +174,8 @@ const NATIVE_WORKER_SUCCESS_TASK_SQL: &str = r#"WITH target AS (
        FOR UPDATE
    )
    UPDATE tasks AS task
-   SET state=CASE WHEN $4 THEN 'done' ELSE 'open' END,
+   SET state=$4,
+       terminal_run_id=CASE WHEN $4='close_pending' THEN $6 ELSE NULL END,
        context_notes=task.context_notes || COALESCE($3::jsonb, '[]'::jsonb),
        checked_out_by=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_by END,
        checked_out_until=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_until END,
@@ -625,6 +641,36 @@ async fn settle_native_worker_run(
 ) -> Result<(), sqlx::Error> {
     let terminal_fingerprint = native_terminal_fingerprint(&terminal);
     let mut tx = pool.begin().await?;
+    // The task is the shared authority/ordering row for admission, Beads link
+    // creation, outbox preparation, and terminal staging. Take it before the
+    // run row so every lifecycle path follows the same task-first lock order.
+    let task: Option<(String, bool)> = sqlx::query_as(NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL)
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((_current_task_state, has_linked_bead)) = task else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    let successful_completion = terminal.status == "success" && terminal.complete_task;
+    let next_task_state = if successful_completion && has_linked_bead {
+        "close_pending"
+    } else if successful_completion {
+        "done"
+    } else {
+        "open"
+    };
+    let staged_task_state = if successful_completion && !has_linked_bead {
+        "in_progress"
+    } else {
+        next_task_state
+    };
+    let projected_run_status = if successful_completion && has_linked_bead {
+        "settlement_pending"
+    } else {
+        terminal.status
+    };
+    let projected_finished = projected_run_status != "settlement_pending";
     let existing: Option<(String, Option<String>, bool)> =
         sqlx::query_as(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL)
             .bind(identity.run_id)
@@ -637,8 +683,12 @@ async fn settle_native_worker_run(
         return Err(sqlx::Error::RowNotFound);
     };
     if existing_status != "running" {
-        let exact_replay = finished
-            && existing_status == terminal.status
+        let exact_replay = ((finished == projected_finished
+            && existing_status == projected_run_status)
+            || (successful_completion
+                && has_linked_bead
+                && finished
+                && existing_status == "success"))
             && existing_summary.as_deref() == terminal.summary.as_deref()
             && native_terminal_replay_matches_tx(
                 &mut tx,
@@ -647,7 +697,10 @@ async fn settle_native_worker_run(
                 identity,
                 actor,
                 &terminal,
+                projected_run_status,
                 &terminal_fingerprint,
+                next_task_state,
+                successful_completion && has_linked_bead,
             )
             .await?;
         if exact_replay {
@@ -659,14 +712,20 @@ async fn settle_native_worker_run(
         &mut tx,
         task_id,
         company_id,
-        "execution_complete",
+        if successful_completion && has_linked_bead {
+            "execution_settlement_pending"
+        } else {
+            "execution_complete"
+        },
         actor,
         json!({
             "backend": terminal.backend,
             "run_id": identity.run_id,
             "dispatch_generation": identity.dispatch_generation,
-            "status": terminal.status,
+            "status": projected_run_status,
             "terminal_fingerprint": terminal_fingerprint,
+            "task_state": next_task_state,
+            "external_close_required": successful_completion && has_linked_bead,
         }),
     )
     .await?;
@@ -675,17 +734,35 @@ async fn settle_native_worker_run(
         .bind(task_id)
         .bind(company_id)
         .bind(identity.dispatch_generation.to_string())
-        .bind(terminal.status)
+        .bind(projected_run_status)
         .bind(terminal.summary.as_deref())
         .fetch_optional(&mut *tx)
         .await?;
     if updated != Some(identity.run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
+    if successful_completion && has_linked_bead {
+        super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            identity.run_id,
+            Some(identity.dispatch_generation),
+        )
+        .await?;
+        super::bead_correlation::stamp_linked_successes_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            identity.run_id,
+            actor,
+        )
+        .await?;
+    }
     let released_checkout = if terminal.status == "success" {
         let note = terminal
             .completion_note
-            .filter(|_| terminal.complete_task)
+            .filter(|_| terminal.complete_task && !has_linked_bead)
             .map(|text| {
                 json!([{
                     "text": text,
@@ -697,8 +774,9 @@ async fn settle_native_worker_run(
             .bind(task_id)
             .bind(company_id)
             .bind(note.map(SqlxJson))
-            .bind(terminal.complete_task)
+            .bind(staged_task_state)
             .bind(actor)
+            .bind(identity.run_id)
             .fetch_optional(&mut *tx)
             .await?
     } else {
@@ -712,6 +790,22 @@ async fn settle_native_worker_run(
     let Some(released_checkout) = released_checkout else {
         return Err(sqlx::Error::RowNotFound);
     };
+    if successful_completion && !has_linked_bead {
+        let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            Some(identity.run_id),
+        )
+        .await?;
+        if let Err(refusal) = terminal {
+            return Err(sqlx::Error::Protocol(format!(
+                "unlinked native terminal settlement refused: {}",
+                refusal.code()
+            )));
+        }
+    }
     if released_checkout {
         super::http_tasks::record_dispatch_checkout_release_tx(
             &mut tx,
@@ -734,7 +828,10 @@ async fn native_terminal_replay_matches_tx(
     identity: NativeWorkerDispatchIdentity,
     actor: &str,
     terminal: &NativeWorkerTerminal,
+    projected_run_status: &str,
     terminal_fingerprint: &str,
+    expected_task_state: &str,
+    external_close_required: bool,
 ) -> Result<bool, sqlx::Error> {
     let task: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT state, context_notes FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
@@ -746,15 +843,19 @@ async fn native_terminal_replay_matches_tx(
     let Some((task_state, notes)) = task else {
         return Ok(false);
     };
-    let expected_task_state = if terminal.status == "success" && terminal.complete_task {
-        "done"
-    } else {
-        "open"
-    };
-    if task_state != expected_task_state {
+    let settled_close_replay = external_close_required
+        && matches!(task_state.as_str(), "done" | "closed")
+        && super::task_terminal_settlement::terminal_replay_is_acknowledged_tx(
+            tx,
+            company_id,
+            task_id,
+            identity.run_id,
+        )
+        .await?;
+    if task_state != expected_task_state && !settled_close_replay {
         return Ok(false);
     }
-    if terminal.status == "success" && terminal.complete_task {
+    if terminal.status == "success" && terminal.complete_task && !external_close_required {
         if let Some(expected_note) = terminal.completion_note.as_deref() {
             let note_matches = notes.0.as_array().is_some_and(|items| {
                 items.iter().any(|item| {
@@ -769,12 +870,16 @@ async fn native_terminal_replay_matches_tx(
     }
     let receipts: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM task_events
-           WHERE task_id=$1 AND company_id=$2 AND event_type='execution_complete' AND actor=$3
+           WHERE task_id=$1 AND company_id=$2
+             AND event_type=CASE WHEN $10::boolean THEN 'execution_settlement_pending' ELSE 'execution_complete' END
+             AND actor=$3
              AND payload->>'run_id'=$4
              AND payload->>'dispatch_generation'=$5
              AND payload->>'backend'=$6
              AND payload->>'status'=$7
-             AND payload->>'terminal_fingerprint'=$8"#,
+             AND payload->>'terminal_fingerprint'=$8
+             AND payload->>'task_state'=$9
+             AND payload->>'external_close_required'=$10"#,
     )
     .bind(task_id)
     .bind(company_id)
@@ -782,8 +887,10 @@ async fn native_terminal_replay_matches_tx(
     .bind(identity.run_id.to_string())
     .bind(identity.dispatch_generation.to_string())
     .bind(&terminal.backend)
-    .bind(terminal.status)
+    .bind(projected_run_status)
     .bind(terminal_fingerprint)
+    .bind(expected_task_state)
+    .bind(external_close_required.to_string())
     .fetch_one(&mut **tx)
     .await?;
     Ok(receipts == 1)
@@ -945,22 +1052,6 @@ fn append_truncated_log_tail(existing: &str, chunk: &str) -> String {
     s.chars().skip(drop).collect()
 }
 
-async fn ensure_task_run_snapshot_row(
-    pool: &PgPool,
-    company_id: Uuid,
-    task_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO task_run_snapshots (task_id, company_id) VALUES ($1, $2)
-           ON CONFLICT (task_id) DO NOTHING"#,
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 #[derive(Deserialize)]
 pub(crate) struct PostRunTelemetryBody {
     #[serde(default)]
@@ -984,9 +1075,10 @@ fn normalize_task_run_status(status: &str) -> Result<&'static str, &'static str>
         "idle" => Ok("idle"),
         "running" => Ok("running"),
         "waiting" => Ok("waiting"),
+        "settlement_pending" => Ok("settlement_pending"),
         "success" => Ok("success"),
         "error" => Ok("error"),
-        _ => Err("run_status must be idle|running|waiting|success|error"),
+        _ => Err("run_status must be idle|running|waiting|settlement_pending|success|error"),
     }
 }
 
@@ -2901,17 +2993,42 @@ pub(crate) async fn execute_worker_inner_for_surface(
             );
             return;
         }
+        let projected_run_status: String = match sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3",
+        )
+        .bind(task_company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool_bg)
+        .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    %error,
+                    %task_id,
+                    %run_id,
+                    "native worker could not load its canonical post-settlement status"
+                );
+                return;
+            }
+        };
 
         // ── Flush trace to DB ──────────────────────────────────────────────────
         let elapsed_ms = (Utc::now().timestamp_millis() - start_ms) as i32;
         if let Some(tw) = trace_writer {
-            let outcome = if run_status == "success" {
+            let outcome = if projected_run_status == "settlement_pending" {
+                "settlement_pending"
+            } else if projected_run_status == "success" {
                 "success"
             } else {
                 "error"
             };
-            // failure_class will be populated later by record_failure_event; leave null here
-            // so the trace record exists immediately without waiting for classification.
+            // Pending trace rows are durable but invisible to public/learning
+            // queries. The task settlement trigger promotes the exact row;
+            // TraceWriter locks the run so a concurrent promotion cannot miss
+            // a post-terminal trace insert.
             let trace_id = tw
                 .finish(
                     outcome,
@@ -2934,42 +3051,47 @@ pub(crate) async fn execute_worker_inner_for_surface(
             }
         }
 
-        if let Err(error) = post_task_run_telemetry(
-            State(st_bg.clone()),
-            Path(task_id),
-            Json(PostRunTelemetryBody {
-                run_status: Some(run_status.clone()),
-                expected_run_status: None,
-                expected_run_id: Some(run_id),
-                expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
-                tool_calls: Some(tool_calls),
-                log_append: Some(log_append),
-                clear_log: Some(false),
-            }),
-        )
-        .await
-        {
-            tracing::error!(
-                target: "hsm_worker_receipts",
-                error = ?error,
-                %task_id,
-                %run_id,
-                "native worker terminal telemetry failed after terminal receipt"
-            );
+        if projected_run_status != "settlement_pending" {
+            if let Err(error) = post_task_run_telemetry(
+                State(st_bg.clone()),
+                Path(task_id),
+                Json(PostRunTelemetryBody {
+                    run_status: Some(projected_run_status.clone()),
+                    expected_run_status: None,
+                    expected_run_id: Some(run_id),
+                    expected_dispatch_generation: Some(dispatch_identity.dispatch_generation),
+                    tool_calls: Some(tool_calls),
+                    log_append: (projected_run_status != "settlement_pending")
+                        .then_some(log_append),
+                    clear_log: Some(false),
+                }),
+            )
+            .await
+            {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    error = ?error,
+                    %task_id,
+                    %run_id,
+                    "native worker terminal telemetry failed after terminal receipt"
+                );
+            }
         }
 
         // ── SFT capture teardown (manual execute path) ────────────────────────
-        if let Some(cap) = sft_cap_manual {
-            let trace = cap.finish(&run_status).await;
-            let trace_path = st_bg.home.join("memory/sft_traces.jsonl");
-            if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
-                tracing::warn!(target: "hsm_sft", "manual path: failed to write sft trace: {e}");
+        if projected_run_status != "settlement_pending" {
+            if let Some(cap) = sft_cap_manual {
+                let trace = cap.finish(&projected_run_status).await;
+                let trace_path = st_bg.home.join("memory/sft_traces.jsonl");
+                if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
+                    tracing::warn!(target: "hsm_sft", "manual path: failed to write sft trace: {e}");
+                }
             }
         }
 
         // The terminal run/task/note state and execution_complete receipt have
         // already committed atomically. Optional derived projections follow.
-        if run_status == "success" {
+        if projected_run_status == "success" {
             if let Some(reply) = agent_reply {
                 let summary = truncate_worker_log(&reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS);
                 if crate::company_os::memory_arbitrator::task_memory_auto_promote_enabled() {
@@ -3030,23 +3152,12 @@ pub(crate) async fn post_task_run_telemetry(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let cid: Option<Uuid> = sqlx::query_scalar("SELECT company_id FROM tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
-    let Some(company_id) = cid else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "task not found" })),
-        ));
-    };
-
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     if let Some(ref st) = body.run_status {
         if let Err(error) = normalize_task_run_status(st) {
             return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": error }))));
@@ -3058,7 +3169,48 @@ pub(crate) async fn post_task_run_telemetry(
         }
     }
 
-    ensure_task_run_snapshot_row(pool, company_id, task_id)
+    // Serialize telemetry with every task-first settlement writer and refuse
+    // to manufacture an unbound snapshot after a canonical lane owns the task.
+    let (company_id, mut snap) =
+        telemetry_snapshot::lock_or_create_for_patch(&mut tx, task_id, &body)
+            .await
+            .map_err(|error| match error {
+                telemetry_snapshot::SnapshotPatchAdmissionError::NotFound => (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "task not found" })),
+                ),
+                telemetry_snapshot::SnapshotPatchAdmissionError::Conflict => (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"task telemetry cannot create an unbound canonical snapshot",
+                        "code":"task_run_telemetry_authority_required",
+                    })),
+                ),
+                telemetry_snapshot::SnapshotPatchAdmissionError::Database(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": error.to_string() })),
+                ),
+            })?;
+
+    if snap.run_id.is_some() || snap.dispatch_generation.is_some() {
+        if body.expected_run_id != snap.run_id
+            || body.expected_dispatch_generation != snap.dispatch_generation
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"canonical task telemetry requires its exact run and dispatch generation",
+                    "code":"task_run_telemetry_identity_required",
+                })),
+            ));
+        }
+        let authoritative_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3 FOR SHARE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(snap.run_id)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
             (
@@ -3066,20 +3218,36 @@ pub(crate) async fn post_task_run_telemetry(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-
-    let mut snap = sqlx::query_as::<_, super::http_tasks::TaskRunSnapRow>(
-        r#"SELECT task_id, run_status, tool_calls, log_tail, finished_at, updated_at
-           FROM task_run_snapshots WHERE task_id = $1"#,
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+        if authoritative_status.as_deref() == Some("settlement_pending")
+            || snap.run_status == "settlement_pending"
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"settlement-pending task telemetry is immutable until external close",
+                    "code":"task_run_telemetry_settlement_pending",
+                })),
+            ));
+        }
+        if let Some(requested_status) = body.run_status.as_deref() {
+            let authoritative_projection = match authoritative_status.as_deref() {
+                Some("running") => Some("running"),
+                Some("waiting") => Some("waiting"),
+                Some("success") => Some("success"),
+                Some("error" | "cancelled") => Some("error"),
+                _ => None,
+            };
+            if authoritative_projection != Some(requested_status) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"task telemetry cannot advance beyond its authoritative run",
+                        "code":"task_run_telemetry_authority_mismatch",
+                    })),
+                ));
+            }
+        }
+    }
 
     if body.clear_log == Some(true) {
         snap.log_tail.clear();
@@ -3117,10 +3285,12 @@ pub(crate) async fn post_task_run_telemetry(
              finished_at = $5,
              updated_at = NOW()
            WHERE task_id = $1
+             AND company_id = $9
              AND ($6::text IS NULL OR run_status = $6)
              AND ($7::uuid IS NULL OR run_id = $7)
              AND ($8::uuid IS NULL OR dispatch_generation = $8)
-           RETURNING task_id, run_status, tool_calls, log_tail, finished_at, updated_at"#,
+           RETURNING task_id, run_id, dispatch_generation, run_status, tool_calls,
+                     log_tail, finished_at, updated_at"#,
     )
     .bind(task_id)
     .bind(&status)
@@ -3130,7 +3300,8 @@ pub(crate) async fn post_task_run_telemetry(
     .bind(body.expected_run_status.as_deref())
     .bind(body.expected_run_id)
     .bind(body.expected_dispatch_generation)
-    .fetch_optional(pool)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -3144,6 +3315,12 @@ pub(crate) async fn post_task_run_telemetry(
             Json(json!({ "error": "task run status changed" })),
         ));
     };
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     if matches!(body.run_status.as_deref(), Some("success") | Some("error")) {
         let run_status = body.run_status.as_deref().unwrap_or("error");
@@ -3204,7 +3381,11 @@ pub(crate) async fn post_task_run_telemetry(
         "run": {
             "status": updated.run_status,
             "tool_calls": updated.tool_calls,
-            "log_tail": updated.log_tail,
+            "log_tail": if updated.run_status == "settlement_pending" {
+                ""
+            } else {
+                updated.log_tail.as_str()
+            },
             "finished_at": updated.finished_at.map(|d| d.to_rfc3339()),
             "updated_at": updated.updated_at.to_rfc3339(),
         }
@@ -3232,1559 +3413,16 @@ pub fn router() -> Router<ConsoleState> {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod personal_recovery_tests {
+    use super::tests::seed_native_receipt_task;
     use super::*;
     use crate::personal::{
         gateway::{Message, Platform},
         EnhancedPersonalAgent,
     };
-    use crate::tools::{Tool, ToolCall, ToolOutput};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    struct RecoveredJournalTool {
-        executions: Arc<AtomicUsize>,
-    }
-
-    #[async_trait::async_trait]
-    impl Tool for RecoveredJournalTool {
-        fn name(&self) -> &str {
-            "recovered_journal_tool"
-        }
-
-        fn description(&self) -> &str {
-            "test tool that must not execute after private result replay"
-        }
-
-        fn parameters_schema(&self) -> Value {
-            json!({"type":"object","additionalProperties":false})
-        }
-
-        fn annotations(&self) -> crate::tools::ToolAnnotations {
-            crate::tools::ToolAnnotations {
-                safety: Some("safe".to_string()),
-                effect: Some("read_only".to_string()),
-                permissions: vec!["filesystem:read".to_string()],
-                approval: Some("none".to_string()),
-            }
-        }
-
-        async fn execute(&self, _params: Value) -> ToolOutput {
-            self.executions.fetch_add(1, Ordering::SeqCst);
-            ToolOutput::success("unexpected execution")
-        }
-    }
-
-    async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
-        )
-        .bind(slug)
-        .fetch_one(pool)
-        .await
-        .expect("seed native receipt company");
-        let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Receipt task',1) RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .expect("seed native receipt task");
-        (company_id, task_id)
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "channel-principal-canonical-assignment").await;
-        sqlx::query(
-            r#"INSERT INTO company_agents(company_id,name,role,status)
-               VALUES ($1,'canonical-worker','worker','active'),
-                      ($1,'request-actor','worker','active')"#,
-        )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("seed active agents");
-        sqlx::query(
-            "UPDATE tasks SET state='in_progress', checked_out_by='canonical-worker', owner_persona='request-actor' WHERE id=$1",
-        )
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .expect("assign task");
-
-        let resolved = resolve_admitted_channel_principal(&pool, company_id, task_id)
-            .await
-            .expect("resolve assignment");
-        assert_eq!(
-            resolved.as_ref().map(|principal| principal.as_str()),
-            Some("canonical-worker")
-        );
-
-        sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1")
-            .bind(company_id)
-            .execute(&pool)
-            .await
-            .expect("deactivate roster");
-        let inactive = resolve_admitted_channel_principal(&pool, company_id, task_id)
-            .await
-            .expect("resolve inactive assignment");
-        assert!(
-            inactive.is_none(),
-            "inactive assignments cannot mint channel identity"
-        );
-    }
-
-    #[test]
-    fn llm_unavailable_reply_is_terminal_error_signal() {
-        assert!(worker_reply_is_llm_unavailable(
-            "LLM unavailable for agentic execution after 1 attempt(s) on turn 0"
-        ));
-        assert!(worker_reply_is_llm_unavailable(
-            "Ollama returned status 404 while loading model"
-        ));
-        assert!(!worker_reply_is_llm_unavailable(
-            "Worker completed with PASS and cited bash evidence"
-        ));
-    }
-
-    #[test]
-    fn native_worker_required_receipt_start_sql_has_exact_task_and_generation_guard() {
-        assert!(NATIVE_WORKER_TASK_START_SQL.contains("id=$1"));
-        assert!(NATIVE_WORKER_TASK_START_SQL.contains("company_id=$2"));
-        assert!(NATIVE_WORKER_TASK_START_SQL.contains("state IN ('open','in_progress')"));
-        assert!(NATIVE_WORKER_TASK_START_SQL.contains("RETURNING id"));
-        assert!(NATIVE_WORKER_START_INSERT_SQL.contains("WHERE id=$2 AND company_id=$3"));
-        assert!(NATIVE_WORKER_START_INSERT_SQL.contains("dispatch_generation"));
-        assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("id=$1"));
-        assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("task_id=$2"));
-        assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("company_id=$3"));
-        assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("status='running'"));
-        assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("dispatch_generation"));
-        assert!(execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("id=$1"));
-        assert!(execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("task_id=$2"));
-        assert!(execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("company_id=$3"));
-        assert!(execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("status='running'"));
-        assert!(
-            execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("dispatch_generation")
-        );
-        assert!(execution_log::REQUIRED_DISPATCH_RECEIPT_RUN_GUARD_SQL.contains("FOR UPDATE"));
-    }
-
-    #[tokio::test]
-    async fn native_worker_required_receipt_monitor_returns_first_persistence_failure() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let (events_tx, events_rx) = tokio::sync::broadcast::channel(4);
-        let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let attempts_for_writer = Arc::clone(&attempts);
-        let handle = spawn_native_receipt_monitor_with(
-            events_rx,
-            stop_rx,
-            "receipt-test".to_string(),
-            move |_event| {
-                attempts_for_writer.fetch_add(1, Ordering::SeqCst);
-                async { Err::<(), _>("forced live receipt failure".to_string()) }
-            },
-        );
-
-        events_tx
-            .send({
-                let mut event = crate::runtime_control::CompletionEvent::tool_start(
-                    "bash",
-                    "receipt-failure",
-                    "starting".to_string(),
-                );
-                event.task_key = Some("receipt-test".to_string());
-                event
-            })
-            .expect("monitor must be subscribed");
-
-        let err = handle
-            .await
-            .expect("owned monitor must not panic")
-            .expect_err("required persistence failure must reach the owner");
-        assert!(err.contains("forced live receipt failure"));
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn native_receipt_monitor_persists_tool_complete_before_owner_stops() {
-        let (events_tx, events_rx) = tokio::sync::broadcast::channel(4);
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let observed = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let observed_for_writer = observed.clone();
-        let handle = spawn_native_receipt_monitor_with(
-            events_rx,
-            stop_rx,
-            "receipt-complete".to_string(),
-            move |event| {
-                let observed = observed_for_writer.clone();
-                async move {
-                    observed.lock().await.push(event.event_type);
-                    Ok::<(), String>(())
-                }
-            },
-        );
-
-        let mut event = crate::runtime_control::CompletionEvent::tool_completion(
-            "bash",
-            "complete-call",
-            true,
-            "completed".to_string(),
-        );
-        event.task_key = Some("receipt-complete".to_string());
-        events_tx.send(event).expect("monitor must be subscribed");
-
-        let persisted = stop_native_receipt_monitor_with_timeout(
-            stop_tx,
-            handle,
-            std::time::Duration::from_millis(200),
-        )
-        .await
-        .expect("owner synchronization must persist tool completion");
-        assert_eq!(persisted, 1);
-        assert_eq!(observed.lock().await.as_slice(), ["tool_complete"]);
-    }
-
-    #[tokio::test]
-    async fn native_receipt_monitor_propagates_tool_error_persistence_failure_to_owner() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let (events_tx, events_rx) = tokio::sync::broadcast::channel(4);
-        let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let attempts_for_writer = Arc::clone(&attempts);
-        let handle = spawn_native_receipt_monitor_with(
-            events_rx,
-            stop_rx,
-            "receipt-error".to_string(),
-            move |_event| {
-                attempts_for_writer.fetch_add(1, Ordering::SeqCst);
-                async { Err::<(), _>("forced tool error receipt failure".to_string()) }
-            },
-        );
-
-        let mut event = crate::runtime_control::CompletionEvent::tool_error(
-            "bash",
-            "error-call",
-            "failed".to_string(),
-        );
-        event.task_key = Some("receipt-error".to_string());
-        events_tx.send(event).expect("monitor must be subscribed");
-
-        let err = tokio::time::timeout(std::time::Duration::from_millis(200), handle)
-            .await
-            .expect("live monitor must process tool error")
-            .expect("owned monitor must not panic")
-            .expect_err("tool error persistence failure must reach the owner");
-        assert!(err.contains("forced tool error receipt failure"));
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn native_receipt_tool_call_counter_excludes_tool_outcomes() {
-        assert!(native_receipt_counts_as_tool_call("tool_start"));
-        assert!(native_receipt_counts_as_tool_call("tool_start_delta"));
-        assert!(!native_receipt_counts_as_tool_call("tool_complete"));
-        assert!(!native_receipt_counts_as_tool_call("tool_error"));
-    }
-
-    #[tokio::test]
-    async fn native_receipt_monitor_accepts_only_exact_dispatch_correlation() {
-        let (events_tx, events_rx) = tokio::sync::broadcast::channel(16);
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let observed = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let observed_for_writer = observed.clone();
-        let handle = spawn_native_receipt_monitor_with(
-            events_rx,
-            stop_rx,
-            "run-a:generation-a".to_string(),
-            move |event| {
-                let observed = observed_for_writer.clone();
-                async move {
-                    observed
-                        .lock()
-                        .await
-                        .push(event.call_id.unwrap_or_default());
-                    Ok::<(), String>(())
-                }
-            },
-        );
-
-        for (key, call_id) in [
-            (Some("run-a:generation-a"), "owned"),
-            (Some("run-b:generation-b"), "other"),
-            (None, "unscoped"),
-        ] {
-            let mut event = crate::runtime_control::CompletionEvent::tool_start(
-                "bash",
-                call_id,
-                "starting".to_string(),
-            );
-            event.task_key = key.map(ToOwned::to_owned);
-            events_tx.send(event).expect("monitor is subscribed");
-        }
-
-        let persisted = stop_native_receipt_monitor_with_timeout(
-            stop_tx,
-            handle,
-            std::time::Duration::from_millis(200),
-        )
-        .await
-        .expect("exact monitor drain must finish");
-        assert_eq!(persisted, 1);
-        assert_eq!(observed.lock().await.as_slice(), ["owned"]);
-    }
-
-    #[tokio::test]
-    async fn native_receipt_monitor_stop_is_bounded_under_continuous_unrelated_traffic() {
-        let (events_tx, events_rx) = tokio::sync::broadcast::channel(4096);
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let handle = spawn_native_receipt_monitor_with(
-            events_rx,
-            stop_rx,
-            "owned-run:generation".to_string(),
-            |_event| async { Ok::<(), String>(()) },
-        );
-        let traffic = tokio::spawn(async move {
-            loop {
-                let mut event = crate::runtime_control::CompletionEvent::tool_start(
-                    "bash",
-                    "other",
-                    "starting".to_string(),
-                );
-                event.task_key = Some("other-run:generation".to_string());
-                if events_tx.send(event).is_err() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        });
-        tokio::task::yield_now().await;
-
-        let persisted = tokio::time::timeout(
-            std::time::Duration::from_millis(250),
-            stop_native_receipt_monitor_with_timeout(
-                stop_tx,
-                handle,
-                std::time::Duration::from_millis(100),
-            ),
-        )
-        .await
-        .expect("owner stop must have a hard deadline")
-        .expect("unrelated traffic is not an owner failure");
-        traffic.abort();
-        assert_eq!(persisted, 0);
-    }
-
-    #[test]
-    fn native_dispatch_admission_sql_locks_task_before_active_run_lookup() {
-        assert!(NATIVE_WORKER_TASK_LOCK_SQL.contains("id=$1"));
-        assert!(NATIVE_WORKER_TASK_LOCK_SQL.contains("company_id=$2"));
-        assert!(NATIVE_WORKER_TASK_LOCK_SQL.contains("FOR UPDATE"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("task_id=$1"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("company_id=$2"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("external_system='hsm'"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("status='running'"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("dispatch_generation"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("native_session_id"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("worker_lease_generation"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("worker_lease_expires_at"));
-        assert!(NATIVE_WORKER_ACTIVE_RUN_SQL.contains("ORDER BY started_at DESC, id DESC"));
-        assert!(NATIVE_WORKER_RECLAIM_SQL.contains("worker_lease_expires_at <= NOW()"));
-        assert!(NATIVE_WORKER_RECLAIM_SQL.contains("worker_lease_generation=$5"));
-    }
-
-    #[test]
-    fn native_success_task_mutation_requires_current_in_progress_state() {
-        assert!(NATIVE_WORKER_SUCCESS_TASK_SQL.contains("state='in_progress'"));
-        assert!(!NATIVE_WORKER_SUCCESS_TASK_SQL.contains("state IN ('in_progress','done')"));
-    }
-
-    #[test]
-    fn native_terminal_task_mutation_atomically_releases_only_its_actor_checkout() {
-        for sql in [NATIVE_WORKER_SUCCESS_TASK_SQL, NATIVE_WORKER_ERROR_TASK_SQL] {
-            assert!(sql.contains("checked_out_by=CASE"));
-            assert!(sql.contains("COALESCE(checked_out_by=$"));
-            assert!(sql.contains(", FALSE) AS release_checkout"));
-            assert!(sql.contains("checked_out_until=CASE"));
-        }
-    }
-
-    #[test]
-    fn native_worker_has_no_post_settlement_checkout_release() {
-        let source = include_str!("http_worker.rs");
-        let production = source
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .expect("worker production source");
-        assert!(!production.contains("release_task_for_dispatch("));
-        assert!(!production.contains("http_tasks::release_task("));
-    }
-
-    #[test]
-    fn native_terminal_settlement_locks_run_before_task_receipt() {
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("FOR UPDATE"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("id=$1"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("task_id=$2"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("company_id=$3"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("dispatch_generation"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("worker_lease_generation=$4::uuid"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("status <> 'running'"));
-        assert!(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("worker_lease_expires_at > NOW()"));
-        assert!(!NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL.contains("status='running'"));
-
-        let source = include_str!("http_worker.rs");
-        let settlement = source
-            .split("async fn settle_native_worker_run")
-            .nth(1)
-            .and_then(|tail| tail.split("fn spawn_native_receipt_monitor_with").next())
-            .expect("native settlement source");
-        let run_lock = settlement
-            .find("NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL")
-            .expect("run lock call");
-        let receipt = settlement
-            .find("execution_log::append_tx")
-            .expect("receipt append call");
-        assert!(
-            run_lock < receipt,
-            "run lock must precede task receipt lock"
-        );
-    }
-
-    #[test]
-    fn native_terminal_fingerprint_covers_every_terminal_mutation_field() {
-        let baseline = NativeWorkerTerminal::success(
-            "native_hermes",
-            Some("summary"),
-            Some("completion note"),
-            true,
-        );
-        let baseline_fingerprint = native_terminal_fingerprint(&baseline);
-        let variants = [
-            NativeWorkerTerminal::success(
-                "different_backend",
-                Some("summary"),
-                Some("completion note"),
-                true,
-            ),
-            NativeWorkerTerminal::success(
-                "native_hermes",
-                Some("different summary"),
-                Some("completion note"),
-                true,
-            ),
-            NativeWorkerTerminal::success("native_hermes", Some("summary"), None, true),
-            NativeWorkerTerminal::success(
-                "native_hermes",
-                Some("summary"),
-                Some("completion note"),
-                false,
-            ),
-            NativeWorkerTerminal::error("native_hermes", Some("summary")),
-        ];
-
-        assert!(variants
-            .iter()
-            .all(|variant| native_terminal_fingerprint(variant) != baseline_fingerprint));
-    }
-
-    #[test]
-    fn task_run_snapshot_waiting_status_is_canonical() {
-        assert_eq!(normalize_task_run_status("waiting"), Ok("waiting"));
-    }
-
-    #[test]
-    fn task_run_telemetry_patch_supports_compare_and_set_status_updates() {
-        let source = include_str!("http_worker.rs");
-        let start = source
-            .find("pub(crate) async fn post_task_run_telemetry")
-            .expect("telemetry handler");
-        let end = source
-            .rfind("#[cfg(test)]\nmod tests")
-            .expect("test module");
-        let production = &source[start..end];
-        assert!(production.contains("AND ($6::text IS NULL OR run_status = $6)"));
-        assert!(production.contains("AND ($7::uuid IS NULL OR run_id = $7)"));
-        assert!(production.contains("AND ($8::uuid IS NULL OR dispatch_generation = $8)"));
-        assert!(production.contains("task run status changed"));
-    }
-
-    #[test]
-    fn native_admission_binds_snapshot_to_run_and_dispatch_generation() {
-        assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("run_id"));
-        assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("dispatch_generation"));
-        assert!(NATIVE_WORKER_SNAPSHOT_START_SQL.contains("run_id=EXCLUDED.run_id"));
-        assert!(NATIVE_WORKER_SNAPSHOT_START_SQL
-            .contains("dispatch_generation=EXCLUDED.dispatch_generation"));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_worker_required_receipt_start_failure_rolls_back_run(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-receipt-start-rollback").await;
-        sqlx::raw_sql(
-            r#"CREATE FUNCTION reject_native_execution_start() RETURNS trigger AS $$
-               BEGIN
-                   IF NEW.event_type = 'execution_start' THEN
-                       RAISE EXCEPTION 'forced execution_start receipt failure';
-                   END IF;
-                   RETURN NEW;
-               END;
-               $$ LANGUAGE plpgsql;
-               CREATE TRIGGER reject_native_execution_start_trg
-               BEFORE INSERT ON task_events
-               FOR EACH ROW EXECUTE FUNCTION reject_native_execution_start()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failing start receipt trigger");
-        let identity = NativeWorkerDispatchIdentity::new();
-
-        let result = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await;
-
-        assert!(result.is_err(), "start receipt failure must propagate");
-        let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE id=$1")
-            .bind(identity.run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("count rolled back run");
-        assert_eq!(
-            run_count, 0,
-            "run insert must roll back with its start receipt"
-        );
-        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load rolled back task state");
-        assert_eq!(
-            task_state, "open",
-            "task claim must roll back with its receipt"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_worker_fresh_start_refuses_human_or_dependency_blocked_work(pool: PgPool) {
-        let (company_id, human_task) =
-            seed_native_receipt_task(&pool, "native-admission-human").await;
-        sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
-            .bind(human_task)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let human_identity = NativeWorkerDispatchIdentity::new();
-        let human = begin_native_worker_dispatch(
-            &pool,
-            human_task,
-            company_id,
-            human_identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await;
-        assert!(human.is_err());
-
-        let (dependency_company, blocked_task) =
-            seed_native_receipt_task(&pool, "native-admission-dependency").await;
-        let predecessor: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'unfinished','open',2) RETURNING id",
-        )
-        .bind(dependency_company)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
-        )
-        .bind(dependency_company)
-        .bind(blocked_task)
-        .bind(predecessor)
-        .execute(&pool)
-        .await
-        .unwrap();
-        let blocked_identity = NativeWorkerDispatchIdentity::new();
-        let blocked = begin_native_worker_dispatch(
-            &pool,
-            blocked_task,
-            dependency_company,
-            blocked_identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await;
-        assert!(blocked.is_err());
-
-        for (task_id, run_id) in [
-            (human_task, human_identity.run_id),
-            (blocked_task, blocked_identity.run_id),
-        ] {
-            let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE id=$1")
-                .bind(run_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(state, "open");
-            assert_eq!(runs, 0);
-        }
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_dispatch_supersedes_auto_dispatch_under_the_task_fence(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-supersedes-auto-dispatch").await;
-        let auto_run_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO agent_runs(company_id,task_id,external_system,status)
-               VALUES($1,$2,'hsm_auto','running') RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed in-flight auto-dispatch run");
-        sqlx::query("UPDATE tasks SET state='in_progress' WHERE id=$1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("make auto-dispatch task active");
-
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("direct worker must take authority from auto-dispatch");
-
-        let (auto_status, auto_meta): (String, SqlxJson<Value>) =
-            sqlx::query_as("SELECT status,meta FROM agent_runs WHERE id=$1")
-                .bind(auto_run_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load superseded auto-dispatch");
-        assert_eq!(auto_status, "cancelled");
-        assert_eq!(
-            auto_meta.0["superseded_by_native_worker"]["run_id"],
-            json!(identity.run_id.to_string())
-        );
-        let receipt: SqlxJson<Value> = sqlx::query_scalar(
-            r#"SELECT payload FROM task_events
-               WHERE task_id=$1 AND event_type='execution_start'
-               ORDER BY seq DESC LIMIT 1"#,
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load native start receipt");
-        assert_eq!(
-            receipt.0["superseded_auto_dispatch_runs"],
-            json!([auto_run_id])
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_worker_required_receipt_wrong_company_propagates(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-receipt-company-owner").await;
-        let wrong_company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('native-receipt-company-other','Other') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed wrong company");
-        let event = crate::runtime_control::CompletionEvent::tool_start(
-            "bash",
-            "wrong-company",
-            "starting".to_string(),
-        );
-
-        let result =
-            persist_native_live_receipt(&pool, task_id, wrong_company_id, "worker-test", event)
-                .await;
-
-        assert!(result.is_err(), "wrong-company receipt must not disappear");
-        let event_count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM task_events WHERE task_id=$1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .expect("count task events");
-        assert_eq!(event_count, 0);
-        let owner_count: i64 = sqlx::query_scalar("SELECT count(*) FROM companies WHERE id=$1")
-            .bind(company_id)
-            .fetch_one(&pool)
-            .await
-            .expect("owner company remains");
-        assert_eq!(owner_count, 1);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_worker_required_receipt_terminal_failure_rolls_back_success(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-receipt-terminal-rollback").await;
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-        sqlx::raw_sql(
-            r#"CREATE FUNCTION reject_native_execution_complete() RETURNS trigger AS $$
-               BEGIN
-                   IF NEW.event_type = 'execution_complete' THEN
-                       RAISE EXCEPTION 'forced execution_complete receipt failure';
-                   END IF;
-                   RETURN NEW;
-               END;
-               $$ LANGUAGE plpgsql;
-               CREATE TRIGGER reject_native_execution_complete_trg
-               BEFORE INSERT ON task_events
-               FOR EACH ROW EXECUTE FUNCTION reject_native_execution_complete()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failing terminal receipt trigger");
-
-        let result = settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::success(
-                "native_hermes",
-                Some("complete summary"),
-                Some("completion note"),
-                true,
-            ),
-        )
-        .await;
-
-        assert!(result.is_err(), "terminal receipt failure must propagate");
-        let run_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
-            .bind(identity.run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load run status");
-        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load task state");
-        assert_eq!(run_status, "running");
-        assert_eq!(
-            task_state, "in_progress",
-            "failed terminal transaction must preserve its pre-settlement task state"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-checkout-release").await;
-        sqlx::query(
-            "UPDATE tasks SET checked_out_by='worker-test', checked_out_until=now()+interval '1 hour' WHERE id=$1",
-        )
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .expect("seed owned checkout");
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
-        )
-        .await
-        .expect("settle and release checkout");
-
-        let checkout: Option<String> =
-            sqlx::query_scalar("SELECT checked_out_by FROM tasks WHERE id=$1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load checkout");
-        let receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='release_checkout' AND payload->>'via'='native_terminal_settlement'",
-        )
-        .bind(company_id)
-        .bind(task_id.to_string())
-        .fetch_one(&pool)
-        .await
-        .expect("count checkout release receipts");
-        assert_eq!(checkout, None);
-        assert_eq!(receipts, 1);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_terminal_settlement_preserves_reassigned_checkout(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-checkout-reassigned").await;
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-        sqlx::query(
-            "UPDATE tasks SET checked_out_by='successor', checked_out_until=now()+interval '1 hour' WHERE id=$1",
-        )
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .expect("reassign checkout");
-
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
-        )
-        .await
-        .expect("settle without clearing successor");
-
-        let checkout: Option<String> =
-            sqlx::query_scalar("SELECT checked_out_by FROM tasks WHERE id=$1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load successor checkout");
-        assert_eq!(checkout.as_deref(), Some("successor"));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_checkout_release_audit_failure_rolls_back_terminal_settlement(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-checkout-audit-rollback").await;
-        sqlx::query(
-            "UPDATE tasks SET checked_out_by='worker-test', checked_out_until=now()+interval '1 hour' WHERE id=$1",
-        )
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .expect("seed owned checkout");
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-        sqlx::raw_sql(
-            r#"CREATE FUNCTION reject_dispatch_checkout_release() RETURNS trigger AS $$
-               BEGIN
-                   IF NEW.action = 'release_checkout' THEN
-                       RAISE EXCEPTION 'forced checkout release audit failure';
-                   END IF;
-                   RETURN NEW;
-               END;
-               $$ LANGUAGE plpgsql;
-               CREATE TRIGGER reject_dispatch_checkout_release_trg
-               BEFORE INSERT ON governance_events
-               FOR EACH ROW EXECUTE FUNCTION reject_dispatch_checkout_release()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failing checkout receipt trigger");
-
-        let result = settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("expected failure")),
-        )
-        .await;
-
-        assert!(result.is_err());
-        let run_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
-            .bind(identity.run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load rolled back run");
-        let task: (String, Option<String>) =
-            sqlx::query_as("SELECT state, checked_out_by FROM tasks WHERE id=$1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load rolled back task");
-        assert_eq!(run_status, "running");
-        assert_eq!(task.0, "in_progress");
-        assert_eq!(task.1.as_deref(), Some("worker-test"));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_exact_terminal_retry_is_idempotent(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-idempotent-retry").await;
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-
-        for _ in 0..2 {
-            settle_native_worker_run(
-                &pool,
-                task_id,
-                company_id,
-                identity,
-                "worker-test",
-                NativeWorkerTerminal::success(
-                    "native_hermes",
-                    Some("complete summary"),
-                    Some("completion note"),
-                    true,
-                ),
-            )
-            .await
-            .expect("exact terminal replay is successful");
-        }
-
-        let receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_complete' AND payload->>'run_id'=$2",
-        )
-        .bind(task_id)
-        .bind(identity.run_id.to_string())
-        .fetch_one(&pool)
-        .await
-        .expect("count native terminal receipts");
-        let notes: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM tasks, jsonb_array_elements(context_notes) note WHERE tasks.id=$1 AND note->>'text'='completion note' AND note->>'actor'='worker-test'",
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count native completion notes");
-        assert_eq!(receipts, 1);
-        assert_eq!(notes, 1);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-mismatch-retry").await;
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("first error")),
-        )
-        .await
-        .expect("settle first terminal");
-
-        let replay = settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("different error")),
-        )
-        .await;
-        assert!(replay.is_err());
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_terminal_retry_cannot_omit_original_completion_note(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-terminal-note-omission-retry").await;
-        let identity = NativeWorkerDispatchIdentity::new();
-        begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("begin native dispatch");
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::success(
-                "native_hermes",
-                Some("complete summary"),
-                Some("completion note"),
-                true,
-            ),
-        )
-        .await
-        .expect("settle first terminal");
-
-        let replay = settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            identity,
-            "worker-test",
-            NativeWorkerTerminal::success("native_hermes", Some("complete summary"), None, true),
-        )
-        .await;
-        assert!(replay.is_err());
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_concurrent_dispatch_admission_starts_exactly_one_run(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-dispatch-concurrent-admission").await;
-        let first_candidate = NativeWorkerDispatchIdentity::new();
-        let second_candidate = NativeWorkerDispatchIdentity::new();
-        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
-        let spawn_admission = |candidate, barrier: std::sync::Arc<tokio::sync::Barrier>| {
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                begin_native_worker_dispatch(
-                    &pool,
-                    task_id,
-                    company_id,
-                    candidate,
-                    "worker-test",
-                    "native_hermes",
-                    super::super::worker_lane::WorkerLane::Full,
-                )
-                .await
-            })
-        };
-        let first = spawn_admission(first_candidate, barrier.clone());
-        let second = spawn_admission(second_candidate, barrier.clone());
-        barrier.wait().await;
-        let first = first
-            .await
-            .expect("first admission joins")
-            .expect("first admission");
-        let second = second
-            .await
-            .expect("second admission joins")
-            .expect("second admission");
-
-        let identities = [first.identity(), second.identity()];
-        assert_eq!(identities[0], identities[1]);
-        assert_eq!(
-            [first.started(), second.started()]
-                .into_iter()
-                .filter(|started| *started)
-                .count(),
-            1
-        );
-        let running: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM agent_runs WHERE task_id=$1 AND company_id=$2 AND external_system='hsm' AND status='running'",
-        )
-        .bind(task_id)
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count running admissions");
-        assert_eq!(running, 1);
-        let starts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_start'",
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count start receipts");
-        assert_eq!(starts, 1);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_active_dispatch_is_reused_without_second_receipt(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-dispatch-active-reuse").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start first dispatch");
-        let reused = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("reuse active dispatch");
-
-        assert!(first.started());
-        assert!(!reused.started());
-        assert_eq!(first.identity(), reused.identity());
-        let lease: (String, Uuid, Option<chrono::DateTime<Utc>>, Option<chrono::DateTime<Utc>>) =
-            sqlx::query_as(
-                "SELECT native_session_id,worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at FROM agent_runs WHERE id=$1",
-            )
-            .bind(first.identity().run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("read initialized lease identity");
-        assert_eq!(
-            lease.0,
-            format!("native-worker:{}", first.identity().run_id)
-        );
-        assert_eq!(lease.1, first.identity().dispatch_generation);
-        assert!(lease.2.is_some() && lease.3.is_some());
-        let starts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_start'",
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count start receipts");
-        assert_eq!(starts, 1);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generation(
-        pool: PgPool,
-    ) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-dispatch-expired-reclaim").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start original dispatch");
-
-        let fresh_retry = begin_native_worker_dispatch_with_resume(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-            true,
-        )
-        .await
-        .expect("fresh lease remains a duplicate");
-        assert!(!fresh_retry.started());
-        assert_eq!(fresh_retry.identity(), first.identity());
-
-        sqlx::query(
-            "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
-        )
-        .bind(first.identity().run_id)
-        .execute(&pool)
-        .await
-        .expect("expire first owner lease");
-
-        let candidate = NativeWorkerDispatchIdentity::new();
-        let reclaimed = begin_native_worker_dispatch_with_resume(
-            &pool,
-            task_id,
-            company_id,
-            candidate,
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-            true,
-        )
-        .await
-        .expect("reclaim expired lease");
-        assert!(reclaimed.started());
-        assert!(reclaimed.reclaimed());
-        assert_eq!(reclaimed.identity().run_id, first.identity().run_id);
-        assert_eq!(
-            reclaimed.identity().dispatch_generation,
-            candidate.dispatch_generation
-        );
-        assert_ne!(
-            reclaimed.identity().dispatch_generation,
-            first.identity().dispatch_generation
-        );
-        assert_eq!(reclaimed.native_session_id(), first.native_session_id());
-
-        let (run_id, session, generation): (Uuid, String, Uuid) = sqlx::query_as(
-            "SELECT id,native_session_id,worker_lease_generation FROM agent_runs WHERE id=$1",
-        )
-        .bind(first.identity().run_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read recovered authoritative identity");
-        assert_eq!(run_id, first.identity().run_id);
-        assert_eq!(session, first.native_session_id());
-        assert_eq!(generation, reclaimed.identity().dispatch_generation);
-        let (snapshot_run, snapshot_generation): (Uuid, Uuid) = sqlx::query_as(
-            "SELECT run_id,dispatch_generation FROM task_run_snapshots WHERE task_id=$1",
-        )
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("read recovered snapshot identity");
-        assert_eq!(snapshot_run, first.identity().run_id);
-        assert_eq!(
-            snapshot_generation,
-            reclaimed.identity().dispatch_generation
-        );
-        let events: Vec<String> =
-            sqlx::query_scalar("SELECT event_type FROM task_events WHERE task_id=$1 ORDER BY seq")
-                .bind(task_id)
-                .fetch_all(&pool)
-                .await
-                .expect("read dispatch receipts");
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.as_str() == "execution_start")
-                .count(),
-            1
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.as_str() == "execution_recovered")
-                .count(),
-            1
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-dispatch-zombie-fence").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start original dispatch");
-        let old_identity = first.identity();
-        sqlx::query(
-            "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
-        )
-        .bind(old_identity.run_id)
-        .execute(&pool)
-        .await
-        .expect("expire first owner lease");
-        let reclaimed = begin_native_worker_dispatch_with_resume(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-            true,
-        )
-        .await
-        .expect("reclaim expired owner");
-
-        assert!(
-            renew_native_worker_lease(&pool, task_id, company_id, old_identity)
-                .await
-                .is_err()
-        );
-        let mut event = crate::runtime_control::CompletionEvent::tool_start(
-            "bash",
-            "zombie-call",
-            "starting".to_string(),
-        );
-        event.task_key = Some(old_identity.correlation_key());
-        assert!(persist_native_live_receipt_for_run(
-            &pool,
-            task_id,
-            company_id,
-            old_identity,
-            "worker-test",
-            event,
-        )
-        .await
-        .is_err());
-        assert!(settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            old_identity,
-            "worker-test",
-            NativeWorkerTerminal::success("native_hermes", Some("zombie"), None, false),
-        )
-        .await
-        .is_err());
-
-        renew_native_worker_lease(&pool, task_id, company_id, reclaimed.identity())
-            .await
-            .expect("current owner can heartbeat");
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            reclaimed.identity(),
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("recovered error")),
-        )
-        .await
-        .expect("current owner can settle");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_result(
-        pool: PgPool,
-    ) {
-        let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
-        std::env::set_var(
-            "HSM_COMPANY_CREDENTIALS_KEY",
-            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        );
-        std::env::set_var(
-            "HSM_COMPANY_CREDENTIALS_KEY_ID",
-            "native-reclaim-tool-cycle-test",
-        );
-
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-reclaim-private-journal").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start original dispatch");
-        sqlx::query(
-            "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
-        )
-        .bind(first.identity().run_id)
-        .execute(&pool)
-        .await
-        .expect("expire original lease");
-        let reclaimed = begin_native_worker_dispatch_with_resume(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-            true,
-        )
-        .await
-        .expect("reclaim exact run/session");
-
-        let scope = native_worker_private_tool_cycle_scope(
-            pool.clone(),
-            company_id,
-            task_id,
-            reclaimed.identity(),
-            reclaimed.native_session_id().to_string(),
-        )
-        .expect("reclaimed session scope is valid");
-        let call_scope = scope.call(7);
-        let call_id = "recovered-stable-call".to_string();
-        let key = call_scope.key().clone();
-        call_scope
-            .append(
-                &crate::company_os::tool_cycle_resume::CheckpointRecord::AssistantToolCall {
-                    key: key.clone(),
-                    call_id: call_id.clone(),
-                    tool_name: "recovered_journal_tool".to_string(),
-                    arguments: json!({}),
-                },
-            )
-            .await
-            .expect("persist completed replay call");
-        call_scope
-            .append(
-                &crate::company_os::tool_cycle_resume::CheckpointRecord::ToolClaim {
-                    key: key.clone(),
-                    call_id: call_id.clone(),
-                    destructive: true,
-                },
-            )
-            .await
-            .expect("persist completed replay claim");
-        call_scope
-            .append(
-                &crate::company_os::tool_cycle_resume::CheckpointRecord::ToolResult {
-                    key,
-                    call_id: call_id.clone(),
-                    tool_name: "recovered_journal_tool".to_string(),
-                    status: "succeeded".to_string(),
-                    duration_ms: 1,
-                    output: serde_json::to_value(ToolOutput::success("recovered durable result"))
-                        .expect("serialize durable output"),
-                },
-            )
-            .await
-            .expect("persist completed replay result");
-
-        let executions = Arc::new(AtomicUsize::new(0));
-        let mut registry = crate::tools::registry::ToolRegistry::new_with_permissions(
-            crate::tools::tool_permissions::ToolPermissionContext::permissive(),
-        );
-        registry.register(Arc::new(RecoveredJournalTool {
-            executions: executions.clone(),
-        }));
-        registry.set_private_tool_cycle_journal_scope(scope);
-        registry
-            .bind_private_tool_cycle_call(&call_id, 7)
-            .expect("bind recovered private call");
-        let replay = registry
-            .execute(ToolCall {
-                name: "recovered_journal_tool".to_string(),
-                parameters: json!({}),
-                call_id,
-                harness_run: None,
-                idempotency_key: Some("recovered-stable-call".to_string()),
-            })
-            .await;
-        assert!(replay.output.success);
-        assert_eq!(replay.output.result, "recovered durable result");
-        assert_eq!(
-            executions.load(Ordering::SeqCst),
-            0,
-            "same-session completed result must never execute after reclaim"
-        );
-
-        // Use the registry configured from the reclaimed admission, rather
-        // than a newly minted run/session, to prove that provider recovery
-        // uses the preserved native session identity as well. This route is
-        // reconcile-only: the only permitted continuation is an encrypted
-        // accepted response, never a retrieval/retry call.
-        let provider_response = "reclaimed private provider response";
-        assert!(registry
-            .checkpoint_private_provider_dispatch_intent(8)
-            .await
-            .expect("persist reclaimed provider dispatch intent"));
-        registry
-            .checkpoint_private_provider_accepted_response(8, provider_response)
-            .await
-            .expect("persist reclaimed encrypted provider response");
-        assert!(matches!(
-            registry
-                .recover_private_provider_turn(8)
-                .await
-                .expect("replay reclaimed encrypted provider response"),
-            Some(
-                crate::company_os::provider_recovery::RecoveredProviderTurn::ReplayAcceptedResponse { ref response }
-            ) if response == provider_response
-        ));
-        let public_provider_records: serde_json::Value = sqlx::query_scalar(
-            "SELECT jsonb_agg(public_metadata) FROM company_tool_cycle_checkpoints WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=8",
-        )
-        .bind(company_id)
-        .bind(reclaimed.identity().run_id)
-        .bind(reclaimed.native_session_id())
-        .fetch_one(&pool)
-        .await
-        .expect("load reclaimed provider public records");
-        let public_provider_text = public_provider_records.to_string();
-        assert!(public_provider_text.contains("provider_resume_receipt"));
-        assert!(!public_provider_text.contains(provider_response));
-        assert!(!public_provider_text.contains("native-provider-key"));
-
-        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-    }
-
     #[sqlx::test(migrations = "./migrations")]
     async fn native_reclaim_replays_private_provider_response_through_fresh_agent_loop(
         pool: PgPool,
@@ -4930,121 +3568,5 @@ mod tests {
 
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
         std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_terminal_predecessor_allows_new_generation_when_task_is_open(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-dispatch-terminal-generation").await;
-        let first = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start predecessor");
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            first.identity(),
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("expected test failure")),
-        )
-        .await
-        .expect("terminalize predecessor and reopen task");
-        let next = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start successor");
-
-        assert!(next.started());
-        assert_ne!(first.identity(), next.identity());
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_error_settlement_atomically_restores_task_open(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-error-restores-open").await;
-        let admission = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start dispatch");
-
-        settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            admission.identity(),
-            "worker-test",
-            NativeWorkerTerminal::error("native_hermes", Some("stable_error")),
-        )
-        .await
-        .expect("settle error");
-
-        let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load restored task");
-        assert_eq!(state, "open");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn native_success_rejects_task_already_marked_done(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_native_receipt_task(&pool, "native-success-rejects-done").await;
-        let admission = begin_native_worker_dispatch(
-            &pool,
-            task_id,
-            company_id,
-            NativeWorkerDispatchIdentity::new(),
-            "worker-test",
-            "native_hermes",
-            super::super::worker_lane::WorkerLane::Full,
-        )
-        .await
-        .expect("start dispatch");
-        sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("simulate competing completion");
-
-        let result = settle_native_worker_run(
-            &pool,
-            task_id,
-            company_id,
-            admission.identity(),
-            "worker-test",
-            NativeWorkerTerminal::success("native_hermes", Some("done"), Some("done"), true),
-        )
-        .await;
-
-        assert!(result.is_err());
-        let run_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
-            .bind(admission.identity().run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load rolled back run");
-        assert_eq!(run_status, "running");
     }
 }

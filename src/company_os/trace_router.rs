@@ -529,6 +529,7 @@ pub async fn export_traces_jsonl(
                   error_taxonomy, prompt_hash, context_snapshot
            FROM agent_run_traces
            WHERE company_id = $1
+             AND outcome <> 'settlement_pending'
              AND created_at > now() - make_interval(days => $2)
            ORDER BY created_at DESC
            LIMIT 5000"#,

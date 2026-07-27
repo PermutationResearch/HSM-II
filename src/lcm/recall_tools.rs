@@ -195,6 +195,8 @@ impl ToolHandler for LcmSearchTool {
 #[derive(Debug, Clone)]
 pub struct TraceRecallTool {
     pool: sqlx::PgPool,
+    /// Immutable tenant scope supplied by the server, never by tool arguments.
+    company_id: Uuid,
     /// Default trace_id (current run). Can be overridden per call via args.
     default_trace_id: Option<Uuid>,
 }
@@ -223,13 +225,14 @@ impl ToolHandler for TraceRecallTool {
             })
         });
 
-        let all_steps = trace_store::load_trace_steps(&self.pool, trace_id)
-            .await
-            .map_err(|error| {
-                ToolError::ExecutionError(format!(
-                    "failed to load trace steps for trace_id={trace_id}: {error}"
-                ))
-            })?;
+        let all_steps =
+            trace_store::load_trace_steps_for_company(&self.pool, self.company_id, trace_id)
+                .await
+                .map_err(|error| {
+                    ToolError::ExecutionError(format!(
+                        "failed to load trace steps for trace_id={trace_id}: {error}"
+                    ))
+                })?;
 
         if all_steps.is_empty() {
             return Ok(format!(
@@ -366,11 +369,30 @@ fn trace_recall_schema() -> Value {
 /// Construct the three LCM retrieval tools ready to register with `AgentLoop`.
 ///
 /// - `lcm`    — shared LCM context for DAG-backed recall and search
-/// - `pool`   — Postgres pool for trace_recall (`None` skips that tool)
+/// - `pool`   — retained for compatibility; unscoped construction omits trace_recall
 /// - `run_id` — current run's trace_id used as default in trace_recall
 pub fn make_recall_tools(
     lcm: Arc<RwLock<LcmContext>>,
     pool: Option<sqlx::PgPool>,
+    run_id: Option<Uuid>,
+) -> Vec<Tool> {
+    make_recall_tools_scoped(lcm, pool, None, run_id)
+}
+
+/// Build recall tools with immutable company scope for model-facing trace recall.
+pub fn make_recall_tools_for_company(
+    lcm: Arc<RwLock<LcmContext>>,
+    pool: Option<sqlx::PgPool>,
+    company_id: Uuid,
+    run_id: Option<Uuid>,
+) -> Vec<Tool> {
+    make_recall_tools_scoped(lcm, pool, Some(company_id), run_id)
+}
+
+fn make_recall_tools_scoped(
+    lcm: Arc<RwLock<LcmContext>>,
+    pool: Option<sqlx::PgPool>,
+    company_id: Option<Uuid>,
     run_id: Option<Uuid>,
 ) -> Vec<Tool> {
     let mut tools = vec![
@@ -396,7 +418,7 @@ pub fn make_recall_tools(
         },
     ];
 
-    if let Some(pool) = pool {
+    if let (Some(pool), Some(company_id)) = (pool, company_id) {
         tools.push(Tool {
             name: "trace_recall".into(),
             description:
@@ -406,6 +428,7 @@ pub fn make_recall_tools(
             parameters: trace_recall_schema(),
             handler: Arc::new(TraceRecallTool {
                 pool,
+                company_id,
                 default_trace_id: run_id,
             }),
         });
@@ -423,6 +446,67 @@ mod tests {
     use crate::lcm::storage::MemoryStorage;
     use crate::lcm::DagNode;
     use chrono::Utc;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn trace_recall_refuses_a_foreign_company_trace_id(pool: sqlx::PgPool) {
+        let company_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-recall-tenant-a','Trace recall tenant A') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let company_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-recall-tenant-b','Trace recall tenant B') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,actor,prompt_hash,outcome) VALUES($1,'worker','tenant-a','success') RETURNING id",
+        )
+        .bind(company_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,actor,prompt_hash,outcome) VALUES($1,'worker','tenant-b','success') RETURNING id",
+        )
+        .bind(company_b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_trace_steps(trace_id,turn,step_kind,output) VALUES($1,1,'tool_end',$2)",
+        )
+        .bind(trace_a)
+        .bind(sqlx::types::Json(json!({"result":"tenant-a-visible"})))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_trace_steps(trace_id,turn,step_kind,output) VALUES($1,1,'tool_end',$2)",
+        )
+        .bind(trace_b)
+        .bind(sqlx::types::Json(json!({"result":"tenant-b-secret"})))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let tool = TraceRecallTool {
+            pool,
+            company_id: company_a,
+            default_trace_id: Some(trace_a),
+        };
+        let own = tool.execute(&json!({})).await.unwrap();
+        assert!(own.contains("tenant-a-visible"));
+
+        let foreign = tool
+            .execute(&json!({"trace_id": trace_b.to_string()}))
+            .await
+            .unwrap();
+        assert!(foreign.contains("No trace steps found"));
+        assert!(!foreign.contains("tenant-b-secret"));
+    }
 
     #[tokio::test]
     async fn recall_renders_admission_receipt_for_pointer_nodes() {

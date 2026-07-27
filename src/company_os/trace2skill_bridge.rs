@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::env_flags;
@@ -214,31 +214,186 @@ fn build_proposed_body(
     out
 }
 
-/// Update promotions waiting on a verification re-run when the task trace flushes.
-pub async fn record_re_run_outcome(pool: &PgPool, task_id: Uuid, trace_id: Uuid, outcome: &str) {
+/// Update a promotion waiting on this exact verification run.
+///
+/// The claimed timestamp rejects traces from an earlier run of the same task. A
+/// fresh claim without an expected run binding is a transient launch race, not
+/// a definitive no-match: callers must retry after the launch transaction binds
+/// `re_run_expected_run_id`.
+pub(crate) async fn record_re_run_outcome_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+    trace_id: Uuid,
+    trace_created_at: chrono::DateTime<chrono::Utc>,
+    outcome: &str,
+) -> Result<&'static str, sqlx::Error> {
     let normalized = if outcome == "success" {
         "success"
     } else {
         "error"
     };
-    let _ = sqlx::query(
+    let updated = sqlx::query(
         r#"UPDATE trace_skill_promotions
-           SET re_run_trace_id = $2,
-               re_run_outcome = $3,
+           SET re_run_trace_id = $4,
+               re_run_outcome = $6,
                re_run_at = now(),
                updated_at = now()
-           WHERE re_run_task_id = $1
+           WHERE company_id = $1
+             AND re_run_task_id = $2
+             AND re_run_expected_run_id = $3
              AND status = 'proposed'
-             AND re_run_outcome IS NULL"#,
+             AND re_run_outcome IS NULL
+             AND re_run_claimed_at <= $5
+             AND EXISTS (
+                   SELECT 1 FROM tasks task
+                   WHERE task.id = trace_skill_promotions.re_run_task_id
+                     AND task.company_id = trace_skill_promotions.company_id
+             )
+             AND EXISTS (
+                   SELECT 1 FROM agent_runs run
+                   WHERE run.id = $3
+                     AND run.company_id = trace_skill_promotions.company_id
+                     AND run.task_id = trace_skill_promotions.re_run_task_id
+             )"#,
     )
+    .bind(company_id)
     .bind(task_id)
+    .bind(run_id)
     .bind(trace_id)
+    .bind(trace_created_at)
     .bind(normalized)
-    .execute(pool)
-    .await;
+    .execute(&mut **tx)
+    .await?;
+
+    if updated.rows_affected() > 0 {
+        return Ok("updated");
+    }
+
+    let expected_run_binding_pending: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM trace_skill_promotions promotion
+               JOIN tasks task
+                 ON task.id = promotion.re_run_task_id
+                AND task.company_id = promotion.company_id
+               WHERE promotion.company_id = $1
+                 AND promotion.re_run_task_id = $2
+                 AND promotion.status = 'proposed'
+                 AND promotion.re_run_outcome IS NULL
+                 AND promotion.re_run_claimed_at <= $3
+                 AND promotion.re_run_expected_run_id IS NULL
+           )"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(trace_created_at)
+    .fetch_one(&mut **tx)
+    .await?;
+    if expected_run_binding_pending {
+        return Err(sqlx::Error::Protocol(
+            "trace rerun expected-run binding pending".into(),
+        ));
+    }
+
+    Ok("no_match")
 }
 
-/// Create a trace-skill proposal row after trace flush (inert until verifier approves).
+/// Compatibility wrapper for complete traces written outside a caller-owned transaction.
+pub async fn record_re_run_outcome(
+    pool: &PgPool,
+    task_id: Uuid,
+    trace_id: Uuid,
+    outcome: &str,
+) -> Result<&'static str, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let trace: Option<(Uuid, Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        r#"SELECT company_id, run_id, created_at
+           FROM agent_run_traces
+           WHERE id = $1 AND task_id = $2"#,
+    )
+    .bind(trace_id)
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let disposition = match trace {
+        Some((company_id, run_id, created_at)) => {
+            record_re_run_outcome_tx(
+                &mut tx, company_id, task_id, run_id, trace_id, created_at, outcome,
+            )
+            .await?
+        }
+        None => "no_match",
+    };
+    tx.commit().await?;
+    Ok(disposition)
+}
+
+/// Create a trace-skill proposal after trace flush (inert until verifier approval).
+///
+/// Feature decisions are frozen by the caller so a retry cannot change meaning
+/// when process environment changes between attempts.
+pub(crate) async fn propose_skill_from_trace_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    trace_id: Uuid,
+    task_id: Option<Uuid>,
+    actor: &str,
+    outcome: &str,
+    steps: &[TraceStep],
+    skill_snapshot: Option<&SkillSnapshotAtRun>,
+    skill_body_excerpt: Option<&str>,
+    auto_propose_success: bool,
+    reflex_failure: bool,
+) -> Result<&'static str, sqlx::Error> {
+    let taxonomy = build_error_taxonomy(steps, outcome);
+    let has_tool_failures = taxonomy
+        .get("tool_failures")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+
+    let is_success = outcome == "success";
+    let is_failure = outcome == "error" || outcome == "failure" || outcome == "timeout";
+
+    let from_failure = if is_success {
+        if has_tool_failures && reflex_failure {
+            true
+        } else if auto_propose_success {
+            false
+        } else {
+            return Ok("disabled");
+        }
+    } else if is_failure {
+        if !reflex_failure {
+            return Ok("disabled");
+        }
+        true
+    } else {
+        return Ok("not_applicable");
+    };
+
+    let empty_taxonomy = json!({});
+    insert_proposal_tx(
+        tx,
+        company_id,
+        trace_id,
+        task_id,
+        actor,
+        outcome,
+        if from_failure {
+            &taxonomy
+        } else {
+            &empty_taxonomy
+        },
+        skill_snapshot,
+        skill_body_excerpt,
+        from_failure,
+    )
+    .await
+}
+
+/// Pool wrapper retained for the complete-trace writer.
 pub async fn propose_skill_from_trace(
     pool: &PgPool,
     company_id: Uuid,
@@ -249,80 +404,30 @@ pub async fn propose_skill_from_trace(
     steps: &[TraceStep],
     skill_snapshot: Option<&SkillSnapshotAtRun>,
     skill_body_excerpt: Option<&str>,
-) -> Option<Uuid> {
-    let taxonomy = build_error_taxonomy(steps, outcome);
-    let has_tool_failures = taxonomy
-        .get("tool_failures")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| !a.is_empty());
-
-    let is_success = outcome == "success";
-    let is_failure = outcome == "error" || outcome == "failure" || outcome == "timeout";
-
-    // Reflex: tool/shell failures even when the worker run finished with outcome=success.
-    if is_success && has_tool_failures && env_flags::trace2skill_reflex_failure_enabled() {
-        return insert_proposal(
-            pool,
-            company_id,
-            trace_id,
-            task_id,
-            actor,
-            outcome,
-            &taxonomy,
-            skill_snapshot,
-            skill_body_excerpt,
-            true,
-        )
-        .await;
-    }
-
-    if is_success && !env_flags::trace2skill_auto_propose_success_enabled() {
-        return None;
-    }
-    if is_failure && !env_flags::trace2skill_reflex_failure_enabled() {
-        return None;
-    }
-    if !is_success && !is_failure {
-        return None;
-    }
-
-    if is_failure {
-        let has_signal = has_tool_failures || outcome != "success";
-        if !has_signal {
-            return None;
-        }
-        return insert_proposal(
-            pool,
-            company_id,
-            trace_id,
-            task_id,
-            actor,
-            outcome,
-            &taxonomy,
-            skill_snapshot,
-            skill_body_excerpt,
-            true,
-        )
-        .await;
-    }
-
-    insert_proposal(
-        pool,
+) -> Result<&'static str, sqlx::Error> {
+    let auto_propose_success = env_flags::trace2skill_auto_propose_success_enabled();
+    let reflex_failure = env_flags::trace2skill_reflex_failure_enabled();
+    let mut tx = pool.begin().await?;
+    let disposition = propose_skill_from_trace_tx(
+        &mut tx,
         company_id,
         trace_id,
         task_id,
         actor,
         outcome,
-        &json!({}),
+        steps,
         skill_snapshot,
         skill_body_excerpt,
-        false,
+        auto_propose_success,
+        reflex_failure,
     )
-    .await
+    .await?;
+    tx.commit().await?;
+    Ok(disposition)
 }
 
-async fn insert_proposal(
-    pool: &PgPool,
+async fn insert_proposal_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     trace_id: Uuid,
     task_id: Option<Uuid>,
@@ -332,15 +437,13 @@ async fn insert_proposal(
     skill_snapshot: Option<&SkillSnapshotAtRun>,
     skill_body_excerpt: Option<&str>,
     from_failure: bool,
-) -> Option<Uuid> {
+) -> Result<&'static str, sqlx::Error> {
     let task_title: Option<String> = if let Some(tid) = task_id {
         sqlx::query_scalar("SELECT title FROM tasks WHERE id = $1 AND company_id = $2")
             .bind(tid)
             .bind(company_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
+            .fetch_optional(&mut **tx)
+            .await?
     } else {
         None
     };
@@ -388,12 +491,13 @@ async fn insert_proposal(
         skill_body_excerpt,
     );
 
-    let promotion_id: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
+    let promotion_id: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO trace_skill_promotions
            (company_id, trace_id, proposed_skill_slug, proposed_name, proposed_description,
             proposed_body, proposed_by, source_outcome, error_taxonomy,
             skill_snapshot_slug, skill_snapshot_body_hash)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT DO NOTHING
            RETURNING id"#,
     )
     .bind(company_id)
@@ -411,43 +515,40 @@ async fn insert_proposal(
     .bind(sqlx::types::Json(taxonomy))
     .bind(skill_snapshot.map(|s| s.slug.as_str()))
     .bind(skill_snapshot.map(|s| s.body_hash.as_str()))
-    .fetch_one(pool)
-    .await;
+    .fetch_optional(&mut **tx)
+    .await?;
 
-    match promotion_id {
-        Ok(id) => {
-            let _ = sqlx::query(
-                r#"INSERT INTO governance_events
-                   (company_id, actor, action, subject_type, subject_id, payload, severity)
-                   VALUES ($1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, $5)"#,
-            )
-            .bind(company_id)
-            .bind(if from_failure {
-                "trace2skill_reflex"
-            } else {
-                "trace2skill_auto"
-            })
-            .bind(id.to_string())
-            .bind(sqlx::types::Json(json!({
-                "trace_id": trace_id,
-                "task_id": task_id,
-                "skill_slug": slug,
-                "source_outcome": outcome,
-                "error_taxonomy": taxonomy,
-                "activation": "none",
-                "auto": true,
-                "reflex": from_failure,
-            })))
-            .bind(if from_failure { "medium" } else { "info" })
-            .execute(pool)
-            .await;
-            Some(id)
-        }
-        Err(e) => {
-            tracing::warn!(target: "hsm.trace2skill_bridge", error = %e, "auto skill proposal failed");
-            None
-        }
-    }
+    let Some(id) = promotion_id else {
+        return Ok("existing");
+    };
+
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, $2, 'trace_skill_proposed', 'trace_skill_promotion', $3, $4, $5)"#,
+    )
+    .bind(company_id)
+    .bind(if from_failure {
+        "trace2skill_reflex"
+    } else {
+        "trace2skill_auto"
+    })
+    .bind(id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "trace_id": trace_id,
+        "task_id": task_id,
+        "skill_slug": slug,
+        "source_outcome": outcome,
+        "error_taxonomy": taxonomy,
+        "activation": "none",
+        "auto": true,
+        "reflex": from_failure,
+    })))
+    .bind(if from_failure { "medium" } else { "info" })
+    .execute(&mut **tx)
+    .await?;
+
+    Ok("created")
 }
 
 #[cfg(test)]

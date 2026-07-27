@@ -47,7 +47,11 @@ async fn list_context_map_proposals(
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"SELECT row_to_json(p)::jsonb
            FROM context_map_proposals p
+           JOIN agent_run_traces trace
+             ON trace.id = p.trace_id
+            AND trace.company_id = p.company_id
            WHERE p.company_id = $1
+             AND trace.outcome <> 'settlement_pending'
            ORDER BY p.created_at DESC
            LIMIT 200"#,
     )
@@ -138,13 +142,61 @@ async fn verify_context_map_proposal(
         })));
     }
 
+    let source_outcome: Option<String> = sqlx::query_scalar(
+        r#"SELECT outcome
+           FROM agent_run_traces
+           WHERE id = $1 AND company_id = $2
+           FOR SHARE"#,
+    )
+    .bind(row.trace_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    match source_outcome.as_deref() {
+        Some("settlement_pending") => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "context_map_source_trace_settlement_pending",
+                    "error": "context map source trace is settlement pending",
+                })),
+            ));
+        }
+        Some(_) => {}
+        None => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "context_map_source_trace_unavailable",
+                    "error": "context map source trace is unavailable for this company",
+                })),
+            ));
+        }
+    }
+
     let prior_body: String = if let Some(mid) = row.superseded_memory_id {
-        sqlx::query_scalar(r#"SELECT COALESCE(body, '') FROM company_memory_entries WHERE id = $1"#)
-            .bind(mid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .unwrap_or_default()
+        let prior_body: Option<String> = sqlx::query_scalar(
+            r#"SELECT COALESCE(body, '')
+               FROM company_memory_entries
+               WHERE id = $1 AND company_id = $2
+               FOR SHARE"#,
+        )
+        .bind(mid)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let Some(prior_body) = prior_body else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "context_map_superseded_memory_unavailable",
+                    "error": "superseded context-map memory is unavailable for this company",
+                })),
+            ));
+        };
+        prior_body
     } else {
         String::new()
     };
@@ -167,10 +219,26 @@ async fn verify_context_map_proposal(
         .map_err(db_err)?;
 
     if let Some(mid) = row.superseded_memory_id {
-        let _ = sqlx::query(r#"UPDATE company_memory_entries SET is_latest = false WHERE id = $1"#)
-            .bind(mid)
-            .execute(&mut *tx)
-            .await;
+        let superseded = sqlx::query(
+            r#"UPDATE company_memory_entries
+               SET is_latest = false
+               WHERE id = $1 AND company_id = $2"#,
+        )
+        .bind(mid)
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if superseded != 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "code": "context_map_superseded_memory_unavailable",
+                    "error": "superseded context-map memory changed during promotion",
+                })),
+            ));
+        }
     }
 
     sqlx::query(
@@ -230,3 +298,6 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
         Json(json!({"error": "database error"})),
     )
 }
+
+#[cfg(test)]
+mod pending_source_trace_tests;

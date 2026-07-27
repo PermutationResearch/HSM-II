@@ -84,6 +84,7 @@ async fn list_traces_query(
         r#"SELECT row_to_json(t)::jsonb
            FROM agent_run_traces t
            WHERE t.company_id = $1
+             AND t.outcome <> 'settlement_pending'
              AND ($2::text IS NULL OR t.failure_class = $2)
              AND ($3::text IS NULL OR t.outcome = $3)
            ORDER BY t.created_at DESC
@@ -109,7 +110,7 @@ async fn get_trace(
 
     // Verify ownership
     let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_run_traces WHERE id = $1 AND company_id = $2)",
+        "SELECT EXISTS(SELECT 1 FROM agent_run_traces WHERE id = $1 AND company_id = $2 AND outcome <> 'settlement_pending')",
     )
     .bind(trace_id)
     .bind(company_id)

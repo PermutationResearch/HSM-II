@@ -125,6 +125,7 @@ async fn task_and_run_feature(
                           count(*)::bigint,max(created_at),avg(task_quality)::float8
                    FROM agent_run_traces
                    WHERE company_id=$1 AND lower(actor)=lower($2) AND created_at <= $3
+                     AND outcome <> 'settlement_pending'
                      AND created_at >= $3 - interval '30 days'
                    GROUP BY 1 ORDER BY 1"#,
             )

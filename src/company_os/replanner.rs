@@ -172,24 +172,49 @@ async fn apply_approved_recoveries(pool: &PgPool) -> Result<(), sqlx::Error> {
             continue;
         };
         let mut tx = pool.begin().await?;
-        // This UPDATE is the concurrency claim. A competing tick waits for the
-        // first transaction and then observes zero rows, so graph surgery is
-        // applied exactly once with its receipt in the same transaction.
+        // Lock the proposal task first. A competing tick waits and then sees
+        // zero rows, while linked proposals must pass the same exact external
+        // close settlement boundary as every other terminal writer.
         let claimed = sqlx::query_as::<_, (Uuid, Uuid)>(
-            r#"UPDATE tasks
-               SET state='done', requires_human=false,
-                   status_reason=$2, updated_at=now()
+            r#"SELECT company_id,parent_task_id
+               FROM tasks
                WHERE id=$1 AND state='in_progress' AND requires_human=false
-               RETURNING company_id, parent_task_id"#,
+               FOR UPDATE"#,
         )
         .bind(proposal_id)
-        .bind(format!("replanner:approved_{}_applied", action.slug()))
         .fetch_optional(&mut *tx)
         .await?;
         let Some((company_id, failed_task_id)) = claimed else {
             tx.rollback().await?;
             continue;
         };
+        let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx,
+            company_id,
+            proposal_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            None,
+        )
+        .await?;
+        if let Err(refusal) = terminal {
+            tracing::warn!(
+                target: "hsm_replanner",
+                %proposal_id,
+                reason = refusal.code(),
+                "approved recovery remains nonterminal until close settlement"
+            );
+            tx.rollback().await?;
+            continue;
+        }
+        sqlx::query(
+            r#"UPDATE tasks
+               SET requires_human=false,status_reason=$2,updated_at=now()
+               WHERE id=$1"#,
+        )
+        .bind(proposal_id)
+        .bind(format!("replanner:approved_{}_applied", action.slug()))
+        .execute(&mut *tx)
+        .await?;
 
         match action {
             RecoveryAction::Retry => {

@@ -122,7 +122,43 @@ enum TraceRerunClaim {
     Claimed,
     AlreadyClaimed,
     InProgress(Uuid),
+    SourceTracePending,
     NotProposed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TraceRerunDispatchRefusal {
+    Reused,
+    ReuseNotDisclaimed,
+    NotStarted,
+    InvalidRunId,
+}
+
+impl TraceRerunDispatchRefusal {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Reused => "dispatch_reused",
+            Self::ReuseNotDisclaimed => "dispatch_reuse_not_disclaimed",
+            Self::NotStarted => "dispatch_not_started",
+            Self::InvalidRunId => "dispatch_run_id_invalid",
+        }
+    }
+}
+
+fn validate_trace_rerun_dispatch(launch: &Value) -> Result<Uuid, TraceRerunDispatchRefusal> {
+    match launch.get("reused").and_then(Value::as_bool) {
+        Some(true) => return Err(TraceRerunDispatchRefusal::Reused),
+        Some(false) => {}
+        None => return Err(TraceRerunDispatchRefusal::ReuseNotDisclaimed),
+    }
+    if launch.get("started").and_then(Value::as_bool) != Some(true) {
+        return Err(TraceRerunDispatchRefusal::NotStarted);
+    }
+    launch
+        .get("run_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or(TraceRerunDispatchRefusal::InvalidRunId)
 }
 
 const TRACE_RERUN_LAUNCH_LEASE_MINUTES: i64 = 10;
@@ -162,21 +198,30 @@ async fn claim_trace_rerun_tx(
         Option<Uuid>,
         Option<String>,
         Option<chrono::DateTime<chrono::Utc>>,
+        String,
     )> = sqlx::query_as(
-        r#"SELECT status,re_run_task_id,re_run_outcome,re_run_claimed_at
-           FROM trace_skill_promotions
-           WHERE id=$1 AND company_id=$2
-           FOR UPDATE"#,
+        r#"SELECT promotion.status,promotion.re_run_task_id,
+                  promotion.re_run_outcome,promotion.re_run_claimed_at,trace.outcome
+           FROM trace_skill_promotions promotion
+           JOIN agent_run_traces trace
+             ON trace.id=promotion.trace_id
+            AND trace.company_id=promotion.company_id
+           WHERE promotion.id=$1 AND promotion.company_id=$2
+           FOR UPDATE OF promotion
+           FOR SHARE OF trace"#,
     )
     .bind(promotion_id)
     .bind(company_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((status, existing_task, existing_outcome, claimed_at)) = row else {
+    let Some((status, existing_task, existing_outcome, claimed_at, trace_outcome)) = row else {
         return Ok(TraceRerunClaim::NotProposed);
     };
     if status != "proposed" {
         return Ok(TraceRerunClaim::NotProposed);
+    }
+    if trace_outcome == "settlement_pending" {
+        return Ok(TraceRerunClaim::SourceTracePending);
     }
     let fresh = claimed_at.is_some_and(|at| {
         at > chrono::Utc::now() - chrono::Duration::minutes(TRACE_RERUN_LAUNCH_LEASE_MINUTES)
@@ -202,7 +247,7 @@ async fn claim_trace_rerun_tx(
     sqlx::query(
         r#"UPDATE trace_skill_promotions
            SET re_run_task_id=$3,re_run_trace_id=NULL,re_run_outcome=NULL,re_run_at=NULL,
-               re_run_claimed_at=now(),
+               re_run_claimed_at=now(),re_run_expected_run_id=NULL,
                updated_at=now()
            WHERE id=$1 AND company_id=$2 AND status='proposed'"#,
     )
@@ -214,6 +259,59 @@ async fn claim_trace_rerun_tx(
     Ok(TraceRerunClaim::Claimed)
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn release_unbound_trace_rerun_claim_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    promotion_id: Uuid,
+    task_id: Uuid,
+    actor: &str,
+    reason: &str,
+    launch: Option<&Value>,
+    governance: &Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let released = sqlx::query(
+        r#"UPDATE trace_skill_promotions
+           SET re_run_task_id=NULL,re_run_trace_id=NULL,re_run_outcome=NULL,
+               re_run_at=NULL,re_run_claimed_at=NULL,re_run_expected_run_id=NULL,
+               updated_at=now()
+           WHERE id=$1 AND company_id=$2 AND re_run_task_id=$3
+             AND status='proposed' AND re_run_outcome IS NULL
+             AND re_run_expected_run_id IS NULL"#,
+    )
+    .bind(promotion_id)
+    .bind(company_id)
+    .bind(task_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    if released != 1 {
+        return Err(db_err(sqlx::Error::Protocol(
+            "unbound trace rerun claim was not released exactly once".into(),
+        )));
+    }
+    record_event(
+        tx,
+        company_id,
+        actor,
+        promotion_id,
+        "trace_skill_rerun_dispatch_rejected",
+        json!({
+            "task_id": task_id,
+            "reason": reason,
+            "dispatch_started": launch.and_then(|value| value.get("started")).and_then(Value::as_bool),
+            "dispatch_reused": launch.and_then(|value| value.get("reused")).and_then(Value::as_bool),
+            "dispatch_run_id": launch
+                .and_then(|value| value.get("run_id"))
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok()),
+        }),
+        governance,
+    )
+    .await
+}
+
 async fn list_trace_skill_promotions(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -223,10 +321,14 @@ async fn list_trace_skill_promotions(
     };
 
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(
-        r#"SELECT row_to_json(tsp)::jsonb
-           FROM trace_skill_promotions tsp
-           WHERE tsp.company_id = $1
-           ORDER BY tsp.created_at DESC
+        r#"SELECT row_to_json(promotion)::jsonb
+           FROM trace_skill_promotions promotion
+           JOIN agent_run_traces trace
+             ON trace.id=promotion.trace_id
+            AND trace.company_id=promotion.company_id
+           WHERE promotion.company_id = $1
+             AND trace.outcome <> 'settlement_pending'
+           ORDER BY promotion.created_at DESC
            LIMIT 200"#,
     )
     .bind(company_id)
@@ -264,8 +366,11 @@ async fn list_reflex_queue(
         sqlx::query_scalar::<_, SqlxJson<Value>>(
             r#"SELECT (row_to_json(tsp)::jsonb || jsonb_build_object('trace_task_id', art.task_id))::jsonb
                FROM trace_skill_promotions tsp
-               JOIN agent_run_traces art ON art.id = tsp.trace_id
+               JOIN agent_run_traces art
+                 ON art.id = tsp.trace_id
+                AND art.company_id = tsp.company_id
                WHERE tsp.company_id = $1 AND tsp.status = 'proposed'
+                 AND art.outcome <> 'settlement_pending'
                ORDER BY tsp.created_at DESC
                LIMIT 100"#,
         )
@@ -276,9 +381,12 @@ async fn list_reflex_queue(
         sqlx::query_scalar::<_, SqlxJson<Value>>(
             r#"SELECT (row_to_json(tsp)::jsonb || jsonb_build_object('trace_task_id', art.task_id))::jsonb
                FROM trace_skill_promotions tsp
-               JOIN agent_run_traces art ON art.id = tsp.trace_id
+               JOIN agent_run_traces art
+                 ON art.id = tsp.trace_id
+                AND art.company_id = tsp.company_id
                WHERE tsp.company_id = $1
                  AND tsp.status = 'proposed'
+                 AND art.outcome <> 'settlement_pending'
                  AND (
                    tsp.source_outcome != 'success'
                    OR tsp.proposed_by = 'trace2skill_reflex'
@@ -360,6 +468,15 @@ async fn re_run_trace_skill_promotion(
                 })),
             ));
         }
+        TraceRerunClaim::SourceTracePending => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"settlement-pending source traces cannot launch promotion re-runs",
+                    "code":"trace_settlement_pending",
+                })),
+            ));
+        }
         TraceRerunClaim::NotProposed => {
             return Err((
                 StatusCode::NOT_FOUND,
@@ -397,44 +514,113 @@ async fn re_run_trace_skill_promotion(
         resume_if_stale: false,
     };
 
-    if let Err((code, response)) =
-        super::post_execute_task_worker(State(st.clone()), Path(body.task_id), Json(worker_body))
-            .await
+    let launch = match super::post_execute_task_worker(
+        State(st.clone()),
+        Path(body.task_id),
+        Json(worker_body),
+    )
+    .await
     {
-        let mut failed_tx = pool.begin().await.map_err(db_err)?;
-        sqlx::query(
-            r#"UPDATE trace_skill_promotions
-               SET re_run_outcome='error',re_run_at=now(),updated_at=now()
-               WHERE id=$1 AND company_id=$2 AND re_run_task_id=$3 AND re_run_outcome IS NULL"#,
-        )
-        .bind(promotion_id)
-        .bind(company_id)
-        .bind(body.task_id)
-        .execute(&mut *failed_tx)
-        .await
-        .map_err(db_err)?;
-        record_event(
-            &mut failed_tx,
+        Ok(Json(launch)) => launch,
+        Err((code, response)) => {
+            let mut failed_tx = pool.begin().await.map_err(db_err)?;
+            release_unbound_trace_rerun_claim_tx(
+                &mut failed_tx,
+                company_id,
+                promotion_id,
+                body.task_id,
+                &actor,
+                "worker_dispatch_failed",
+                None,
+                &governance,
+            )
+            .await?;
+            failed_tx.commit().await.map_err(db_err)?;
+            return Err((code, response));
+        }
+    };
+    let expected_run_id = match validate_trace_rerun_dispatch(&launch) {
+        Ok(run_id) => run_id,
+        Err(refusal) => {
+            let mut rejected_tx = pool.begin().await.map_err(db_err)?;
+            release_unbound_trace_rerun_claim_tx(
+                &mut rejected_tx,
+                company_id,
+                promotion_id,
+                body.task_id,
+                &actor,
+                refusal.code(),
+                Some(&launch),
+                &governance,
+            )
+            .await?;
+            rejected_tx.commit().await.map_err(db_err)?;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"trace promotion re-run requires a newly started, non-reused dispatch",
+                    "code":refusal.code(),
+                })),
+            ));
+        }
+    };
+
+    let mut started_tx = pool.begin().await.map_err(db_err)?;
+    let bound = sqlx::query(
+        r#"UPDATE trace_skill_promotions promotion
+           SET re_run_expected_run_id=$4,updated_at=now()
+           WHERE promotion.id=$1 AND promotion.company_id=$2
+             AND promotion.re_run_task_id=$3
+             AND promotion.re_run_outcome IS NULL
+             AND promotion.re_run_expected_run_id IS NULL
+             AND EXISTS (
+                   SELECT 1 FROM agent_run_traces trace
+                   WHERE trace.id=promotion.trace_id
+                     AND trace.company_id=promotion.company_id
+                     AND trace.outcome <> 'settlement_pending'
+             )
+             AND EXISTS (
+                   SELECT 1 FROM agent_runs run
+                   WHERE run.id=$4 AND run.company_id=promotion.company_id
+                     AND run.task_id=promotion.re_run_task_id
+             )"#,
+    )
+    .bind(promotion_id)
+    .bind(company_id)
+    .bind(body.task_id)
+    .bind(expected_run_id)
+    .execute(&mut *started_tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    if bound != 1 {
+        release_unbound_trace_rerun_claim_tx(
+            &mut started_tx,
             company_id,
-            &actor,
             promotion_id,
-            "trace_skill_rerun_launch_failed",
-            json!({"task_id":body.task_id}),
+            body.task_id,
+            &actor,
+            "dispatch_binding_fence_refused",
+            Some(&launch),
             &governance,
         )
         .await?;
-        failed_tx.commit().await.map_err(db_err)?;
-        return Err((code, response));
+        started_tx.commit().await.map_err(db_err)?;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"new dispatch could not be bound to the same-company public source trace",
+                "code":"dispatch_binding_fence_refused",
+            })),
+        ));
     }
-
-    let mut started_tx = pool.begin().await.map_err(db_err)?;
     record_event(
         &mut started_tx,
         company_id,
         &actor,
         promotion_id,
         "trace_skill_rerun_started",
-        json!({"task_id":body.task_id}),
+        json!({"task_id":body.task_id,"run_id":expected_run_id}),
         &governance,
     )
     .await?;
@@ -443,6 +629,7 @@ async fn re_run_trace_skill_promotion(
     Ok(Json(json!({
         "trace_skill_promotion_id": promotion_id,
         "re_run_task_id": body.task_id,
+        "re_run_expected_run_id": expected_run_id,
         "started": true,
         "message": "execute-worker started; re_run_outcome updates when the task trace flushes",
     })))
@@ -459,7 +646,7 @@ async fn create_trace_skill_proposal(
     };
 
     let trace_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_run_traces WHERE id = $1 AND company_id = $2)",
+        "SELECT EXISTS(SELECT 1 FROM agent_run_traces WHERE id = $1 AND company_id = $2 AND outcome <> 'settlement_pending')",
     )
     .bind(trace_id)
     .bind(company_id)
@@ -603,8 +790,11 @@ async fn verify_trace_skill_promotion(
         proposed_memory_tags: Vec<String>,
         status: String,
         re_run_task_id: Option<Uuid>,
+        re_run_expected_run_id: Option<Uuid>,
+        re_run_trace_id: Option<Uuid>,
         re_run_outcome: Option<String>,
         source_outcome: String,
+        trace_outcome: String,
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -643,12 +833,21 @@ async fn verify_trace_skill_promotion(
         ));
     }
     let row = sqlx::query_as::<_, PromotionRow>(
-        r#"SELECT trace_id, proposed_skill_slug, proposed_name, proposed_description,
-                  proposed_body, proposed_memory_title, proposed_memory_body,
-                  proposed_memory_tags, status, re_run_task_id, re_run_outcome, source_outcome
-           FROM trace_skill_promotions
-           WHERE id = $1 AND company_id = $2
-           FOR UPDATE"#,
+        r#"SELECT promotion.trace_id, promotion.proposed_skill_slug,
+                  promotion.proposed_name, promotion.proposed_description,
+                  promotion.proposed_body, promotion.proposed_memory_title,
+                  promotion.proposed_memory_body, promotion.proposed_memory_tags,
+                  promotion.status, promotion.re_run_task_id,
+                  promotion.re_run_expected_run_id, promotion.re_run_trace_id,
+                  promotion.re_run_outcome, promotion.source_outcome,
+                  trace.outcome AS trace_outcome
+           FROM trace_skill_promotions promotion
+           JOIN agent_run_traces trace
+             ON trace.id=promotion.trace_id
+            AND trace.company_id=promotion.company_id
+           WHERE promotion.id = $1 AND promotion.company_id = $2
+           FOR UPDATE OF promotion
+           FOR SHARE OF trace"#,
     )
     .bind(promotion_id)
     .bind(company_id)
@@ -662,6 +861,15 @@ async fn verify_trace_skill_promotion(
             Json(json!({"error": "trace skill promotion not found"})),
         ));
     };
+    if row.trace_outcome == "settlement_pending" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"settlement-pending source traces cannot be verified or promoted",
+                "code":"trace_settlement_pending",
+            })),
+        ));
+    }
     if row.status != "proposed" {
         return Err((
             StatusCode::CONFLICT,
@@ -720,6 +928,46 @@ async fn verify_trace_skill_promotion(
                     "error": "re-run has not succeeded yet",
                     "re_run_task_id": row.re_run_task_id,
                     "re_run_outcome": row.re_run_outcome,
+                })),
+            ));
+        }
+        let exact_rerun = match (
+            row.re_run_task_id,
+            row.re_run_expected_run_id,
+            row.re_run_trace_id,
+        ) {
+            (Some(task_id), Some(run_id), Some(trace_id)) => sqlx::query_scalar::<_, i32>(
+                r#"SELECT 1
+                       FROM agent_run_traces trace
+                       JOIN agent_runs run
+                         ON run.id=trace.run_id
+                        AND run.company_id=trace.company_id
+                        AND run.task_id=trace.task_id
+                       WHERE trace.id=$1 AND trace.company_id=$2
+                         AND trace.task_id=$3 AND trace.run_id=$4
+                         AND trace.outcome='success'
+                         AND run.status='success' AND run.finished_at IS NOT NULL
+                       FOR SHARE OF trace,run"#,
+            )
+            .bind(trace_id)
+            .bind(company_id)
+            .bind(task_id)
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .is_some(),
+            _ => false,
+        };
+        if !exact_rerun {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"re-run success is not bound to the exact same-company task, run, and public trace",
+                    "code":"trace_rerun_exact_binding_required",
+                    "re_run_task_id":row.re_run_task_id,
+                    "re_run_expected_run_id":row.re_run_expected_run_id,
+                    "re_run_trace_id":row.re_run_trace_id,
                 })),
             ));
         }
@@ -891,6 +1139,12 @@ fn db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
         Json(json!({ "error": "Internal database error" })),
     )
 }
+
+#[cfg(test)]
+mod dispatch_fence_tests;
+
+#[cfg(test)]
+mod deletion_regression_tests;
 
 #[cfg(test)]
 mod rerun_execution_lease_tests {
@@ -1090,6 +1344,45 @@ mod governance_adoption_tests {
             "stale launch claims need lease recovery"
         );
         recovery_tx.rollback().await.unwrap();
+
+        let completed_run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,finished_at) VALUES($1,$2,'error',now()) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"UPDATE trace_skill_promotions
+               SET re_run_task_id=$2,re_run_trace_id=$3,re_run_outcome='error',
+                   re_run_at=now(),re_run_claimed_at=now()-interval '11 minutes',
+                   re_run_expected_run_id=$4
+               WHERE id=$1"#,
+        )
+        .bind(promotion_id)
+        .bind(task_a)
+        .bind(trace_id)
+        .bind(completed_run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut completed_reclaim_tx = pool.begin().await.unwrap();
+        let completed_reclaim =
+            claim_trace_rerun_tx(&mut completed_reclaim_tx, company_id, promotion_id, task_b)
+                .await
+                .unwrap();
+        assert_eq!(completed_reclaim, TraceRerunClaim::Claimed);
+        let reset: (Uuid, Option<Uuid>, Option<Uuid>, Option<String>) = sqlx::query_as(
+            r#"SELECT re_run_task_id,re_run_expected_run_id,re_run_trace_id,re_run_outcome
+               FROM trace_skill_promotions WHERE id=$1"#,
+        )
+        .bind(promotion_id)
+        .fetch_one(&mut *completed_reclaim_tx)
+        .await
+        .unwrap();
+        assert_eq!(reset, (task_b, None, None, None));
+        completed_reclaim_tx.rollback().await.unwrap();
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1280,6 +1573,8 @@ mod governance_adoption_tests {
                    DROP CONSTRAINT company_vcs_workspace_intents_task_tenant_fk;
                ALTER TABLE bead_task_correlations
                    DROP CONSTRAINT bead_task_correlations_task_tenant_fk;
+               ALTER TABLE task_run_snapshots
+                   DROP CONSTRAINT task_run_snapshots_task_tenant_fk;
                ALTER TABLE company_tool_cycle_checkpoints
                    DROP CONSTRAINT company_tool_cycle_checkpoints_task_tenant_fk;
                ALTER TABLE company_flywheel_selection_decisions
@@ -1290,6 +1585,12 @@ mod governance_adoption_tests {
                    DROP CONSTRAINT company_flywheel_bead_evidence_task_fk;
                ALTER TABLE company_flywheel_admission_overrides
                    DROP CONSTRAINT company_flywheel_admission_overrides_task_fk;
+               ALTER TABLE company_flywheel_selection_slates
+                   DROP CONSTRAINT company_flywheel_selection_slates_task_fk;
+               ALTER TABLE company_flywheel_selection_slate_candidates
+                   DROP CONSTRAINT company_flywheel_slate_candidates_task_fk;
+               ALTER TABLE company_task_terminal_break_glass
+                   DROP CONSTRAINT company_task_terminal_break_glass_task_fk;
                DROP INDEX uq_tasks_company_id_id;
                CREATE UNIQUE INDEX uq_tasks_company_id_id ON tasks(id,company_id);"#,
         )

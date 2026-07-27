@@ -149,6 +149,7 @@ async fn load_rows(
                FROM agent_run_traces trace
                WHERE trace.company_id=decision.company_id
                  AND trace.task_id=decision.task_id
+                 AND trace.outcome <> 'settlement_pending'
                  AND trace.created_at >= decision.created_at
                  AND (completion.created_at IS NULL OR trace.created_at <= completion.created_at)
            ) trace ON true

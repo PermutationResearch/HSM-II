@@ -123,13 +123,13 @@ async fn append_event_tx(
     Ok(())
 }
 
-async fn lock_task_state_tx(
+async fn lock_task_context_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     task_id: Uuid,
-) -> Result<Option<String>, String> {
-    sqlx::query_scalar(
-        r#"SELECT state
+) -> Result<Option<(String, Option<Uuid>, i64)>, String> {
+    sqlx::query_as(
+        r#"SELECT state, terminal_run_id, terminal_generation
            FROM tasks
            WHERE company_id=$1 AND id=$2
            FOR UPDATE"#,
@@ -158,6 +158,37 @@ async fn exact_link_exists_tx(
     .map_err(|error| error.to_string())
 }
 
+async fn close_operation_matches_pending_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    operation: &OutboxOperation,
+) -> Result<bool, String> {
+    if operation.operation != "close" {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM tasks task
+               JOIN governance_events receipt
+                 ON receipt.company_id=task.company_id
+                AND receipt.id=$4
+               WHERE task.company_id=$1
+                 AND task.id=$2
+                 AND task.state IN ('close_pending','done','closed')
+                 AND task.terminal_run_id=$3
+                 AND receipt.payload->>'task_terminal_generation'
+                       = task.terminal_generation::text
+           )"#,
+    )
+    .bind(operation.company_id)
+    .bind(operation.task_id)
+    .bind(operation.run_id)
+    .bind(operation.receipt_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Atomically attach a Beads claim intent to another Company OS transaction.
 /// This prepares external work only; the caller must still execute `br` and
 /// settle the observation through the trusted executor endpoint.
@@ -177,13 +208,13 @@ pub(crate) async fn prepare_claim_tx(
     // Take the canonical shared task lock before any outbox-specific row lock.
     // The outer transaction may already hold its own domain rows, but task
     // admission takes this same lock before deciding execution eligibility.
-    let task_state = lock_task_state_tx(tx, request.company_id, request.task_id)
+    let (task_state, _, _) = lock_task_context_tx(tx, request.company_id, request.task_id)
         .await?
         .ok_or_else(|| "task_not_found".to_string())?;
     let hash = request_hash(&request);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
         .bind(request.company_id.to_string())
-        .bind(key)
+        .bind(format!("bead_outbox:{key}"))
         .execute(&mut **tx)
         .await
         .map_err(|error| error.to_string())?;
@@ -239,19 +270,37 @@ pub async fn prepare(
     // Keep this as the transaction's first row lock. Task admission uses the
     // same row lock, making admission and new external claims mutually
     // exclusive decisions over one task state.
-    let task_state = lock_task_state_tx(&mut tx, request.company_id, request.task_id)
-        .await?
-        .ok_or_else(|| "task_not_found".to_string())?;
+    let (task_state, terminal_run_id, terminal_generation) =
+        lock_task_context_tx(&mut tx, request.company_id, request.task_id)
+            .await?
+            .ok_or_else(|| "task_not_found".to_string())?;
 
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
+        .bind(request.company_id.to_string())
+        .bind(format!("bead_outbox:{key}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(existing) = sqlx::query_as::<_, OutboxOperation>("SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE")
+        .bind(request.company_id).bind(key).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())? {
+        if existing.request_hash != hash { return Err("idempotency key is bound to a different Beads operation".into()); }
+        tx.commit().await.map_err(|e| e.to_string())?; return Ok((existing, false));
+    }
     if request.operation == Operation::Close {
         let linked =
             exact_link_exists_tx(&mut tx, request.company_id, bead_id, request.task_id).await?;
         if !linked {
             return Err("operation refused: bead is not linked to this Company OS task".into());
         }
+        if task_state != "close_pending" {
+            return Err("close refused: task is not awaiting external close settlement".into());
+        }
         let run_id = request
             .run_id
             .ok_or_else(|| "close refused: correlated successful run_id is required".to_string())?;
+        if terminal_run_id != Some(run_id) {
+            return Err("close refused: run_id is not the task's current terminal run".into());
+        }
         let ready = close_readiness_tx(&mut tx, request.company_id, bead_id)
             .await
             .map_err(|e| e.to_string())?;
@@ -274,17 +323,6 @@ pub async fn prepare(
             );
         }
     }
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
-        .bind(request.company_id.to_string())
-        .bind(key)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Some(existing) = sqlx::query_as::<_, OutboxOperation>("SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE")
-        .bind(request.company_id).bind(key).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())? {
-        if existing.request_hash != hash { return Err("idempotency key is bound to a different Beads operation".into()); }
-        tx.commit().await.map_err(|e| e.to_string())?; return Ok((existing, false));
-    }
     if request.operation == Operation::Claim {
         if task_state != "open" {
             return Err("claim_task_not_open".into());
@@ -294,7 +332,7 @@ pub async fn prepare(
         }
     }
     let receipt_id: Uuid = sqlx::query_scalar("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'authored_bead_outbox_prepared','bead',$3,$4,'info','system') RETURNING id")
-        .bind(request.company_id).bind(actor).bind(bead_id).bind(sqlx::types::Json(json!({"schema":"company_os.bead_outbox.v1","operation":request.operation.as_str(),"task_id":request.task_id,"run_id":request.run_id,"idempotency_key":key}))).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        .bind(request.company_id).bind(actor).bind(bead_id).bind(sqlx::types::Json(json!({"schema":"company_os.bead_outbox.v1","operation":request.operation.as_str(),"task_id":request.task_id,"run_id":request.run_id,"idempotency_key":key,"task_terminal_generation":(request.operation == Operation::Close).then_some(terminal_generation)}))).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
     let row: OutboxOperation = sqlx::query_as("INSERT INTO company_bead_outbox_operations(company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,receipt_id,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash")
         .bind(request.company_id).bind(bead_id).bind(request.task_id).bind(request.run_id).bind(request.operation.as_str()).bind(key).bind(&hash).bind(receipt_id).bind(actor).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
     append_event_tx(
@@ -327,6 +365,25 @@ pub async fn begin_execution(
         return Err("invalid execution identity".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let task_id: Uuid = sqlx::query_scalar(
+        "SELECT task_id FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2",
+    )
+    .bind(operation_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "operation not found".to_string())?;
+    let task_locked: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    if task_locked.is_none() {
+        return Err("operation task not found".into());
+    }
     let operation: OutboxOperation = sqlx::query_as(
         "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
@@ -356,8 +413,19 @@ pub async fn begin_execution(
         {
             return Err("execution key is bound to another executor identity".into());
         }
+        if operation.operation == "close"
+            && !close_operation_matches_pending_task_tx(&mut tx, &operation).await?
+        {
+            return Err(
+                "close execution replay refused: operation is stale for the task's current terminal run"
+                    .into(),
+            );
+        }
         tx.commit().await.map_err(|error| error.to_string())?;
         return Ok((existing, false));
+    }
+    if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
+        return Err("close execution refused: prepared operation is stale for the task's current terminal run".into());
     }
     let (expected_before, expected_after) = if operation.operation == "claim" {
         ("open", "in_progress")
@@ -465,6 +533,106 @@ fn observation_detail(observation: &ExecutionObservation) -> Value {
     })
 }
 
+async fn finalize_task_after_applied_close_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    operation: &OutboxOperation,
+) -> Result<(), String> {
+    if operation.operation != "close" {
+        return Ok(());
+    }
+    let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
+        tx,
+        operation.company_id,
+        operation.task_id,
+        super::task_terminal_settlement::TerminalTaskState::Done,
+        operation.run_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    match terminal {
+        Ok(proof) => {
+            sqlx::query(
+                r#"INSERT INTO governance_events(
+                       company_id,actor,action,subject_type,subject_id,payload,severity,origin
+                   ) VALUES($1,$2,'task_completed_after_external_close','task',$3,$4,'info','system')"#,
+            )
+            .bind(operation.company_id)
+            .bind(&operation.created_by)
+            .bind(operation.task_id.to_string())
+            .bind(sqlx::types::Json(json!({
+                "schema":"company_os.task_terminal_settlement.v1",
+                "task_id":operation.task_id,
+                "run_id":operation.run_id,
+                "expected_run_id":proof.expected_run_id,
+                "close_operation_id":operation.id,
+                "linked_beads":proof.linked_beads(),
+                "from_state":proof.previous_state,
+                "to_state":"done",
+            })))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        Err(super::task_terminal_settlement::TerminalSettlementRefusal::ExternalCloseUnsettled) => {
+            // Another exact linked close or a causally newer close remains
+            // unresolved. The final settlement/replay will converge the task.
+        }
+        Err(super::task_terminal_settlement::TerminalSettlementRefusal::AlreadyTerminal) => {
+            let reconciles_break_glass: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1
+                       FROM company_task_terminal_break_glass evidence
+                       JOIN tasks task
+                         ON task.company_id=evidence.company_id
+                        AND task.id=evidence.task_id
+                       WHERE evidence.company_id=$1
+                         AND evidence.task_id=$2
+                         AND evidence.expected_run_id=$3
+                         AND evidence.terminal_generation=task.terminal_generation
+                         AND task.state IN ('done','closed')
+                         AND task.terminal_run_id=$3
+                   )"#,
+            )
+            .bind(operation.company_id)
+            .bind(operation.task_id)
+            .bind(operation.run_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            if reconciles_break_glass {
+                sqlx::query(
+                    r#"INSERT INTO governance_events(
+                           company_id,actor,action,subject_type,subject_id,payload,severity,origin
+                       ) VALUES(
+                           $1,$2,'linked_terminal_break_glass_reconciled','task',$3,$4,'info','system'
+                       )"#,
+                )
+                .bind(operation.company_id)
+                .bind(&operation.created_by)
+                .bind(operation.task_id.to_string())
+                .bind(sqlx::types::Json(json!({
+                    "schema":"company_os.linked_terminal_break_glass_reconciliation.v1",
+                    "task_id":operation.task_id,
+                    "run_id":operation.run_id,
+                    "close_operation_id":operation.id,
+                    "bead_id":operation.bead_id,
+                    "outcome":"definitive_external_close_applied",
+                })))
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        Err(refusal) => {
+            return Err(format!(
+                "close applied but terminal task settlement refused: {}",
+                refusal.code()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn settle_execution(
     pool: &PgPool,
     company_id: Uuid,
@@ -475,6 +643,29 @@ pub async fn settle_execution(
     let detail = observation_detail(&observation);
     let resolution_hash = format!("{:x}", Sha256::digest(detail.to_string().as_bytes()));
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    // Resolve the parent identity without taking an outbox lock, then acquire
+    // the canonical task row first. Re-reading the operation FOR UPDATE below
+    // closes the race while preserving the task -> outbox lock order used by
+    // claim admission, completion stamping, and terminal settlement.
+    let task_id: Uuid = sqlx::query_scalar(
+        "SELECT task_id FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2",
+    )
+    .bind(operation_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "operation not found".to_string())?;
+    let task_locked: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    if task_locked.is_none() {
+        return Err("operation task not found".into());
+    }
     let operation: OutboxOperation = sqlx::query_as(
         "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
@@ -486,6 +677,17 @@ pub async fn settle_execution(
     .ok_or_else(|| "operation not found".to_string())?;
     if matches!(operation.status.as_str(), "applied" | "refused") {
         if operation.resolution_hash.as_deref() == Some(&resolution_hash) {
+            if operation.operation == "close" && operation.status == "applied" {
+                operation
+                    .run_id
+                    .ok_or_else(|| "applied close is missing its terminal run".to_string())?;
+                if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
+                    return Err(
+                        "applied close replay refused: operation is stale or terminal settlement is incomplete"
+                            .into(),
+                    );
+                }
+            }
             tx.commit().await.map_err(|error| error.to_string())?;
             return Ok((operation, false));
         }
@@ -522,6 +724,9 @@ pub async fn settle_execution(
             ));
         }
         if operation.operation == "close" {
+            if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
+                return Err("close settlement refused: operation is stale for the task's current terminal run".into());
+            }
             if observation.gate_evidence_digest.is_none() {
                 return Err("close settlement requires governed gate evidence digest".into());
             }
@@ -561,12 +766,11 @@ pub async fn settle_execution(
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "execution attempt is missing".to_string())?;
-    if operation.status == "executing" {
-        let inserted = sqlx::query(
+    let inserted = sqlx::query(
             r#"INSERT INTO company_bead_outbox_attempt_results(
                    attempt_id,resolution_hash,classification,external_status,exit_code,result_digest,gate_evidence_digest,detail
                ) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-               ON CONFLICT(attempt_id) DO NOTHING"#,
+               ON CONFLICT(attempt_id,resolution_hash) DO NOTHING"#,
         )
         .bind(attempt.id)
         .bind(&resolution_hash)
@@ -577,19 +781,19 @@ pub async fn settle_execution(
         .bind(&observation.gate_evidence_digest)
         .bind(sqlx::types::Json(detail.clone()))
         .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-        if inserted.rows_affected() == 0 {
-            let prior: String = sqlx::query_scalar(
-                "SELECT resolution_hash FROM company_bead_outbox_attempt_results WHERE attempt_id=$1",
+    .await
+    .map_err(|error| error.to_string())?;
+    if inserted.rows_affected() == 0 {
+        let prior: String = sqlx::query_scalar(
+                "SELECT resolution_hash FROM company_bead_outbox_attempt_results WHERE attempt_id=$1 AND resolution_hash=$2",
             )
             .bind(attempt.id)
+            .bind(&resolution_hash)
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
-            if prior != resolution_hash {
-                return Err("attempt result was already recorded with different evidence".into());
-            }
+        if prior != resolution_hash {
+            return Err("attempt result was already recorded with different evidence".into());
         }
     }
     let event_kind = match (operation.status.as_str(), target_status) {
@@ -616,6 +820,9 @@ pub async fn settle_execution(
     )
     .await
     .map_err(|error| error.to_string())?;
+    if target_status == "applied" {
+        finalize_task_after_applied_close_tx(&mut tx, &operation).await?;
+    }
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok((row, true))
 }
@@ -1037,6 +1244,102 @@ mod tests {
         (company_id, task_id)
     }
 
+    async fn stage_close_pending(pool: &PgPool, task_id: Uuid, run_id: Uuid) {
+        sqlx::query("UPDATE tasks SET state='close_pending',terminal_run_id=$2 WHERE id=$1")
+            .bind(task_id)
+            .bind(run_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn stage_linked_close_run(
+        pool: &PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        bead_ids: &[&str],
+        with_snapshot: bool,
+    ) -> Uuid {
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for bead_id in bead_ids {
+            link_bead_to_task(pool, company_id, bead_id, task_id, "test", "owner")
+                .await
+                .unwrap();
+            stamp_completion(pool, company_id, bead_id, run_id, "owner")
+                .await
+                .unwrap();
+        }
+        if with_snapshot {
+            sqlx::query(
+                r#"INSERT INTO task_run_snapshots(
+                       task_id,company_id,run_status,finished_at,run_id
+                   ) VALUES($1,$2,'settlement_pending',NULL,$3)"#,
+            )
+            .bind(task_id)
+            .bind(company_id)
+            .bind(run_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        stage_close_pending(pool, task_id, run_id).await;
+        run_id
+    }
+
+    async fn prepare_started_close(
+        pool: &PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        bead_id: &str,
+        run_id: Uuid,
+        suffix: &str,
+    ) -> OutboxOperation {
+        let (operation, created) = prepare(
+            pool,
+            PrepareRequest {
+                company_id,
+                bead_id,
+                task_id,
+                run_id: Some(run_id),
+                operation: Operation::Close,
+                idempotency_key: &format!("close-{suffix}"),
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+        assert!(created);
+        let (_, started) = begin_execution(
+            pool,
+            company_id,
+            operation.id,
+            &format!("execute-{suffix}"),
+            "console",
+            "v1",
+        )
+        .await
+        .unwrap();
+        assert!(started);
+        operation
+    }
+
+    fn applied_close_observation() -> ExecutionObservation {
+        ExecutionObservation {
+            classification: "applied".into(),
+            external_status: Some("closed".into()),
+            exit_code: Some(0),
+            result_digest: Some("a".repeat(64)),
+            gate_evidence_digest: Some("b".repeat(64)),
+        }
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn prepare_is_idempotent_and_mints_one_receipt(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-idempotent").await;
@@ -1082,6 +1385,89 @@ mod tests {
         .unwrap();
         assert_eq!(receipts, 1);
         assert_eq!(events, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn direct_outbox_insert_cannot_fabricate_applied_evidence(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-direct-applied").await;
+        link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-outbox-direct-applied",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let (prepared, _) = prepare(
+            &pool,
+            PrepareRequest {
+                company_id,
+                bead_id: "hsm-outbox-direct-applied",
+                task_id,
+                run_id: None,
+                operation: Operation::Claim,
+                idempotency_key: "claim-direct-applied-source",
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap();
+
+        let fabricated = sqlx::query(
+            r#"INSERT INTO company_bead_outbox_operations(
+                   company_id,bead_id,task_id,operation,idempotency_key,
+                   request_hash,status,receipt_id,created_by,
+                   external_observation,resolution_hash
+               )
+               VALUES($1,$2,$3,'claim','claim-direct-applied-fabricated',
+                      $4,'applied',$5,'attacker',
+                      '{"classification":"applied","external_status":"in_progress"}',
+                      $6)"#,
+        )
+        .bind(company_id)
+        .bind("hsm-outbox-direct-applied")
+        .bind(task_id)
+        .bind("f".repeat(64))
+        .bind(prepared.receipt_id)
+        .bind("a".repeat(64))
+        .execute(&pool)
+        .await
+        .expect_err("database boundary must refuse a pre-settled operation insert");
+        assert!(fabricated
+            .to_string()
+            .contains("must start prepared without resolution evidence"));
+        sqlx::query("UPDATE company_bead_outbox_operations SET status='executing' WHERE id=$1")
+            .bind(prepared.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let fabricated_transition = sqlx::query(
+            r#"UPDATE company_bead_outbox_operations
+               SET status='applied',
+                   external_observation=jsonb_build_object(
+                       'schema','company_os.bead_outbox_observation.v1',
+                       'classification','applied','external_status','in_progress'
+                   ),
+                   resolution_hash=repeat('a',64)
+               WHERE id=$1"#,
+        )
+        .bind(prepared.id)
+        .execute(&pool)
+        .await
+        .expect_err("database boundary must refuse settlement without an execution result");
+        assert!(fabricated_transition
+            .to_string()
+            .contains("requires an exact immutable execution result"));
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "only the canonical prepared operation survives");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1506,7 +1892,7 @@ mod tests {
 
         let (company_id, task_id) = seed(&pool, "bead-outbox-close-single-connection").await;
         let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,task_id,status,finished_at,external_system) VALUES($1,$2,'success',now(),'test') RETURNING id",
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
         )
         .bind(company_id)
         .bind(task_id)
@@ -1532,6 +1918,7 @@ mod tests {
         )
         .await
         .unwrap();
+        stage_close_pending(&pool, task_id, run_id).await;
 
         let single_connection_pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
@@ -1597,7 +1984,7 @@ mod tests {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close-link-recheck").await;
         let bead_id = "hsm-outbox-close-link-recheck";
         let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,task_id,status,finished_at,external_system) VALUES($1,$2,'success',now(),'test') RETURNING id",
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
         )
         .bind(company_id)
         .bind(task_id)
@@ -1610,6 +1997,7 @@ mod tests {
         stamp_completion(&pool, company_id, bead_id, run_id, "owner")
             .await
             .unwrap();
+        stage_close_pending(&pool, task_id, run_id).await;
         let (prepared, _) = prepare(
             &pool,
             PrepareRequest {
@@ -1678,6 +2066,242 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn applied_close_replay_survives_an_unresolved_sibling_close(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-sibling-close-replay").await;
+        let bead_a = "hsm-outbox-sibling-close-a";
+        let bead_b = "hsm-outbox-sibling-close-b";
+        let run_id =
+            stage_linked_close_run(&pool, company_id, task_id, &[bead_a, bead_b], false).await;
+        let close_a =
+            prepare_started_close(&pool, company_id, task_id, bead_a, run_id, "sibling-a").await;
+        let close_b =
+            prepare_started_close(&pool, company_id, task_id, bead_b, run_id, "sibling-b").await;
+
+        let observation = applied_close_observation();
+        let (applied, recorded) =
+            settle_execution(&pool, company_id, close_a.id, observation.clone())
+                .await
+                .unwrap();
+        assert!(recorded);
+        assert_eq!(applied.status, "applied");
+
+        let (replayed, replay_recorded) =
+            settle_execution(&pool, company_id, close_a.id, observation)
+                .await
+                .expect(
+                    "an exact applied close remains replayable while its sibling is unresolved",
+                );
+        assert!(!replay_recorded);
+        assert_eq!(replayed.id, close_a.id);
+
+        let projection: (String, String, String) = sqlx::query_as(
+            r#"SELECT task.state,run.status,sibling.status
+               FROM tasks task
+               JOIN agent_runs run ON run.id=$2
+               JOIN company_bead_outbox_operations sibling ON sibling.id=$3
+               WHERE task.id=$1"#,
+        )
+        .bind(task_id)
+        .bind(run_id)
+        .bind(close_b.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            projection,
+            (
+                "close_pending".into(),
+                "settlement_pending".into(),
+                "executing".into()
+            )
+        );
+        let (results, applied_events, receipts): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_bead_outbox_attempt_results result
+                    JOIN company_bead_outbox_attempts attempt ON attempt.id=result.attempt_id
+                    WHERE attempt.operation_id=$1),
+                   (SELECT count(*) FROM company_bead_outbox_events
+                    WHERE operation_id=$1 AND kind='applied'),
+                   (SELECT count(*) FROM governance_events
+                    WHERE company_id=$2 AND subject_id=$3
+                      AND action='task_completed_after_external_close')"#,
+        )
+        .bind(close_a.id)
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((results, applied_events, receipts), (1, 1, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn terminal_receipt_failure_rolls_back_close_and_all_projections(pool: PgPool) {
+        let (company_id, task_id) = seed(&pool, "bead-outbox-terminal-receipt-rollback").await;
+        let bead_id = "hsm-outbox-terminal-receipt-rollback";
+        let run_id = stage_linked_close_run(&pool, company_id, task_id, &[bead_id], true).await;
+        let close = prepare_started_close(
+            &pool,
+            company_id,
+            task_id,
+            bead_id,
+            run_id,
+            "terminal-receipt-rollback",
+        )
+        .await;
+
+        sqlx::query(
+            r#"CREATE FUNCTION reject_terminal_receipt_for_test()
+               RETURNS trigger AS $$
+               BEGIN
+                   IF NEW.action='task_completed_after_external_close' THEN
+                       RAISE EXCEPTION 'injected terminal receipt failure';
+                   END IF;
+                   RETURN NEW;
+               END $$ LANGUAGE plpgsql"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"CREATE TRIGGER reject_terminal_receipt_for_test
+               BEFORE INSERT ON governance_events
+               FOR EACH ROW EXECUTE FUNCTION reject_terminal_receipt_for_test()"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let error = settle_execution(&pool, company_id, close.id, applied_close_observation())
+            .await
+            .expect_err("receipt failure must abort the entire close settlement transaction");
+        assert!(error.contains("injected terminal receipt failure"));
+
+        let projection: (String, bool, bool, String, String, String) = sqlx::query_as(
+            r#"SELECT operation.status,
+                      operation.external_observation IS NULL,
+                      operation.resolution_hash IS NULL,
+                      task.state,
+                      run.status,
+                      snapshot.run_status
+               FROM company_bead_outbox_operations operation
+               JOIN tasks task ON task.id=operation.task_id
+               JOIN agent_runs run ON run.id=$2
+               JOIN task_run_snapshots snapshot ON snapshot.task_id=task.id
+               WHERE operation.id=$1"#,
+        )
+        .bind(close.id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            projection,
+            (
+                "executing".into(),
+                true,
+                true,
+                "close_pending".into(),
+                "settlement_pending".into(),
+                "settlement_pending".into(),
+            )
+        );
+        let (results, terminal_events, receipts): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_bead_outbox_attempt_results result
+                    JOIN company_bead_outbox_attempts attempt ON attempt.id=result.attempt_id
+                    WHERE attempt.operation_id=$1),
+                   (SELECT count(*) FROM company_bead_outbox_events
+                    WHERE operation_id=$1 AND kind IN ('applied','reconciled_applied')),
+                   (SELECT count(*) FROM governance_events
+                    WHERE company_id=$2 AND subject_id=$3
+                      AND action='task_completed_after_external_close')"#,
+        )
+        .bind(close.id)
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((results, terminal_events, receipts), (0, 0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_identical_final_close_records_once_and_replays_once(pool: PgPool) {
+        use std::time::Duration;
+
+        let (company_id, task_id) = seed(&pool, "bead-outbox-concurrent-final-close").await;
+        let bead_id = "hsm-outbox-concurrent-final-close";
+        let run_id = stage_linked_close_run(&pool, company_id, task_id, &[bead_id], true).await;
+        let close = prepare_started_close(
+            &pool,
+            company_id,
+            task_id,
+            bead_id,
+            run_id,
+            "concurrent-final-close",
+        )
+        .await;
+
+        let left_pool = pool.clone();
+        let right_pool = pool.clone();
+        let left = settle_execution(
+            &left_pool,
+            company_id,
+            close.id,
+            applied_close_observation(),
+        );
+        let right = settle_execution(
+            &right_pool,
+            company_id,
+            close.id,
+            applied_close_observation(),
+        );
+        let (left, right) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(left, right) })
+                .await
+                .expect("concurrent exact settlement must not deadlock");
+        let (_, left_recorded) = left.unwrap();
+        let (_, right_recorded) = right.unwrap();
+        assert_ne!(left_recorded, right_recorded);
+
+        let projection: (String, String, String) = sqlx::query_as(
+            r#"SELECT task.state,run.status,snapshot.run_status
+               FROM tasks task
+               JOIN agent_runs run ON run.id=$2
+               JOIN task_run_snapshots snapshot ON snapshot.task_id=task.id
+               WHERE task.id=$1"#,
+        )
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            projection,
+            ("done".into(), "success".into(), "success".into())
+        );
+        let (results, applied_events, receipts): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                   (SELECT count(*) FROM company_bead_outbox_attempt_results result
+                    JOIN company_bead_outbox_attempts attempt ON attempt.id=result.attempt_id
+                    WHERE attempt.operation_id=$1),
+                   (SELECT count(*) FROM company_bead_outbox_events
+                    WHERE operation_id=$1 AND kind='applied'),
+                   (SELECT count(*) FROM governance_events
+                    WHERE company_id=$2 AND subject_id=$3
+                      AND action='task_completed_after_external_close')"#,
+        )
+        .bind(close.id)
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((results, applied_events, receipts), (1, 1, 1));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn close_requires_exact_successful_run_gates_and_supports_reconciliation(pool: PgPool) {
         let (company_id, task_id) = seed(&pool, "bead-outbox-close").await;
         let missing = prepare(
@@ -1695,7 +2319,7 @@ mod tests {
         .await;
         assert!(missing.unwrap_err().contains("not linked"));
 
-        let run_id: Uuid = sqlx::query_scalar("INSERT INTO agent_runs(company_id,task_id,status,finished_at,external_system) VALUES($1,$2,'success',now(),'test') RETURNING id")
+        let run_id: Uuid = sqlx::query_scalar("INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id")
             .bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
         link_bead_to_task(
             &pool,
@@ -1707,6 +2331,7 @@ mod tests {
         )
         .await
         .unwrap();
+        stage_close_pending(&pool, task_id, run_id).await;
         let no_run = prepare(
             &pool,
             PrepareRequest {
@@ -1811,5 +2436,90 @@ mod tests {
                 "reconciled_applied"
             ]
         );
+        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(task_state, "done");
+        let terminal_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='task_completed_after_external_close'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(terminal_receipts, 1);
+
+        let (_, replay_recorded) = settle_execution(
+            &pool,
+            company_id,
+            prepared.id,
+            ExecutionObservation {
+                classification: "lost_success".into(),
+                external_status: Some("closed".into()),
+                exit_code: None,
+                result_digest: Some("e".repeat(64)),
+                gate_evidence_digest: Some("f".repeat(64)),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!replay_recorded);
+        let replay_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='task_completed_after_external_close'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(replay_receipts, 1);
+
+        sqlx::query("UPDATE tasks SET state='open' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET state='in_progress' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let run_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        stamp_completion(&pool, company_id, "hsm-outbox-close", run_b, "owner")
+            .await
+            .unwrap();
+        stage_close_pending(&pool, task_id, run_b).await;
+        let stale_replay = settle_execution(
+            &pool,
+            company_id,
+            prepared.id,
+            ExecutionObservation {
+                classification: "lost_success".into(),
+                external_status: Some("closed".into()),
+                exit_code: None,
+                result_digest: Some("e".repeat(64)),
+                gate_evidence_digest: Some("f".repeat(64)),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(stale_replay.contains("stale") || stale_replay.contains("incomplete"));
+        let context: (String, Option<Uuid>) =
+            sqlx::query_as("SELECT state,terminal_run_id FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(context, ("close_pending".into(), Some(run_b)));
     }
 }

@@ -22,7 +22,9 @@ use axum::extract::{Path, State};
 use axum::Json;
 
 const RLM_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
-       SET status=$5, summary=$6, finished_at=now()
+       SET status=$5,
+           summary=$6,
+           finished_at=CASE WHEN $5='settlement_pending' THEN NULL ELSE now() END
        WHERE id=$1
          AND task_id=$2
          AND company_id=$3
@@ -44,6 +46,18 @@ const RLM_TERMINAL_RUN_LOCK_SQL: &str = r#"SELECT status, summary, finished_at I
          AND (status <> 'running' OR worker_lease_expires_at > NOW())
        FOR UPDATE"#;
 
+const RLM_TERMINAL_TASK_LOCK_SQL: &str = r#"SELECT task.state,
+       EXISTS(
+           SELECT 1
+           FROM bead_task_correlations correlation
+           WHERE correlation.company_id=task.company_id
+             AND correlation.task_id=task.id
+             AND correlation.phase='linked'
+       ) AS has_linked_bead
+       FROM tasks task
+       WHERE task.id=$1 AND task.company_id=$2
+       FOR UPDATE OF task"#;
+
 const RLM_TASK_SETTLEMENT_SQL: &str = r#"WITH target AS (
        SELECT id, COALESCE($5 AND checked_out_by=$4, FALSE) AS release_checkout
        FROM tasks
@@ -52,6 +66,7 @@ const RLM_TASK_SETTLEMENT_SQL: &str = r#"WITH target AS (
    )
    UPDATE tasks AS task
    SET state=$3,
+       terminal_run_id=CASE WHEN $3='close_pending' THEN $6 ELSE NULL END,
        checked_out_by=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_by END,
        checked_out_until=CASE WHEN target.release_checkout THEN NULL ELSE task.checked_out_until END,
        updated_at=now()
@@ -265,6 +280,17 @@ async fn settle_rlm_worker_run(
         _ => "error",
     };
     let mut tx = pool.begin().await?;
+    // Beads linking and outbox settlement serialize on the Company task row.
+    // Acquire that shared authority row before fencing the run so terminal
+    // staging cannot invert the canonical task -> run lock order.
+    let task: Option<(String, bool)> = sqlx::query_as(RLM_TERMINAL_TASK_LOCK_SQL)
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((_current_task_state, has_linked_bead)) = task else {
+        return Err(sqlx::Error::RowNotFound);
+    };
     let existing: Option<(String, Option<String>, bool)> =
         sqlx::query_as(RLM_TERMINAL_RUN_LOCK_SQL)
             .bind(run_id)
@@ -276,19 +302,37 @@ async fn settle_rlm_worker_run(
     let Some((existing_status, existing_summary, finished)) = existing else {
         return Err(sqlx::Error::RowNotFound);
     };
+    let projected_status = if status == "success" && has_linked_bead {
+        "settlement_pending"
+    } else {
+        status
+    };
+    let projected_finished = projected_status != "settlement_pending";
     let event_type = if waiting {
         "execution_waiting"
+    } else if projected_status == "settlement_pending" {
+        "execution_settlement_pending"
     } else {
         "execution_complete"
     };
-    let task_state = match status {
-        "success" => "done",
-        "waiting" => "blocked",
+    let task_state = match (status, has_linked_bead) {
+        ("success", true) => "close_pending",
+        ("success", false) => "done",
+        ("waiting", _) => "blocked",
         _ => "open",
     };
+    let staged_task_state = if status == "success" && !has_linked_bead {
+        "in_progress"
+    } else {
+        task_state
+    };
     if existing_status != "running" {
-        let exact_replay = finished
-            && existing_status == status
+        let exact_replay = ((finished == projected_finished
+            && existing_status == projected_status)
+            || (status == "success"
+                && has_linked_bead
+                && finished
+                && existing_status == "success"))
             && existing_summary == Some(summary.clone())
             && rlm_terminal_replay_matches_tx(
                 &mut tx,
@@ -299,8 +343,9 @@ async fn settle_rlm_worker_run(
                 actor,
                 backend,
                 event_type,
-                status,
+                projected_status,
                 task_state,
+                status == "success" && has_linked_bead,
             )
             .await?;
         if exact_replay {
@@ -318,7 +363,9 @@ async fn settle_rlm_worker_run(
             "backend": backend,
             "run_id": run_id,
             "dispatch_generation": dispatch_generation,
-            "status": status,
+            "status": projected_status,
+            "task_state": task_state,
+            "external_close_required": status == "success" && has_linked_bead,
         }),
     )
     .await?;
@@ -327,24 +374,55 @@ async fn settle_rlm_worker_run(
         .bind(task_id)
         .bind(company_id)
         .bind(dispatch_generation.to_string())
-        .bind(status)
+        .bind(projected_status)
         .bind(&summary)
         .fetch_optional(&mut *tx)
         .await?;
     if updated != Some(run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
+    if status == "success" && has_linked_bead {
+        super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            run_id,
+            Some(dispatch_generation),
+        )
+        .await?;
+        super::bead_correlation::stamp_linked_successes_tx(
+            &mut tx, company_id, task_id, run_id, actor,
+        )
+        .await?;
+    }
     let released_checkout = sqlx::query_scalar::<_, bool>(RLM_TASK_SETTLEMENT_SQL)
         .bind(task_id)
         .bind(company_id)
-        .bind(task_state)
+        .bind(staged_task_state)
         .bind(actor)
         .bind(!waiting)
+        .bind(run_id)
         .fetch_optional(&mut *tx)
         .await?;
     let Some(released_checkout) = released_checkout else {
         return Err(sqlx::Error::RowNotFound);
     };
+    if status == "success" && !has_linked_bead {
+        let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            Some(run_id),
+        )
+        .await?;
+        if let Err(refusal) = terminal {
+            return Err(sqlx::Error::Protocol(format!(
+                "unlinked RLM terminal settlement refused: {}",
+                refusal.code()
+            )));
+        }
+    }
     if released_checkout {
         super::http_tasks::record_dispatch_checkout_release_tx(
             &mut tx,
@@ -372,6 +450,7 @@ async fn rlm_terminal_replay_matches_tx(
     event_type: &str,
     status: &str,
     expected_task_state: &str,
+    external_close_required: bool,
 ) -> Result<bool, sqlx::Error> {
     let task_state: Option<String> =
         sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
@@ -379,7 +458,15 @@ async fn rlm_terminal_replay_matches_tx(
             .bind(company_id)
             .fetch_optional(&mut **tx)
             .await?;
-    if task_state.as_deref() != Some(expected_task_state) {
+    let settled_close_replay = external_close_required
+        && task_state
+            .as_deref()
+            .is_some_and(|state| matches!(state, "done" | "closed"))
+        && super::task_terminal_settlement::terminal_replay_is_acknowledged_tx(
+            tx, company_id, task_id, run_id,
+        )
+        .await?;
+    if task_state.as_deref() != Some(expected_task_state) && !settled_close_replay {
         return Ok(false);
     }
     let receipts: i64 = sqlx::query_scalar(
@@ -388,7 +475,9 @@ async fn rlm_terminal_replay_matches_tx(
              AND payload->>'run_id'=$5
              AND payload->>'dispatch_generation'=$6
              AND payload->>'backend'=$7
-             AND payload->>'status'=$8"#,
+             AND payload->>'status'=$8
+             AND payload->>'task_state'=$9
+             AND payload->>'external_close_required'=$10"#,
     )
     .bind(task_id)
     .bind(company_id)
@@ -398,6 +487,8 @@ async fn rlm_terminal_replay_matches_tx(
     .bind(dispatch_generation.to_string())
     .bind(backend)
     .bind(status)
+    .bind(expected_task_state)
+    .bind(external_close_required.to_string())
     .fetch_one(&mut **tx)
     .await?;
     Ok(receipts == 1)
@@ -417,6 +508,7 @@ struct RlmTurnExecutor {
     outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
     completed_tool_calls: Arc<AtomicI32>,
     external_effect_in_flight: Arc<AtomicBool>,
+    suppress_assistant_message: bool,
 }
 
 impl TurnExecutor for RlmTurnExecutor {
@@ -449,12 +541,14 @@ impl TurnExecutor for RlmTurnExecutor {
             .clone()
             .unwrap_or_else(|| "RLM REPL returned no final reply.".to_string());
         let runtime_result = if outcome.run_status == "success" {
-            events
-                .emit(
-                    AgentEventKind::AssistantMessage,
-                    json!({ "content": final_message, "backend": "rlm_repl" }),
-                )
-                .map_err(|error| AgentError::Turn(error.to_string()))?;
+            if !self.suppress_assistant_message {
+                events
+                    .emit(
+                        AgentEventKind::AssistantMessage,
+                        json!({ "content": final_message, "backend": "rlm_repl" }),
+                    )
+                    .map_err(|error| AgentError::Turn(error.to_string()))?;
+            }
             Ok(final_message)
         } else {
             Err(AgentError::Turn(final_message))
@@ -678,6 +772,20 @@ pub async fn run_execute_worker_rlm(
     let outcome = Arc::new(Mutex::new(None));
     let completed_tool_calls = Arc::new(AtomicI32::new(0));
     let external_effect_in_flight = Arc::new(AtomicBool::new(false));
+    let suppress_assistant_message: bool = match sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM bead_task_correlations
+               WHERE company_id=$1 AND task_id=$2 AND phase='linked'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => return rlm_runtime_failure_outcome(error, 0, false),
+    };
     let executor = RlmTurnExecutor {
         client,
         pool: pool.clone(),
@@ -692,6 +800,7 @@ pub async fn run_execute_worker_rlm(
         outcome: Arc::clone(&outcome),
         completed_tool_calls: Arc::clone(&completed_tool_calls),
         external_effect_in_flight: Arc::clone(&external_effect_in_flight),
+        suppress_assistant_message,
     };
     let session_id = format!("rlm-repl:{run_id}:{dispatch_generation}");
     let outcome = run_rlm_runtime_with_cancel(
@@ -1451,18 +1560,44 @@ pub async fn finalize_rlm_worker_run(
         );
         RLM_EXECUTION_FAILED_CODE.to_string()
     });
+    let projected_run_status = if settlement.is_ok() {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND id=$3",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                %error,
+                %task_id,
+                %run_id,
+                "RLM could not load its canonical post-settlement status"
+            );
+            RLM_PROJECTION_FAILED_CODE.to_string()
+        })?
+    } else {
+        outcome.run_status.clone()
+    };
 
     let projection = async {
+        if projected_run_status == "settlement_pending" {
+            return Ok(());
+        }
         post_task_run_telemetry(
             State(st.clone()),
             Path(task_id),
             Json(PostRunTelemetryBody {
-                run_status: Some(outcome.run_status.clone()),
+                run_status: Some(projected_run_status.clone()),
                 expected_run_status: None,
                 expected_run_id: Some(run_id),
                 expected_dispatch_generation: Some(dispatch_generation),
                 tool_calls: Some(outcome.tool_calls),
-                log_append: Some(outcome.log_append),
+                log_append: (projected_run_status != "settlement_pending")
+                    .then_some(outcome.log_append),
                 clear_log: Some(false),
             }),
         )
@@ -2078,7 +2213,11 @@ mod answer_extraction_tests {
     }
 
     #[test]
-    fn rlm_terminal_settlement_locks_run_before_task_receipt() {
+    fn rlm_terminal_settlement_locks_task_before_run_and_receipt() {
+        assert!(RLM_TERMINAL_TASK_LOCK_SQL.contains("FOR UPDATE OF task"));
+        assert!(RLM_TERMINAL_TASK_LOCK_SQL.contains("task.id=$1"));
+        assert!(RLM_TERMINAL_TASK_LOCK_SQL.contains("task.company_id=$2"));
+        assert!(RLM_TERMINAL_TASK_LOCK_SQL.contains("phase='linked'"));
         assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("FOR UPDATE"));
         assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("id=$1"));
         assert!(RLM_TERMINAL_RUN_LOCK_SQL.contains("task_id=$2"));
@@ -2095,6 +2234,9 @@ mod answer_extraction_tests {
             .nth(1)
             .and_then(|tail| tail.split("pub async fn run_execute_worker_rlm").next())
             .expect("RLM settlement source");
+        let task_lock = settlement
+            .find("RLM_TERMINAL_TASK_LOCK_SQL")
+            .expect("task lock call");
         let run_lock = settlement
             .find("RLM_TERMINAL_RUN_LOCK_SQL")
             .expect("run lock call");
@@ -2102,8 +2244,8 @@ mod answer_extraction_tests {
             .find("execution_log::append_tx")
             .expect("receipt append call");
         assert!(
-            run_lock < receipt,
-            "run lock must precede task receipt lock"
+            task_lock < run_lock && run_lock < receipt,
+            "task lock must precede run lock and terminal receipt"
         );
     }
 
@@ -2221,6 +2363,66 @@ mod answer_extraction_tests {
         (company_id, task_id, run_id, generation)
     }
 
+    async fn seed_linked_rlm_settlement(pool: &PgPool, slug: &str) -> (Uuid, Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed linked RLM settlement company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,state) VALUES($1,'Linked RLM settlement',1,'open') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed linked RLM settlement task");
+        super::super::bead_correlation::link_bead_to_task(
+            pool,
+            company_id,
+            &format!("{slug}-bead"),
+            task_id,
+            "rlm_terminal_test",
+            "rlm-test",
+        )
+        .await
+        .expect("link RLM terminal task");
+        sqlx::query(
+            "UPDATE tasks SET state='in_progress',checked_out_by='rlm-test',checked_out_until=NOW()+interval '1 hour' WHERE id=$1 AND company_id=$2",
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .execute(pool)
+        .await
+        .expect("activate linked RLM task");
+        let run_id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,company_id,task_id,external_system,status,meta,native_session_id,worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at) VALUES($1,$2,$3,'hsm','running',jsonb_build_object('dispatch_generation',$4::text),'rlm-linked-test-session',$4,NOW()+interval '5 minutes',NOW())",
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(task_id)
+        .bind(generation)
+        .execute(pool)
+        .await
+        .expect("seed linked RLM settlement run");
+        sqlx::query(
+            r#"INSERT INTO task_run_snapshots(
+                   task_id,company_id,run_id,dispatch_generation,run_status
+               ) VALUES($1,$2,$3,$4,'running')"#,
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .bind(run_id)
+        .bind(generation)
+        .execute(pool)
+        .await
+        .expect("seed linked RLM settlement snapshot");
+        (company_id, task_id, run_id, generation)
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn rlm_error_settlement_restores_task_open(pool: PgPool) {
         let (company_id, task_id, run_id, generation) =
@@ -2269,6 +2471,76 @@ mod answer_extraction_tests {
             .await
             .expect("load completed RLM task");
         assert_eq!(state, "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn linked_rlm_success_is_idempotently_staged_close_pending(pool: PgPool) {
+        let (company_id, task_id, run_id, generation) =
+            seed_linked_rlm_settlement(&pool, "rlm-linked-terminal-idempotent").await;
+        let outcome = RlmWorkerRun {
+            run_status: "success".to_string(),
+            tool_calls: 1,
+            log_append: "rlm_structured_terminal\n".to_string(),
+            agent_reply: Some("linked complete".to_string()),
+        };
+
+        for _ in 0..2 {
+            settle_rlm_worker_run(
+                &pool, task_id, company_id, run_id, generation, "rlm-test", "rlm_repl", &outcome,
+            )
+            .await
+            .expect("linked RLM terminal replay");
+        }
+
+        let (run_status, snapshot_status, task_state, checkout): (
+            String,
+            String,
+            String,
+            Option<String>,
+        ) = sqlx::query_as(
+            r#"SELECT run.status,snapshot.run_status,task.state,task.checked_out_by
+               FROM agent_runs run
+               JOIN tasks task ON task.id=run.task_id AND task.company_id=run.company_id
+               JOIN task_run_snapshots snapshot ON snapshot.task_id=task.id AND snapshot.company_id=task.company_id
+               WHERE run.id=$1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load linked RLM settlement");
+        let terminal_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_settlement_pending' AND payload->>'run_id'=$2 AND payload->>'status'='settlement_pending' AND payload->>'task_state'='close_pending' AND payload->>'external_close_required'='true'",
+        )
+        .bind(task_id)
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count linked RLM terminal events");
+        let completion_stamps: i64 = sqlx::query_scalar(
+            r#"SELECT count(*)
+               FROM bead_task_correlations correlation
+               JOIN governance_events receipt
+                 ON receipt.id=correlation.receipt_id
+                AND receipt.company_id=correlation.company_id
+               WHERE correlation.company_id=$1
+                 AND correlation.task_id=$2
+                 AND correlation.run_id=$3
+                 AND correlation.phase='completed'
+                 AND correlation.outcome='success'
+                 AND receipt.action='authored_bead_completion'"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count linked RLM completion stamps");
+        assert_eq!(run_status, "settlement_pending");
+        assert_eq!(snapshot_status, "settlement_pending");
+        assert_eq!(task_state, "close_pending");
+        assert_eq!(checkout, None);
+        assert_eq!(terminal_events, 1);
+        assert_eq!(completion_stamps, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

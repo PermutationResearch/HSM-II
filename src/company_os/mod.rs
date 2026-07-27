@@ -137,11 +137,13 @@ mod spend;
 mod store_promotion;
 mod structured_runtime;
 pub(crate) mod task_admission;
+pub(crate) mod task_terminal_settlement;
 pub mod tenant;
 mod tool_catalog;
 pub mod tool_cycle_journal;
 pub mod tool_cycle_resume;
 pub mod trace2skill_bridge;
+pub(crate) mod trace_derivation_reconciler;
 pub mod trace_router;
 mod trace_skill_promotion;
 pub mod trace_store;
@@ -197,7 +199,7 @@ use crate::console::ConsoleState;
 use crate::personal::gateway::{Message, Platform};
 use crate::personal::ops_config::{
     heartbeat_state_path, load_heartbeat_state, load_ops_config, resolve_ops_config_path,
-    BudgetScope, Ticket,
+    BudgetScope,
 };
 use crate::personal::EnhancedPersonalAgent;
 use crate::tools::company_os_tools::with_company_tool_scope;

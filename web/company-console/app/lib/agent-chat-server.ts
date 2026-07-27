@@ -1637,14 +1637,18 @@ export async function finalizeAgentRun(
   summary: string,
   status: "success" | "error",
 ): Promise<void> {
-  try {
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, summary, finished_at: true }),
-    });
-  } catch {
-    /* best-effort */
+  const response = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      status,
+      expected_status: "running",
+      summary,
+      finished_at: true,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`agent run finalization failed (${response.status})`);
   }
 }
 

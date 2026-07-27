@@ -607,9 +607,10 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
         } else {
             Value::Array(t.capability_refs.clone())
         };
-        sqlx::query(
+        let imported_task_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO tasks (company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state, owner_persona, priority, display_number)
-               VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12)"#,
+               VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12)
+               RETURNING id"#,
         )
         .bind(company_id)
         .bind(goal_uuid)
@@ -623,9 +624,32 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<Uuid> {
         .bind(&t.owner_persona)
         .bind(t.priority)
         .bind(display_n)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .context("insert task")?;
+        if matches!(t.state.as_str(), "done" | "closed") {
+            // A bundle import is historical reconstruction, not a live task
+            // completion and not proof that an external Beads close settled.
+            // Preserve the exported state, but classify it explicitly so
+            // downstream projections cannot confuse it with ordinary governed
+            // terminalization.
+            sqlx::query(
+                r#"INSERT INTO governance_events
+                   (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                   VALUES($1,'bundle_import','task_terminal_historical_import','task',$2,$3,'info','system')"#,
+            )
+            .bind(company_id)
+            .bind(imported_task_id.to_string())
+            .bind(SqlxJson(json!({
+                "schema": "company_os.task_terminal_historical_import.v1",
+                "task_id": imported_task_id,
+                "imported_state": t.state,
+                "external_close_settlement": "not_attested",
+            })))
+            .execute(&mut *tx)
+            .await
+            .context("record historical terminal task import")?;
+        }
     }
 
     tx.commit().await?;

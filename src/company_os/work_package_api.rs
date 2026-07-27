@@ -1371,7 +1371,8 @@ async fn persist_halo_report(
                 ), COALESCE(ar.meta->>'model_id', ar.meta->>'model')
                FROM agent_run_traces t
                LEFT JOIN agent_runs ar ON ar.id=t.run_id AND ar.company_id=t.company_id
-               WHERE t.id=$1 AND t.company_id=$2"#,
+               WHERE t.id=$1 AND t.company_id=$2
+                 AND t.outcome <> 'settlement_pending'"#,
         )
         .bind(trace_id)
         .bind(company_id)
@@ -1526,6 +1527,7 @@ async fn halo_promotion_gate(
                  SELECT 1 FROM agent_run_traces t
                  WHERE t.company_id=$1
                    AND t.id::text=payload->>'trace_id'
+                   AND t.outcome <> 'settlement_pending'
              )
              AND ($3::text IS NULL OR payload->'report'->>'goal' = $3)
            ORDER BY created_at DESC

@@ -88,7 +88,10 @@ function requiredSkill(issue) {
 }
 
 function taskState(issue, readyIds) {
-  if (!issue || issue.status === 'closed') return 'closed'
+  // These rows are advisory selector projections, not execution receipts.
+  // Retire a projection when its authoritative Bead closes; only the governed
+  // run -> completion -> external-close saga may mark a Company OS task done.
+  if (!issue || issue.status === 'closed') return 'cancelled'
   return readyIds.has(issue.id) ? 'open' : 'blocked'
 }
 
@@ -148,7 +151,9 @@ async function main() {
   const priorityById = new Map(priorities.map((entry) => [entry.issue_id, entry]))
   const correlations = (await request(`/api/company/companies/${companyId}/beads/correlations`)).correlations ?? []
   const linkedByBead = new Map(
-    correlations.filter((entry) => entry.phase === 'linked').map((entry) => [entry.bead_id, entry]),
+    correlations
+      .filter((entry) => entry.phase === 'linked' && entry.provenance === 'canonical_br_bv_opener')
+      .map((entry) => [entry.bead_id, entry]),
   )
   const tasks = rows(await request(`/api/company/companies/${companyId}/tasks`))
   const taskById = new Map(tasks.map((task) => [task.id, task]))
@@ -192,29 +197,36 @@ async function main() {
   }
 
   // Projection tasks are advisory input, never autonomous execution work.
-  // Recover only accidental hsm_auto runs belonging to this mirror; preserve
-  // every manual/native/external run and all historical receipts.
+  // A task-bound hsm_auto run may only be terminalized by its private canonical
+  // auto-dispatch finalizer/reconciler. Generic agent-run PATCH deliberately
+  // rejects that mutation, so observe and defer these tasks while the canonical
+  // background reconciliation lane retires them.
   const linkedTaskIds = new Set([...linkedByBead.values()].map((entry) => entry.task_id))
   const runsEnvelope = await request(`/api/company/companies/${companyId}/agent-runs?limit=500`)
   const companyRuns = runsEnvelope.runs ?? runsEnvelope.agent_runs ?? []
-  let cancelledMirrorRuns = 0
-  for (const run of companyRuns) {
-    if (run.status !== 'running' || run.external_system !== 'hsm_auto' || !linkedTaskIds.has(run.task_id)) continue
-    await request(`/api/company/companies/${companyId}/agent-runs/${run.id}`, {
-      method: 'PATCH',
-      body: {
-        status: 'cancelled',
-        expected_status: 'running',
-        finished_at: true,
-        summary: 'Cancelled: br/bv visualization mirror is advisory-only.',
-      },
-    })
-    cancelledMirrorRuns += 1
-  }
+  const runningMirrorRuns = companyRuns.filter((run) => (
+    run.status === 'running'
+      && run.external_system === 'hsm_auto'
+      && linkedTaskIds.has(run.task_id)
+  ))
+  const runningMirrorTaskIds = new Set(runningMirrorRuns.map((run) => run.task_id))
+  const runningMirrorRunEvidence = runningMirrorRuns.map((run) => ({
+    runId: run.id,
+    taskId: run.task_id,
+    status: run.status,
+    externalSystem: run.external_system,
+    disposition: 'deferred_to_auto_dispatch_reconciler',
+  }))
+  let mirrorStateUpdatesDeferred = 0
 
   for (const [beadId, correlation] of linkedByBead) {
     const task = taskById.get(correlation.task_id)
     if (!task) continue
+    if (task.state === 'close_pending') continue
+    if (runningMirrorTaskIds.has(task.id)) {
+      mirrorStateUpdatesDeferred += 1
+      continue
+    }
     const desired = taskState(issueById.get(beadId), readyIds)
     if (task.state !== desired) {
       await request(`/api/company/tasks/${task.id}/state`, {
@@ -268,7 +280,9 @@ async function main() {
     createdTasks,
     stateUpdates,
     evidenceSnapshots,
-    cancelledMirrorRuns,
+    runningMirrorRunsObserved: runningMirrorRuns.length,
+    mirrorStateUpdatesDeferred,
+    runningMirrorRunEvidence,
   })}\n`)
 }
 

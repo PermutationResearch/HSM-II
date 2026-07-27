@@ -502,6 +502,11 @@ pub(crate) async fn upsert_goal_coverage(
 }
 
 async fn automation_tick(pool: &PgPool, home: &std::path::Path) -> Result<(), sqlx::Error> {
+    if let Err(e) =
+        trace_derivation_reconciler::reconcile_published_trace_derivations(pool, 20).await
+    {
+        tracing::warn!(target: "hsm.trace_derivations", "trace derivation reconciliation failed: {e}");
+    }
     if let Err(e) = intelligence_operator::dream_routing_tick(pool).await {
         tracing::warn!(target: "hsm_dream_routing", "dream_routing_tick failed: {e}");
     }
@@ -652,550 +657,9 @@ async fn auto_complete_finished_goals(pool: &PgPool) -> Result<(), sqlx::Error> 
 }
 
 #[cfg(test)]
-mod background_scheduler_regression_tests {
-    use super::*;
-
-    async fn seed_scheduler_task(pool: &PgPool, slug: &str, state: &str) -> (Uuid, Uuid) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
-        )
-        .bind(slug)
-        .fetch_one(pool)
-        .await
-        .expect("seed company");
-        let task_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO tasks(company_id,title,state,owner_persona,display_number,updated_at)
-               VALUES($1,'Scheduler task',$2,'operator',1,now()-interval '1 minute')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(state)
-        .fetch_one(pool)
-        .await
-        .expect("seed task");
-        (company_id, task_id)
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn auto_dispatch_claim_rolls_back_when_its_receipt_fails(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-claim-receipt-failure", "open").await;
-        sqlx::query(
-            r#"CREATE FUNCTION fail_dispatch_claim_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-               BEGIN
-                 IF NEW.action = 'task_auto_dispatched' THEN
-                   RAISE EXCEPTION 'dispatch receipt unavailable';
-                 END IF;
-                 RETURN NEW;
-               END $$"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure function");
-        sqlx::query(
-            r#"CREATE TRIGGER fail_dispatch_claim_receipt
-               BEFORE INSERT ON governance_events
-               FOR EACH ROW EXECUTE FUNCTION fail_dispatch_claim_receipt()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure trigger");
-
-        let result = claim_auto_dispatch(&pool, task_id, company_id).await;
-        assert!(
-            result.is_err(),
-            "receipt failure must fail the dispatch claim"
-        );
-        let state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("task state");
-        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE task_id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("run count");
-        assert_eq!(state, "open");
-        assert_eq!(runs, 0, "run creation must roll back with the receipt");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn auto_dispatch_claim_rechecks_dependency_and_human_gates(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-admission-gates", "open").await;
-        let predecessor: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'predecessor','open',2) RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed predecessor");
-        sqlx::query(
-            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')",
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .bind(predecessor)
-        .execute(&pool)
-        .await
-        .expect("seed dependency");
-
-        let blocked = claim_auto_dispatch(&pool, task_id, company_id)
-            .await
-            .expect("blocked claim query");
-        assert!(blocked.is_none());
-        sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-            .bind(predecessor)
-            .execute(&pool)
-            .await
-            .expect("finish predecessor");
-        sqlx::query("UPDATE tasks SET requires_human=true WHERE id=$1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("raise human gate");
-        let human = claim_auto_dispatch(&pool, task_id, company_id)
-            .await
-            .expect("human-gated claim query");
-        assert!(human.is_none());
-
-        sqlx::query("UPDATE tasks SET requires_human=false WHERE id=$1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("clear human gate for test");
-        let admitted = claim_auto_dispatch(&pool, task_id, company_id)
-            .await
-            .expect("ready claim query");
-        assert!(admitted.is_some());
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn auto_dispatch_terminal_transition_rolls_back_when_receipt_fails(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-terminal-receipt-failure", "in_progress").await;
-        let run_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO agent_runs(company_id,task_id,external_system,status)
-               VALUES($1,$2,'hsm_auto','running') RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed run");
-        sqlx::query(
-            r#"CREATE FUNCTION fail_dispatch_terminal_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-               BEGIN
-                 IF NEW.action = 'task_completed' THEN
-                   RAISE EXCEPTION 'terminal receipt unavailable';
-                 END IF;
-                 RETURN NEW;
-               END $$"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure function");
-        sqlx::query(
-            r#"CREATE TRIGGER fail_dispatch_terminal_receipt
-               BEFORE INSERT ON governance_events
-               FOR EACH ROW EXECUTE FUNCTION fail_dispatch_terminal_receipt()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure trigger");
-
-        let result =
-            finalize_auto_dispatch(&pool, run_id, task_id, company_id, "operator", true, None)
-                .await;
-        assert!(result.is_err(), "receipt failure must fail finalization");
-        let run_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
-            .bind(run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("run status");
-        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("task state");
-        assert_eq!(run_status, "running");
-        assert_eq!(task_state, "in_progress");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn cancelled_auto_dispatch_cannot_settle_a_task_after_native_takeover(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-cancelled-by-native", "in_progress").await;
-        let run_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO agent_runs(company_id,task_id,external_system,status)
-               VALUES($1,$2,'hsm_auto','cancelled') RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed cancelled auto-dispatch");
-
-        let result =
-            finalize_auto_dispatch(&pool, run_id, task_id, company_id, "operator", true, None)
-                .await;
-        assert!(result.is_err(), "cancelled auto-dispatch must not settle");
-        let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load task state");
-        assert_eq!(task_state, "in_progress");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn stale_auto_dispatch_replays_its_staged_terminal_outcome(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-stale-staged-outcome", "in_progress").await;
-        let run_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at)
-               VALUES($1,$2,'hsm_auto','running',now()-interval '31 minutes') RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed stale run");
-        let note = json!([{"text":"completed before receipt retry"}]);
-        stage_auto_dispatch_outcome(&pool, run_id, task_id, company_id, true, Some(&note))
-            .await
-            .expect("stage terminal outcome");
-
-        let reconciled = reconcile_stale_auto_dispatch_runs(&pool)
-            .await
-            .expect("reconcile staged run");
-        assert_eq!(reconciled, 1);
-        let (run_status, task_state, context_notes): (String, String, SqlxJson<Value>) =
-            sqlx::query_as(
-                r#"SELECT ar.status,t.state,t.context_notes
-                   FROM agent_runs ar JOIN tasks t ON t.id=ar.task_id
-                   WHERE ar.id=$1"#,
-            )
-            .bind(run_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load reconciled state");
-        assert_eq!(run_status, "success");
-        assert_eq!(task_state, "done");
-        assert_eq!(context_notes.0, note);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn stale_auto_dispatch_without_an_outcome_is_failed_and_reopened(pool: PgPool) {
-        let (company_id, task_id) =
-            seed_scheduler_task(&pool, "dispatch-stale-missing-outcome", "in_progress").await;
-        let run_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at)
-               VALUES($1,$2,'hsm_auto','running',now()-interval '31 minutes') RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed stale run");
-
-        let reconciled = reconcile_stale_auto_dispatch_runs(&pool)
-            .await
-            .expect("reconcile unstaged run");
-        assert_eq!(reconciled, 1);
-        let (run_status, task_state): (String, String) = sqlx::query_as(
-            r#"SELECT ar.status,t.state
-               FROM agent_runs ar JOIN tasks t ON t.id=ar.task_id
-               WHERE ar.id=$1"#,
-        )
-        .bind(run_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load recovered state");
-        assert_eq!(run_status, "error");
-        assert_eq!(task_state, "open");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn sla_enqueue_database_failure_is_not_reported_as_success(pool: PgPool) {
-        let (_company_id, task_id) =
-            seed_scheduler_task(&pool, "sla-enqueue-storage-failure", "open").await;
-        sqlx::query("UPDATE tasks SET escalate_after=now()-interval '1 minute' WHERE id=$1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("make task due");
-        sqlx::query("DROP TABLE automation_jobs CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break queue storage");
-
-        let result = enqueue_sla_escalation_jobs(&pool).await;
-        assert!(result.is_err(), "enqueue failure must propagate");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn automation_done_bookkeeping_database_failure_is_explicit(pool: PgPool) {
-        sqlx::query("DROP TABLE automation_jobs CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break job storage");
-
-        let result = mark_automation_job_done(&pool, Uuid::new_v4()).await;
-        assert!(result.is_err(), "done bookkeeping failure must propagate");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn dead_letter_insert_failure_does_not_partially_update_job(pool: PgPool) {
-        let (company_id, _task_id) =
-            seed_scheduler_task(&pool, "dead-letter-atomicity", "open").await;
-        let job_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO automation_jobs(company_id,kind,status,payload,idempotency_key,max_attempts,attempts,next_run_at)
-               VALUES($1,'sla_escalation','running','{}','dead-letter-atomicity',1,0,now())
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed job");
-        sqlx::query("DROP TABLE automation_dead_letters")
-            .execute(&pool)
-            .await
-            .expect("break dead-letter storage");
-
-        let result = record_automation_job_failure(
-            &pool,
-            job_id,
-            company_id,
-            "sla_escalation",
-            &json!({}),
-            1,
-            1,
-            "job failed",
-        )
-        .await;
-        assert!(result.is_err(), "dead-letter failure must propagate");
-        let status: String = sqlx::query_scalar("SELECT status FROM automation_jobs WHERE id=$1")
-            .bind(job_id)
-            .fetch_one(&pool)
-            .await
-            .expect("job status");
-        assert_eq!(
-            status, "running",
-            "failed transaction must not partially update the job"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn hard_stop_budget_database_failure_is_not_treated_as_zero_usage(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('budget-db-failure','Budget DB Failure') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        sqlx::query(
-            "INSERT INTO company_agents(company_id,name,role,budget_monthly_cents) VALUES($1,'budget-agent','worker',100)",
-        )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("seed agent hard stop");
-        sqlx::query("DROP TABLE spend_events CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break budget usage storage");
-
-        let result = runtime_budget_usage(&pool, company_id).await;
-        assert!(
-            result.is_err(),
-            "hard-stop budget usage must fail closed when storage is unavailable"
-        );
-        let agent_budget =
-            paperclip_parity::enforce_agent_monthly_budget(&pool, company_id, "budget-agent").await;
-        assert!(
-            agent_budget.is_err(),
-            "agent hard-stop budget must also fail closed when storage is unavailable"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn runtime_monthly_budget_excludes_prior_month_spend(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('budget-month-window','Budget Month Window') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        sqlx::query(
-            r#"INSERT INTO spend_events(company_id,agent_ref,kind,amount,created_at)
-               VALUES($1,'budget-agent','llm',100, date_trunc('month',now())-interval '1 day'),
-                     ($1,'budget-agent','llm',3, now())"#,
-        )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("seed cross-month spend");
-
-        let (company_total, by_agent) = runtime_budget_usage(&pool, company_id)
-            .await
-            .expect("load monthly usage");
-        assert_eq!(company_total, 3.0);
-        assert_eq!(by_agent, vec![("budget-agent".to_string(), 3.0)]);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn ops_overview_uses_current_month_spend(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('ops-month-window','Ops Month Window') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        sqlx::query(
-            r#"INSERT INTO spend_events(company_id,agent_ref,kind,amount,created_at)
-               VALUES($1,'ops-agent','llm',100,date_trunc('month',now())-interval '1 day'),
-                     ($1,'ops-agent','llm',3,now())"#,
-        )
-        .bind(company_id)
-        .execute(&pool)
-        .await
-        .expect("seed cross-month spend");
-
-        let Json(body) = company_ops_overview(
-            State(ConsoleState::new(std::env::temp_dir(), Some(pool.clone()))),
-            Path(company_id),
-        )
-        .await
-        .expect("load ops overview");
-        assert_eq!(body["overview"]["spend_total_usd"], json!(3.0));
-        assert_eq!(body["spend"]["total_usd"], json!(3.0));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn ops_overview_database_failure_is_not_reported_as_zero(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('ops-db-failure','Ops DB Failure') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        sqlx::query("DROP TABLE goals CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break overview storage");
-
-        let result = company_ops_overview(
-            State(ConsoleState::new(std::env::temp_dir(), Some(pool))),
-            Path(company_id),
-        )
-        .await;
-        assert!(
-            matches!(result, Err((StatusCode::INTERNAL_SERVER_ERROR, _))),
-            "dashboard storage failure must return 500 instead of false zero metrics"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn stale_task_recovery_database_failure_is_not_reported_as_zero(pool: PgPool) {
-        sqlx::query("DROP TABLE tasks CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break stale-task recovery query");
-
-        let result = recover_stale_in_progress_tasks(&pool).await;
-        assert!(result.is_err(), "recovery query failure must propagate");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn goal_coverage_query_failure_does_not_write_a_false_zero_snapshot(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('coverage-db-failure','Coverage Failure') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        sqlx::query("ALTER TABLE tasks DROP COLUMN primary_goal_id CASCADE")
-            .execute(&pool)
-            .await
-            .expect("break coverage query");
-
-        compute_goal_coverage(&pool)
-            .await
-            .expect("one broken company must not abort the coverage sweep");
-        let snapshots: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM goal_coverage_stats WHERE company_id=$1")
-                .bind(company_id)
-                .fetch_one(&pool)
-                .await
-                .expect("count snapshots");
-        assert_eq!(
-            snapshots, 0,
-            "query errors must not manufacture zero coverage"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn goal_completion_rolls_back_when_its_governance_receipt_fails(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('goal-receipt-failure','Goal Receipt Failure') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("seed company");
-        let goal_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO goals(company_id,title) VALUES($1,'Atomic completion') RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("seed goal");
-        sqlx::query(
-            "INSERT INTO tasks(company_id,primary_goal_id,title,state,display_number) VALUES($1,$2,'Done task','done',1)",
-        )
-        .bind(company_id)
-        .bind(goal_id)
-        .execute(&pool)
-        .await
-        .expect("seed task");
-        sqlx::query(
-            r#"CREATE FUNCTION fail_goal_completion_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-               BEGIN
-                 IF NEW.action = 'goal_auto_completed' THEN
-                   RAISE EXCEPTION 'receipt unavailable';
-                 END IF;
-                 RETURN NEW;
-               END $$"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure function");
-        sqlx::query(
-            r#"CREATE TRIGGER fail_goal_completion_receipt
-               BEFORE INSERT ON governance_events
-               FOR EACH ROW EXECUTE FUNCTION fail_goal_completion_receipt()"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("install failure trigger");
-
-        let result = auto_complete_finished_goals(&pool).await;
-        assert!(
-            result.is_err(),
-            "receipt failure must fail the atomic completion"
-        );
-        let status: String = sqlx::query_scalar("SELECT status FROM goals WHERE id=$1")
-            .bind(goal_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load goal");
-        assert_eq!(
-            status, "active",
-            "goal update must roll back with its receipt"
-        );
-    }
-}
+mod background_scheduler_regression_tests;
+#[cfg(test)]
+mod background_scheduler_settlement_projection_tests;
 
 async fn finalize_auto_dispatch(
     pool: &PgPool,
@@ -1221,9 +685,28 @@ async fn finalize_auto_dispatch(
     if task_state.as_deref() != Some("in_progress") {
         return Err(sqlx::Error::RowNotFound);
     }
-    let run_status = if succeeded { "success" } else { "error" };
+    let has_linked_bead: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM bead_task_correlations
+               WHERE company_id=$1 AND task_id=$2 AND phase='linked'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let run_status = if succeeded && has_linked_bead {
+        "settlement_pending"
+    } else if succeeded {
+        "success"
+    } else {
+        "error"
+    };
     let run_rows = sqlx::query(
-        r#"UPDATE agent_runs SET status=$1, finished_at=now()
+        r#"UPDATE agent_runs
+           SET status=$1,
+               finished_at=CASE WHEN $1='settlement_pending' THEN NULL ELSE now() END
            WHERE id=$2 AND task_id=$3 AND company_id=$4
              AND external_system='hsm_auto' AND status='running'"#,
     )
@@ -1237,29 +720,63 @@ async fn finalize_auto_dispatch(
     if run_rows != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
+    if succeeded && has_linked_bead {
+        super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
+            &mut tx, company_id, task_id, run_id, None,
+        )
+        .await?;
+        super::bead_correlation::stamp_linked_successes_tx(
+            &mut tx, company_id, task_id, run_id, actor,
+        )
+        .await?;
+    }
 
-    let task_state = if succeeded { "done" } else { "open" };
-    let task_rows = if let Some(note) = note {
+    // A linked task cannot become terminal in the same transaction that first
+    // makes its run successful: the exact completion receipt and external
+    // Beads close necessarily come afterward.  `close_pending` is deliberately
+    // non-runnable and nonterminal; the applied close settlement performs the
+    // final governed transition.
+    let task_state = if succeeded && has_linked_bead {
+        "close_pending"
+    } else if succeeded {
+        "done"
+    } else {
+        "open"
+    };
+    let staged_task_state = if succeeded && !has_linked_bead {
+        "in_progress"
+    } else {
+        task_state
+    };
+    let task_rows = if let Some(note) = note.filter(|_| !has_linked_bead) {
         sqlx::query(
             r#"UPDATE tasks
-               SET state=$1, context_notes=context_notes || $2::jsonb, updated_at=now()
+               SET state=$1,
+                   terminal_run_id=CASE WHEN $1='close_pending' THEN $5 ELSE NULL END,
+                   context_notes=context_notes || $2::jsonb,
+                   updated_at=now()
                WHERE id=$3 AND company_id=$4 AND state='in_progress'"#,
         )
-        .bind(task_state)
+        .bind(staged_task_state)
         .bind(SqlxJson(note))
         .bind(task_id)
         .bind(company_id)
+        .bind(run_id)
         .execute(&mut *tx)
         .await?
         .rows_affected()
     } else {
         sqlx::query(
-            r#"UPDATE tasks SET state=$1, updated_at=now()
+            r#"UPDATE tasks
+               SET state=$1,
+                   terminal_run_id=CASE WHEN $1='close_pending' THEN $4 ELSE NULL END,
+                   updated_at=now()
                WHERE id=$2 AND company_id=$3 AND state='in_progress'"#,
         )
-        .bind(task_state)
+        .bind(staged_task_state)
         .bind(task_id)
         .bind(company_id)
+        .bind(run_id)
         .execute(&mut *tx)
         .await?
         .rows_affected()
@@ -1267,8 +784,26 @@ async fn finalize_auto_dispatch(
     if task_rows != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
+    if succeeded && !has_linked_bead {
+        let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            Some(run_id),
+        )
+        .await?;
+        if let Err(refusal) = terminal {
+            return Err(sqlx::Error::Protocol(format!(
+                "unlinked auto-dispatch terminal settlement refused: {}",
+                refusal.code()
+            )));
+        }
+    }
 
-    let action = if succeeded {
+    let action = if succeeded && has_linked_bead {
+        "task_close_pending"
+    } else if succeeded {
         "task_completed"
     } else {
         "task_run_failed"
@@ -1283,9 +818,13 @@ async fn finalize_auto_dispatch(
     .bind(actor)
     .bind(action)
     .bind(task_id.to_string())
-    .bind(SqlxJson(
-        json!({"source":"auto_dispatch","run_id":run_id,"status":run_status}),
-    ))
+    .bind(SqlxJson(json!({
+        "source":"auto_dispatch",
+        "run_id":run_id,
+        "status":run_status,
+        "task_state":task_state,
+        "external_close_required":succeeded && has_linked_bead,
+    })))
     .bind(severity)
     .execute(&mut *tx)
     .await?;
@@ -1634,23 +1173,48 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
                 }
             };
 
+            let has_linked_bead: bool = match sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM bead_task_correlations
+                       WHERE company_id=$1 AND task_id=$2 AND phase='linked'
+                   )"#,
+            )
+            .bind(company_id_bg)
+            .bind(task_id)
+            .fetch_one(&pool_bg)
+            .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::error!(target: "hsm_company_automation", %task_id, %run_id, %error, "failed to resolve linked settlement before auto-dispatch projection");
+                    return;
+                }
+            };
+            let projected_run_status = if run_status == "success" && has_linked_bead {
+                "settlement_pending"
+            } else {
+                run_status.as_str()
+            };
+
             // ── SFT capture teardown — write trace before DB updates ──────────
-            if let Some(cap) = sft_capture {
-                let trace = cap.finish(&run_status).await;
-                let trace_path = home_bg.join("memory/sft_traces.jsonl");
-                if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
-                    tracing::warn!(target: "hsm_sft", "failed to write sft trace: {e}");
-                } else {
-                    tracing::debug!(target: "hsm_sft",
+            if projected_run_status != "settlement_pending" {
+                if let Some(cap) = sft_capture {
+                    let trace = cap.finish(projected_run_status).await;
+                    let trace_path = home_bg.join("memory/sft_traces.jsonl");
+                    if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
+                        tracing::warn!(target: "hsm_sft", "failed to write sft trace: {e}");
+                    } else {
+                        tracing::debug!(target: "hsm_sft",
                         trace_id = %trace.id,
                         tool_calls = trace.tool_calls_count,
                         outcome = %trace.outcome,
                         "sft trace written");
+                    }
                 }
             }
 
             let succeeded = run_status == "success";
-            let terminal_note = if succeeded {
+            let terminal_note = if succeeded && !has_linked_bead {
                 agent_reply.map(|reply| {
                     let summary = truncate_worker_log(
                         &reply,
@@ -1672,6 +1236,8 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
                     });
                     serde_json::json!([note])
                 })
+            } else if succeeded {
+                None
             } else {
                 // Revert to open so it can be retried; leave a stigmergic note so the
                 // next agent knows what was attempted and why it failed.
@@ -5486,103 +5052,6 @@ async fn runtime_budget_usage(
     Ok((spend_total, spend_by_agent))
 }
 
-async fn mirror_ops_tickets_to_tasks(
-    pool: &PgPool,
-    company_id: Uuid,
-    tickets: &[Ticket],
-) -> Result<Value, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let mut created = 0usize;
-    let mut updated = 0usize;
-    for ticket in tickets {
-        let ticket_id = ticket.id.trim();
-        let title = ticket.title.trim();
-        if ticket_id.is_empty() || title.is_empty() {
-            continue;
-        }
-        let capability = json!([{ "kind": "ticket", "ref": ticket_id }]);
-        let spec = format!(
-            "operations ticket mirror\nrequester_role={}\nstate={}\nbudget_ticket_usd={}\ndelegated_to={}",
-            ticket.requester_role,
-            ticket.state,
-            ticket
-                .budget_ticket_usd
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "null".into()),
-            ticket.delegated_to.clone().unwrap_or_default()
-        );
-        let desired_state = match ticket.state.trim().to_ascii_lowercase().as_str() {
-            "done" | "closed" | "cancelled" => "done",
-            "blocked" => "blocked",
-            "waiting_admin" | "admin_required" => "waiting_admin",
-            "in_progress" => "in_progress",
-            _ => "open",
-        };
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT id, state
-               FROM tasks
-               WHERE company_id = $1
-                 AND capability_refs @> $2::jsonb
-               ORDER BY created_at DESC
-               LIMIT 1"#,
-        )
-        .bind(company_id)
-        .bind(SqlxJson(capability.clone()))
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((task_id, current_state)) = existing {
-            let next_state = if matches!(current_state.as_str(), "done" | "closed" | "cancelled") {
-                current_state
-            } else {
-                desired_state.to_string()
-            };
-            sqlx::query(
-                r#"UPDATE tasks
-                   SET title = $2,
-                       specification = $3,
-                       owner_persona = $4,
-                       capability_refs = $5,
-                       state = $6,
-                       updated_at = NOW()
-                   WHERE id = $1"#,
-            )
-            .bind(task_id)
-            .bind(title)
-            .bind(&spec)
-            .bind(ticket.owner_role.trim())
-            .bind(SqlxJson(capability))
-            .bind(next_state)
-            .execute(&mut *tx)
-            .await?;
-            updated += 1;
-        } else {
-            let display_n = next_task_display_number_tx(&mut tx, company_id).await?;
-            sqlx::query(
-                r#"INSERT INTO tasks
-                   (company_id, title, specification, workspace_attachment_paths, capability_refs, state, owner_persona, priority, display_number)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 2, $8)"#,
-            )
-            .bind(company_id)
-            .bind(title)
-            .bind(&spec)
-            .bind(SqlxJson(json!([])))
-            .bind(SqlxJson(capability))
-            .bind(desired_state)
-            .bind(ticket.owner_role.trim())
-            .bind(display_n)
-            .execute(&mut *tx)
-            .await?;
-            created += 1;
-        }
-    }
-    tx.commit().await?;
-    Ok(json!({
-        "configured_tickets": tickets.len(),
-        "created": created,
-        "updated": updated,
-    }))
-}
-
 struct AuditSummary {
     available: bool,
     payload: Value,
@@ -5775,13 +5244,15 @@ async fn company_ops_overview(
     .map_err(db_err_json)?;
 
     let ops = load_company_ops_overview(company.hsmii_home.as_deref());
-    let ticket_sync = if let Some(cfg) = ops.config.as_ref() {
-        mirror_ops_tickets_to_tasks(pool, company_id, &cfg.tickets)
-            .await
-            .map_err(db_err_json)?
-    } else {
-        json!({ "skipped": true, "reason": "operations config unavailable" })
-    };
+    // This GET is intentionally read-only. Ticket-to-task projection used to
+    // perform unreceipted lifecycle writes here, including terminal updates.
+    // Any future sync must be an explicit governed command routed through the
+    // canonical terminal-settlement boundary.
+    let ticket_sync = json!({
+        "performed": false,
+        "reason": "read_only_overview",
+        "configured_tickets": ops.tickets.as_array().map_or(0, Vec::len),
+    });
     let tasks_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE company_id = $1")
         .bind(company_id)
         .fetch_one(pool)

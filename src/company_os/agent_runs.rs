@@ -14,16 +14,10 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-type RunCtx = (
-    Option<Uuid>,
-    Option<Uuid>,
-    String,
-    Option<String>,
-    SqlxJson<Value>,
-);
-
 use super::next_task_display_number_tx;
 use super::no_db;
+
+pub(super) mod feedback_learning;
 use super::normalize_capability_refs;
 use super::self_improvement;
 use super::workspace_attachment_paths_json;
@@ -62,6 +56,27 @@ struct AgentRunRow {
     finished_at: Option<String>,
     summary: Option<String>,
     meta: SqlxJson<Value>,
+}
+
+impl AgentRunRow {
+    fn public_projection(mut self) -> Self {
+        if self.status != "settlement_pending" {
+            return self;
+        }
+        let source = self.meta.0.as_object();
+        self.summary = None;
+        self.finished_at = None;
+        self.meta = SqlxJson(json!({
+            "execution_mode": source.and_then(|meta| meta.get("execution_mode")),
+            "task_lifecycle_authority": source
+                .and_then(|meta| meta.get("task_lifecycle_authority")),
+            "dispatch_generation": source.and_then(|meta| meta.get("dispatch_generation")),
+            "execution_backend": source.and_then(|meta| meta.get("execution_backend")),
+            "external_close_required": true,
+            "result_withheld_until_settlement": true,
+        }));
+        self
+    }
 }
 
 #[derive(FromRow, Serialize)]
@@ -157,10 +172,18 @@ fn normalize_run_status(s: &str) -> Result<&'static str, &'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "running" => Ok("running"),
         "waiting" => Ok("waiting"),
+        "settlement_pending" => Ok("settlement_pending"),
         "success" => Ok("success"),
         "error" => Ok("error"),
         "cancelled" => Ok("cancelled"),
-        _ => Err("status must be running|waiting|success|error|cancelled"),
+        _ => Err("status must be running|waiting|settlement_pending|success|error|cancelled"),
+    }
+}
+
+fn normalize_public_run_mutation_status(s: &str) -> Result<&'static str, &'static str> {
+    match normalize_run_status(s)? {
+        "settlement_pending" => Err("settlement_pending is owned by canonical execution lanes"),
+        status => Ok(status),
     }
 }
 
@@ -361,6 +384,10 @@ async fn list_agent_runs(
         )
     })?;
 
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(AgentRunRow::public_projection)
+        .collect();
     Ok(Json(json!({ "runs": rows })))
 }
 
@@ -445,7 +472,7 @@ async fn post_agent_run(
         if let Some(r) = existing {
             return Ok((
                 StatusCode::OK,
-                Json(json!({ "run": r, "idempotent": true })),
+                Json(json!({ "run": r.public_projection(), "idempotent": true })),
             ));
         }
     }
@@ -471,6 +498,13 @@ async fn post_agent_run(
     };
     if let Some(obj) = meta_v.as_object_mut() {
         obj.insert("execution_mode".to_string(), json!(normalized_mode));
+        if body.task_id.is_some() {
+            obj.insert("task_lifecycle_authority".to_string(), json!("none"));
+            obj.insert(
+                "result_classification".to_string(),
+                json!("observational_nonterminal"),
+            );
+        }
     }
     let meta = SqlxJson(meta_v);
     let summary = body
@@ -503,7 +537,10 @@ async fn post_agent_run(
         )
     })?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "run": row }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "run": row.public_projection() })),
+    ))
 }
 
 async fn get_agent_run(
@@ -547,7 +584,9 @@ async fn get_agent_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(json!({ "run": run, "feedback": feedback })))
+    Ok(Json(
+        json!({ "run": run.public_projection(), "feedback": feedback }),
+    ))
 }
 
 async fn patch_agent_run(
@@ -560,7 +599,7 @@ async fn patch_agent_run(
     };
     let status_upd = if let Some(ref s) = body.status {
         Some(
-            normalize_run_status(s)
+            normalize_public_run_mutation_status(s)
                 .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
                 .to_string(),
         )
@@ -569,7 +608,7 @@ async fn patch_agent_run(
     };
     let expected_status = if let Some(ref s) = body.expected_status {
         Some(
-            normalize_run_status(s)
+            normalize_public_run_mutation_status(s)
                 .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
                 .to_string(),
         )
@@ -582,14 +621,99 @@ async fn patch_agent_run(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let meta_upd = body.meta.as_ref().map(|m| SqlxJson(m.clone()));
+    let meta_upd = body.meta.as_ref().map(|meta| {
+        let mut value = meta.clone();
+        if let Some(object) = value.as_object_mut() {
+            object.remove("task_lifecycle_authority");
+            object.remove("result_classification");
+        }
+        SqlxJson(value)
+    });
     let finished = body.finished_at.unwrap_or(false);
+    let requested_mutation =
+        status_upd.is_some() || summary_upd.is_some() || meta_upd.is_some() || finished;
+
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let current: Option<(Option<Uuid>, String, SqlxJson<Value>)> = sqlx::query_as(
+        "SELECT task_id,status,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some((task_id, current_status, current_meta)) = current else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run not found" })),
+        ));
+    };
+    let observational = current_meta
+        .0
+        .get("task_lifecycle_authority")
+        .and_then(Value::as_str)
+        == Some("none")
+        && current_meta
+            .0
+            .get("result_classification")
+            .and_then(Value::as_str)
+            == Some("observational_nonterminal");
+    if task_id.is_some() && !observational && requested_mutation {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"generic agent-run PATCH cannot mutate a canonical task-bound run; use its canonical execution lane",
+                "code":"task_bound_run_lifecycle_writer_forbidden",
+                "current_status":current_status,
+            })),
+        ));
+    }
+    if task_id.is_some() && observational && requested_mutation && current_status != "running" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"observational task-bound runs are immutable after leaving running",
+                "code":"observational_run_terminal_transition_invalid",
+                "current_status":current_status,
+            })),
+        ));
+    }
+    if task_id.is_some()
+        && observational
+        && (status_upd.is_some() || finished)
+        && (current_status != "running"
+            || !matches!(
+                status_upd.as_deref(),
+                Some("success" | "error" | "cancelled")
+            )
+            || expected_status.as_deref() != Some("running")
+            || !finished)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"observational task-bound runs may only finalize once from running with compare-and-set",
+                "code":"observational_run_terminal_transition_invalid",
+                "current_status":current_status,
+            })),
+        ));
+    }
 
     let row = sqlx::query_as::<_, AgentRunRow>(
         r#"UPDATE agent_runs SET
             status = COALESCE($3, status),
             summary = COALESCE($4, summary),
-            meta = COALESCE($5, meta),
+            meta = CASE WHEN $5::jsonb IS NULL THEN meta ELSE meta || $5::jsonb END,
             finished_at = CASE WHEN $6 THEN COALESCE(finished_at, NOW()) ELSE finished_at END
            WHERE id = $1 AND company_id = $2
              AND ($7::text IS NULL OR status = $7)
@@ -603,7 +727,7 @@ async fn patch_agent_run(
     .bind(meta_upd.as_ref())
     .bind(finished)
     .bind(expected_status.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -623,6 +747,12 @@ async fn patch_agent_run(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
     if matches!(row.status.as_str(), "error" | "cancelled") || finished {
         let _ = self_improvement::record_failure_event(
             pool,
@@ -639,7 +769,7 @@ async fn patch_agent_run(
         )
         .await;
     }
-    Ok(Json(json!({ "run": row })))
+    Ok(Json(json!({ "run": row.public_projection() })))
 }
 
 async fn post_run_feedback(
@@ -673,12 +803,59 @@ async fn post_run_feedback(
         .unwrap_or("comment")
         .to_string();
 
-    let ok: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id = $1 AND company_id = $2)",
+    let task_id: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id = $1 AND company_id = $2")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    let Some(task_id) = task_id else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run not found" })),
+        ));
+    };
+
+    let mut tx = pool.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if let Some(task_id) = task_id {
+        let task_exists: bool = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+        .is_some();
+        if !task_exists {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "run task not found" })),
+            ));
+        }
+    }
+    let locked_task_id: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
     .bind(run_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -686,10 +863,10 @@ async fn post_run_feedback(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    if !ok {
+    if locked_task_id != Some(task_id) {
         return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "run not found" })),
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "run task changed while posting feedback" })),
         ));
     }
 
@@ -712,7 +889,7 @@ async fn post_run_feedback(
     .bind(actor)
     .bind(&kind)
     .bind(text)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -722,34 +899,22 @@ async fn post_run_feedback(
     })?;
 
     if kind == "blocker" {
-        let run_ctx: Option<RunCtx> = sqlx::query_as(
-            r#"SELECT task_id, company_agent_id, status, summary, meta
-                   FROM agent_runs WHERE id = $1 AND company_id = $2"#,
-        )
-        .bind(run_id)
-        .bind(company_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        if let Some((task_id, company_agent_id, status, summary, meta)) = run_ctx {
-            let synth = format!("blocker feedback: {}", text);
-            let _ = self_improvement::record_failure_event(
-                pool,
-                company_id,
-                self_improvement::FailureInput {
-                    run_id: Some(run_id),
-                    task_id,
-                    company_agent_id,
-                    status: &status,
-                    summary: Some(summary.as_deref().unwrap_or(&synth)),
-                    meta: Some(&meta.0),
-                    source: "feedback_blocker",
-                },
-            )
-            .await;
-        }
+        feedback_learning::derive_for_published_run_tx(&mut tx, company_id, run_id)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
     }
+
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
 
     Ok((StatusCode::CREATED, Json(json!({ "event": row }))))
 }
@@ -902,12 +1067,101 @@ async fn post_promote_feedback_to_task(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_run_status;
+    use super::*;
+
+    mod pending_feedback_tests;
 
     #[test]
     fn agent_run_waiting_status_is_canonical() {
         assert_eq!(normalize_run_status("waiting"), Ok("waiting"));
         assert_eq!(normalize_run_status(" WAITING "), Ok("waiting"));
+    }
+
+    #[test]
+    fn agent_run_settlement_pending_status_is_canonical() {
+        assert_eq!(
+            normalize_run_status("settlement_pending"),
+            Ok("settlement_pending")
+        );
+        assert_eq!(
+            normalize_run_status(" SETTLEMENT_PENDING "),
+            Ok("settlement_pending")
+        );
+        assert!(normalize_public_run_mutation_status("settlement_pending").is_err());
+    }
+
+    #[test]
+    fn settlement_pending_public_projection_masks_result_and_sensitive_metadata() {
+        let run_id = Uuid::new_v4();
+        let company_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let projected = AgentRunRow {
+            id: run_id,
+            company_id,
+            task_id: Some(task_id),
+            company_agent_id: None,
+            external_run_id: Some("external-secret-id".into()),
+            external_system: "hsm".into(),
+            status: "settlement_pending".into(),
+            started_at: "2026-07-26T00:00:00Z".into(),
+            finished_at: Some("2026-07-26T00:01:00Z".into()),
+            summary: Some("withheld completion result".into()),
+            meta: SqlxJson(json!({
+                "execution_mode":"worker",
+                "task_lifecycle_authority":"canonical",
+                "result_classification":"authoritative",
+                "dispatch_generation":"generation-safe",
+                "execution_backend":"native_hermes",
+                "pending_completion_note":"withheld completion result",
+                "external_adapter":{"token":"secret"},
+                "caller_secret":"do not project",
+            })),
+        }
+        .public_projection();
+
+        assert_eq!(projected.id, run_id);
+        assert_eq!(projected.company_id, company_id);
+        assert_eq!(projected.task_id, Some(task_id));
+        assert_eq!(projected.status, "settlement_pending");
+        assert_eq!(projected.summary, None);
+        assert_eq!(projected.finished_at, None);
+        assert_eq!(projected.meta.0["execution_mode"], "worker");
+        assert_eq!(projected.meta.0["task_lifecycle_authority"], "canonical");
+        assert_eq!(projected.meta.0["dispatch_generation"], "generation-safe");
+        assert_eq!(projected.meta.0["execution_backend"], "native_hermes");
+        assert_eq!(projected.meta.0["external_close_required"], true);
+        assert_eq!(projected.meta.0["result_withheld_until_settlement"], true);
+        assert!(projected.meta.0.get("result_classification").is_none());
+        assert!(projected.meta.0.get("pending_completion_note").is_none());
+        assert!(projected.meta.0.get("external_adapter").is_none());
+        assert!(projected.meta.0.get("caller_secret").is_none());
+    }
+
+    #[test]
+    fn ordinary_and_terminal_observational_public_projections_retain_fields() {
+        for status in ["running", "success", "error", "cancelled"] {
+            let row = AgentRunRow {
+                id: Uuid::new_v4(),
+                company_id: Uuid::new_v4(),
+                task_id: Some(Uuid::new_v4()),
+                company_agent_id: None,
+                external_run_id: Some(format!("observational-{status}")),
+                external_system: "operator-chat".into(),
+                status: status.into(),
+                started_at: "2026-07-26T00:00:00Z".into(),
+                finished_at: (status != "running").then(|| "2026-07-26T00:01:00Z".into()),
+                summary: Some(format!("public {status} result")),
+                meta: SqlxJson(json!({
+                    "task_lifecycle_authority":"none",
+                    "result_classification":"observational_nonterminal",
+                    "caller_result":"public",
+                })),
+            };
+            let projected = row.clone().public_projection();
+            assert_eq!(projected.summary, row.summary, "status={status}");
+            assert_eq!(projected.finished_at, row.finished_at, "status={status}");
+            assert_eq!(projected.meta, row.meta, "status={status}");
+        }
     }
 
     #[test]
@@ -935,5 +1189,399 @@ mod tests {
             .expect("production source");
         assert!(production.contains("AND ($7::text IS NULL OR status = $7)"));
         assert!(production.contains("agent run status changed"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn generic_patch_cannot_mutate_a_task_bound_run_lifecycle(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('generic-run-terminal','Generic run terminal') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'task','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','generic-test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-generic-run-terminal"),
+            Some(pool.clone()),
+        );
+        let refused = patch_agent_run(
+            State(state),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: Some("success".into()),
+                expected_status: Some("running".into()),
+                summary: Some("must not become authoritative".into()),
+                meta: Some(json!({
+                    "task_lifecycle_authority":"none",
+                    "result_classification":"observational_nonterminal",
+                })),
+                finished_at: Some(true),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(
+            refused.1 .0["code"],
+            "task_bound_run_lifecycle_writer_forbidden"
+        );
+        let state: (String, Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT status,finished_at::text,meta FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state.0, "running");
+        assert_eq!(state.1, None);
+        assert!(state.2 .0.get("task_lifecycle_authority").is_none());
+        assert!(state.2 .0.get("result_classification").is_none());
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-generic-run-content"),
+            Some(pool.clone()),
+        );
+        let content_refused = patch_agent_run(
+            State(state),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: None,
+                expected_status: None,
+                summary: Some("generic writer content".into()),
+                meta: Some(json!({"caller_result":"must not persist"})),
+                finished_at: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(content_refused.0, StatusCode::CONFLICT);
+        assert_eq!(
+            content_refused.1 .0["code"],
+            "task_bound_run_lifecycle_writer_forbidden"
+        );
+        let unchanged: (Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT summary,meta FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(unchanged.0, None);
+        assert!(unchanged.1 .0.get("caller_result").is_none());
+
+        sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-generic-run-terminal-rewind"),
+            Some(pool.clone()),
+        );
+        let rewind = patch_agent_run(
+            State(state),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: Some("running".into()),
+                expected_status: Some("success".into()),
+                summary: None,
+                meta: None,
+                finished_at: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rewind.0, StatusCode::CONFLICT);
+        assert_eq!(
+            rewind.1 .0["code"],
+            "task_bound_run_lifecycle_writer_forbidden"
+        );
+        assert_eq!(rewind.1 .0["current_status"], "success");
+        let terminal_state: (String, Option<String>) =
+            sqlx::query_as("SELECT status,finished_at::text FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(terminal_state.0, "success");
+        assert!(terminal_state.1.is_some());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn created_observational_task_run_can_finalize_once_without_lifecycle_authority(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('observational-run-finalize','Observational run finalize') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'task','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-observational-run-finalize"),
+            Some(pool.clone()),
+        );
+        let created = post_agent_run(
+            State(state.clone()),
+            Path(company_id),
+            Json(CreateRunBody {
+                task_id: Some(task_id),
+                company_agent_id: None,
+                external_run_id: Some("console-observational-run".into()),
+                external_system: Some("operator-chat".into()),
+                summary: Some("observing only".into()),
+                meta: Some(json!({
+                    "task_lifecycle_authority":"canonical",
+                    "result_classification":"authoritative",
+                    "caller_note":"preserved",
+                })),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.0, StatusCode::CREATED);
+        let run_id: Uuid = serde_json::from_value(created.1 .0["run"]["id"].clone()).unwrap();
+        assert_eq!(
+            created.1 .0["run"]["meta"]["task_lifecycle_authority"],
+            "none"
+        );
+        assert_eq!(
+            created.1 .0["run"]["meta"]["result_classification"],
+            "observational_nonterminal"
+        );
+        assert_eq!(created.1 .0["run"]["meta"]["caller_note"], "preserved");
+
+        let finalized = patch_agent_run(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: Some("success".into()),
+                expected_status: Some("running".into()),
+                summary: Some("observational result".into()),
+                meta: Some(json!({
+                    "task_lifecycle_authority":"canonical",
+                    "result_classification":"authoritative",
+                    "caller_result":"kept",
+                })),
+                finished_at: Some(true),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(finalized.0["run"]["status"], "success");
+        assert_eq!(finalized.0["run"]["summary"], "observational result");
+        assert_eq!(
+            finalized.0["run"]["meta"]["task_lifecycle_authority"],
+            "none"
+        );
+        assert_eq!(
+            finalized.0["run"]["meta"]["result_classification"],
+            "observational_nonterminal"
+        );
+        assert_eq!(finalized.0["run"]["meta"]["caller_note"], "preserved");
+        assert_eq!(finalized.0["run"]["meta"]["caller_result"], "kept");
+
+        let row: (String, Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT status,finished_at::text,meta FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row.0, "success");
+        assert!(row.1.is_some());
+        assert_eq!(row.2 .0["task_lifecycle_authority"], "none");
+        assert_eq!(
+            row.2 .0["result_classification"],
+            "observational_nonterminal"
+        );
+        assert_eq!(row.2 .0["caller_note"], "preserved");
+        assert_eq!(row.2 .0["caller_result"], "kept");
+
+        let public = get_agent_run(State(state.clone()), Path((company_id, run_id)))
+            .await
+            .unwrap();
+        assert_eq!(public.0["run"]["status"], "success");
+        assert_eq!(public.0["run"]["summary"], "observational result");
+        assert_eq!(public.0["run"]["meta"]["caller_note"], "preserved");
+        assert_eq!(public.0["run"]["meta"]["caller_result"], "kept");
+
+        let replay = patch_agent_run(
+            State(state),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: Some("success".into()),
+                expected_status: Some("running".into()),
+                summary: None,
+                meta: None,
+                finished_at: Some(true),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(replay.0, StatusCode::CONFLICT);
+        assert_eq!(
+            replay.1 .0["code"],
+            "observational_run_terminal_transition_invalid"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn settlement_pending_is_masked_on_every_public_agent_run_response(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('pending-public-projection','Pending public projection') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'pending task','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(
+                   company_id,task_id,external_run_id,external_system,status,summary,meta
+               ) VALUES(
+                   $1,$2,'pending-public-external','hsm','settlement_pending',
+                   'withheld completion result',
+                   jsonb_build_object(
+                       'execution_mode','worker',
+                       'task_lifecycle_authority','canonical',
+                       'result_classification','authoritative',
+                       'dispatch_generation','pending-generation',
+                       'execution_backend','native_hermes',
+                       'pending_completion_note','withheld completion result',
+                       'caller_secret','never public'
+                   )
+               ) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-pending-public-projection"),
+            Some(pool.clone()),
+        );
+
+        let get = get_agent_run(State(state.clone()), Path((company_id, run_id)))
+            .await
+            .unwrap();
+        assert_pending_run_is_masked(&get.0["run"]);
+
+        let list = list_agent_runs(
+            State(state.clone()),
+            Path(company_id),
+            Query(ListRunsQuery {
+                task_id: Some(task_id),
+                company_agent_id: None,
+                limit: Some(10),
+                status: Some("settlement_pending".into()),
+                needs_human: None,
+                execution_mode: None,
+                operator_inbox: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let listed = list.0["runs"]
+            .as_array()
+            .and_then(|runs| runs.iter().find(|run| run["id"] == json!(run_id)))
+            .expect("pending run is listed");
+        assert_pending_run_is_masked(listed);
+
+        let patch_refused = patch_agent_run(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            Json(PatchRunBody {
+                status: None,
+                expected_status: None,
+                summary: Some("replacement withheld result".into()),
+                meta: Some(json!({
+                    "task_lifecycle_authority":"none",
+                    "result_classification":"observational_nonterminal",
+                    "pending_completion_note":"replacement withheld result",
+                    "caller_secret":"still never public",
+                })),
+                finished_at: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(patch_refused.0, StatusCode::CONFLICT);
+        assert_eq!(
+            patch_refused.1 .0["code"],
+            "task_bound_run_lifecycle_writer_forbidden"
+        );
+
+        let idempotent = post_agent_run(
+            State(state),
+            Path(company_id),
+            Json(CreateRunBody {
+                task_id: Some(task_id),
+                company_agent_id: None,
+                external_run_id: Some("pending-public-external".into()),
+                external_system: Some("hsm".into()),
+                summary: Some("caller should not replace pending result".into()),
+                meta: Some(json!({
+                    "task_lifecycle_authority":"none",
+                    "result_classification":"observational_nonterminal",
+                })),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(idempotent.0, StatusCode::OK);
+        assert_eq!(idempotent.1 .0["idempotent"], true);
+        assert_pending_run_is_masked(&idempotent.1 .0["run"]);
+
+        let stored: (Option<String>, SqlxJson<Value>) =
+            sqlx::query_as("SELECT summary,meta FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.0.as_deref(), Some("withheld completion result"));
+        assert_eq!(stored.1 .0["task_lifecycle_authority"], "canonical");
+        assert_eq!(stored.1 .0["result_classification"], "authoritative");
+        assert!(stored.1 .0.get("caller_secret").is_some());
+        assert!(stored.1 .0.get("pending_completion_note").is_some());
+    }
+
+    fn assert_pending_run_is_masked(run: &Value) {
+        assert_eq!(run["status"], "settlement_pending");
+        assert_eq!(run["summary"], Value::Null);
+        assert_eq!(run["finished_at"], Value::Null);
+        assert_eq!(run["meta"]["execution_mode"], "worker");
+        assert_eq!(run["meta"]["task_lifecycle_authority"], "canonical");
+        assert_eq!(run["meta"]["dispatch_generation"], "pending-generation");
+        assert_eq!(run["meta"]["execution_backend"], "native_hermes");
+        assert_eq!(run["meta"]["external_close_required"], true);
+        assert_eq!(run["meta"]["result_withheld_until_settlement"], true);
+        assert!(run["meta"].get("result_classification").is_none());
+        assert!(run["meta"].get("pending_completion_note").is_none());
+        assert!(run["meta"].get("caller_secret").is_none());
     }
 }

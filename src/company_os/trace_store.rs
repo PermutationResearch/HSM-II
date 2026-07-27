@@ -223,16 +223,46 @@ impl TraceWriter {
         let steps = self.steps.clone();
         let skill_snapshot = self.skill_snapshot.clone();
         let skill_excerpt = skill_snapshot.as_ref().map(|s| s.body_excerpt.as_str());
-        let error_taxonomy =
-            crate::company_os::trace2skill_bridge::build_error_taxonomy(&steps, outcome);
+        let derivation_policy =
+            super::trace_derivation_reconciler::TraceDerivationPolicy::capture();
         let result: Result<Uuid, sqlx::Error> = async {
             let mut tx = self.pool.begin().await?;
+            let persisted_outcome = if outcome == "settlement_pending" {
+                let Some(run_id) = self.run_id else {
+                    return Err(sqlx::Error::Protocol(
+                        "settlement-pending trace requires a bound run".into(),
+                    ));
+                };
+                let status: String = sqlx::query_scalar(
+                    "SELECT status FROM agent_runs WHERE id=$1 AND company_id=$2 FOR SHARE",
+                )
+                .bind(run_id)
+                .bind(self.company_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                match status.as_str() {
+                    "settlement_pending" => "settlement_pending".to_string(),
+                    "success" => "success".to_string(),
+                    _ => {
+                        return Err(sqlx::Error::Protocol(
+                            "pending trace run is neither settlement-pending nor promoted".into(),
+                        ));
+                    }
+                }
+            } else {
+                outcome.to_string()
+            };
+            let error_taxonomy = crate::company_os::trace2skill_bridge::build_error_taxonomy(
+                &steps,
+                &persisted_outcome,
+            );
             let trace_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO agent_run_traces
                    (company_id, run_id, task_id, actor, prompt_hash, context_snapshot,
                     outcome, failure_class, total_turns, total_tool_calls, total_tokens, latency_ms,
-                    skill_snapshot_slug, skill_snapshot_body_hash, error_taxonomy)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+                    skill_snapshot_slug, skill_snapshot_body_hash, skill_snapshot_body_excerpt,
+                    error_taxonomy, derivation_policy)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
                    RETURNING id"#,
             )
             .bind(self.company_id)
@@ -241,7 +271,7 @@ impl TraceWriter {
             .bind(&self.actor)
             .bind(&self.prompt_hash)
             .bind(SqlxJson(&self.context_snapshot))
-            .bind(outcome)
+            .bind(&persisted_outcome)
             .bind(failure_class)
             .bind(stats.total_turns)
             .bind(stats.total_tool_calls)
@@ -249,7 +279,9 @@ impl TraceWriter {
             .bind(stats.latency_ms)
             .bind(skill_snapshot.as_ref().map(|s| s.slug.as_str()))
             .bind(skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
+            .bind(skill_excerpt)
             .bind(SqlxJson(&error_taxonomy))
+            .bind(SqlxJson(&derivation_policy))
             .fetch_one(&mut *tx)
             .await?;
 
@@ -276,40 +308,10 @@ impl TraceWriter {
         .await;
 
         match result {
-            Ok(trace_id) => {
-                // Derivations are intentionally best-effort and may only observe complete traces.
-                // Keep them outside the transaction so they cannot extend or invalidate the flush.
-                crate::company_os::trace2skill_bridge::propose_skill_from_trace(
-                    &self.pool,
-                    self.company_id,
-                    trace_id,
-                    self.task_id,
-                    &self.actor,
-                    outcome,
-                    &steps,
-                    skill_snapshot.as_ref(),
-                    skill_excerpt,
-                )
-                .await;
-
-                if let Some(tid) = self.task_id {
-                    crate::company_os::trace2skill_bridge::record_re_run_outcome(
-                        &self.pool, tid, trace_id, outcome,
-                    )
-                    .await;
-                }
-
-                super::context_map_peek::propose_context_map_from_trace(
-                    &self.pool,
-                    self.company_id,
-                    trace_id,
-                    self.task_id,
-                    outcome,
-                    &steps,
-                )
-                .await;
-                Some(trace_id)
-            }
+            // Publication enqueues a durable derivation job in the same database
+            // transaction. The automation reconciler owns retry-safe projections;
+            // trace flush and terminal settlement never wait on optional learning.
+            Ok(trace_id) => Some(trace_id),
             Err(e) => {
                 tracing::warn!(target: "hsm.trace_store", error = %e, "failed to persist trace");
                 None
@@ -324,7 +326,7 @@ pub async fn load_trace_header(
     trace_id: Uuid,
 ) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
-        "SELECT row_to_json(t)::jsonb FROM agent_run_traces t WHERE id = $1",
+        "SELECT row_to_json(t)::jsonb FROM agent_run_traces t WHERE id = $1 AND outcome <> 'settlement_pending'",
     )
     .bind(trace_id)
     .fetch_optional(pool)
@@ -333,17 +335,48 @@ pub async fn load_trace_header(
 }
 
 /// All steps for a trace, ordered by (turn, created_at).
-pub async fn load_trace_steps(pool: &PgPool, trace_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+///
+/// This unscoped loader is crate-internal for trusted callers that establish
+/// trace ownership through their own database relation. Model-facing tools
+/// must use [`load_trace_steps_for_company`].
+pub(crate) async fn load_trace_steps(
+    pool: &PgPool,
+    trace_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
     sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"SELECT row_to_json(s)::jsonb
            FROM agent_run_trace_steps s
-           WHERE trace_id = $1
-           ORDER BY turn, created_at"#,
+           JOIN agent_run_traces t ON t.id=s.trace_id
+           WHERE s.trace_id = $1 AND t.outcome <> 'settlement_pending'
+           ORDER BY s.turn, s.created_at"#,
     )
     .bind(trace_id)
     .fetch_all(pool)
     .await
     .map(|rows| rows.into_iter().map(|j| j.0).collect())
+}
+
+/// All public steps for a trace owned by the caller's company.
+pub(crate) async fn load_trace_steps_for_company(
+    pool: &PgPool,
+    company_id: Uuid,
+    trace_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar::<_, SqlxJson<Value>>(
+        r#"SELECT row_to_json(step)::jsonb
+           FROM agent_run_trace_steps step
+           JOIN agent_run_traces trace
+             ON trace.id=step.trace_id
+            AND trace.company_id=$1
+           WHERE step.trace_id=$2
+             AND trace.outcome <> 'settlement_pending'
+           ORDER BY step.turn, step.created_at"#,
+    )
+    .bind(company_id)
+    .bind(trace_id)
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().map(|row| row.0).collect())
 }
 
 /// Sample recent failed traces for a given failure class (for benchmark curation).
@@ -449,6 +482,78 @@ pub fn build_context_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn pending_trace_is_durable_but_invisible_until_promoted(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('trace-pending-publication','Trace pending publication') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Trace task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'settlement_pending') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut writer = TraceWriter::new(
+            pool.clone(),
+            company_id,
+            Some(run_id),
+            Some(task_id),
+            "pending-trace-test".into(),
+            "withheld prompt",
+            json!({"withheld":true}),
+            None,
+        );
+        writer.record_step(TraceStep::tool_end(
+            1,
+            "secret_tool",
+            Some(json!({"secret_result":"withheld"})),
+            Some(1),
+        ));
+
+        let trace_id = writer
+            .finish(
+                "settlement_pending",
+                None,
+                RunStats {
+                    total_turns: 1,
+                    total_tool_calls: 1,
+                    total_tokens: None,
+                    latency_ms: Some(1),
+                },
+            )
+            .await
+            .expect("persist pending trace");
+        let stored_outcome: String =
+            sqlx::query_scalar("SELECT outcome FROM agent_run_traces WHERE id=$1")
+                .bind(trace_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_outcome, "settlement_pending");
+        assert!(load_trace_header(&pool, trace_id).await.unwrap().is_none());
+        assert!(load_trace_steps(&pool, trace_id).await.unwrap().is_empty());
+
+        sqlx::query("UPDATE agent_run_traces SET outcome='success' WHERE id=$1")
+            .bind(trace_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(load_trace_header(&pool, trace_id).await.unwrap().is_some());
+        assert_eq!(load_trace_steps(&pool, trace_id).await.unwrap().len(), 1);
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn step_insert_failure_rolls_back_trace_header(pool: PgPool) {

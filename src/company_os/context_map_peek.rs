@@ -4,7 +4,7 @@
 //! Promotion is governance-gated via `context_map_promotion` HTTP routes.
 
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::env_flags;
@@ -21,7 +21,7 @@ const ORIENTATION_TOOLS: &[&str] = &[
     "workspace",
 ];
 
-fn max_body_chars() -> usize {
+pub(crate) fn configured_max_body_chars() -> usize {
     std::env::var("HSM_PEEK_CONTEXT_MAP_MAX_CHARS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -29,6 +29,9 @@ fn max_body_chars() -> usize {
 }
 
 fn truncate(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -151,45 +154,29 @@ pub fn distill_context_map_from_steps(
     Some((summary, body, edits))
 }
 
-fn evict_body(body: &str) -> String {
-    truncate(body, max_body_chars())
-}
-
-/// Insert a proposal row when enabled and distillation produced content.
-pub async fn propose_context_map_from_trace(
-    pool: &PgPool,
+/// Insert a proposal when the frozen policy is enabled and distillation produced content.
+pub(crate) async fn propose_context_map_from_trace_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     trace_id: Uuid,
     task_id: Option<Uuid>,
     outcome: &str,
     steps: &[TraceStep],
-) {
-    if !env_flags::peek_context_map_from_trace_enabled() {
-        return;
+    enabled: bool,
+    max_body_chars: usize,
+) -> Result<&'static str, sqlx::Error> {
+    if !enabled {
+        return Ok("disabled");
     }
     if outcome != "success" {
-        return;
+        return Ok("not_applicable");
     }
     let Some((summary, body, edits)) = distill_context_map_from_steps(steps, task_id) else {
-        return;
+        return Ok("not_applicable");
     };
-    let body = evict_body(&body);
+    let body = truncate(&body, max_body_chars);
     if body.trim().is_empty() {
-        return;
-    }
-
-    let exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-             SELECT 1 FROM context_map_proposals
-             WHERE trace_id = $1 AND status = 'proposed'
-           )"#,
-    )
-    .bind(trace_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
-    if exists {
-        return;
+        return Ok("not_applicable");
     }
 
     let superseded: Option<Uuid> = sqlx::query_scalar(
@@ -202,16 +189,15 @@ pub async fn propose_context_map_from_trace(
            LIMIT 1"#,
     )
     .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    .fetch_optional(&mut **tx)
+    .await?;
 
-    let result = sqlx::query_scalar::<_, Uuid>(
+    let proposal_id: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO context_map_proposals
            (company_id, trace_id, task_id, source_outcome, distill_summary,
             proposed_edits, proposed_body, proposed_by, superseded_memory_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,'peek_trace',$8)
+           ON CONFLICT DO NOTHING
            RETURNING id"#,
     )
     .bind(company_id)
@@ -222,30 +208,56 @@ pub async fn propose_context_map_from_trace(
     .bind(sqlx::types::Json(edits))
     .bind(&body)
     .bind(superseded)
-    .fetch_one(pool)
-    .await;
+    .fetch_optional(&mut **tx)
+    .await?;
 
-    match result {
-        Ok(proposal_id) => {
-            let _ = sqlx::query(
-                r#"INSERT INTO governance_events
-                   (company_id, actor, action, subject_type, subject_id, payload, severity)
-                   VALUES ($1, 'peek_trace', 'context_map_proposed', 'context_map_proposal', $2, $3, 'medium')"#,
-            )
-            .bind(company_id)
-            .bind(proposal_id)
-            .bind(sqlx::types::Json(json!({
-                "trace_id": trace_id,
-                "task_id": task_id,
-                "distill_summary": summary,
-            })))
-            .execute(pool)
-            .await;
-        }
-        Err(e) => {
-            tracing::warn!(target: "hsm.context_map_peek", error = %e, "failed to insert context_map_proposal");
-        }
-    }
+    let Some(proposal_id) = proposal_id else {
+        return Ok("existing");
+    };
+
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, 'peek_trace', 'context_map_proposed', 'context_map_proposal', $2, $3, 'medium')"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "trace_id": trace_id,
+        "task_id": task_id,
+        "distill_summary": summary,
+    })))
+    .execute(&mut **tx)
+    .await?;
+
+    Ok("created")
+}
+
+/// Pool wrapper retained for the complete-trace writer.
+pub async fn propose_context_map_from_trace(
+    pool: &PgPool,
+    company_id: Uuid,
+    trace_id: Uuid,
+    task_id: Option<Uuid>,
+    outcome: &str,
+    steps: &[TraceStep],
+) -> Result<&'static str, sqlx::Error> {
+    let enabled = env_flags::peek_context_map_from_trace_enabled();
+    let frozen_max_body_chars = configured_max_body_chars();
+    let mut tx = pool.begin().await?;
+    let disposition = propose_context_map_from_trace_tx(
+        &mut tx,
+        company_id,
+        trace_id,
+        task_id,
+        outcome,
+        steps,
+        enabled,
+        frozen_max_body_chars,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(disposition)
 }
 
 #[cfg(test)]

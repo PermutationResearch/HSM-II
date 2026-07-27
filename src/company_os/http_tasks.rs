@@ -237,6 +237,10 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route("/api/company/tasks/:task_id/state", patch(patch_task_state))
         .route(
+            "/api/company/tasks/:task_id/terminal-break-glass",
+            post(post_task_terminal_break_glass),
+        )
+        .route(
             "/api/company/tasks/:task_id/blocker",
             patch(patch_task_blocker),
         )
@@ -346,6 +350,8 @@ pub(crate) struct TaskRow {
 #[derive(sqlx::FromRow)]
 pub(crate) struct TaskRunSnapRow {
     pub(crate) task_id: Uuid,
+    pub(crate) run_id: Option<Uuid>,
+    pub(crate) dispatch_generation: Option<Uuid>,
     pub(crate) run_status: String,
     pub(crate) tool_calls: i32,
     pub(crate) log_tail: String,
@@ -388,7 +394,9 @@ async fn finalize_run_snapshot_on_release(
                    ELSE finished_at
                END,
                updated_at = NOW()
-           WHERE task_id = $1"#,
+           WHERE task_id = $1
+             AND run_id IS NULL
+             AND dispatch_generation IS NULL"#,
     )
     .bind(task_id)
     .execute(&mut **tx)
@@ -716,8 +724,18 @@ async fn list_tasks(
         )
     })?;
     let snaps = sqlx::query_as::<_, TaskRunSnapRow>(
-        r#"SELECT task_id, run_status, tool_calls, log_tail, finished_at, updated_at
-           FROM task_run_snapshots WHERE company_id = $1"#,
+        r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
+                  snapshot.run_status, snapshot.tool_calls,
+                  snapshot.log_tail, snapshot.finished_at, snapshot.updated_at
+           FROM task_run_snapshots snapshot
+           JOIN tasks task
+             ON task.company_id=snapshot.company_id
+            AND task.id=snapshot.task_id
+           WHERE snapshot.company_id = $1
+             AND (
+                 task.state NOT IN ('done','closed')
+                 OR snapshot.run_id=task.terminal_run_id
+             )"#,
     )
     .bind(company_id)
     .fetch_all(pool)
@@ -739,7 +757,11 @@ async fn list_tasks(
                     json!({
                         "status": s.run_status,
                         "tool_calls": s.tool_calls,
-                        "log_tail": s.log_tail,
+                        "log_tail": if s.run_status == "settlement_pending" {
+                            ""
+                        } else {
+                            s.log_tail.as_str()
+                        },
                         "finished_at": s.finished_at.map(|d| d.to_rfc3339()),
                         "updated_at": s.updated_at.to_rfc3339(),
                     })
@@ -2198,6 +2220,16 @@ struct PatchTaskStateBody {
     actor: String,
 }
 
+#[derive(serde::Deserialize)]
+struct TerminalBreakGlassBody {
+    state: String,
+    reason: String,
+    idempotency_key: String,
+    expected_run_id: Uuid,
+    #[serde(default)]
+    actor: String,
+}
+
 #[derive(serde::Deserialize, Default)]
 struct PatchTaskBlockerBody {
     #[serde(default)]
@@ -2245,52 +2277,204 @@ async fn patch_task_state(
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
     require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    let current_state: String =
+        sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    if current_state == "close_pending" && !matches!(state.as_str(), "done" | "closed") {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "close_pending may only leave through canonical terminal settlement",
+                "code": "task_close_pending_settlement_required",
+            })),
+        ));
+    }
+    let mut state_changed = true;
+    if matches!(state.as_str(), "done" | "closed") {
+        let target = if state == "done" {
+            super::task_terminal_settlement::TerminalTaskState::Done
+        } else {
+            super::task_terminal_settlement::TerminalTaskState::Closed
+        };
+        let settlement = super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx, company_id, task_id, target, None,
+        )
+        .await
+        .map_err(task_db_err)?;
+        if let Err(refusal) = settlement {
+            if refusal
+                == super::task_terminal_settlement::TerminalSettlementRefusal::AlreadyTerminal
+            {
+                let current: String =
+                    sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2")
+                        .bind(company_id)
+                        .bind(task_id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(task_db_err)?;
+                if current == state {
+                    state_changed = false;
+                } else {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "task terminal transition refused",
+                            "code": refusal.code(),
+                            "current_state": current,
+                        })),
+                    ));
+                }
+            } else {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "task terminal transition refused",
+                        "code": refusal.code(),
+                    })),
+                ));
+            }
+        }
+    } else {
+        sqlx::query("UPDATE tasks SET state=$2, updated_at=NOW() WHERE id=$1")
+            .bind(task_id)
+            .bind(&state)
+            .execute(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    }
     let row = sqlx::query_as::<_, TaskRow>(
-        r#"UPDATE tasks SET state = $2, updated_at = NOW()
-           WHERE id = $1
-           RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification,
-                     workspace_attachment_paths, capability_refs, state, owner_persona, parent_task_id,
-                     spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number,
-                     requires_human, due_at, blocked_by_task_id, created_at::text"#,
+        r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification,
+                  workspace_attachment_paths, capability_refs, state, owner_persona, parent_task_id,
+                  spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number,
+                  requires_human, due_at, blocked_by_task_id, created_at::text
+           FROM tasks WHERE id=$1"#,
     )
     .bind(task_id)
-    .bind(&state)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(task_db_err)?;
     let Some(t) = row else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "task not found" })),
         ));
     };
-    task_mutation_receipt_tx(
-        &mut tx,
-        company_id,
-        &actor,
-        "task_state_changed",
-        "task",
-        &task_id.to_string(),
-        json!({"to":state}),
-        &governance,
-    )
-    .await?;
+    if state_changed {
+        task_mutation_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "task_state_changed",
+            "task",
+            &task_id.to_string(),
+            json!({"to":state}),
+            &governance,
+        )
+        .await?;
+    }
     tx.commit().await.map_err(task_db_err)?;
-    emit_task_event(
-        pool,
-        task_id,
-        t.company_id,
-        "state_change",
-        &actor,
-        json!({ "to": state }),
+    if state_changed {
+        emit_task_event(
+            pool,
+            task_id,
+            t.company_id,
+            "state_change",
+            &actor,
+            json!({ "to": state }),
+        )
+        .await;
+    }
+    Ok(Json(json!({ "task": t, "idempotent": !state_changed })))
+}
+
+/// Explicit exceptional authority for a linked task whose external close has
+/// not settled. This is intentionally a separate operation from ordinary task
+/// state PATCH and always leaves an append-only warning receipt with the exact
+/// residual inconsistency.
+async fn post_task_terminal_break_glass(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<TerminalBreakGlassBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let target = match body.state.trim().to_ascii_lowercase().as_str() {
+        "done" => super::task_terminal_settlement::TerminalTaskState::Done,
+        "closed" => super::task_terminal_settlement::TerminalTaskState::Closed,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"break-glass state must be done or closed"})),
+            ))
+        }
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
+    require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    let outcome = super::task_terminal_settlement::break_glass_task_terminal_tx(
+        &mut tx,
+        super::task_terminal_settlement::TerminalBreakGlassRequest {
+            company_id,
+            task_id,
+            target_state: target,
+            expected_run_id: Some(body.expected_run_id),
+            actor: &actor,
+            reason: &body.reason,
+            idempotency_key: &body.idempotency_key,
+            governance: &governance,
+        },
     )
-    .await;
-    Ok(Json(json!({ "task": t })))
+    .await
+    .map_err(task_db_err)?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(refusal) => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"linked task terminal break-glass refused",
+                    "code":refusal.code(),
+                })),
+            ))
+        }
+    };
+    tx.commit().await.map_err(task_db_err)?;
+    if outcome.created {
+        emit_task_event(
+            pool,
+            task_id,
+            company_id,
+            "state_change",
+            &actor,
+            json!({
+                "state": target.as_str(),
+                "break_glass": true,
+                "receipt_id": outcome.evidence.receipt_id,
+            }),
+        )
+        .await;
+    }
+    Ok((
+        if outcome.created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({
+            "task_id": task_id,
+            "state": target.as_str(),
+            "break_glass": outcome.evidence,
+            "created": outcome.created,
+        })),
+    ))
 }
 
 /// `PATCH /api/company/tasks/:task_id/blocker` — set or clear `blocked_by_task_id`.
@@ -3493,7 +3677,10 @@ mod governance_adoption_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Method, Request};
+    use chrono::DateTime;
     use tower::ServiceExt;
+
+    mod close_pending_state_regression_tests;
 
     async fn test_company_and_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -3511,6 +3698,46 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         (company_id, task_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn checkout_release_never_promotes_a_dispatch_bound_snapshot(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "release-bound-snapshot").await;
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,'running') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO task_run_snapshots(
+                   task_id,company_id,run_id,dispatch_generation,run_status
+               ) VALUES($1,$2,$3,$4,'running')"#,
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .bind(run_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        finalize_run_snapshot_on_release(&mut tx, task_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let snapshot: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT run_status,finished_at FROM task_run_snapshots WHERE task_id=$1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(snapshot, ("running".into(), None));
     }
 
     async fn owner_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
@@ -3604,6 +3831,18 @@ mod governance_adoption_tests {
                 Method::PATCH,
                 format!("/api/company/tasks/{task_id}/state"),
                 json!({"state": "done", "actor": "attacker"}),
+            ),
+            (
+                "terminal-break-glass",
+                Method::POST,
+                format!("/api/company/tasks/{task_id}/terminal-break-glass"),
+                json!({
+                    "state":"done",
+                    "expected_run_id":Uuid::nil(),
+                    "reason":"unauthorized test",
+                    "idempotency_key":"unauthorized-break-glass",
+                    "actor":"attacker"
+                }),
             ),
             (
                 "blocker",
@@ -4364,6 +4603,157 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         assert_eq!(closed.0["task"]["state"], "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn exact_terminal_state_patch_replays_without_duplicate_evidence(pool: PgPool) {
+        let (company_id, task_id) = test_company_and_task(&pool, "task-terminal-replay").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-terminal-replay"),
+            Some(pool.clone()),
+        );
+        let headers = owner_headers(&pool, company_id, "owner").await;
+        let request = || PatchTaskStateBody {
+            state: "done".into(),
+            actor: "owner".into(),
+        };
+        let first = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(request()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.0["idempotent"], false);
+        let replay = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(request()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.0["idempotent"], true);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='task_state_changed'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type='state_change'",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((receipts, events), (1, 1));
+
+        let conflict = patch_task_state(
+            State(state),
+            Path(task_id),
+            headers,
+            Json(PatchTaskStateBody {
+                state: "closed".into(),
+                actor: "owner".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1 .0["current_state"], "done");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn linked_direct_terminal_refuses_and_named_break_glass_is_receipted(pool: PgPool) {
+        let (company_id, task_id) =
+            test_company_and_task(&pool, "task-linked-terminal-break-glass").await;
+        crate::company_os::bead_correlation::link_bead_to_task(
+            &pool,
+            company_id,
+            "hsm-task-linked-terminal-break-glass",
+            task_id,
+            "test",
+            "owner",
+        )
+        .await
+        .unwrap();
+        let headers = owner_headers(&pool, company_id, "owner").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-task-linked-terminal-break-glass"),
+            Some(pool.clone()),
+        );
+
+        let refused = patch_task_state(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(PatchTaskStateBody {
+                state: "done".into(),
+                actor: "owner".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["code"], "external_close_unsettled");
+
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE tasks SET state='close_pending',terminal_run_id=$2 WHERE company_id=$1 AND id=$3",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let request = || TerminalBreakGlassBody {
+            state: "done".into(),
+            reason: "owner accepts the explicit external-close inconsistency".into(),
+            idempotency_key: "linked-terminal-break-glass-1".into(),
+            expected_run_id: run_id,
+            actor: "owner".into(),
+        };
+        let created = post_task_terminal_break_glass(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(request()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.0, StatusCode::CREATED);
+        assert_eq!(created.1["state"], "done");
+        assert_eq!(created.1["created"], true);
+
+        let replay =
+            post_task_terminal_break_glass(State(state), Path(task_id), headers, Json(request()))
+                .await
+                .unwrap();
+        assert_eq!(replay.0, StatusCode::OK);
+        assert_eq!(replay.1["created"], false);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='authored_linked_terminal_break_glass' AND severity='warn'",
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

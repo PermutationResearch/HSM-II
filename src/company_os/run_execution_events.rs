@@ -15,6 +15,8 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 
+const RUN_EVENTS_SETTLEMENT_PENDING_CODE: &str = "run_events_settlement_pending";
+
 pub const COMPANY_ACTION_EVENT_SCHEMA_V1: &str = "hsm.company_os.action_event.v1";
 
 #[derive(Debug, Deserialize)]
@@ -55,6 +57,50 @@ pub struct AppendRunEventBody {
 #[derive(sqlx::FromRow)]
 struct RunTaskBinding {
     task_id: Option<Uuid>,
+    status: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ListedRunExecutionEventRow {
+    run_status: String,
+    id: Option<Uuid>,
+    event_seq: Option<i64>,
+    event_type: Option<String>,
+    phase: Option<String>,
+    ts: Option<chrono::DateTime<chrono::Utc>>,
+    lane: Option<String>,
+    backend: Option<String>,
+    model: Option<String>,
+    tool_name: Option<String>,
+    duration_ms: Option<i32>,
+    error_code: Option<String>,
+    fallback_reason: Option<String>,
+    payload: Option<SqlxJson<Value>>,
+}
+
+impl ListedRunExecutionEventRow {
+    fn into_event(self, run_id: Uuid) -> Result<Option<RunExecutionEventRow>, sqlx::Error> {
+        let Some(id) = self.id else {
+            return Ok(None);
+        };
+        let missing = || sqlx::Error::Protocol("joined execution event is incomplete".into());
+        Ok(Some(RunExecutionEventRow {
+            id,
+            run_id,
+            event_seq: self.event_seq.ok_or_else(missing)?,
+            event_type: self.event_type.ok_or_else(missing)?,
+            phase: self.phase,
+            ts: self.ts.ok_or_else(missing)?,
+            lane: self.lane,
+            backend: self.backend,
+            model: self.model,
+            tool_name: self.tool_name,
+            duration_ms: self.duration_ms,
+            error_code: self.error_code,
+            fallback_reason: self.fallback_reason,
+            payload: self.payload.ok_or_else(missing)?,
+        }))
+    }
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -119,6 +165,35 @@ pub async fn append(
     body: &AppendRunEventBody,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if let Some(task_id) = task_id {
+        let locked_task: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+                .bind(task_id)
+                .bind(company_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if locked_task != Some(task_id) {
+            return Err(sqlx::Error::RowNotFound);
+        }
+    }
+    let status: Option<String> = sqlx::query_scalar(
+        r#"SELECT status FROM agent_runs
+           WHERE id=$1 AND company_id=$2 AND task_id IS NOT DISTINCT FROM $3
+           FOR UPDATE"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    if status == "settlement_pending" {
+        return Err(sqlx::Error::Protocol(
+            RUN_EVENTS_SETTLEMENT_PENDING_CODE.into(),
+        ));
+    }
     let row = append_tx(&mut tx, run_id, company_id, task_id, body).await?;
     tx.commit().await?;
     record_reputation_after_commit(pool, run_id, company_id, task_id, body).await;
@@ -322,6 +397,29 @@ pub fn row_to_json(row: &RunExecutionEventRow) -> Value {
     })
 }
 
+fn row_to_pending_json(row: &RunExecutionEventRow) -> Value {
+    let terminal = matches!(
+        row.event_type.as_str(),
+        "external_adapter_runner_completed" | "execution_complete" | "assistant_message"
+    );
+    json!({
+        "schema": COMPANY_ACTION_EVENT_SCHEMA_V1,
+        "grammar": "operator_stream_v1",
+        "id": row.id,
+        "run_id": row.run_id,
+        "event_seq": row.event_seq,
+        "event_type": if terminal { "execution_settlement_pending" } else { row.event_type.as_str() },
+        "phase": if terminal { Value::String("settlement_pending".into()) } else { row.phase.clone().map(Value::String).unwrap_or(Value::Null) },
+        "ts": row.ts,
+        "lane": row.lane,
+        "backend": row.backend,
+        "payload": {
+            "external_close_required": true,
+            "result_withheld_until_settlement": true,
+        },
+    })
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new().route(
         "/api/company/companies/:company_id/agent-runs/:run_id/execution-events",
@@ -335,7 +433,7 @@ async fn lookup_run_task_binding(
     company_id: Uuid,
 ) -> Result<Option<RunTaskBinding>, sqlx::Error> {
     sqlx::query_as::<_, RunTaskBinding>(
-        "SELECT task_id FROM agent_runs WHERE id = $1 AND company_id = $2",
+        "SELECT task_id,status FROM agent_runs WHERE id = $1 AND company_id = $2",
     )
     .bind(run_id)
     .bind(company_id)
@@ -360,6 +458,15 @@ async fn append_run_event(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    if binding.status == "settlement_pending" {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"execution events are immutable while external close is pending",
+                "code":"run_events_settlement_pending",
+            })),
+        ));
+    }
     if let Some(phase) = body.phase.as_deref() {
         super::vcs_rewind::checkpoint_run_phase_boundary(pool, company_id, run_id, phase)
             .await
@@ -375,7 +482,20 @@ async fn append_run_event(
     }
     let row = append(pool, run_id, company_id, binding.task_id, &body)
         .await
-        .map_err(internal)?;
+        .map_err(|error| {
+            if matches!(&error, sqlx::Error::Protocol(message) if message == RUN_EVENTS_SETTLEMENT_PENDING_CODE)
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"execution events are immutable while external close is pending",
+                        "code":RUN_EVENTS_SETTLEMENT_PENDING_CODE,
+                    })),
+                )
+            } else {
+                internal(error)
+            }
+        })?;
     Ok(Json(row_to_json(&row)))
 }
 
@@ -387,25 +507,55 @@ async fn list_run_events(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id = $1 AND company_id = $2)",
+    let after = q.after_seq.unwrap_or(0);
+    let limit = q.limit.clamp(1, 2000);
+    // Status and events must share one MVCC snapshot. Reading status first and
+    // events second can expose a terminal payload committed between statements
+    // while applying the stale pre-settlement status.
+    let joined = sqlx::query_as::<_, ListedRunExecutionEventRow>(
+        r#"SELECT run.status AS run_status,
+                  event.id, event.event_seq, event.event_type, event.phase, event.ts,
+                  event.lane, event.backend, event.model, event.tool_name,
+                  event.duration_ms, event.error_code, event.fallback_reason, event.payload
+           FROM agent_runs run
+           LEFT JOIN LATERAL (
+               SELECT id, event_seq, event_type, phase, ts, lane, backend, model,
+                      tool_name, duration_ms, error_code, fallback_reason, payload
+               FROM run_execution_events
+               WHERE run_id=run.id AND event_seq>$3
+               ORDER BY event_seq ASC
+               LIMIT $4
+           ) event ON TRUE
+           WHERE run.id=$1 AND run.company_id=$2
+           ORDER BY event.event_seq ASC NULLS LAST"#,
     )
     .bind(run_id)
     .bind(company_id)
-    .fetch_one(pool)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
     .await
     .map_err(internal)?;
-    if !exists {
+    let Some(first) = joined.first() else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "run not found" })),
         ));
-    }
-    let after = q.after_seq.unwrap_or(0);
-    let rows = list_after_seq(pool, run_id, after, q.limit)
-        .await
-        .map_err(internal)?;
-    let events: Vec<Value> = rows.iter().map(row_to_json).collect();
+    };
+    let run_status = first.run_status.clone();
+    let rows = joined
+        .into_iter()
+        .map(|row| row.into_event(run_id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(internal)?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let events: Vec<Value> = if run_status == "settlement_pending" {
+        rows.iter().map(row_to_pending_json).collect()
+    } else {
+        rows.iter().map(row_to_json).collect()
+    };
     let last_seq = rows.last().map(|r| r.event_seq);
     Ok(Json(json!({
         "run_id": run_id,
@@ -453,6 +603,239 @@ mod tests {
         .await
         .expect("seed run");
         (company_id, task_id, run_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn pending_run_events_withhold_payload_and_refuse_new_appends(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-events").await;
+        append(
+            &pool,
+            run_id,
+            company_id,
+            Some(task_id),
+            &AppendRunEventBody {
+                event_type: "external_adapter_runner_completed".into(),
+                phase: Some("complete".into()),
+                lane: Some("external".into()),
+                backend: Some("external_adapter".into()),
+                model: None,
+                tool_name: None,
+                duration_ms: None,
+                error_code: None,
+                fallback_reason: None,
+                payload: Some(json!({"summary":"secret result","message":"secret"})),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-pending-run-events"),
+            Some(pool.clone()),
+        );
+
+        let listed = list_run_events(
+            State(state.clone()),
+            Path((company_id, run_id)),
+            Query(RunEventsQuery {
+                after_seq: None,
+                limit: 10,
+            }),
+        )
+        .await
+        .unwrap();
+        let event = &listed.0["events"][0];
+        assert_eq!(event["event_type"], "execution_settlement_pending");
+        assert_eq!(event["phase"], "settlement_pending");
+        assert_eq!(event["payload"]["result_withheld_until_settlement"], true);
+        assert!(event["payload"].get("summary").is_none());
+        assert!(event.get("model").is_none());
+        assert!(event.get("tool_name").is_none());
+
+        let refused = append_run_event(
+            State(state),
+            Path((company_id, run_id)),
+            Json(AppendRunEventBody {
+                event_type: "assistant_message".into(),
+                phase: Some("complete".into()),
+                lane: None,
+                backend: None,
+                model: None,
+                tool_name: None,
+                duration_ms: None,
+                error_code: None,
+                fallback_reason: None,
+                payload: Some(json!({"text":"forged result"})),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["code"], "run_events_settlement_pending");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn settlement_wins_over_a_concurrent_public_event_append(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-event-race").await;
+        let mut settlement = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .execute(&mut *settlement)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&mut *settlement)
+            .await
+            .unwrap();
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-pending-run-event-race"),
+            Some(pool.clone()),
+        );
+        let append = tokio::spawn(async move {
+            append_run_event(
+                State(state),
+                Path((company_id, run_id)),
+                Json(AppendRunEventBody {
+                    event_type: "assistant_message".into(),
+                    phase: Some("complete".into()),
+                    lane: None,
+                    backend: None,
+                    model: None,
+                    tool_name: None,
+                    duration_ms: None,
+                    error_code: None,
+                    fallback_reason: None,
+                    payload: Some(json!({"text":"forged after settlement"})),
+                }),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !append.is_finished(),
+            "event append must wait behind the task-first settlement lock"
+        );
+        settlement.commit().await.unwrap();
+
+        let refused = append.await.unwrap().unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["code"], RUN_EVENTS_SETTLEMENT_PENDING_CODE);
+        let (events, next_seq): (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM run_execution_events WHERE run_id=$1),
+                      (SELECT next_event_seq FROM agent_runs WHERE id=$1)"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((events, next_seq), (0, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn event_listing_uses_one_snapshot_across_terminal_settlement(pool: PgPool) {
+        let (company_id, task_id, run_id) = seed_run(&pool, "pending-run-event-read-race").await;
+        append(
+            &pool,
+            run_id,
+            company_id,
+            Some(task_id),
+            &AppendRunEventBody {
+                event_type: "tool_start".into(),
+                phase: Some("execute".into()),
+                lane: None,
+                backend: None,
+                model: None,
+                tool_name: Some("safe_tool".into()),
+                duration_ms: None,
+                error_code: None,
+                fallback_reason: None,
+                payload: Some(json!({"input":"already public"})),
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut settlement = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
+            .bind(task_id)
+            .bind(company_id)
+            .execute(&mut *settlement)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_runs SET status='settlement_pending' WHERE id=$1")
+            .bind(run_id)
+            .execute(&mut *settlement)
+            .await
+            .unwrap();
+        append_tx(
+            &mut settlement,
+            run_id,
+            company_id,
+            Some(task_id),
+            &AppendRunEventBody {
+                event_type: "assistant_message".into(),
+                phase: Some("complete".into()),
+                lane: None,
+                backend: None,
+                model: Some("secret-model".into()),
+                tool_name: None,
+                duration_ms: None,
+                error_code: None,
+                fallback_reason: None,
+                payload: Some(json!({"text":"terminal secret"})),
+            },
+        )
+        .await
+        .unwrap();
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-pending-run-event-read-race"),
+            Some(pool.clone()),
+        );
+        let before_commit = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            list_run_events(
+                State(state.clone()),
+                Path((company_id, run_id)),
+                Query(RunEventsQuery {
+                    after_seq: None,
+                    limit: 10,
+                }),
+            ),
+        )
+        .await
+        .expect("single-snapshot read must not wait on the uncommitted settlement")
+        .unwrap();
+        assert_eq!(before_commit.0["events"].as_array().unwrap().len(), 1);
+        assert_eq!(before_commit.0["events"][0]["event_type"], "tool_start");
+
+        settlement.commit().await.unwrap();
+        let after_commit = list_run_events(
+            State(state),
+            Path((company_id, run_id)),
+            Query(RunEventsQuery {
+                after_seq: None,
+                limit: 10,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_commit.0["events"].as_array().unwrap().len(), 2);
+        let terminal = &after_commit.0["events"][1];
+        assert_eq!(terminal["event_type"], "execution_settlement_pending");
+        assert_eq!(
+            terminal["payload"]["result_withheld_until_settlement"],
+            true
+        );
+        assert!(terminal["payload"].get("text").is_none());
+        assert!(terminal.get("model").is_none());
     }
 
     fn test_body(writer: usize) -> AppendRunEventBody {

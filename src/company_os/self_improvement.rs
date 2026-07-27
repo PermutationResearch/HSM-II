@@ -260,6 +260,17 @@ pub async fn record_failure_event(
     company_id: Uuid,
     input: FailureInput<'_>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let recorded = record_failure_event_tx(&mut tx, company_id, input).await?;
+    tx.commit().await?;
+    Ok(recorded)
+}
+
+pub(crate) async fn record_failure_event_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    input: FailureInput<'_>,
+) -> Result<Option<Uuid>, sqlx::Error> {
     if !env_flag("HSM_SELF_IMPROVEMENT_TELEMETRY", true) {
         return Ok(None);
     }
@@ -278,7 +289,7 @@ pub async fn record_failure_event(
         .bind(company_id)
         .bind(run_id)
         .bind(input.source)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
         if exists {
             return Ok(None);
@@ -298,7 +309,7 @@ pub async fn record_failure_event(
     .bind(failure_class)
     .bind(confidence)
     .bind(SqlxJson(evidence))
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     Ok(Some(id))
 }

@@ -22,6 +22,8 @@ use crate::console::ConsoleState;
 use super::no_db;
 use super::run_execution_events::{self, AppendRunEventBody};
 
+mod snapshot_lane;
+
 pub const DEFAULT_CLAIM_GRACE_MS: u64 = 12_000;
 pub const DEFAULT_BRIDGED_IDLE_TIMEOUT_MS: u64 = 600_000;
 pub const DEFAULT_BRIDGED_MAX_MS: u64 = 3_600_000;
@@ -521,6 +523,7 @@ struct ReconcileRunRow {
 struct LockedReconcileRunRow {
     id: Uuid,
     company_id: Uuid,
+    task_id: Option<Uuid>,
     started_at: DateTime<Utc>,
     meta: SqlxJson<Value>,
 }
@@ -891,8 +894,111 @@ async fn append_external_event_tx(
     tx: &mut Transaction<'_, Postgres>,
     run: &ExternalRunRow,
     body: &AppendRunEventBody,
-) -> Result<(), sqlx::Error> {
-    run_execution_events::append_tx(tx, run.id, run.company_id, run.task_id, body).await?;
+) -> Result<run_execution_events::RunExecutionEventRow, sqlx::Error> {
+    run_execution_events::append_tx(tx, run.id, run.company_id, run.task_id, body).await
+}
+
+/// Resolve the run's task without taking a run lock, then acquire the task
+/// authority fence first. Every task-bound terminal adapter path must call
+/// this before locking or updating the run.
+async fn lock_external_task_for_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<(Option<Uuid>, Option<String>)>, ExternalMutationError> {
+    let resolved_task_id: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2")
+            .bind(run_id)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(resolved_task_id) = resolved_task_id else {
+        return Ok(None);
+    };
+    let task_state = if let Some(task_id) = resolved_task_id {
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+                .bind(company_id)
+                .bind(task_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        Some(state.ok_or(ExternalMutationError::Conflict(
+            "external adapter task no longer exists",
+        ))?)
+    } else {
+        None
+    };
+    Ok(Some((resolved_task_id, task_state)))
+}
+
+/// Atomically release a failed task-bound adapter attempt. The task receipt
+/// names both the exact run and the exact run-execution receipt that justified
+/// reopening it; linked and unlinked tasks share the same retry semantics.
+async fn settle_external_failure_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &ExternalRunRow,
+    locked_task_state: Option<&str>,
+    receipt: &run_execution_events::RunExecutionEventRow,
+) -> Result<(), ExternalMutationError> {
+    let Some(task_id) = run.task_id else {
+        return Ok(());
+    };
+    if !matches!(run.status.as_str(), "error" | "cancelled") || receipt.run_id != run.id {
+        return Err(ExternalMutationError::Database(sqlx::Error::Protocol(
+            "external failure settlement lacks exact terminal run receipt".to_string(),
+        )));
+    }
+    if locked_task_state != Some("in_progress") {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter task is no longer in progress",
+        ));
+    }
+    let updated = sqlx::query(
+        r#"UPDATE tasks
+           SET state='open',
+               terminal_run_id=NULL,
+               checked_out_by=NULL,
+               checked_out_until=NULL,
+               updated_at=now()
+           WHERE company_id=$1 AND id=$2 AND state='in_progress'"#,
+    )
+    .bind(run.company_id)
+    .bind(task_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter task changed during failure settlement",
+        ));
+    }
+    let actor = run
+        .meta
+        .0
+        .pointer("/external_adapter/actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("external-adapter");
+    sqlx::query(
+        r#"INSERT INTO governance_events(
+               company_id,actor,action,subject_type,subject_id,payload,severity,origin
+           ) VALUES($1,$2,'task_run_failed','task',$3,$4,'warn','system')"#,
+    )
+    .bind(run.company_id)
+    .bind(actor)
+    .bind(task_id.to_string())
+    .bind(SqlxJson(json!({
+        "source":"external_adapter",
+        "run_id":run.id,
+        "run_status":run.status,
+        "run_event_id":receipt.id,
+        "run_event_seq":receipt.event_seq,
+        "run_event_type":receipt.event_type,
+        "task_state":"open",
+    })))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -925,7 +1031,8 @@ async fn has_runner_receipt_tx(
                  AND event_type IN (
                      'external_adapter_runner_claimed',
                      'external_adapter_runner_progress',
-                     'external_adapter_runner_completed'
+                     'external_adapter_runner_completed',
+                     'external_adapter_execution_settlement_pending'
                  )
            )"#,
     )
@@ -1262,9 +1369,19 @@ async fn settle_wake_failure(
     failure_kind: WakeDeliveryFailureKind,
 ) -> Result<(), ExternalMutationError> {
     let mut tx = pool.begin().await?;
+    let Some((resolved_task_id, locked_task_state)) =
+        lock_external_task_for_run_tx(&mut tx, company_id, run_id).await?
+    else {
+        return Err(ExternalMutationError::NotFound);
+    };
     let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
         return Err(ExternalMutationError::NotFound);
     };
+    if run.task_id != resolved_task_id {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter run task changed during wake failure settlement",
+        ));
+    }
     if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
         return Err(ExternalMutationError::Conflict(
             "run is not an external adapter run",
@@ -1345,7 +1462,11 @@ async fn settle_wake_failure(
             "delivery_outcome": wake_delivery_state,
         }),
     );
-    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    let receipt = append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    if !preserve_execution_state {
+        settle_external_failure_task_tx(&mut tx, &updated, locked_task_state.as_deref(), &receipt)
+            .await?;
+    }
     tx.commit().await?;
     run_execution_events::record_reputation_after_commit(
         pool,
@@ -1648,6 +1769,8 @@ pub async fn dispatch_external_wake(
                 refusal.code()
             )));
         }
+
+        snapshot_lane::reset_for_external_admission(&mut tx, company_id, task_id).await?;
     }
 
     let meta = external_adapter_meta(&adapter_config, &wake_plan, &diagnostics, &body);
@@ -1696,6 +1819,40 @@ pub async fn dispatch_external_wake(
             ))
         }
     };
+
+    if let Some(task_id) = run.task_id {
+        let actor = clean_opt_string(&body.actor).ok_or_else(|| {
+            ExternalDispatchError::Conflict(
+                "task-bound external wake has no resolved execution actor".to_string(),
+            )
+        })?;
+        let activated = sqlx::query(
+            r#"UPDATE tasks
+               SET state='in_progress',
+                   terminal_run_id=NULL,
+                   checked_out_by=$3,
+                   checked_out_until=GREATEST(
+                       COALESCE(checked_out_until, now()),
+                       now() + interval '5 minutes'
+                   ),
+                   updated_at=now()
+               WHERE company_id=$1 AND id=$2
+                 AND state IN ('open','in_progress')
+                 AND (checked_out_by IS NULL OR lower(checked_out_by)=lower($3))"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| dispatch_database_error(error, "activate external wake task"))?
+        .rows_affected();
+        if activated != 1 {
+            return Err(ExternalDispatchError::Conflict(
+                "external task changed before wake activation".to_string(),
+            ));
+        }
+    }
 
     let creation_event = external_event_body(
         "external_adapter_wake_created",
@@ -1818,6 +1975,15 @@ pub async fn dispatch_external_wake(
 }
 
 fn existing_to_json(run: &ExternalRunRow) -> Value {
+    let meta = if run.status == "settlement_pending" {
+        json!({
+            "execution_mode":"external_adapter",
+            "external_close_required":true,
+            "result_withheld_until_settlement":true,
+        })
+    } else {
+        run.meta.0.clone()
+    };
     json!({
         "id": run.id,
         "company_id": run.company_id,
@@ -1826,7 +1992,7 @@ fn existing_to_json(run: &ExternalRunRow) -> Value {
         "external_run_id": run.external_run_id,
         "external_system": "external_adapter",
         "status": run.status,
-        "meta": run.meta.0,
+        "meta": meta,
     })
 }
 
@@ -1836,7 +2002,7 @@ async fn fetch_reconcile_run_tx(
     run_id: Uuid,
 ) -> Result<Option<LockedReconcileRunRow>, sqlx::Error> {
     sqlx::query_as::<_, LockedReconcileRunRow>(
-        r#"SELECT ar.id, ar.company_id, ar.started_at, ar.meta
+        r#"SELECT ar.id, ar.company_id, ar.task_id, ar.started_at, ar.meta
            FROM agent_runs ar
            WHERE ar.id = $1
              AND ar.company_id = $2
@@ -1885,9 +2051,27 @@ async fn settle_reconcile_candidate(
     run_id: Uuid,
 ) -> Result<Option<(ExternalRunRow, ReconcileDecision)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let Some((resolved_task_id, locked_task_state)) =
+        lock_external_task_for_run_tx(&mut tx, company_id, run_id)
+            .await
+            .map_err(|error| match error {
+                ExternalMutationError::Database(error) => error,
+                ExternalMutationError::NotFound => sqlx::Error::RowNotFound,
+                ExternalMutationError::Conflict(reason) => {
+                    sqlx::Error::Protocol(reason.to_string())
+                }
+            })?
+    else {
+        return Ok(None);
+    };
     let Some(locked) = fetch_reconcile_run_tx(&mut tx, company_id, run_id).await? else {
         return Ok(None);
     };
+    if locked.task_id != resolved_task_id {
+        return Err(sqlx::Error::Protocol(
+            "external adapter run task changed during timeout settlement".to_string(),
+        ));
+    }
     let activity = fetch_reconcile_activity_tx(&mut tx, locked.id).await?;
     let row = ReconcileRunRow {
         id: locked.id,
@@ -1946,7 +2130,14 @@ async fn settle_reconcile_candidate(
     .await?
     .ok_or(sqlx::Error::RowNotFound)?;
     let event_body = external_event_body(decision.event_type, decision.phase, payload);
-    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    let receipt = append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    settle_external_failure_task_tx(&mut tx, &updated, locked_task_state.as_deref(), &receipt)
+        .await
+        .map_err(|error| match error {
+            ExternalMutationError::Database(error) => error,
+            ExternalMutationError::NotFound => sqlx::Error::RowNotFound,
+            ExternalMutationError::Conflict(reason) => sqlx::Error::Protocol(reason.to_string()),
+        })?;
     tx.commit().await?;
     run_execution_events::record_reputation_after_commit(
         pool,
@@ -2218,9 +2409,19 @@ async fn apply_runner_event(
     }
 
     let mut tx = pool.begin().await?;
+    let Some((resolved_task_id, locked_task_state)) =
+        lock_external_task_for_run_tx(&mut tx, company_id, run_id).await?
+    else {
+        return Err(ExternalMutationError::NotFound);
+    };
     let Some(run) = fetch_external_run_tx(&mut tx, company_id, run_id).await? else {
         return Err(ExternalMutationError::NotFound);
     };
+    if run.task_id != resolved_task_id {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter run task changed during settlement",
+        ));
+    }
     if run.meta.0.get("execution_mode").and_then(Value::as_str) != Some("external_adapter") {
         return Err(ExternalMutationError::Conflict(
             "run is not an external adapter run",
@@ -2230,6 +2431,33 @@ async fn apply_runner_event(
         return Err(ExternalMutationError::Conflict(
             "external adapter run is no longer running",
         ));
+    }
+
+    let has_linked_bead: bool = if finished && status == "success" {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM bead_task_correlations
+                   WHERE company_id=$1 AND task_id=$2 AND phase='linked'
+               )"#,
+        )
+        .bind(company_id)
+        .bind(resolved_task_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        false
+    };
+    let projected_status = if has_linked_bead {
+        "settlement_pending"
+    } else {
+        status.as_str()
+    };
+    if has_linked_bead {
+        if let Some(patch) = meta_patch.as_object_mut() {
+            patch.insert("terminal_status".to_string(), json!("settlement_pending"));
+            patch.insert("execution_verified".to_string(), json!(false));
+            patch.insert("external_close_required".to_string(), json!(true));
+        }
     }
 
     if run
@@ -2250,7 +2478,10 @@ async fn apply_runner_event(
     let updated = if finished {
         sqlx::query_as::<_, ExternalRunRow>(
             r#"UPDATE agent_runs
-               SET status = $3, summary = COALESCE($4, summary), finished_at = now(), meta = $5
+               SET status = $3,
+                   summary = COALESCE($4, summary),
+                   finished_at = CASE WHEN $3='settlement_pending' THEN NULL ELSE now() END,
+                   meta = $5
                WHERE id = $1
                  AND company_id = $2
                  AND external_system = 'external_adapter'
@@ -2260,7 +2491,7 @@ async fn apply_runner_event(
         )
         .bind(run.id)
         .bind(run.company_id)
-        .bind(&status)
+        .bind(projected_status)
         .bind(summary)
         .bind(SqlxJson(meta))
         .fetch_optional(&mut *tx)
@@ -2286,18 +2517,158 @@ async fn apply_runner_event(
     .ok_or(ExternalMutationError::Conflict(
         "external adapter run changed before runner event settlement",
     ))?;
-    let event_body = external_event_body(event_type, phase, payload);
-    append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    let event_body = if has_linked_bead {
+        external_event_body(
+            "external_adapter_execution_settlement_pending",
+            "settlement_pending",
+            json!({
+                "runner_id":runner_id,
+                "status":"settlement_pending",
+                "external_close_required":true,
+                "result_withheld_until_settlement":true,
+            }),
+        )
+    } else {
+        external_event_body(event_type, phase, payload)
+    };
+    let receipt = append_external_event_tx(&mut tx, &updated, &event_body).await?;
+    if finished && status == "success" {
+        stage_external_success_tx(&mut tx, &updated).await?;
+    } else if finished {
+        settle_external_failure_task_tx(&mut tx, &updated, locked_task_state.as_deref(), &receipt)
+            .await?;
+    }
     tx.commit().await?;
-    run_execution_events::record_reputation_after_commit(
-        pool,
-        updated.id,
-        updated.company_id,
-        updated.task_id,
-        &event_body,
-    )
-    .await;
+    if updated.status != "settlement_pending" {
+        run_execution_events::record_reputation_after_commit(
+            pool,
+            updated.id,
+            updated.company_id,
+            updated.task_id,
+            &event_body,
+        )
+        .await;
+    }
     Ok(updated)
+}
+
+async fn stage_external_success_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &ExternalRunRow,
+) -> Result<(), ExternalMutationError> {
+    let Some(task_id) = run.task_id else {
+        return Ok(());
+    };
+    let task_state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(run.company_id)
+            .bind(task_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if task_state.as_deref() != Some("in_progress") {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter task is no longer in progress",
+        ));
+    }
+    // External runs never own the native/manual telemetry identity. Clear any
+    // pre-upgrade or unsupported late projection under the task authority
+    // lock before close_pending validates the exact external result.
+    snapshot_lane::clear_for_external_settlement(tx, run.company_id, task_id).await?;
+    let has_linked_bead: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM bead_task_correlations
+               WHERE company_id=$1 AND task_id=$2 AND phase='linked'
+           )"#,
+    )
+    .bind(run.company_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let actor = run
+        .meta
+        .0
+        .pointer("/external_adapter/actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("external-adapter");
+    if has_linked_bead {
+        super::bead_correlation::stamp_linked_successes_tx(
+            tx,
+            run.company_id,
+            task_id,
+            run.id,
+            actor,
+        )
+        .await?;
+    }
+    let staged_state = if has_linked_bead {
+        "close_pending"
+    } else {
+        "in_progress"
+    };
+    let updated = sqlx::query(
+        r#"UPDATE tasks
+           SET state=$3,
+               terminal_run_id=CASE WHEN $3='close_pending' THEN $4 ELSE NULL END,
+               checked_out_by=NULL,
+               checked_out_until=NULL,
+               updated_at=now()
+           WHERE company_id=$1 AND id=$2 AND state='in_progress'"#,
+    )
+    .bind(run.company_id)
+    .bind(task_id)
+    .bind(staged_state)
+    .bind(run.id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter task changed during terminal staging",
+        ));
+    }
+    if !has_linked_bead {
+        let settlement = super::task_terminal_settlement::settle_task_terminal_tx(
+            tx,
+            run.company_id,
+            task_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            Some(run.id),
+        )
+        .await?;
+        if let Err(refusal) = settlement {
+            return Err(ExternalMutationError::Database(sqlx::Error::Protocol(
+                format!(
+                    "unlinked external terminal settlement refused: {}",
+                    refusal.code()
+                ),
+            )));
+        }
+    }
+    sqlx::query(
+        r#"INSERT INTO governance_events(
+               company_id,actor,action,subject_type,subject_id,payload,severity,origin
+           ) VALUES($1,$2,$3,'task',$4,$5,'info','system')"#,
+    )
+    .bind(run.company_id)
+    .bind(actor)
+    .bind(if has_linked_bead {
+        "task_close_pending"
+    } else {
+        "task_completed"
+    })
+    .bind(task_id.to_string())
+    .bind(SqlxJson(json!({
+        "source":"external_adapter",
+        "run_id":run.id,
+        "status":run.status,
+        "task_state":if has_linked_bead { "close_pending" } else { "done" },
+        "external_close_required":has_linked_bead,
+    })))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn runner_event(
@@ -2310,7 +2681,7 @@ async fn runner_event(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let event_type = match kind {
+    let mut event_type = match kind {
         "claim" => "external_adapter_runner_claimed",
         "progress" => "external_adapter_runner_progress",
         "complete" => "external_adapter_runner_completed",
@@ -2341,6 +2712,9 @@ async fn runner_event(
                 )
             }
         })?;
+    if updated.status == "settlement_pending" {
+        event_type = "external_adapter_execution_settlement_pending";
+    }
 
     Ok(Json(
         json!({ "run": existing_to_json(&updated), "event": event_type }),
@@ -2380,20 +2754,11 @@ pub fn router() -> Router<ConsoleState> {
 mod tests {
     use super::*;
 
-    async fn reject_external_event(pool: &PgPool, event_type: &str) {
-        assert!(
-            event_type
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
-            "test event type must be safe to embed in DDL"
-        );
-        sqlx::query(&format!(
-            "ALTER TABLE run_execution_events ADD CONSTRAINT reject_selected_external_event CHECK (event_type <> '{event_type}')"
-        ))
-        .execute(pool)
-        .await
-        .expect("install receipt failure constraint");
-    }
+    mod cross_lane_snapshot_regression_tests;
+    mod test_support;
+    use test_support::{
+        reject_external_event, reject_external_governance_action, settle_wake_claim,
+    };
 
     async fn seed_wake_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
         let company_id: Uuid = sqlx::query_scalar(
@@ -2434,50 +2799,13 @@ mod tests {
         .await
         .expect("link external wake task");
     }
-
-    async fn settle_wake_claim(pool: &PgPool, company_id: Uuid, task_id: Uuid, bead_id: &str) {
-        let receipt_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO governance_events(
-                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
-               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .fetch_one(pool)
-        .await
-        .expect("seed settled claim receipt");
-        let operation_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_bead_outbox_operations(
-                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-                   status,receipt_id,created_by,external_observation
-               ) VALUES(
-                   $1,$2,$3,'claim',$4,'test-request-hash','applied',$5,'test',
-                   jsonb_build_object(
-                       'schema','company_os.bead_outbox_observation.v1',
-                       'classification','applied',
-                       'external_status','in_progress'
-                   )
-               ) RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .bind(task_id)
-        .bind(format!("test-external-claim-{}", Uuid::new_v4()))
-        .bind(receipt_id)
-        .fetch_one(pool)
-        .await
-        .expect("seed settled claim operation");
-        sqlx::query(
-            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'applied')",
-        )
-        .bind(operation_id)
-        .execute(pool)
-        .await
-        .expect("seed settled claim event");
-    }
-
     async fn seed_overdue_bridged_run(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> Uuid {
+        sqlx::query("UPDATE tasks SET state='in_progress', checked_out_by='external-worker', checked_out_until=now() + interval '5 minutes' WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .execute(pool)
+            .await
+            .expect("activate overdue bridged task");
         sqlx::query_scalar(
             r#"INSERT INTO agent_runs (
                    company_id, task_id, external_run_id, external_system, status, summary,
@@ -3379,6 +3707,63 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn task_failure_receipt_failure_rolls_back_run_event_and_checkout(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_wake_task(&pool, "external-task-failure-receipt-rollback").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+        reject_external_governance_action(&pool, "task_run_failed").await;
+
+        let result = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("error"),
+        )
+        .await;
+
+        assert!(result.is_err(), "task receipt failure must propagate");
+        let state: (
+            String,
+            Option<DateTime<Utc>>,
+            i64,
+            String,
+            Option<String>,
+            bool,
+        ) = sqlx::query_as(
+            r#"SELECT run.status,run.finished_at,
+                          count(receipt.id) FILTER (
+                              WHERE receipt.event_type='external_adapter_runner_completed'
+                          ),task.state,task.checked_out_by,task.checked_out_until IS NOT NULL
+                   FROM agent_runs run
+                   JOIN tasks task ON task.company_id=run.company_id AND task.id=run.task_id
+                   LEFT JOIN run_execution_events receipt ON receipt.run_id=run.id
+                   WHERE run.id=$1
+                   GROUP BY run.status,run.finished_at,task.state,task.checked_out_by,
+                            task.checked_out_until"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load rolled-back exact failure settlement");
+        assert_eq!(
+            state,
+            (
+                "running".to_string(),
+                None,
+                0,
+                "in_progress".to_string(),
+                Some("external-worker".to_string()),
+                true,
+            )
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn wake_failure_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-wake-failure-receipt-rollback").await;
@@ -3437,6 +3822,22 @@ mod tests {
         .await
         .expect("load wake-failure run");
         assert_eq!(state, ("running".to_string(), None, 1, 0));
+        let task: (String, Option<String>, bool) = sqlx::query_as(
+            "SELECT state,checked_out_by,checked_out_until IS NOT NULL FROM tasks WHERE id=$1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load rolled-back wake task");
+        assert_eq!(
+            task,
+            (
+                "in_progress".to_string(),
+                Some("external-worker".to_string()),
+                true
+            ),
+            "run receipt failure must also roll back task failure settlement"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -3874,6 +4275,17 @@ mod tests {
         )
         .await
         .expect("confirmed runner completes");
+        let completed_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(completed_state, "done");
+        sqlx::query("UPDATE tasks SET state='open' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("explicitly reopen completed task for successor run");
         let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
             .await
             .expect("confirmed terminal run permits implicit successor");
@@ -3910,6 +4322,34 @@ mod tests {
         )
         .await
         .expect("commit proven wake failure");
+
+        let task: (String, Option<String>, Option<DateTime<Utc>>, i64) = sqlx::query_as(
+            r#"SELECT task.state,task.checked_out_by,task.checked_out_until,
+                      count(governance.id) FILTER (
+                          WHERE governance.action='task_run_failed'
+                            AND governance.payload->>'run_id'=$2::text
+                            AND governance.payload->>'run_event_type'='external_adapter_wake_failed'
+                            AND EXISTS (
+                                SELECT 1 FROM run_execution_events receipt
+                                WHERE receipt.id=(governance.payload->>'run_event_id')::uuid
+                                  AND receipt.run_id=$2
+                                  AND receipt.event_type='external_adapter_wake_failed'
+                            )
+                      )
+               FROM tasks task
+               LEFT JOIN governance_events governance
+                 ON governance.company_id=task.company_id
+                AND governance.subject_type='task'
+                AND governance.subject_id=task.id::text
+               WHERE task.id=$1
+               GROUP BY task.state,task.checked_out_by,task.checked_out_until"#,
+        )
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load definitive failure settlement");
+        assert_eq!(task, ("open".to_string(), None, None, 1));
 
         let rerun = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
             .await
@@ -3954,6 +4394,136 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn runner_error_and_cancelled_reopen_task_with_exact_receipts(pool: PgPool) {
+        for (index, terminal_status) in ["error", "cancelled"].into_iter().enumerate() {
+            let slug = format!("external-runner-{terminal_status}-settlement");
+            let (company_id, task_id) = seed_wake_task(&pool, &slug).await;
+            let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+                .await
+                .expect("dispatch external wake");
+            let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+                .expect("valid run id");
+
+            let completed = apply_runner_event(
+                &pool,
+                company_id,
+                run_id,
+                "complete",
+                runner_complete(terminal_status),
+            )
+            .await
+            .expect("settle failed runner completion");
+            assert_eq!(completed.status, terminal_status);
+
+            let task: (String, Option<String>, Option<DateTime<Utc>>, i64) = sqlx::query_as(
+                r#"SELECT task.state,task.checked_out_by,task.checked_out_until,
+                          count(governance.id) FILTER (
+                              WHERE governance.action='task_run_failed'
+                                AND governance.payload->>'run_id'=$2::text
+                                AND governance.payload->>'run_status'=$3
+                                AND governance.payload->>'run_event_type'='external_adapter_runner_completed'
+                                AND EXISTS (
+                                    SELECT 1 FROM run_execution_events receipt
+                                    WHERE receipt.id=(governance.payload->>'run_event_id')::uuid
+                                      AND receipt.run_id=$2
+                                      AND receipt.event_type='external_adapter_runner_completed'
+                                )
+                          )
+                   FROM tasks task
+                   LEFT JOIN governance_events governance
+                     ON governance.company_id=task.company_id
+                    AND governance.subject_type='task'
+                    AND governance.subject_id=task.id::text
+                   WHERE task.id=$1
+                   GROUP BY task.state,task.checked_out_by,task.checked_out_until"#,
+            )
+            .bind(task_id)
+            .bind(run_id)
+            .bind(terminal_status)
+            .fetch_one(&pool)
+            .await
+            .unwrap_or_else(|error| panic!("load runner failure settlement {index}: {error}"));
+            assert_eq!(task, ("open".to_string(), None, None, 1));
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn linked_success_stages_exact_close_pending_instead_of_terminal_task(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-linked-close-pending").await;
+        let bead_id = "hsm-external-linked-close-pending";
+        link_wake_task(&pool, company_id, task_id, bead_id).await;
+        settle_wake_claim(&pool, company_id, task_id, bead_id).await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch linked external wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            runner_complete("success"),
+        )
+        .await
+        .expect("linked completion stages external close");
+
+        let task: (String, Option<Uuid>, i64) = sqlx::query_as(
+            "SELECT state,terminal_run_id,terminal_generation FROM tasks WHERE id=$1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(task.0, "close_pending");
+        assert_eq!(task.1, Some(run_id));
+        assert_eq!(task.2, 1);
+        let run: (String, Option<DateTime<Utc>>) =
+            sqlx::query_as("SELECT status,finished_at FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(run, ("settlement_pending".into(), None));
+        let pending_event: (String, String, SqlxJson<Value>) = sqlx::query_as(
+            r#"SELECT event_type,phase,payload
+               FROM run_execution_events
+               WHERE run_id=$1
+               ORDER BY event_seq DESC LIMIT 1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (pending_event.0.as_str(), pending_event.1.as_str()),
+            (
+                "external_adapter_execution_settlement_pending",
+                "settlement_pending"
+            )
+        );
+        assert_eq!(pending_event.2 .0["status"], "settlement_pending");
+        assert_eq!(pending_event.2 .0["result_withheld_until_settlement"], true);
+        assert!(pending_event.2 .0.get("summary").is_none());
+        assert!(pending_event.2 .0.get("message").is_none());
+        assert!(pending_event.2 .0.get("payload").is_none());
+        let completion_count: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM bead_task_correlations
+               WHERE company_id=$1 AND task_id=$2 AND bead_id=$3
+                 AND run_id=$4 AND phase='completed' AND outcome='success'"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(bead_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(completion_count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn reconciliation_receipt_failure_rolls_back_timeout_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-reconcile-receipt-rollback").await;
@@ -3987,6 +4557,21 @@ mod tests {
         .await
         .expect("load reconciled run state");
         assert_eq!(state, ("running".to_string(), None, 0, 0));
+        let task: (String, Option<String>, bool) = sqlx::query_as(
+            "SELECT state,checked_out_by,checked_out_until IS NOT NULL FROM tasks WHERE id=$1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load rolled-back reconciled task");
+        assert_eq!(
+            task,
+            (
+                "in_progress".to_string(),
+                Some("external-worker".to_string()),
+                true
+            )
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -4035,6 +4620,33 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(timeout_events, 1);
+        let task: (String, Option<String>, Option<DateTime<Utc>>, i64) = sqlx::query_as(
+            r#"SELECT task.state,task.checked_out_by,task.checked_out_until,
+                      count(governance.id) FILTER (
+                          WHERE governance.action='task_run_failed'
+                            AND governance.payload->>'run_id'=$2::text
+                            AND governance.payload->>'run_event_type'='external_adapter_claim_timeout'
+                            AND EXISTS (
+                                SELECT 1 FROM run_execution_events receipt
+                                WHERE receipt.id=(governance.payload->>'run_event_id')::uuid
+                                  AND receipt.run_id=$2
+                                  AND receipt.event_type='external_adapter_claim_timeout'
+                            )
+                      )
+               FROM tasks task
+               LEFT JOIN governance_events governance
+                 ON governance.company_id=task.company_id
+                AND governance.subject_type='task'
+                AND governance.subject_id=task.id::text
+               WHERE task.id=$1
+               GROUP BY task.state,task.checked_out_by,task.checked_out_until"#,
+        )
+        .bind(task_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load reconciled task settlement");
+        assert_eq!(task, ("open".to_string(), None, None, 1));
     }
 
     #[sqlx::test(migrations = "./migrations")]
