@@ -295,6 +295,7 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
             | "skills_list"
             | "json_parse"
             | "json_validate"
+            | "company_operating_context"
             | "company_list_tasks"
             | "company_create_task"
             | "company_update_task"
@@ -699,6 +700,10 @@ mod tests {
         }
         assert!(super::rlm_tool_allowed("read", WorkerLane::Full));
         assert!(super::rlm_tool_allowed(
+            "company_operating_context",
+            WorkerLane::Full
+        ));
+        assert!(super::rlm_tool_allowed(
             "company_list_tasks",
             WorkerLane::Full
         ));
@@ -713,6 +718,10 @@ mod tests {
             assert!(!super::rlm_tool_allowed(name, WorkerLane::Lite));
         }
         assert!(super::rlm_tool_allowed("read", WorkerLane::Lite));
+        assert!(super::rlm_tool_allowed(
+            "company_operating_context",
+            WorkerLane::Lite
+        ));
         assert!(super::rlm_tool_allowed(
             "company_list_tasks",
             WorkerLane::Lite

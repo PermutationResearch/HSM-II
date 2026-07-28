@@ -193,6 +193,7 @@ fn offer_run_scope_requires_exact_option_equality() {
 #[test]
 fn polled_applied_effect_rejects_unsettled_external_transition() {
     for external_transition in [
+        ExternalTransitionState::LinkedAvailable,
         ExternalTransitionState::ClaimPending,
         ExternalTransitionState::ClosePending,
         ExternalTransitionState::ReconciliationRequired,
@@ -208,6 +209,26 @@ fn polled_applied_effect_rejects_unsettled_external_transition() {
             Err(ControlProtocolError::AppliedBeforeExternalSettlement)
         );
     }
+}
+
+#[test]
+fn linked_but_unclaimed_work_is_explicit_and_cannot_be_active() {
+    let available = result(
+        CommandStatus::Pending,
+        WorkLifecycleState::Available,
+        ExternalTransitionState::LinkedAvailable,
+    );
+    assert!(available.validate().is_ok());
+
+    let active = result(
+        CommandStatus::Pending,
+        WorkLifecycleState::Active,
+        ExternalTransitionState::LinkedAvailable,
+    );
+    assert_eq!(
+        active.validate(),
+        Err(ControlProtocolError::ActiveBeforeExternalClaimSettled)
+    );
 }
 
 #[test]

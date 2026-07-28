@@ -1159,67 +1159,39 @@ fn claim_preparation_error(
     }
 }
 
-struct AuthenticatedClaimActor {
-    actor: String,
-    principal_token_id: Uuid,
-    principal_id: Uuid,
+async fn lock_claim_task_before_auth(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+    if found.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"task not found"})),
+        ));
+    }
+    Ok(())
 }
 
 async fn authenticated_claim_actor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
-) -> Result<AuthenticatedClaimActor, (StatusCode, Json<Value>)> {
-    let (actor, auth) = resolve_principal_tx(tx, company_id, headers, "", "agent").await?;
-    if auth
-        .as_ref()
-        .and_then(|value| value.get("auth_mode"))
-        .and_then(Value::as_str)
-        != Some("principal_token")
-    {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"claim preparation requires an authenticated principal token"})),
-        ));
-    }
-    let principal_token_id = auth
-        .as_ref()
-        .and_then(|value| value.get("principal_token_id"))
-        .and_then(Value::as_str)
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error":"authenticated principal token identity required"})),
-            )
-        })?;
-    let principal_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT principal_id FROM company_principal_tokens
-           WHERE company_id=$1 AND id=$2 AND principal_kind='company_agent'
-             AND status='active' AND (expires_at IS NULL OR expires_at>now())"#,
-    )
-    .bind(company_id)
-    .bind(principal_token_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?
-    .flatten();
-    let principal_id = principal_id.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"active company-agent principal identity required"})),
-        )
-    })?;
-    Ok(AuthenticatedClaimActor {
-        actor,
-        principal_token_id,
-        principal_id,
-    })
+) -> Result<super::work_package_governance::AuthenticatedCompanyAgent, (StatusCode, Json<Value>)> {
+    super::work_package_governance::require_company_agent_principal_tx(tx, company_id, headers)
+        .await
 }
 
 async fn finish_claim_preparation(
@@ -1294,6 +1266,11 @@ async fn prepare_claim_offer(
             Json(json!({"error":error.to_string()})),
         )
     })?;
+    super::work_package_governance::precheck_company_agent_principal_tx(
+        &mut tx, company_id, &headers,
+    )
+    .await?;
+    lock_claim_task_before_auth(&mut tx, company_id, body.task_id).await?;
     let authenticated = authenticated_claim_actor(&mut tx, company_id, &headers).await?;
     let outcome = super::claim_preparation::prepare_claim_tx(
         &mut tx,
@@ -1306,6 +1283,7 @@ async fn prepare_claim_offer(
             principal_token_id: authenticated.principal_token_id,
             principal_id: authenticated.principal_id,
             selection_decision_id: body.selection_decision_id,
+            not_after: None,
         },
     )
     .await;
@@ -1327,7 +1305,10 @@ async fn prepare_selected_claim_shared(
             Json(json!({"error":error.to_string()})),
         )
     })?;
-    let authenticated = authenticated_claim_actor(&mut tx, company_id, &headers).await?;
+    super::work_package_governance::precheck_company_agent_principal_tx(
+        &mut tx, company_id, &headers,
+    )
+    .await?;
     // The recommendation contributes only its immutable Bead identity as
     // guided provenance. Score, rank, ordering, gate projections, and all
     // other selector output remain non-authoritative for claim legality.
@@ -1351,6 +1332,8 @@ async fn prepare_selected_claim_shared(
             Json(json!({"error":"selection decision not found"})),
         )
     })?;
+    lock_claim_task_before_auth(&mut tx, company_id, task_id).await?;
+    let authenticated = authenticated_claim_actor(&mut tx, company_id, &headers).await?;
     let decision_bead_id = decision_bead_id
         .filter(|bead_id| !bead_id.trim().is_empty())
         .ok_or_else(|| {
@@ -1384,6 +1367,7 @@ async fn prepare_selected_claim_shared(
             principal_token_id: authenticated.principal_token_id,
             principal_id: authenticated.principal_id,
             selection_decision_id: Some(decision_id),
+            not_after: None,
         },
     )
     .await;

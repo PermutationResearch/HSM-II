@@ -270,7 +270,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     let refusal_receipts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_flywheel_claim_refused'",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(refusal_receipts, 2);
+    assert_eq!(refusal_receipts, 3);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -348,7 +348,7 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
     );
     assert_eq!(
         binding_refusal["error"],
-        "active company-agent principal identity required"
+        "invalid, expired, revoked, or inactive principal token"
     );
 
     sqlx::query(
@@ -789,164 +789,5 @@ async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: 
     assert_eq!(receipts, 4);
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool) {
-    use crate::company_os::bead_correlation::link_bead_to_task;
-    use crate::company_os::work_package_governance::hash_principal_token;
-
-    let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('claim-capacity-reservation','Claim Capacity Reservation') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,1,100)")
-            .bind(company_id).execute(&pool).await.unwrap();
-    let first_agent_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,status,capabilities,budget_monthly_cents) VALUES($1,'capacity-worker-a','active','rust',10000) RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-    let second_agent_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_agents(company_id,name,status,capabilities,budget_monthly_cents) VALUES($1,'capacity-worker-b','active','rust',10000) RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-    let first_token = "hsmp_claim_capacity_worker_a";
-    let second_token = "hsmp_claim_capacity_worker_b";
-    sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'capacity-worker-a',$2,'test','company_agent',$3)")
-            .bind(company_id).bind(hash_principal_token(first_token)).bind(first_agent_id).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'capacity-worker-b',$2,'test','company_agent',$3)")
-            .bind(company_id).bind(hash_principal_token(second_token)).bind(second_agent_id).execute(&pool).await.unwrap();
-    let first_task: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona,capability_refs) VALUES($1,'First','open',1,'capacity-worker-a','[{\"kind\":\"skill\",\"ref\":\"rust\"}]') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-    let second_task: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona,capability_refs) VALUES($1,'Second','open',2,'capacity-worker-b','[{\"kind\":\"skill\",\"ref\":\"rust\"}]') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
-    let state = ConsoleState::new(
-        std::path::PathBuf::from("/tmp/hsm-claim-capacity-reservation"),
-        Some(pool.clone()),
-    );
-    let now = Utc::now();
-    for (bead_id, task_id) in [
-        ("hsm-capacity-first", first_task),
-        ("hsm-capacity-second", second_task),
-    ] {
-        link_bead_to_task(&pool, company_id, bead_id, task_id, "test", "owner")
-            .await
-            .unwrap();
-        let (status, body) = bead_evidence_request(
-            state.clone(),
-            company_id,
-            json!({
-                "bead_id":bead_id,"task_id":task_id,
-                "captured_at":now,"expires_at":now + chrono::Duration::hours(1),
-                "gate_summary":{"all_required_passed":true,"critical":0},
-                "capacity_summary":{"agents":1},"source_revision":format!("capacity:{bead_id}")
-            }),
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-    }
-
-    let (first, second) = tokio::join!(
-        direct_claim_request(
-            state.clone(),
-            company_id,
-            json!({"task_id":first_task,"bead_id":"hsm-capacity-first","idempotency_key":"capacity-first"}),
-            Some(first_token),
-        ),
-        direct_claim_request(
-            state.clone(),
-            company_id,
-            json!({"task_id":second_task,"bead_id":"hsm-capacity-second","idempotency_key":"capacity-second"}),
-            Some(second_token),
-        ),
-    );
-    let results = [first, second];
-    assert_eq!(
-        results
-            .iter()
-            .filter(|(status, _)| *status == StatusCode::CREATED)
-            .count(),
-        1
-    );
-    let refusal = results
-        .iter()
-        .find(|(status, _)| *status == StatusCode::CONFLICT)
-        .expect("one concurrent offer must be capacity-refused");
-    assert_eq!(refusal.1["reason"], "company_capacity_unavailable");
-    let counts: (i64, i64) = sqlx::query_as(
-            r#"SELECT
-                 (SELECT count(*) FROM company_bead_outbox_operations WHERE company_id=$1),
-                 (SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_flywheel_claim_refused')"#,
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(counts, (1, 1));
-
-    let occupied_task: Uuid = sqlx::query_scalar(
-        "SELECT task_id FROM company_bead_outbox_operations WHERE company_id=$1",
-    )
-    .bind(company_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let (waiting_task, waiting_bead, waiting_token) = if occupied_task == first_task {
-        (second_task, "hsm-capacity-second", second_token)
-    } else {
-        (first_task, "hsm-capacity-first", first_token)
-    };
-
-    // During the executor handoff, READ COMMITTED observers see the old
-    // open+reserved state until the in_progress+running transaction
-    // commits. Capacity must remain occupied on both sides of that edge.
-    let mut transition = pool.begin().await.unwrap();
-    sqlx::query("UPDATE tasks SET state='in_progress' WHERE company_id=$1 AND id=$2")
-        .bind(company_id)
-        .bind(occupied_task)
-        .execute(&mut *transition)
-        .await
-        .unwrap();
-    sqlx::query(
-            "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm')",
-        )
-        .bind(company_id)
-        .bind(occupied_task)
-        .execute(&mut *transition)
-        .await
-        .unwrap();
-
-    let (before_commit_status, before_commit) = direct_claim_request(
-        state.clone(),
-        company_id,
-        json!({
-            "task_id":waiting_task,
-            "bead_id":waiting_bead,
-            "idempotency_key":"capacity-during-transition",
-        }),
-        Some(waiting_token),
-    )
-    .await;
-    assert_eq!(
-        before_commit_status,
-        StatusCode::CONFLICT,
-        "{before_commit}"
-    );
-    assert_eq!(before_commit["reason"], "company_capacity_unavailable");
-
-    transition.commit().await.unwrap();
-    let (after_commit_status, after_commit) = direct_claim_request(
-        state,
-        company_id,
-        json!({
-            "task_id":waiting_task,
-            "bead_id":waiting_bead,
-            "idempotency_key":"capacity-after-transition",
-        }),
-        Some(waiting_token),
-    )
-    .await;
-    assert_eq!(after_commit_status, StatusCode::CONFLICT, "{after_commit}");
-    assert_eq!(after_commit["reason"], "company_capacity_unavailable");
-}
+#[path = "claim_preparation_tests/claim_safety_tests.rs"]
+mod claim_safety_tests;

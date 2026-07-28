@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { claimWork, queryOperatingContext } from "@/app/lib/company-control-v2";
 
 type HandoffState =
   | { kind: "idle" }
@@ -74,20 +75,17 @@ export function FlywheelClaimHandoff({
         throw new Error(errorMessage(selection, `Selection failed (${selectionResponse.status})`));
       }
 
-      setState({ kind: "working", label: "Rechecking admission and preparing the claim receipt…" });
-      const claimResponse = await fetch(
-        `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/flywheel/selection-decisions/${encodeURIComponent(selection.decision_id)}/prepare-claim`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idempotency_key: `${handoffId}-claim` }),
-        },
+      setState({ kind: "working", label: "Reading the server-attested legal actions…" });
+      const context = await queryOperatingContext(apiBase, companyId, taskId);
+      const offer = context.allowed_action_offers.find(
+        (candidate) => candidate.binding.operation === "claim_work",
       );
-      const claim = object(await claimResponse.json().catch(() => ({})));
-      if (!claimResponse.ok) throw new Error(errorMessage(claim, `Claim preparation failed (${claimResponse.status})`));
-      const operation = object(claim.operation);
-      const operationId = typeof operation.id === "string" ? operation.id : "receipt recorded";
-      const status = typeof operation.status === "string" ? operation.status : "prepared";
+      if (!offer) throw new Error("Claim is not currently a legal control-plane action");
+
+      setState({ kind: "working", label: "Preparing the version-bound claim receipt…" });
+      const claim = await claimWork(apiBase, companyId, taskId, `${handoffId}-claim`, offer);
+      const operationId = claim.operation_id ?? claim.receipt_id ?? "receipt recorded";
+      const status = claim.status || "pending";
       setState({ kind: "success", operationId, status });
       await queryClient.invalidateQueries({ queryKey: ["hsm"] });
     } catch (error) {

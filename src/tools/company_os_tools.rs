@@ -20,6 +20,19 @@ use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
 use crate::tools::web_search::WebSearchTool;
 
+mod control_v2;
+pub use control_v2::CompanyOperatingContextTool;
+
+pub(crate) fn validate_company_tool_params_before_checkpoint(
+    tool_name: &str,
+    params: &Value,
+) -> Result<(), String> {
+    match tool_name {
+        "company_operating_context" => control_v2::validate_scope_parameters(params),
+        _ => Ok(()),
+    }
+}
+
 const MAX_COMPANY_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 tokio::task_local! {
@@ -5733,6 +5746,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyWidebandSearchTool::new()));
         ins(Arc::new(CompanyOcrExtractTool::new()));
         ins(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
+        ins(Arc::new(CompanyOperatingContextTool::new()));
         ins(Arc::new(CompanyListTasksTool::new()));
         ins(Arc::new(CompanyAgentMailInboxTool::new()));
         ins(Arc::new(CompanyAgentMailReadTool::new()));

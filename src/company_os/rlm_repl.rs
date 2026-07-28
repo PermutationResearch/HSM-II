@@ -1434,6 +1434,7 @@ fn rlm_task_evidence_tool(name: &str) -> bool {
             | "grep"
             | "find"
             | "list_directory"
+            | "company_operating_context"
             | "company_list_tasks"
             | "company_create_task"
             | "company_update_task"

@@ -1320,6 +1320,7 @@ fn company_worker_exec_identity_markdown_with_risk(
          {playbook}\
          {supervisor}\
          ## Available company OS tools\n\
+         - `company_operating_context` — read server-attested task lifecycle, external-settlement state, authority versions, and legal action offers through `company_os.control.v2`\n\
          - `company_list_tasks` — see open/in-progress work across the company\n\
          - `company_create_task` — spawn a subtask and optionally assign it to another agent via `checked_out_by`\n\
          - `company_update_task` — change task state (done/blocked/open) or append a stigmergic note\n\

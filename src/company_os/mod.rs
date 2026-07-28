@@ -50,6 +50,7 @@ pub mod context_map_peek;
 mod context_map_promotion;
 mod context_policy;
 mod context_repo;
+mod control_plane;
 pub mod credential_service;
 mod customer_intake;
 pub mod cxo_insights;

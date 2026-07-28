@@ -305,6 +305,32 @@ test("every body-forwarding proxy cancels an oversized stream before buffering i
   assert.doesNotMatch(flatDelete, /req\.json\(\)/);
 });
 
+test("control.v2 Console traffic binds the HttpOnly principal to the body company", () => {
+  const proxy = read("app/api/company/[[...path]]/route.ts");
+  assert.match(proxy, /CONTROL_V2_PATHS/);
+  assert.match(proxy, /controlV2RequestCompany\(pathSegments, forwardedBody\)/);
+  assert.match(proxy, /principalToken && boundCompanyId && principalCompanyId === boundCompanyId/);
+  assert.ok(
+    proxy.indexOf("readBoundedBody(req.body, MAX_PROXY_BODY_BYTES)")
+      < proxy.indexOf("controlV2RequestCompany(pathSegments, forwardedBody)"),
+    "the bounded body must be available before deriving its company binding",
+  );
+});
+
+test("Flywheel claim handoff consumes typed control.v2 query and command routes", () => {
+  const component = read("app/components/workspace/FlywheelClaimHandoff.tsx");
+  const client = read("app/lib/company-control-v2.ts");
+  assert.match(component, /queryOperatingContext/);
+  assert.match(component, /claimWork/);
+  assert.doesNotMatch(component, /selection-decisions\/\$\{encodeURIComponent\(selection\.decision_id\)\}\/prepare-claim/);
+  assert.match(client, /company_os\.control\.v2/);
+  assert.match(client, /\/api\/company\/control\/v2\/query/);
+  assert.match(client, /\/api\/company\/control\/v2\/command/);
+  assert.match(client, /operation: "get_operating_context"/);
+  assert.match(client, /command: \{ operation: "claim_work" \}/);
+  assert.doesNotMatch(client, /x-hsm-principal-token/i);
+});
+
 test("secret-field recognition covers common camelCase credential names", () => {
   assert.equal(typeof integrationImport.findForbiddenSecretKey, "function");
   for (const key of ["accessToken", "refreshToken", "authState", "clientSecret", "apiKey"]) {

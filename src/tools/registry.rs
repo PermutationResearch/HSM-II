@@ -2006,6 +2006,19 @@ impl ToolRegistry {
     async fn execute_inner(&mut self, call: ToolCall) -> ToolCallResult {
         let start = Instant::now();
         let timestamp = chrono::Utc::now();
+        if let Err(error) = super::company_os_tools::validate_company_tool_params_before_checkpoint(
+            &call.name,
+            &call.parameters,
+        ) {
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(format!(
+                    "tool parameters were rejected before private checkpointing: {error}"
+                )),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
+        }
         let active_certificate = self
             .shared
             .active_certificate
@@ -3422,6 +3435,10 @@ impl ToolRegistry {
         self.timeout = timeout;
     }
 }
+
+#[cfg(test)]
+#[path = "registry/control_v2_checkpoint_tests.rs"]
+mod control_v2_checkpoint_tests;
 
 fn record_tool_stat(stats: &mut ToolStats, success: bool, duration: Duration) {
     stats.calls += 1;

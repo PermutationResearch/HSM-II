@@ -10,8 +10,12 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use company_os_api::control_plane::{
+    CommandEnvelope, ControlCommand, ControlQuery, QueryEnvelope, CONTROL_PROTOCOL_SCHEMA,
+};
 use std::path::PathBuf;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 use hyper_stigmergy::console::{console_router, ConsoleState};
 
@@ -90,6 +94,71 @@ async fn route_goals() {
         "/api/company/companies/00000000-0000-0000-0000-000000000001/goals",
     )
     .await;
+}
+
+#[tokio::test]
+async fn control_v2_routes_are_composed_behind_outer_bearer_auth() {
+    const OUTER_BEARER: &str = "control-v2-route-test";
+    let previous_bearer = std::env::var_os("HSM_COMPANY_API_BEARER_TOKEN");
+    std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", OUTER_BEARER);
+
+    let company_id = Uuid::new_v4();
+    let work_id = Uuid::new_v4();
+    let query = serde_json::to_vec(&QueryEnvelope {
+        schema: CONTROL_PROTOCOL_SCHEMA.into(),
+        request_id: Uuid::new_v4(),
+        company_id,
+        query: ControlQuery::GetOperatingContext { work_id },
+    })
+    .unwrap();
+    let command = serde_json::to_vec(&CommandEnvelope {
+        schema: CONTROL_PROTOCOL_SCHEMA.into(),
+        command_id: Uuid::new_v4(),
+        company_id,
+        work_id,
+        run_id: None,
+        idempotency_key: "control-v2-route-test".into(),
+        offer_token: "opaque-control-v2-route-test-offer".into(),
+        command: ControlCommand::ClaimWork,
+    })
+    .unwrap();
+
+    for (path, body) in [
+        ("/api/company/control/v2/query", query),
+        ("/api/company/control/v2/command", command),
+    ] {
+        let unauthorized = console_router(test_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED, "{path}");
+
+        let routed = console_router(test_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {OUTER_BEARER}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(routed.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+
+    match previous_bearer {
+        Some(value) => std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", value),
+        None => std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN"),
+    }
 }
 
 // ── connectors sub-module (was dead before fix) ─────────────────────────────

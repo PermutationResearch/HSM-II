@@ -331,6 +331,7 @@ fn lane_capabilities(lane: WorkerLane) -> Vec<String> {
         "list_directory",
         "write",
         "edit",
+        "company_operating_context",
         "company_list_tasks",
         "company_update_task",
         "agent_channel",

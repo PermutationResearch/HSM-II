@@ -4,6 +4,11 @@
 //! derived exclusively from current Company OS task, identity, capability,
 //! Beads evidence, policy, capacity, and budget state in this transaction.
 
+mod eligibility;
+
+use eligibility::evaluate_claim_eligibility_after_task_lock_tx;
+pub(crate) use eligibility::evaluate_claim_eligibility_tx;
+
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -26,6 +31,36 @@ pub(crate) struct ClaimPreparationRequest<'a> {
     pub principal_token_id: Uuid,
     pub principal_id: Uuid,
     pub selection_decision_id: Option<Uuid>,
+    pub not_after: Option<DateTime<Utc>>,
+}
+
+/// Identity and work scope required to evaluate whether a governed external
+/// claim is legal now. Unlike [`ClaimPreparationRequest`], this carries no
+/// idempotency key because evaluation never records a refusal or creates an
+/// outbox effect.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClaimEligibilityRequest<'a> {
+    pub company_id: Uuid,
+    pub task_id: Uuid,
+    pub bead_id: &'a str,
+    pub actor: &'a str,
+    pub principal_token_id: Uuid,
+    pub principal_id: Uuid,
+    pub selection_decision_id: Option<Uuid>,
+}
+
+impl<'a> From<&ClaimPreparationRequest<'a>> for ClaimEligibilityRequest<'a> {
+    fn from(request: &ClaimPreparationRequest<'a>) -> Self {
+        Self {
+            company_id: request.company_id,
+            task_id: request.task_id,
+            bead_id: request.bead_id,
+            actor: request.actor,
+            principal_token_id: request.principal_token_id,
+            principal_id: request.principal_id,
+            selection_decision_id: request.selection_decision_id,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +92,13 @@ impl ClaimPreparationError {
             reason: None,
         }
     }
+
+    fn eligibility_refusal(reason: &'static str) -> Self {
+        Self::Conflict {
+            message: "flywheel claim refused",
+            reason: Some(reason.to_string()),
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -73,6 +115,12 @@ struct DecisionRow {
     company_agent_id: Option<Uuid>,
     bead_id: Option<String>,
     created_at: DateTime<Utc>,
+}
+
+struct ClaimTaskContext {
+    capability_refs: SqlxJson<Value>,
+    checked_out_by: Option<String>,
+    checked_out_until: Option<DateTime<Utc>>,
 }
 
 fn valid_idempotency_key(value: &str) -> bool {
@@ -230,7 +278,7 @@ async fn existing_operation_for_key_tx(
 
 async fn validate_decision_tx(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ClaimPreparationRequest<'_>,
+    request: &ClaimEligibilityRequest<'_>,
 ) -> Result<(Option<Uuid>, Option<DateTime<Utc>>), ClaimPreparationError> {
     let Some(decision_id) = request.selection_decision_id else {
         return Ok((None, None));
@@ -291,7 +339,7 @@ fn operation_matches(operation: &OutboxOperation, request: &ClaimPreparationRequ
 
 async fn exact_active_agent_token_tx(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ClaimPreparationRequest<'_>,
+    request: &ClaimEligibilityRequest<'_>,
 ) -> Result<bool, ClaimPreparationError> {
     let principal_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT token.principal_id
@@ -300,7 +348,7 @@ async fn exact_active_agent_token_tx(
              ON agent.company_id=token.company_id AND agent.id=token.principal_id
            WHERE token.company_id=$1 AND token.id=$2 AND token.principal_id=$3
              AND token.principal_kind='company_agent' AND token.status='active'
-             AND (token.expires_at IS NULL OR token.expires_at>now())
+             AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
              AND agent.status='active' AND agent.name=$4
            FOR SHARE OF token,agent"#,
     )
@@ -312,6 +360,34 @@ async fn exact_active_agent_token_tx(
     .await
     .map_err(ClaimPreparationError::internal)?;
     Ok(principal_id == Some(request.principal_id))
+}
+
+async fn lock_claim_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<ClaimTaskContext, ClaimPreparationError> {
+    // This must remain the first domain row lock in both evaluation and
+    // preparation. Canonical admission and the outbox use the same task-first
+    // ordering before policy, identity, and external-evidence locks.
+    let task_context: Option<(SqlxJson<Value>, Option<String>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(
+            r#"SELECT capability_refs,checked_out_by,checked_out_until
+               FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(ClaimPreparationError::internal)?;
+    let Some((capability_refs, checked_out_by, checked_out_until)) = task_context else {
+        return Err(ClaimPreparationError::NotFound("task not found"));
+    };
+    Ok(ClaimTaskContext {
+        capability_refs,
+        checked_out_by,
+        checked_out_until,
+    })
 }
 
 /// Prepare a claim outbox operation without consulting selector output.
@@ -331,21 +407,11 @@ pub(crate) async fn prepare_claim_tx(
         ));
     }
 
+    let eligibility_request = ClaimEligibilityRequest::from(&request);
+
     // The task is always the first domain lock. This keeps claim preparation
     // aligned with canonical task admission and Beads evidence recording.
-    let task_context: Option<(SqlxJson<Value>, Option<String>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            r#"SELECT capability_refs,checked_out_by,checked_out_until
-           FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
-        )
-        .bind(request.company_id)
-        .bind(request.task_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(ClaimPreparationError::internal)?;
-    let Some((capability_refs, checked_out_by, checked_out_until)) = task_context else {
-        return Err(ClaimPreparationError::NotFound("task not found"));
-    };
+    let task = lock_claim_task_tx(tx, request.company_id, request.task_id).await?;
 
     // Serialize the bounded key after the task lock, then honor exact replay
     // even if mutable admission evidence has changed since preparation.
@@ -363,12 +429,12 @@ pub(crate) async fn prepare_claim_tx(
                 && governed_hash.as_deref()
                     == Some(preparation_request_hash_with_decision(&request, None).as_str());
             if is_retrofit {
-                if !exact_active_agent_token_tx(tx, &request).await? {
+                if !exact_active_agent_token_tx(tx, &eligibility_request).await? {
                     return Err(ClaimPreparationError::Forbidden(
                         "claim preparation requires an active company-agent principal token",
                     ));
                 }
-                validate_decision_tx(tx, &request).await?;
+                validate_decision_tx(tx, &eligibility_request).await?;
                 return Err(ClaimPreparationError::conflict(
                     "existing direct claim operation cannot acquire selection provenance",
                 ));
@@ -377,7 +443,7 @@ pub(crate) async fn prepare_claim_tx(
                 "idempotency key is not bound to this governed claim request",
             ));
         }
-        if !exact_active_agent_token_tx(tx, &request).await? {
+        if !exact_active_agent_token_tx(tx, &eligibility_request).await? {
             return Err(ClaimPreparationError::Forbidden(
                 "claim preparation requires an active company-agent principal token",
             ));
@@ -432,158 +498,32 @@ pub(crate) async fn prepare_claim_tx(
             reason,
         });
     }
-    let (existing_handoff, decision_created_at) = validate_decision_tx(tx, &request).await?;
-    if existing_handoff.is_some() {
-        return Err(ClaimPreparationError::conflict(
-            "selection decision is bound to a different claim handoff",
+    if let Err(error) =
+        evaluate_claim_eligibility_after_task_lock_tx(tx, &eligibility_request, task).await
+    {
+        match error {
+            ClaimPreparationError::Conflict {
+                reason: Some(reason),
+                ..
+            } => return Err(persist_refusal(tx, &request, &reason).await?),
+            other => return Err(other),
+        }
+    }
+
+    // Re-attest wall-clock-bounded authority after every admission wait and
+    // gate, immediately before the external-effect intent is created.
+    if !exact_active_agent_token_tx(tx, &eligibility_request).await? {
+        return Err(ClaimPreparationError::Forbidden(
+            "claim preparation requires an active company-agent principal token",
         ));
     }
-
-    if checked_out_until.is_some_and(|expires_at| expires_at > Utc::now())
-        && checked_out_by.as_deref().map(str::trim) != Some(actor)
+    if request
+        .not_after
+        .is_some_and(|not_after| Utc::now() >= not_after)
     {
-        return Err(persist_refusal(tx, &request, "task_checked_out").await?);
-    }
-
-    match super::task_admission::check_task_readiness_tx(
-        tx,
-        request.company_id,
-        request.task_id,
-        actor,
-    )
-    .await
-    .map_err(ClaimPreparationError::internal)?
-    {
-        Ok(super::task_admission::TaskAdmissionKind::Fresh) => {}
-        Ok(super::task_admission::TaskAdmissionKind::Renewal) => {
-            return Err(persist_refusal(tx, &request, "task_not_fresh").await?);
-        }
-        Err(refusal) => {
-            return Err(persist_refusal(tx, &request, refusal.code()).await?);
-        }
-    }
-
-    // The shared helper is the company-scoped slot mutex for every canonical
-    // writer. Task is already locked, preserving task -> policy -> agent.
-    let Some(capacity) =
-        super::company_capacity::lock_company_capacity_tx(tx, request.company_id, request.task_id)
-            .await
-            .map_err(ClaimPreparationError::internal)?
-    else {
-        return Err(persist_refusal(tx, &request, "capacity_policy_missing").await?);
-    };
-    if !capacity.available() {
-        return Err(persist_refusal(tx, &request, "company_capacity_unavailable").await?);
-    }
-    let daily_budget_cents = capacity.daily_budget_cents;
-
-    let agent = sqlx::query_as::<_, AgentRow>(
-        r#"SELECT agent.capabilities,agent.adapter_config,agent.budget_monthly_cents
-           FROM company_principal_tokens token
-           JOIN company_agents agent
-             ON agent.company_id=token.company_id AND agent.id=token.principal_id
-           WHERE token.company_id=$1 AND token.id=$2
-             AND token.principal_id=$3
-             AND token.principal_kind='company_agent' AND token.status='active'
-             AND (token.expires_at IS NULL OR token.expires_at>now())
-             AND agent.status='active'
-             AND agent.name=$4
-           FOR SHARE OF token,agent"#,
-    )
-    .bind(request.company_id)
-    .bind(request.principal_token_id)
-    .bind(request.principal_id)
-    .bind(actor)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
-    let Some(agent) = agent else {
-        return Err(persist_refusal(tx, &request, "active_agent_required").await?);
-    };
-    let required = required_skills(&capability_refs.0);
-    let available = agent_skills(agent.capabilities.as_deref(), &agent.adapter_config.0);
-    if !required.is_subset(&available) {
-        return Err(persist_refusal(tx, &request, "required_skill_unavailable").await?);
-    }
-
-    let linked: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM bead_task_correlations
-           WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND phase='linked')"#,
-    )
-    .bind(request.company_id)
-    .bind(bead_id)
-    .bind(request.task_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
-    if !linked {
-        return Err(persist_refusal(tx, &request, "bead_task_not_linked").await?);
-    }
-
-    // This is intentionally identical to record_bead_evidence's advisory key.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
-        .bind(request.company_id.to_string())
-        .bind(bead_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(ClaimPreparationError::internal)?;
-    let evidence: Option<(DateTime<Utc>, DateTime<Utc>, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT captured_at,expires_at,gate_summary
-           FROM company_flywheel_bead_evidence
-           WHERE company_id=$1 AND task_id=$2 AND bead_id=$3
-           ORDER BY captured_at DESC,id DESC LIMIT 1
-           FOR SHARE"#,
-    )
-    .bind(request.company_id)
-    .bind(request.task_id)
-    .bind(bead_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
-    let Some((captured_at, expires_at, gates)) = evidence else {
-        return Err(persist_refusal(tx, &request, "beads_evidence_missing").await?);
-    };
-    if expires_at <= Utc::now()
-        || gates.0.get("all_required_passed").and_then(Value::as_bool) != Some(true)
-        || gates.0.get("critical").and_then(Value::as_i64) != Some(0)
-    {
-        let reason = if decision_created_at.is_some_and(|created_at| captured_at > created_at) {
-            "beads_evidence_superseded"
-        } else {
-            "beads_evidence_not_current"
-        };
-        return Err(persist_refusal(tx, &request, reason).await?);
-    }
-
-    // Claim offers carry no monetary estimate, so they cannot reserve spend.
-    // These are current-spend gates under the policy mutex; trusted execution
-    // must recheck budget before incurring downstream cost.
-    let daily_spend_cents: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events
-           WHERE company_id=$1 AND created_at >= date_trunc('day',now())"#,
-    )
-    .bind(request.company_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
-    if daily_budget_cents.is_some_and(|limit| daily_spend_cents >= limit) {
-        return Err(persist_refusal(tx, &request, "company_daily_budget_exhausted").await?);
-    }
-
-    let agent_spend_cents: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events
-           WHERE company_id=$1 AND lower(agent_ref)=lower($2) AND created_at >= date_trunc('month',now())"#,
-    )
-    .bind(request.company_id)
-    .bind(actor)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(ClaimPreparationError::internal)?;
-    if agent
-        .budget_monthly_cents
-        .is_some_and(|limit| limit > 0 && agent_spend_cents >= i64::from(limit))
-    {
-        return Err(persist_refusal(tx, &request, "agent_monthly_budget_exhausted").await?);
+        return Err(ClaimPreparationError::eligibility_refusal(
+            "claim_offer_expired",
+        ));
     }
 
     let (operation, created) = super::bead_outbox::prepare_claim_tx(
@@ -598,9 +538,16 @@ pub(crate) async fn prepare_claim_tx(
             actor,
         },
         &request_hash,
+        request.not_after,
     )
     .await
-    .map_err(ClaimPreparationError::Internal)?;
+    .map_err(|message| {
+        if message == "claim_offer_expired" {
+            ClaimPreparationError::eligibility_refusal("claim_offer_expired")
+        } else {
+            ClaimPreparationError::Internal(message)
+        }
+    })?;
     if let Some(decision_id) = request.selection_decision_id {
         sqlx::query(
             "INSERT INTO company_flywheel_claim_handoffs(decision_id,company_id,operation_id) VALUES($1,$2,$3)",

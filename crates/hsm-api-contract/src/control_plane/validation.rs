@@ -382,7 +382,8 @@ fn validate_applied_external_settlement(
 ) -> Result<(), ControlProtocolError> {
     if matches!(
         external,
-        ExternalTransitionState::ClaimPending
+        ExternalTransitionState::LinkedAvailable
+            | ExternalTransitionState::ClaimPending
             | ExternalTransitionState::ClosePending
             | ExternalTransitionState::ReconciliationRequired
     ) {

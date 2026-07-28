@@ -88,6 +88,8 @@ pub enum WorkLifecycleState {
 #[serde(rename_all = "snake_case")]
 pub enum ExternalTransitionState {
     NotLinked,
+    /// Correlated to an external work item, but no claim effect has started.
+    LinkedAvailable,
     ClaimPending,
     ClaimSettled,
     ClosePending,

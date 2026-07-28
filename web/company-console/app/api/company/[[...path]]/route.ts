@@ -24,6 +24,7 @@ const MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const TASK_COMPANY_LOOKUP_TIMEOUT_MS = 10_000;
 const TASK_COMPANY_LOOKUP_MAX_BYTES = 16 * 1024;
+const CONTROL_V2_PATHS = new Set(["control/v2/query", "control/v2/command"]);
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -35,6 +36,16 @@ const HOP_BY_HOP = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
+
+function controlV2RequestCompany(pathSegments: string[], body: Uint8Array | null): string | null {
+  if (!CONTROL_V2_PATHS.has(pathSegments.join("/")) || !body) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as { company_id?: unknown };
+    return normalizeCompanyId(typeof parsed.company_id === "string" ? parsed.company_id : null);
+  } catch {
+    return null;
+  }
+}
 
 async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Response> {
   if (upstreamSharesOrigin(UPSTREAM, req.nextUrl.origin)) {
@@ -64,19 +75,7 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     process.env.HSM_COMPANY_API_BEARER_TOKEN ?? process.env.HSM_COMPANY_API_TOKEN ?? ""
   ).trim();
   if (upstreamBearer) safeHeaders.set("authorization", `Bearer ${upstreamBearer}`);
-  const principalToken = req.cookies.get(PRINCIPAL_COOKIE)?.value?.trim();
-  const boundCompanyId = normalizeCompanyId(req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value);
-  const principalCompanyId = principalToken && boundCompanyId
-    ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
-    : null;
-  if (principalToken && principalCompanyId === boundCompanyId) {
-    safeHeaders.set("x-hsm-principal-token", principalToken);
-  }
-  const init: RequestInit = {
-    method: req.method,
-    headers: safeHeaders,
-    redirect: "manual",
-  };
+  let forwardedBody: Uint8Array | null = null;
   if (req.method !== "GET" && req.method !== "HEAD") {
     if (declaredBodyTooLarge(req.headers, MAX_PROXY_BODY_BYTES)) {
       return Response.json({ error: "request body too large" }, { status: 413 });
@@ -85,7 +84,25 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     if (!body.ok) {
       return Response.json({ error: "request body too large" }, { status: 413 });
     }
-    init.body = body.bytes;
+    forwardedBody = body.bytes;
+  }
+  const principalToken = req.cookies.get(PRINCIPAL_COOKIE)?.value?.trim();
+  const boundCompanyId = normalizeCompanyId(req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value);
+  const pathCompanyId = principalToken && boundCompanyId
+    ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
+    : null;
+  const principalCompanyId = pathCompanyId
+    ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  if (principalToken && boundCompanyId && principalCompanyId === boundCompanyId) {
+    safeHeaders.set("x-hsm-principal-token", principalToken);
+  }
+  const init: RequestInit = {
+    method: req.method,
+    headers: safeHeaders,
+    redirect: "manual",
+  };
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    init.body = forwardedBody;
   }
   let res: Response;
   const abort = new AbortController();

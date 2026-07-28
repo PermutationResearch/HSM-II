@@ -388,7 +388,7 @@ async fn delegation_for_scope_tx(
            WHERE d.company_id = $1
              AND action_scope IN ($3, '*')
              AND d.status = 'active'
-             AND d.expires_at > now()
+             AND d.expires_at > clock_timestamp()
              AND (
                (d.grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a
                   WHERE a.company_id=$1 AND a.id=d.grantor_id AND a.status='active' AND lower(a.role) IN ('owner','admin')))
@@ -605,7 +605,7 @@ pub async fn verify_principal_token_tx(
               SET last_used_at=now(), principal=i.current_name
              FROM identity i
             WHERE t.company_id=$1 AND t.token_hash=$2 AND t.status='active'
-              AND (t.expires_at IS NULL OR t.expires_at>now())
+              AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
               AND t.principal_id=i.id
               AND ((t.principal_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a WHERE a.id=i.id))
                    OR (t.principal_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b WHERE b.id=i.id)))
@@ -699,6 +699,127 @@ pub async fn resolve_principal_tx(
     ))
 }
 
+/// A transport-attested Company OS agent identity. Control-plane commands use
+/// the immutable registry UUIDs for authorization and retain the current name
+/// only for human-readable receipts.
+#[derive(Debug, Clone)]
+pub(crate) struct AuthenticatedCompanyAgent {
+    pub actor: String,
+    pub principal_token_id: Uuid,
+    pub principal_id: Uuid,
+}
+
+/// Cheap, non-locking credential check used before a caller is allowed to
+/// contend on task rows or learn whether a scoped work UUID exists. Every
+/// mutation must still call [`require_company_agent_principal_tx`] after the
+/// canonical task lock; this precheck is only an anti-oracle/anti-contention
+/// guard, never the authorization decision.
+pub(crate) async fn precheck_company_agent_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let token = headers
+        .get(PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"an authenticated principal token is required"})),
+            )
+        })?;
+    let valid: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM company_principal_tokens token
+               JOIN company_agents agent
+                 ON agent.company_id=token.company_id AND agent.id=token.principal_id
+               WHERE token.company_id=$1 AND token.token_hash=$2
+                 AND token.principal_kind='company_agent' AND token.status='active'
+                 AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+                 AND agent.status='active'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(hash_principal_token(token))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal_err)?;
+    if !valid {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    }
+    Ok(())
+}
+
+/// Require a live principal token bound to an active `company_agent`.
+///
+/// Callers that also mutate a task must lock that task before invoking this
+/// helper. [`verify_principal_token_tx`] updates `last_used_at`, so this helper
+/// deliberately does not hide its row-locking behavior.
+pub(crate) async fn require_company_agent_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedCompanyAgent, (StatusCode, Json<Value>)> {
+    let (actor, auth) = resolve_principal_tx(tx, company_id, headers, "", "agent").await?;
+    if auth
+        .as_ref()
+        .and_then(|value| value.get("auth_mode"))
+        .and_then(Value::as_str)
+        != Some("principal_token")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"an authenticated principal token is required"})),
+        ));
+    }
+    let principal_token_id = auth
+        .as_ref()
+        .and_then(|value| value.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"authenticated principal token identity required"})),
+            )
+        })?;
+    let principal_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT token.principal_id
+           FROM company_principal_tokens token
+           JOIN company_agents agent
+             ON agent.company_id=token.company_id AND agent.id=token.principal_id
+           WHERE token.company_id=$1 AND token.id=$2
+             AND token.principal_kind='company_agent' AND token.status='active'
+             AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+             AND agent.status='active' AND agent.name=$3
+           FOR SHARE OF token,agent"#,
+    )
+    .bind(company_id)
+    .bind(principal_token_id)
+    .bind(&actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal_err)?
+    .flatten();
+    let principal_id = principal_id.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active company-agent principal identity required"})),
+        )
+    })?;
+    Ok(AuthenticatedCompanyAgent {
+        actor,
+        principal_token_id,
+        principal_id,
+    })
+}
+
 /// Authority-administration resolver: like [`resolve_principal_tx`], but the
 /// anonymous fallback exists only while the company has no usable owner/admin
 /// credential. Lifecycle operations (issuing/rotating/revoking tokens,
@@ -762,7 +883,7 @@ pub async fn usable_admin_token_count_tx(
              ON a.company_id=t.company_id AND a.id=t.principal_id
            WHERE t.company_id=$1
              AND t.status='active'
-             AND (t.expires_at IS NULL OR t.expires_at>now())
+             AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
              AND t.principal_kind='company_agent'
              AND a.status='active'
              AND lower(a.role) IN ('owner','admin')"#,

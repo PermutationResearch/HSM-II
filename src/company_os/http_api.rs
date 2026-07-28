@@ -10,6 +10,7 @@ use auto_dispatch::claim_auto_dispatch;
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(trigger_delivery::public_webhook_router())
+        .merge(super::control_plane::router())
         .merge(agent_channel::router())
         .merge(bead_correlation::router())
         .merge(bead_outbox::router())

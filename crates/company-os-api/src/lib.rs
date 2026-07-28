@@ -4,6 +4,7 @@
 //! adapters. This crate owns the surface-neutral request/response protocol and
 //! worker lifecycle state machine above [`company_os_core`].
 
+pub mod control_plane;
 pub mod http;
 pub mod orchestration;
 pub mod tasks;

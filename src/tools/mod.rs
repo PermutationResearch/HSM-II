@@ -192,12 +192,13 @@ pub use company_os_tools::{
     CompanyCreateTaskTool, CompanyDynamicWorkflowRunTool, CompanyIntegrationDiscoverTool,
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
-    CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyPersonaSidecarStatusTool,
-    CompanyPromoteFeedbackToTaskTool, CompanyRetrievalProgramRunTool, CompanyScenarioRunTool,
-    CompanySnapshotSessionRunTool, CompanyTaskRequiresHumanTool, CompanyToolCallTool,
-    CompanyToolDescribeTool, CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool,
-    CompanyWebRunTool, CompanyWebSearchTool, CompanyWidebandSearchTool,
-    CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
+    CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
+    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
+    CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySnapshotSessionRunTool,
+    CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
+    CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool, CompanyWebRunTool,
+    CompanyWebSearchTool, CompanyWidebandSearchTool, CompanyWorkspaceSessionRunTool,
+    WorkspaceColgrepTool,
 };
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
@@ -382,6 +383,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_workflow_doctor"
         | "company_memory_search"
         | "company_memory_list_artifacts"
+        | "company_operating_context"
         | "company_list_tasks"
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
@@ -524,6 +526,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_workflow_doctor"
             | "company_memory_search"
             | "company_memory_list_artifacts"
+            | "company_operating_context"
             | "company_list_tasks"
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
@@ -1278,6 +1281,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));
     registry.register(Arc::new(CompanyUpdateTaskTool::new()));
+    registry.register(Arc::new(CompanyOperatingContextTool::new()));
     registry.register(Arc::new(CompanyListTasksTool::new()));
     registry.register(Arc::new(CompanyAgentMailInboxTool::new()));
     registry.register(Arc::new(CompanyAgentMailReadTool::new()));
