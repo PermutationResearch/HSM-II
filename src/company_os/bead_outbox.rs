@@ -18,7 +18,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::bead_correlation::close_readiness_tx;
-use super::{no_db, work_package_governance::resolve_principal_tx};
+use super::{
+    no_db,
+    work_package_governance::{resolve_principal_read_only_tx, resolve_principal_tx},
+};
 use crate::console::ConsoleState;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,21 +109,15 @@ fn valid_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 fn request_hash(request: &PrepareRequest<'_>) -> String {
-    let body = json!({"bead_id":request.bead_id,"task_id":request.task_id,"run_id":request.run_id,"operation":request.operation.as_str(),"actor":request.actor});
-    format!("{:x}", Sha256::digest(body.to_string().as_bytes()))
-}
-
-async fn append_event_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    operation_id: Uuid,
-    kind: &str,
-    detail: Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,detail)
-           SELECT $1,COALESCE(MAX(sequence)+1,0),$2,$3 FROM company_bead_outbox_events WHERE operation_id=$1"#,
-    ).bind(operation_id).bind(kind).bind(sqlx::types::Json(detail)).execute(&mut **tx).await?;
-    Ok(())
+    let canonical = format!(
+        "company_os.bead_outbox.request.v2\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        request.bead_id.trim(),
+        request.task_id,
+        request.run_id.map(|id| id.to_string()).unwrap_or_default(),
+        request.operation.as_str(),
+        request.actor.trim(),
+    );
+    format!("{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
 async fn lock_task_context_tx(
@@ -158,35 +155,16 @@ async fn exact_link_exists_tx(
     .map_err(|error| error.to_string())
 }
 
-async fn close_operation_matches_pending_task_tx(
+async fn ensure_tenant_context_tx(
     tx: &mut Transaction<'_, Postgres>,
-    operation: &OutboxOperation,
-) -> Result<bool, String> {
-    if operation.operation != "close" {
-        return Ok(true);
-    }
-    sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
-               FROM tasks task
-               JOIN governance_events receipt
-                 ON receipt.company_id=task.company_id
-                AND receipt.id=$4
-               WHERE task.company_id=$1
-                 AND task.id=$2
-                 AND task.state IN ('close_pending','done','closed')
-                 AND task.terminal_run_id=$3
-                 AND receipt.payload->>'task_terminal_generation'
-                       = task.terminal_generation::text
-           )"#,
-    )
-    .bind(operation.company_id)
-    .bind(operation.task_id)
-    .bind(operation.run_id)
-    .bind(operation.receipt_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| error.to_string())
+    company_id: Uuid,
+) -> Result<(), String> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 /// Atomically attach a Beads claim intent to another Company OS transaction.
@@ -201,6 +179,7 @@ pub(crate) async fn prepare_claim_tx(
     if request.operation != Operation::Claim {
         return Err("embedded outbox preparation supports claims only".into());
     }
+    ensure_tenant_context_tx(tx, request.company_id).await?;
     let bead_id = request.bead_id.trim();
     let actor = request.actor.trim();
     let key = request.idempotency_key.trim();
@@ -235,61 +214,31 @@ pub(crate) async fn prepare_claim_tx(
     if !exact_link_exists_tx(tx, request.company_id, bead_id, request.task_id).await? {
         return Err("bead_task_not_linked".into());
     }
-    // Capture the database wall clock once inside the same statement that
-    // creates both the governance receipt and outbox intent. If an expiring
-    // offer crosses its deadline while earlier admission checks are waiting,
-    // neither row is written and the caller can persist an exact denial.
-    let payload = sqlx::types::Json(json!({
-        "schema":"company_os.bead_outbox.v1",
-        "operation":"claim",
-        "task_id":request.task_id,
-        "idempotency_key":key,
-        "claim_preparation_request_hash":governed_request_hash,
-    }));
-    let row = sqlx::query_as::<_, OutboxOperation>(
-        r#"WITH boundary AS MATERIALIZED (
-               SELECT clock_timestamp() AS created_at
-           ), receipt AS (
-               INSERT INTO governance_events(
-                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
-               )
-               SELECT $1,$2,'authored_bead_outbox_prepared','bead',$3,$7,'info','system'
-               FROM boundary
-               WHERE $8::timestamptz IS NULL OR boundary.created_at < $8
-               RETURNING id
-           )
-           INSERT INTO company_bead_outbox_operations(
-               company_id,bead_id,task_id,run_id,operation,idempotency_key,
-               request_hash,receipt_id,created_by,created_at
-           )
-           SELECT $1,$3,$4,NULL,'claim',$5,$6,receipt.id,$2,boundary.created_at
-           FROM receipt CROSS JOIN boundary
-           RETURNING id,company_id,bead_id,task_id,run_id,operation,
-                     idempotency_key,request_hash,status,receipt_id,created_by,
-                     external_observation,resolution_hash"#,
+    let (operation_id, created): (Uuid, bool) = sqlx::query_as(
+        r#"SELECT operation_id,created FROM company_runtime_prepare_outbox(
+               $1,$2,$3,NULL,'claim',$4,$5,$6,$7
+           )"#,
     )
     .bind(request.company_id)
-    .bind(actor)
     .bind(bead_id)
     .bind(request.task_id)
     .bind(key)
-    .bind(hash)
-    .bind(payload)
+    .bind(actor)
+    .bind(governed_request_hash)
     .bind(not_after)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "claim_offer_expired".to_string())?;
-    let receipt_id = row.receipt_id;
-    append_event_tx(
-        tx,
-        row.id,
-        "prepared",
-        json!({"receipt_id":receipt_id,"via":"governed_claim_preparation"}),
+    let row: OutboxOperation = sqlx::query_as(
+        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2",
     )
+    .bind(request.company_id)
+    .bind(operation_id)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
-    Ok((row, true))
+    Ok((row, created))
 }
 
 async fn prepare_operation_tx(
@@ -297,6 +246,7 @@ async fn prepare_operation_tx(
     request: PrepareRequest<'_>,
     not_after: Option<DateTime<Utc>>,
 ) -> Result<(OutboxOperation, bool), String> {
+    ensure_tenant_context_tx(tx, request.company_id).await?;
     let bead_id = request.bead_id.trim();
     let actor = request.actor.trim();
     let key = request.idempotency_key.trim();
@@ -307,7 +257,7 @@ async fn prepare_operation_tx(
     // Acquire the canonical shared task lock before any outbox-specific row.
     // Embedded callers may already hold this same lock; PostgreSQL row locks
     // are transaction-owned, so the ordering remains task -> outbox.
-    let (task_state, terminal_run_id, terminal_generation) =
+    let (task_state, terminal_run_id, _terminal_generation) =
         lock_task_context_tx(tx, request.company_id, request.task_id)
             .await?
             .ok_or_else(|| "task_not_found".to_string())?;
@@ -367,62 +317,41 @@ async fn prepare_operation_tx(
             return Err("bead_task_not_linked".into());
         }
     }
-    let payload = sqlx::types::Json(json!({
-        "schema":"company_os.bead_outbox.v1",
-        "operation":request.operation.as_str(),
-        "task_id":request.task_id,
-        "run_id":request.run_id,
-        "idempotency_key":key,
-        "task_terminal_generation":(request.operation == Operation::Close).then_some(terminal_generation),
-    }));
-    let row: OutboxOperation = sqlx::query_as(
-        r#"WITH boundary AS MATERIALIZED (
-               SELECT clock_timestamp() AS created_at
-           ), receipt AS (
-               INSERT INTO governance_events(
-                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
-               )
-               SELECT $1,$2,'authored_bead_outbox_prepared','bead',$3,$4,'info','system'
-               FROM boundary
-               WHERE $10::timestamptz IS NULL OR boundary.created_at < $10
-               RETURNING id
-           )
-           INSERT INTO company_bead_outbox_operations(
-               company_id,bead_id,task_id,run_id,operation,idempotency_key,
-               request_hash,receipt_id,created_by,created_at
-           )
-           SELECT $1,$3,$5,$6,$7,$8,$9,receipt.id,$2,boundary.created_at
-           FROM receipt CROSS JOIN boundary
-           RETURNING id,company_id,bead_id,task_id,run_id,operation,
-                     idempotency_key,request_hash,status,receipt_id,created_by,
-                     external_observation,resolution_hash"#,
+    let (operation_id, created): (Uuid, bool) = sqlx::query_as(
+        r#"SELECT operation_id,created FROM company_runtime_prepare_outbox(
+               $1,$2,$3,$4,$5,$6,$7,NULL,$8
+           )"#,
     )
     .bind(request.company_id)
-    .bind(actor)
     .bind(bead_id)
-    .bind(payload)
     .bind(request.task_id)
     .bind(request.run_id)
     .bind(request.operation.as_str())
     .bind(key)
-    .bind(&hash)
+    .bind(actor)
     .bind(not_after)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| format!("{}_offer_expired", request.operation.as_str()))?;
-    let receipt_id = row.receipt_id;
-    append_event_tx(tx, row.id, "prepared", json!({"receipt_id":receipt_id}))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok((row, true))
+    let row: OutboxOperation = sqlx::query_as(
+        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2",
+    )
+    .bind(request.company_id)
+    .bind(operation_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok((row, created))
 }
 
 async fn prepare_operation(
     pool: &PgPool,
     request: PrepareRequest<'_>,
 ) -> Result<(OutboxOperation, bool), String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, request.company_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let result = prepare_operation_tx(&mut tx, request, None).await?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(result)
@@ -474,113 +403,31 @@ pub async fn begin_execution(
     {
         return Err("invalid execution identity".into());
     }
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let task_id: Uuid = sqlx::query_scalar(
-        "SELECT task_id FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2",
-    )
-    .bind(operation_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "operation not found".to_string())?;
-    let task_locked: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
-            .bind(company_id)
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
-    if task_locked.is_none() {
-        return Err("operation task not found".into());
-    }
-    let operation: OutboxOperation = sqlx::query_as(
-        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(operation_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "operation not found".to_string())?;
-    if operation.status != "prepared" {
-        let existing: Option<ExecutionAttempt> = sqlx::query_as(
-            "SELECT id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at FROM company_bead_outbox_attempts WHERE operation_id=$1 AND execution_key=$2",
-        )
-        .bind(operation_id)
-        .bind(execution_key)
-        .fetch_optional(&mut *tx)
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| error.to_string())?;
-        let Some(existing) = existing else {
-            return Err(format!(
-                "operation is already {} and requires reconciliation",
-                operation.status
-            ));
-        };
-        if existing.executor_identity != executor_identity
-            || existing.executor_version != executor_version
-        {
-            return Err("execution key is bound to another executor identity".into());
-        }
-        if operation.operation == "close"
-            && !close_operation_matches_pending_task_tx(&mut tx, &operation).await?
-        {
-            return Err(
-                "close execution replay refused: operation is stale for the task's current terminal run"
-                    .into(),
-            );
-        }
-        tx.commit().await.map_err(|error| error.to_string())?;
-        return Ok((existing, false));
-    }
-    if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
-        return Err("close execution refused: prepared operation is stale for the task's current terminal run".into());
-    }
-    let (expected_before, expected_after) = if operation.operation == "claim" {
-        ("open", "in_progress")
-    } else {
-        ("in_progress", "closed")
-    };
-    let attempt: ExecutionAttempt = sqlx::query_as(
-        r#"INSERT INTO company_bead_outbox_attempts(
-               operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after
-           ) VALUES($1,1,$2,$3,$4,$5,$6)
-           RETURNING id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at"#,
+    let (attempt_id, created): (Uuid, bool) = sqlx::query_as(
+        r#"SELECT attempt_id,created
+           FROM company_executor_begin_outbox($1,$2,$3,$4,$5)"#,
     )
+    .bind(company_id)
     .bind(operation_id)
     .bind(execution_key)
     .bind(executor_identity)
     .bind(executor_version)
-    .bind(expected_before)
-    .bind(expected_after)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
-    sqlx::query(
-        "UPDATE company_bead_outbox_operations SET status='executing',updated_at=now() WHERE id=$1",
+    let attempt: ExecutionAttempt = sqlx::query_as(
+        "SELECT id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at FROM company_bead_outbox_attempts WHERE id=$1 AND operation_id=$2",
     )
+    .bind(attempt_id)
     .bind(operation_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    append_event_tx(
-        &mut tx,
-        operation_id,
-        "executing",
-        json!({
-            "attempt_id": attempt.id,
-            "attempt_number": attempt.attempt_number,
-            "executor_identity": executor_identity,
-            "executor_version": executor_version,
-            "expected_before": expected_before,
-            "expected_after": expected_after,
-        }),
-    )
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
-    Ok((attempt, true))
+    Ok((attempt, created))
 }
 
 fn validate_observation(observation: &ExecutionObservation) -> Result<(), String> {
@@ -632,117 +479,6 @@ fn validate_observation(observation: &ExecutionObservation) -> Result<(), String
     Ok(())
 }
 
-fn observation_detail(observation: &ExecutionObservation) -> Value {
-    json!({
-        "schema": "company_os.bead_outbox_observation.v1",
-        "classification": observation.classification,
-        "external_status": observation.external_status,
-        "exit_code": observation.exit_code,
-        "result_digest": observation.result_digest,
-        "gate_evidence_digest": observation.gate_evidence_digest,
-    })
-}
-
-async fn finalize_task_after_applied_close_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    operation: &OutboxOperation,
-) -> Result<(), String> {
-    if operation.operation != "close" {
-        return Ok(());
-    }
-    let terminal = super::task_terminal_settlement::settle_task_terminal_tx(
-        tx,
-        operation.company_id,
-        operation.task_id,
-        super::task_terminal_settlement::TerminalTaskState::Done,
-        operation.run_id,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    match terminal {
-        Ok(proof) => {
-            sqlx::query(
-                r#"INSERT INTO governance_events(
-                       company_id,actor,action,subject_type,subject_id,payload,severity,origin
-                   ) VALUES($1,$2,'task_completed_after_external_close','task',$3,$4,'info','system')"#,
-            )
-            .bind(operation.company_id)
-            .bind(&operation.created_by)
-            .bind(operation.task_id.to_string())
-            .bind(sqlx::types::Json(json!({
-                "schema":"company_os.task_terminal_settlement.v1",
-                "task_id":operation.task_id,
-                "run_id":operation.run_id,
-                "expected_run_id":proof.expected_run_id,
-                "close_operation_id":operation.id,
-                "linked_beads":proof.linked_beads(),
-                "from_state":proof.previous_state,
-                "to_state":"done",
-            })))
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| error.to_string())?;
-        }
-        Err(super::task_terminal_settlement::TerminalSettlementRefusal::ExternalCloseUnsettled) => {
-            // Another exact linked close or a causally newer close remains
-            // unresolved. The final settlement/replay will converge the task.
-        }
-        Err(super::task_terminal_settlement::TerminalSettlementRefusal::AlreadyTerminal) => {
-            let reconciles_break_glass: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1
-                       FROM company_task_terminal_break_glass evidence
-                       JOIN tasks task
-                         ON task.company_id=evidence.company_id
-                        AND task.id=evidence.task_id
-                       WHERE evidence.company_id=$1
-                         AND evidence.task_id=$2
-                         AND evidence.expected_run_id=$3
-                         AND evidence.terminal_generation=task.terminal_generation
-                         AND task.state IN ('done','closed')
-                         AND task.terminal_run_id=$3
-                   )"#,
-            )
-            .bind(operation.company_id)
-            .bind(operation.task_id)
-            .bind(operation.run_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| error.to_string())?;
-            if reconciles_break_glass {
-                sqlx::query(
-                    r#"INSERT INTO governance_events(
-                           company_id,actor,action,subject_type,subject_id,payload,severity,origin
-                       ) VALUES(
-                           $1,$2,'linked_terminal_break_glass_reconciled','task',$3,$4,'info','system'
-                       )"#,
-                )
-                .bind(operation.company_id)
-                .bind(&operation.created_by)
-                .bind(operation.task_id.to_string())
-                .bind(sqlx::types::Json(json!({
-                    "schema":"company_os.linked_terminal_break_glass_reconciliation.v1",
-                    "task_id":operation.task_id,
-                    "run_id":operation.run_id,
-                    "close_operation_id":operation.id,
-                    "bead_id":operation.bead_id,
-                    "outcome":"definitive_external_close_applied",
-                })))
-                .execute(&mut **tx)
-                .await
-                .map_err(|error| error.to_string())?;
-            }
-        }
-        Err(refusal) => {
-            return Err(format!(
-                "close applied but terminal task settlement refused: {}",
-                refusal.code()
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub async fn settle_execution(
     pool: &PgPool,
     company_id: Uuid,
@@ -750,191 +486,47 @@ pub async fn settle_execution(
     observation: ExecutionObservation,
 ) -> Result<(OutboxOperation, bool), String> {
     validate_observation(&observation)?;
-    let detail = observation_detail(&observation);
-    let resolution_hash = format!("{:x}", Sha256::digest(detail.to_string().as_bytes()));
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    // Resolve the parent identity without taking an outbox lock, then acquire
-    // the canonical task row first. Re-reading the operation FOR UPDATE below
-    // closes the race while preserving the task -> outbox lock order used by
-    // claim admission, completion stamping, and terminal settlement.
-    let task_id: Uuid = sqlx::query_scalar(
-        "SELECT task_id FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2",
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (status, recorded): (String, bool) = sqlx::query_as(
+        r#"SELECT status,recorded FROM company_executor_settle_outbox(
+               $1,$2,$3,$4,$5,$6,$7
+           )"#,
     )
-    .bind(operation_id)
     .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "operation not found".to_string())?;
-    let task_locked: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
-            .bind(company_id)
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
-    if task_locked.is_none() {
-        return Err("operation task not found".into());
-    }
-    let operation: OutboxOperation = sqlx::query_as(
-        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
     .bind(operation_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "operation not found".to_string())?;
-    if matches!(operation.status.as_str(), "applied" | "refused") {
-        if operation.resolution_hash.as_deref() == Some(&resolution_hash) {
-            if operation.operation == "close" && operation.status == "applied" {
-                operation
-                    .run_id
-                    .ok_or_else(|| "applied close is missing its terminal run".to_string())?;
-                if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
-                    return Err(
-                        "applied close replay refused: operation is stale or terminal settlement is incomplete"
-                            .into(),
-                    );
-                }
-            }
-            tx.commit().await.map_err(|error| error.to_string())?;
-            return Ok((operation, false));
-        }
-        return Err("operation is already terminal with different evidence".into());
-    }
-    if !matches!(
-        operation.status.as_str(),
-        "executing" | "reconciliation_required"
-    ) {
-        return Err("execution must be begun before it can be settled".into());
-    }
-    let target_status = match observation.classification.as_str() {
-        "applied" | "lost_success" => "applied",
-        "ambiguous" => "reconciliation_required",
-        _ => "refused",
-    };
-    if operation.status == "reconciliation_required" && target_status == "reconciliation_required" {
-        if operation.resolution_hash.as_deref() == Some(&resolution_hash) {
-            tx.commit().await.map_err(|error| error.to_string())?;
-            return Ok((operation, false));
-        }
-        return Err("ambiguous operation requires a definitive reconciliation observation".into());
-    }
-    if target_status == "applied" {
-        let required_status = if operation.operation == "claim" {
-            "in_progress"
-        } else {
-            "closed"
-        };
-        if observation.external_status.as_deref() != Some(required_status) {
-            return Err(format!(
-                "applied {} requires observed external status {}",
-                operation.operation, required_status
-            ));
-        }
-        if operation.operation == "close" {
-            if !close_operation_matches_pending_task_tx(&mut tx, &operation).await? {
-                return Err("close settlement refused: operation is stale for the task's current terminal run".into());
-            }
-            if observation.gate_evidence_digest.is_none() {
-                return Err("close settlement requires governed gate evidence digest".into());
-            }
-            if !exact_link_exists_tx(&mut tx, company_id, &operation.bead_id, operation.task_id)
-                .await?
-            {
-                return Err(
-                    "close settlement refused: exact bead/task link is no longer available".into(),
-                );
-            }
-            let ready = close_readiness_tx(&mut tx, company_id, &operation.bead_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            if !ready.ready {
-                return Err("close settlement refused: successful correlated run receipt is no longer available".into());
-            }
-            let exact_run: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM bead_task_correlations WHERE company_id=$1 AND bead_id=$2 AND task_id=$3 AND run_id=$4 AND phase='completed' AND outcome='success' AND receipt_id IS NOT NULL)",
-            )
-            .bind(company_id)
-            .bind(&operation.bead_id)
-            .bind(operation.task_id)
-            .bind(operation.run_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
-            if !exact_run {
-                return Err("close settlement refused: operation is not bound to the successful correlated run receipt".into());
-            }
-        }
-    }
-    let attempt: ExecutionAttempt = sqlx::query_as(
-        "SELECT id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at FROM company_bead_outbox_attempts WHERE operation_id=$1 ORDER BY attempt_number DESC LIMIT 1",
-    )
-    .bind(operation_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "execution attempt is missing".to_string())?;
-    let inserted = sqlx::query(
-            r#"INSERT INTO company_bead_outbox_attempt_results(
-                   attempt_id,resolution_hash,classification,external_status,exit_code,result_digest,gate_evidence_digest,detail
-               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-               ON CONFLICT(attempt_id,resolution_hash) DO NOTHING"#,
-        )
-        .bind(attempt.id)
-        .bind(&resolution_hash)
-        .bind(&observation.classification)
-        .bind(&observation.external_status)
-        .bind(observation.exit_code)
-        .bind(&observation.result_digest)
-        .bind(&observation.gate_evidence_digest)
-        .bind(sqlx::types::Json(detail.clone()))
-        .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    if inserted.rows_affected() == 0 {
-        let prior: String = sqlx::query_scalar(
-                "SELECT resolution_hash FROM company_bead_outbox_attempt_results WHERE attempt_id=$1 AND resolution_hash=$2",
-            )
-            .bind(attempt.id)
-            .bind(&resolution_hash)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
-        if prior != resolution_hash {
-            return Err("attempt result was already recorded with different evidence".into());
-        }
-    }
-    let event_kind = match (operation.status.as_str(), target_status) {
-        ("reconciliation_required", "applied") => "reconciled_applied",
-        ("reconciliation_required", "refused") => "reconciled_refused",
-        (_, status) => status,
-    };
-    let row: OutboxOperation = sqlx::query_as(
-        "UPDATE company_bead_outbox_operations SET status=$3,external_observation=$4,resolution_hash=$5,updated_at=now() WHERE id=$1 AND company_id=$2 RETURNING id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash",
-    )
-    .bind(operation_id)
-    .bind(company_id)
-    .bind(target_status)
-    .bind(sqlx::types::Json(detail.clone()))
-    .bind(&resolution_hash)
+    .bind(&observation.classification)
+    .bind(&observation.external_status)
+    .bind(observation.exit_code)
+    .bind(&observation.result_digest)
+    .bind(&observation.gate_evidence_digest)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
-    append_event_tx(
-        &mut tx,
-        operation_id,
-        event_kind,
-        json!({"attempt_id":attempt.id,"observation":detail}),
+    let row: OutboxOperation = sqlx::query_as(
+        "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE id=$1 AND company_id=$2",
     )
+    .bind(operation_id)
+    .bind(company_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
-    if target_status == "applied" {
-        finalize_task_after_applied_close_tx(&mut tx, &operation).await?;
+    if row.status != status {
+        return Err("settlement procedure returned a stale operation status".into());
+    }
+    if recorded && row.operation == "close" && row.status == "applied" {
+        let run_id = row
+            .run_id
+            .ok_or_else(|| "applied close is missing its terminal run".to_string())?;
+        super::agent_runs::feedback_learning::derive_for_published_run_tx(
+            &mut tx, company_id, run_id,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
     }
     tx.commit().await.map_err(|error| error.to_string())?;
-    Ok((row, true))
+    Ok((row, recorded))
 }
 
 #[derive(Deserialize)]
@@ -1034,8 +626,7 @@ async fn post_prepare(
     };
     let kind = operation(&body.operation)
         .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "operation must be claim or close"))?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let (actor, _) = resolve_principal_tx(
@@ -1091,7 +682,7 @@ async fn post_observe(
             "trusted Beads executor credential required",
         ));
     }
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
     let (row, recorded) = settle_execution(pool, company_id, operation_id, body)
@@ -1121,7 +712,7 @@ async fn post_reconcile(
             "reconciliation requires a definitive observed outcome",
         ));
     }
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db_reconciliation.as_ref() else {
         return Err(no_db());
     };
     let (row, recorded) = settle_execution(pool, company_id, operation_id, body)
@@ -1144,7 +735,7 @@ async fn post_begin(
             "trusted Beads executor credential required",
         ));
     }
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db_executor.as_ref() else {
         return Err(no_db());
     };
     let (attempt, created) = begin_execution(
@@ -1157,14 +748,21 @@ async fn post_begin(
     )
     .await
     .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let mut status_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let operation_status: String = sqlx::query_scalar(
         "SELECT status FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2",
     )
     .bind(company_id)
     .bind(operation_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *status_tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    status_tx
+        .commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(
         json!({"attempt":attempt,"created":created,"operation_status":operation_status}),
     ))
@@ -1175,12 +773,11 @@ async fn require_operator(
     company_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let (principal, auth) =
-        resolve_principal_tx(&mut tx, company_id, headers, "", "operator").await?;
+        resolve_principal_read_only_tx(&mut tx, company_id, headers, "", "operator").await?;
     if auth.is_none() {
         return Err(api_error(
             StatusCode::UNAUTHORIZED,
@@ -1213,10 +810,13 @@ async fn get_operations(
     headers: HeaderMap,
     Query(query): Query<OutboxQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db_read_only.as_ref() else {
         return Err(no_db());
     };
     let principal = require_operator(pool, company_id, &headers).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let status = query.status.as_deref().map(str::trim).filter(|value| {
         matches!(
             *value,
@@ -1247,9 +847,12 @@ async fn get_operations(
     .bind(status)
     .bind(operation)
     .bind(query.limit.unwrap_or(50).clamp(1, 100))
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(json!({
         "schema":"company_os.bead_outbox_list.v1",
         "company_id":company_id,
@@ -1264,16 +867,19 @@ async fn get_operation_detail(
     Path((company_id, operation_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let Some(pool) = st.company_db.as_ref() else {
+    let Some(pool) = st.company_db_read_only.as_ref() else {
         return Err(no_db());
     };
     let principal = require_operator(pool, company_id, &headers).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let operation: OutboxOperation = sqlx::query_as(
         "SELECT id,company_id,bead_id,task_id,run_id,operation,idempotency_key,request_hash,status,receipt_id,created_by,external_observation,resolution_hash FROM company_bead_outbox_operations WHERE company_id=$1 AND id=$2",
     )
     .bind(company_id)
     .bind(operation_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "operation not found"))?;
@@ -1281,23 +887,26 @@ async fn get_operation_detail(
         "SELECT id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at FROM company_bead_outbox_attempts WHERE operation_id=$1 ORDER BY attempt_number LIMIT 20",
     )
     .bind(operation_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let results: Vec<AttemptResult> = sqlx::query_as(
         "SELECT attempt_id,classification,external_status,exit_code,result_digest,gate_evidence_digest,detail,recorded_at FROM company_bead_outbox_attempt_results WHERE attempt_id IN (SELECT id FROM company_bead_outbox_attempts WHERE operation_id=$1) ORDER BY recorded_at LIMIT 20",
     )
     .bind(operation_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let events: Vec<OutboxEvent> = sqlx::query_as(
         "SELECT sequence,kind,detail,created_at FROM company_bead_outbox_events WHERE operation_id=$1 ORDER BY sequence LIMIT 100",
     )
     .bind(operation_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(json!({
         "schema":"company_os.bead_outbox_detail.v1",
         "principal":principal,
@@ -1547,10 +1156,11 @@ mod tests {
             idempotency_key: "embedded-replay-active",
             actor: "owner",
         };
+        let governed_hash = "a".repeat(64);
 
         let mut create_tx = pool.begin().await.unwrap();
         let (original, created) =
-            prepare_claim_tx(&mut create_tx, request.clone(), "governed-test-hash", None)
+            prepare_claim_tx(&mut create_tx, request.clone(), &governed_hash, None)
                 .await
                 .unwrap();
         assert!(created);
@@ -1564,7 +1174,7 @@ mod tests {
 
         let mut replay_tx = pool.begin().await.unwrap();
         let (replay, replay_created) =
-            prepare_claim_tx(&mut replay_tx, request, "governed-test-hash", None)
+            prepare_claim_tx(&mut replay_tx, request, &governed_hash, None)
                 .await
                 .unwrap();
         replay_tx.commit().await.unwrap();

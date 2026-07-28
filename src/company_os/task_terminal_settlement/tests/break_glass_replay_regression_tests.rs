@@ -28,7 +28,7 @@ async fn exact_worker_replay_is_acknowledged_only_for_current_break_glass_genera
         "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','company_agent',$3) RETURNING id",
     )
     .bind(company_id)
-    .bind("terminal-break-glass-worker-replay-token-hash")
+    .bind(TEST_OWNER_TOKEN_HASH)
     .bind(owner_id)
     .fetch_one(&pool)
     .await
@@ -45,6 +45,7 @@ async fn exact_worker_replay_is_acknowledged_only_for_current_break_glass_genera
             actor: "owner",
             reason: "Operator accepts external settlement inconsistency for replay test.",
             idempotency_key: "break-glass-worker-replay",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &governance,
         },
     )
@@ -92,6 +93,7 @@ async fn exact_worker_replay_is_acknowledged_only_for_current_break_glass_genera
             actor: "owner",
             reason: "Operator accepts the successor generation inconsistency.",
             idempotency_key: "break-glass-worker-replay-generation-b",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &governance,
         },
     )

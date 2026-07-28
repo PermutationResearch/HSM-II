@@ -72,7 +72,7 @@ async fn prepared_close_cannot_settle_or_start_after_a_new_terminal_run(pool: Pg
         "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','company_agent',$3) RETURNING id",
     )
     .bind(company_id)
-    .bind("stale-close-owner-token-hash")
+    .bind(TEST_OWNER_TOKEN_HASH)
     .bind(owner_id)
     .fetch_one(&pool)
     .await
@@ -89,6 +89,7 @@ async fn prepared_close_cannot_settle_or_start_after_a_new_terminal_run(pool: Pg
             actor: "owner",
             reason: "Retire the exact pending run before explicitly reopening this task.",
             idempotency_key: "stale-close-break-glass-run-a",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &governance,
         },
     )
@@ -143,7 +144,7 @@ async fn prepared_close_cannot_settle_or_start_after_a_new_terminal_run(pool: Pg
     )
     .await
     .unwrap_err();
-    assert!(stale_settle.contains("stale"));
+    assert!(stale_settle.contains("stale"), "{stale_settle}");
     let stale_replay = begin_execution(
         &pool,
         company_id,

@@ -30,8 +30,8 @@ use super::no_db;
 use super::reputation::{query_reputation, record_reputation_event};
 use super::separate_verifier;
 use super::work_package_governance::{
-    delegation_enforced_tx, governance_context_tx, redact_secret_text, redact_text, redact_value,
-    resolve_principal_tx, with_governance,
+    delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
+    redact_text, redact_value, resolve_principal_tx, with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
 const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
@@ -2036,7 +2036,9 @@ async fn checkout_task(
         ));
     };
     enforce_runtime_budget_stop(pool, company_id, &agent).await?;
-    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| task_db_err(sqlx::Error::Protocol(error.to_string())))?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &agent, "agent").await?;
     let admission =
@@ -2188,20 +2190,18 @@ async fn delete_task(
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
-    let deleted = sqlx::query_scalar::<_, bool>(
-        "DELETE FROM tasks WHERE id = $1 AND company_id = $2 RETURNING TRUE",
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if deleted.is_none() {
+    let deleted: bool = sqlx::query_scalar("SELECT company_runtime_delete_unsettled_task($1,$2)")
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if !deleted {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "task not found" })),
@@ -2410,7 +2410,10 @@ async fn post_task_terminal_break_glass(
     headers: HeaderMap,
     Json(body): Json<TerminalBreakGlassBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let Some(ref pool) = st.company_db else {
+    let Some(ref runtime_pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let Some(ref reconciliation_pool) = st.company_db_reconciliation else {
         return Err(no_db());
     };
     let target = match body.state.trim().to_ascii_lowercase().as_str() {
@@ -2423,11 +2426,53 @@ async fn post_task_terminal_break_glass(
             ))
         }
     };
-    let mut tx = pool.begin().await.map_err(task_db_err)?;
-    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let presented_token = headers
+        .get(PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"authenticated owner/admin principal token required"})),
+            )
+        })?;
+    let token_hash = hash_principal_token(presented_token);
+
+    // Authentication stamps token use on the runtime lane. Because the route
+    // has only a task UUID, the SECURITY DEFINER resolver first reveals its
+    // tenant solely to the exact active owner/admin token for that task. The
+    // transaction is signed immediately afterward, before any ordinary RLS
+    // query. The reconciliation procedure independently revalidates the token
+    // after taking the canonical task lock, closing revocation races.
+    let mut auth_tx = runtime_pool.begin().await.map_err(task_db_err)?;
+    let company_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT company_resolve_task_company_for_token($1,$2)")
+            .bind(task_id)
+            .bind(&token_hash)
+            .fetch_one(&mut *auth_tx)
+            .await
+            .map_err(task_db_err)?;
+    let company_id = company_id.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or unauthorized principal token"})),
+        )
+    })?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *auth_tx)
+        .await
+        .map_err(task_db_err)?;
     let (actor, governance) =
-        task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
-    require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+        task_mutation_guard_tx(&mut auth_tx, company_id, &headers, &body.actor, "operator").await?;
+    require_human_task_authority_tx(&mut auth_tx, company_id, &actor, &governance).await?;
+    auth_tx.commit().await.map_err(task_db_err)?;
+
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(reconciliation_pool, company_id)
+            .await
+            .map_err(|error| task_db_err(sqlx::Error::Protocol(error.to_string())))?;
     let outcome = super::task_terminal_settlement::break_glass_task_terminal_tx(
         &mut tx,
         super::task_terminal_settlement::TerminalBreakGlassRequest {
@@ -2438,6 +2483,7 @@ async fn post_task_terminal_break_glass(
             actor: &actor,
             reason: &body.reason,
             idempotency_key: &body.idempotency_key,
+            principal_token_hash: &token_hash,
             governance: &governance,
         },
     )
@@ -2458,7 +2504,7 @@ async fn post_task_terminal_break_glass(
     tx.commit().await.map_err(task_db_err)?;
     if outcome.created {
         emit_task_event(
-            pool,
+            runtime_pool,
             task_id,
             company_id,
             "state_change",

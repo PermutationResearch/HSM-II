@@ -70,42 +70,56 @@ impl std::fmt::Display for CorrelationError {
     }
 }
 
-async fn insert_receipt_tx(
-    tx: &mut Transaction<'_, Postgres>,
+async fn begin_correlation_transaction(
+    pool: &PgPool,
     company_id: Uuid,
-    actor: &str,
-    action: &str,
-    bead_id: &str,
-    payload: Value,
-) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           VALUES ($1, $2, $3, 'bead', $4, $5, 'info', 'system')
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(actor)
-    .bind(action)
-    .bind(bead_id)
-    .bind(sqlx::types::Json(payload))
-    .fetch_one(&mut **tx)
-    .await
+) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
-async fn fetch_link_tx(
+fn correlation_procedure_error(error: sqlx::Error) -> CorrelationError {
+    let classification = match &error {
+        sqlx::Error::Database(database) => match database.code().as_deref() {
+            Some("22023" | "P0002" | "23502" | "23503") => Some(false),
+            Some("23514" | "40001") => Some(true),
+            _ => None,
+        },
+        _ => None,
+    };
+    match classification {
+        Some(false) => CorrelationError::Invalid(
+            error
+                .as_database_error()
+                .map(|database| database.message().to_string())
+                .unwrap_or_else(|| error.to_string()),
+        ),
+        Some(true) => CorrelationError::Refused(
+            error
+                .as_database_error()
+                .map(|database| database.message().to_string())
+                .unwrap_or_else(|| error.to_string()),
+        ),
+        None => CorrelationError::Db(error),
+    }
+}
+
+async fn fetch_correlation_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
-    bead_id: &str,
-    task_id: Uuid,
-) -> Result<Option<BeadCorrelation>, sqlx::Error> {
+    correlation_id: Uuid,
+) -> Result<BeadCorrelation, sqlx::Error> {
     sqlx::query_as(
         r#"SELECT * FROM bead_task_correlations
-           WHERE company_id = $1 AND bead_id = $2 AND task_id = $3 AND phase = 'linked'"#,
+           WHERE company_id = $1 AND id = $2"#,
     )
     .bind(company_id)
-    .bind(bead_id)
-    .bind(task_id)
-    .fetch_optional(&mut **tx)
+    .bind(correlation_id)
+    .fetch_one(&mut **tx)
     .await
 }
 
@@ -122,81 +136,24 @@ pub async fn link_bead_to_task(
     provenance: &str,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
-    let mut tx = pool.begin().await?;
-    // Canonical execution admission locks this exact row first. Taking the
-    // same lock before inspecting or creating a link prevents a first-time
-    // link from racing an open task into active execution.
-    let task_state: Option<String> = sqlx::query_scalar(
-        r#"SELECT state
-           FROM tasks
-           WHERE company_id=$1 AND id=$2
-           FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(task_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let task_state =
-        task_state.ok_or_else(|| CorrelationError::Invalid("task_not_found".to_string()))?;
-
-    // Exact replay wins over current task state: the link was authorized when
-    // first written and replay must neither fail nor mint another receipt.
-    if let Some(existing) = fetch_link_tx(&mut tx, company_id, bead_id, task_id).await? {
-        if existing.provenance != provenance || existing.created_by != created_by {
-            return Err(CorrelationError::Refused(
-                "bead_link_idempotency_mismatch".to_string(),
-            ));
-        }
-        tx.commit().await?;
-        return Ok((existing, false));
-    }
-    if task_state != "open" {
-        return Err(CorrelationError::Refused(
-            "bead_link_task_not_open".to_string(),
-        ));
-    }
-
-    let receipt_id = insert_receipt_tx(
-        &mut tx,
-        company_id,
-        created_by,
-        LINK_RECEIPT_ACTION,
-        bead_id,
-        json!({
-            "schema": "company_os.bead_link.v1",
-            "bead_id": bead_id,
-            "task_id": task_id,
-            "provenance": provenance,
-        }),
-    )
-    .await?;
-
-    let inserted: BeadCorrelation = sqlx::query_as(
-        r#"INSERT INTO bead_task_correlations
-               (company_id, bead_id, task_id, receipt_id, phase, provenance, created_by)
-           VALUES ($1, $2, $3, $4, 'linked', $5, $6)
-           RETURNING *"#,
+    let mut tx = begin_correlation_transaction(pool, company_id).await?;
+    let result = sqlx::query(
+        r#"SELECT correlation_id,created
+             FROM company_runtime_link_bead_to_task($1,$2,$3,$4,$5)"#,
     )
     .bind(company_id)
     .bind(bead_id)
     .bind(task_id)
-    .bind(receipt_id)
     .bind(provenance)
     .bind(created_by)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| match &e {
-        sqlx::Error::Database(db) if db.constraint().is_some() => {
-            CorrelationError::Invalid(format!(
-                "link rejected by constraint {}",
-                db.constraint().unwrap_or("?")
-            ))
-        }
-        _ => CorrelationError::Db(e),
-    })?;
-
+    .map_err(correlation_procedure_error)?;
+    let correlation_id: Uuid = result.get("correlation_id");
+    let created: bool = result.get("created");
+    let correlation = fetch_correlation_tx(&mut tx, company_id, correlation_id).await?;
     tx.commit().await?;
-    Ok((inserted, true))
+    Ok((correlation, created))
 }
 
 /// Stamp a bead completion from a finished run. Atomic and idempotent: the
@@ -212,139 +169,23 @@ pub async fn stamp_completion(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<(BeadCorrelation, bool), CorrelationError> {
-    let mut tx = pool.begin().await?;
-
-    // Resolve the parent identity without locking the run, then acquire the
-    // task authority row first. Re-reading the run FOR UPDATE below closes the
-    // race and avoids run -> task-FK lock inversion with task-first worker
-    // finalizers.
-    let task_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2")
-            .bind(run_id)
-            .bind(company_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| CorrelationError::Invalid("run not found in this company".into()))?;
-    let Some(task_id) = task_id else {
-        return Err(CorrelationError::Refused(
-            "run has no task; completions must bind through a linked task".into(),
-        ));
-    };
-    let task_locked: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
-            .bind(company_id)
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if task_locked.is_none() {
-        return Err(CorrelationError::Invalid("run task not found".into()));
-    }
-
-    let run = sqlx::query(
-        r#"SELECT task_id, status, finished_at FROM agent_runs
-           WHERE id = $1 AND company_id = $2
-           FOR UPDATE"#,
-    )
-    .bind(run_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| CorrelationError::Invalid("run not found in this company".into()))?;
-
-    let status: String = run.get("status");
-    let finished_at: Option<DateTime<Utc>> = run.get("finished_at");
-    let locked_task_id: Option<Uuid> = run.get("task_id");
-    let outcome = if status == "settlement_pending" && finished_at.is_none() {
-        "success"
-    } else if finished_at.is_some() && matches!(status.as_str(), "success" | "error" | "cancelled")
-    {
-        status.as_str()
-    } else {
-        return Err(CorrelationError::Refused(format!(
-            "run {run_id} has not finished (status: {status})"
-        )));
-    };
-    let Some(locked_task_id) = locked_task_id else {
-        return Err(CorrelationError::Refused(
-            "run has no task; completions must bind through a linked task".into(),
-        ));
-    };
-    if locked_task_id != task_id {
-        return Err(CorrelationError::Refused(
-            "run task changed during completion stamping".into(),
-        ));
-    }
-
-    let linked: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM bead_task_correlations
-           WHERE company_id = $1 AND bead_id = $2 AND task_id = $3 AND phase = 'linked'"#,
+    let mut tx = begin_correlation_transaction(pool, company_id).await?;
+    let result = sqlx::query(
+        r#"SELECT correlation_id,created
+             FROM company_runtime_stamp_bead_completion($1,$2,$3,$4)"#,
     )
     .bind(company_id)
     .bind(bead_id)
-    .bind(task_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if linked.is_none() {
-        return Err(CorrelationError::Refused(format!(
-            "bead {bead_id} is not linked to task {task_id}; link before stamping completion"
-        )));
-    }
-
-    let receipt_id = insert_receipt_tx(
-        &mut tx,
-        company_id,
-        created_by,
-        COMPLETION_RECEIPT_ACTION,
-        bead_id,
-        json!({
-            "schema": "company_os.bead_completion.v1",
-            "bead_id": bead_id,
-            "task_id": task_id,
-            "run_id": run_id,
-            "outcome": outcome,
-        }),
-    )
-    .await?;
-
-    let inserted: Option<BeadCorrelation> = sqlx::query_as(
-        r#"INSERT INTO bead_task_correlations
-               (company_id, bead_id, task_id, run_id, receipt_id, phase, outcome, provenance, created_by)
-           VALUES ($1, $2, $3, $4, $5, 'completed', $6, 'run_completion', $7)
-           ON CONFLICT (company_id, bead_id, run_id) WHERE phase = 'completed' DO NOTHING
-           RETURNING *"#,
-    )
-    .bind(company_id)
-    .bind(bead_id)
-    .bind(task_id)
     .bind(run_id)
-    .bind(receipt_id)
-    .bind(outcome)
     .bind(created_by)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    match inserted {
-        Some(row) => {
-            tx.commit().await?;
-            Ok((row, true))
-        }
-        None => {
-            // Already stamped (possibly by a concurrent caller): the receipt
-            // rolls back with the transaction — exactly one receipt per
-            // completion survives.
-            tx.rollback().await?;
-            let existing: BeadCorrelation = sqlx::query_as(
-                r#"SELECT * FROM bead_task_correlations
-                   WHERE company_id = $1 AND bead_id = $2 AND run_id = $3 AND phase = 'completed'"#,
-            )
-            .bind(company_id)
-            .bind(bead_id)
-            .bind(run_id)
-            .fetch_one(pool)
-            .await?;
-            Ok((existing, false))
-        }
-    }
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(correlation_procedure_error)?;
+    let correlation_id: Uuid = result.get("correlation_id");
+    let created: bool = result.get("created");
+    let correlation = fetch_correlation_tx(&mut tx, company_id, correlation_id).await?;
+    tx.commit().await?;
+    Ok((correlation, created))
 }
 
 /// Stamp successful completion evidence for every bead linked to one task as
@@ -361,88 +202,17 @@ pub(crate) async fn stamp_linked_successes_tx(
     run_id: Uuid,
     created_by: &str,
 ) -> Result<u32, sqlx::Error> {
-    let locally_successful: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
-               FROM agent_runs
-               WHERE company_id=$1 AND task_id=$2 AND id=$3
-                 AND (
-                     (status='success' AND finished_at IS NOT NULL)
-                     OR (status='settlement_pending' AND finished_at IS NULL)
-                 )
-           )"#,
-    )
-    .bind(company_id)
-    .bind(task_id)
-    .bind(run_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if !locally_successful {
-        return Err(sqlx::Error::Protocol(
-            "linked completion requires an exact locally successful run".into(),
-        ));
-    }
-
-    let bead_ids: Vec<String> = sqlx::query_scalar(
-        r#"SELECT bead_id
-           FROM bead_task_correlations
-           WHERE company_id=$1 AND task_id=$2 AND phase='linked'
-           ORDER BY bead_id"#,
-    )
-    .bind(company_id)
-    .bind(task_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut inserted = 0_u32;
-    for bead_id in bead_ids {
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM bead_task_correlations
-                   WHERE company_id=$1 AND bead_id=$2 AND task_id=$3
-                     AND run_id=$4 AND phase='completed'
-               )"#,
-        )
-        .bind(company_id)
-        .bind(&bead_id)
-        .bind(task_id)
-        .bind(run_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if exists {
-            continue;
-        }
-
-        let receipt_id = insert_receipt_tx(
-            tx,
-            company_id,
-            created_by,
-            COMPLETION_RECEIPT_ACTION,
-            &bead_id,
-            json!({
-                "schema": "company_os.bead_completion.v1",
-                "bead_id": bead_id,
-                "task_id": task_id,
-                "run_id": run_id,
-                "outcome": "success",
-            }),
-        )
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO bead_task_correlations
-                   (company_id, bead_id, task_id, run_id, receipt_id, phase, outcome, provenance, created_by)
-               VALUES ($1, $2, $3, $4, $5, 'completed', 'success', 'run_completion', $6)"#,
-        )
-        .bind(company_id)
-        .bind(&bead_id)
-        .bind(task_id)
-        .bind(run_id)
-        .bind(receipt_id)
-        .bind(created_by)
-        .execute(&mut **tx)
-        .await?;
-        inserted += 1;
-    }
-    Ok(inserted)
+    let inserted: i32 =
+        sqlx::query_scalar("SELECT company_runtime_stamp_linked_successes($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(task_id)
+            .bind(run_id)
+            .bind(created_by)
+            .fetch_one(&mut **tx)
+            .await?;
+    u32::try_from(inserted).map_err(|_| {
+        sqlx::Error::Protocol("linked completion procedure returned a negative count".into())
+    })
 }
 
 #[derive(Debug, Serialize)]

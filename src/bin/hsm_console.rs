@@ -106,19 +106,18 @@ async fn main() -> anyhow::Result<()> {
 
     let home = resolve_hsmii_home(args.config, args.hsm_profile.as_deref());
 
-    let company_db = if args.migrate_only {
-        hyper_stigmergy::company_os::connect_optional_for_migration().await?
-    } else {
-        hyper_stigmergy::company_os::connect_optional().await?
-    };
     if args.migrate_only {
+        let company_db = hyper_stigmergy::company_os::connect_optional_for_migration().await?;
         anyhow::ensure!(
             company_db.is_some(),
-            "--migrate-only requires HSM_COMPANY_OS_DATABASE_URL"
+            "--migrate-only requires HSM_COMPANY_OS_MIGRATION_DATABASE_URL"
         );
         tracing::info!("Company OS migrations applied successfully");
         return Ok(());
     }
+    let company_pools = hyper_stigmergy::company_os::connect_optional_pools().await?;
+    let company_db = company_pools.as_ref().map(|pools| pools.runtime.clone());
+    let observability_db = company_pools.as_ref().map(|pools| pools.read_only.clone());
     if company_db.is_some() {
         tracing::info!("Company OS: PostgreSQL connected");
     } else {
@@ -137,8 +136,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let paperclip = Arc::new(Mutex::new(IntelligenceLayer::new()));
-    let observability_db = company_db.clone();
-    let state = ConsoleState::with_paperclip_layer(home.clone(), company_db, paperclip);
+    let state =
+        ConsoleState::with_database_pools_and_paperclip(home.clone(), company_pools, paperclip);
     hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
     tracing::info!("Company OS Paperclip reconcile worker started");
     hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
@@ -153,13 +152,19 @@ async fn main() -> anyhow::Result<()> {
         );
         hyper_stigmergy::company_os::replanner::start_replanner(pool.clone());
         tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
+        let reconciliation_pool = state
+            .company_db_reconciliation
+            .clone()
+            .unwrap_or_else(|| pool.clone());
         hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
-            pool.clone(),
+            reconciliation_pool.clone(),
         );
         tracing::info!(
             "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
         );
-        hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(pool);
+        hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
+            reconciliation_pool,
+        );
         tracing::info!(
             "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
         );

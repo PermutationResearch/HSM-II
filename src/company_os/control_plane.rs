@@ -82,8 +82,13 @@ fn internal(error: impl ToString) -> ApiError {
     api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-async fn begin_control_tx(pool: &sqlx::PgPool) -> Result<Transaction<'_, Postgres>, ApiError> {
-    pool.begin().await.map_err(internal)
+async fn begin_control_tx(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Transaction<'_, Postgres>, ApiError> {
+    company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(internal)
 }
 
 async fn lock_command_identity_tx(
@@ -292,7 +297,7 @@ async fn post_query(
     let Some(pool) = state.company_db.as_ref() else {
         return Err(no_db());
     };
-    let mut tx = begin_control_tx(pool).await?;
+    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
     precheck_company_agent_principal_tx(&mut tx, envelope.company_id, &headers).await?;
     let work = lock_work_tx(&mut tx, envelope.company_id, work_id)
         .await
@@ -648,7 +653,7 @@ async fn post_command(
     let Some(pool) = state.company_db.as_ref() else {
         return Err(no_db());
     };
-    let mut tx = begin_control_tx(pool).await?;
+    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
     precheck_company_agent_principal_tx(&mut tx, envelope.company_id, &headers).await?;
     let work = lock_work_tx(&mut tx, envelope.company_id, envelope.work_id)
         .await

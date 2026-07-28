@@ -10,19 +10,18 @@
 //! evidence from another successful run cannot settle their transition.
 
 use serde::Serialize;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::work_package_governance::{redact_secret_text, redact_value, with_governance};
+use super::work_package_governance::redact_secret_text;
 
-const BREAK_GLASS_SCHEMA: &str = "company_os.linked_terminal_break_glass.v1";
 const BREAK_GLASS_ACTION: &str = "authored_linked_terminal_break_glass";
 const MAX_BREAK_GLASS_REASON_CHARS: usize = 500;
 const MAX_BREAK_GLASS_ACTOR_CHARS: usize = 200;
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 256;
-const MAX_LINKED_BEADS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalTaskState {
@@ -76,10 +75,13 @@ impl TerminalSettlementRefusal {
 #[derive(Clone, Debug)]
 pub(crate) struct TerminalSettlementProof {
     pub(crate) previous_state: String,
+    #[cfg(test)]
     pub(crate) expected_run_id: Option<Uuid>,
+    #[cfg(test)]
     pub(crate) links: Vec<TerminalLinkEvidence>,
 }
 
+#[cfg(test)]
 impl TerminalSettlementProof {
     pub(crate) fn linked_beads(&self) -> usize {
         self.links.len()
@@ -260,7 +262,9 @@ async fn validate_locked_task_terminal_settlement_tx(
     }
     Ok(Ok(TerminalSettlementProof {
         previous_state,
+        #[cfg(test)]
         expected_run_id,
+        #[cfg(test)]
         links,
     }))
 }
@@ -297,25 +301,25 @@ pub(crate) async fn settle_task_terminal_tx(
     target_state: TerminalTaskState,
     expected_run_id: Option<Uuid>,
 ) -> Result<Result<TerminalSettlementProof, TerminalSettlementRefusal>, sqlx::Error> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await?;
     let proof = match validate_task_terminal_settlement_tx(tx, company_id, task_id, expected_run_id)
         .await?
     {
         Ok(proof) => proof,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let updated = sqlx::query(
-        r#"UPDATE tasks
-           SET state=$1, updated_at=now()
-           WHERE company_id=$2 AND id=$3 AND state=$4"#,
-    )
-    .bind(target_state.as_str())
-    .bind(company_id)
-    .bind(task_id)
-    .bind(&proof.previous_state)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    if updated != 1 {
+    let updated: bool =
+        sqlx::query_scalar("SELECT company_runtime_apply_terminal_transition($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(task_id)
+            .bind(&proof.previous_state)
+            .bind(target_state.as_str())
+            .fetch_one(&mut **tx)
+            .await?;
+    if !updated {
         return Ok(Err(TerminalSettlementRefusal::NotFound));
     }
     if let Some(run_id) = expected_run_id {
@@ -334,6 +338,9 @@ pub(crate) struct TerminalBreakGlassRequest<'a> {
     pub(crate) actor: &'a str,
     pub(crate) reason: &'a str,
     pub(crate) idempotency_key: &'a str,
+    /// SHA-256 of the presented bearer token. It is used only for atomic
+    /// revalidation in the reconciler procedure and is never persisted.
+    pub(crate) principal_token_hash: &'a str,
     /// Server-produced governance context from a resolved principal token.
     pub(crate) governance: &'a Value,
 }
@@ -399,86 +406,6 @@ fn bounded_nonempty(value: &str, max_chars: usize) -> Option<&str> {
     (!trimmed.is_empty() && trimmed.chars().count() <= max_chars).then_some(trimmed)
 }
 
-fn break_glass_request_hash(
-    request: &TerminalBreakGlassRequest<'_>,
-    terminal_generation: i64,
-) -> String {
-    let body = json!({
-        "schema": BREAK_GLASS_SCHEMA,
-        "company_id": request.company_id,
-        "task_id": request.task_id,
-        "to_state": request.target_state.as_str(),
-        "expected_run_id": request.expected_run_id,
-        "terminal_generation": terminal_generation,
-        "actor": request.actor.trim(),
-        "reason": request.reason.trim(),
-    });
-    format!("{:x}", Sha256::digest(body.to_string().as_bytes()))
-}
-
-async fn actor_has_break_glass_authority_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    actor: &str,
-    governance: &Value,
-) -> Result<bool, sqlx::Error> {
-    let token_id = governance
-        .get("principal_token_id")
-        .and_then(Value::as_str)
-        .and_then(|value| Uuid::parse_str(value).ok());
-    if governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token")
-        || governance
-            .get("authenticated_principal")
-            .and_then(Value::as_str)
-            != Some(actor)
-        || token_id.is_none()
-    {
-        return Ok(false);
-    }
-    sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
-               FROM company_principal_tokens token
-               JOIN company_agents agent
-                 ON agent.company_id=token.company_id
-                AND agent.id=token.principal_id
-               WHERE token.company_id=$1
-                 AND token.id=$3
-                 AND token.principal=$2
-                 AND token.principal_kind='company_agent'
-                 AND token.status='active'
-                 AND (token.expires_at IS NULL OR token.expires_at>now())
-                 AND agent.name=$2
-                 AND agent.status='active'
-                 AND lower(agent.role) IN ('owner','admin')
-           )"#,
-    )
-    .bind(company_id)
-    .bind(actor)
-    .bind(token_id)
-    .fetch_one(&mut **tx)
-    .await
-}
-
-fn residual_json(links: &[TerminalLinkEvidence]) -> Value {
-    Value::Array(
-        links
-            .iter()
-            .filter_map(|link| {
-                link.violation.as_ref().map(|violation| {
-                    json!({
-                        "bead_id": link.bead_id,
-                        "violation": violation,
-                        "close_operation_id": link.close_operation_id,
-                        "close_run_id": link.close_run_id,
-                        "ledger_sequence": link.ledger_sequence,
-                    })
-                })
-            })
-            .collect(),
-    )
-}
-
 /// Record and consume an explicit linked-task terminal break-glass decision.
 ///
 /// The HTTP endpoint resolves the caller's principal and builds the supplied
@@ -490,6 +417,10 @@ pub(crate) async fn break_glass_task_terminal_tx(
     tx: &mut Transaction<'_, Postgres>,
     request: TerminalBreakGlassRequest<'_>,
 ) -> Result<Result<TerminalBreakGlassOutcome, TerminalBreakGlassRefusal>, sqlx::Error> {
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(request.company_id)
+        .execute(&mut **tx)
+        .await?;
     let Some(actor) = bounded_nonempty(request.actor, MAX_BREAK_GLASS_ACTOR_CHARS) else {
         return Ok(Err(TerminalBreakGlassRefusal::InvalidRequest));
     };
@@ -505,169 +436,88 @@ pub(crate) async fn break_glass_task_terminal_tx(
     else {
         return Ok(Err(TerminalBreakGlassRefusal::InvalidRequest));
     };
-    let Some((previous_state, current_terminal_run_id, terminal_generation)) =
-        sqlx::query_as::<_, (String, Option<Uuid>, i64)>(
-            r#"SELECT state,terminal_run_id,terminal_generation
-               FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
-        )
-        .bind(request.company_id)
-        .bind(request.task_id)
-        .fetch_optional(&mut **tx)
-        .await?
-    else {
-        return Ok(Err(TerminalBreakGlassRefusal::NotFound));
-    };
-    let request_hash = break_glass_request_hash(&request, terminal_generation);
-
-    // The task row remains the first lock. Serialize the company-local key only
-    // after it so two tasks cannot race the unique idempotency row into a raw
-    // constraint error.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
-        .bind(request.company_id.to_string())
-        .bind(format!("terminal_break_glass:{idempotency_key}"))
-        .execute(&mut **tx)
-        .await?;
-
-    if !actor_has_break_glass_authority_tx(tx, request.company_id, actor, request.governance)
-        .await?
+    let valid_token_hash = request.principal_token_hash.len() == 64
+        && request
+            .principal_token_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    if request.governance.get("auth_mode").and_then(Value::as_str) != Some("principal_token")
+        || request
+            .governance
+            .get("authenticated_principal")
+            .and_then(Value::as_str)
+            != Some(actor)
+        || !valid_token_hash
     {
         return Ok(Err(TerminalBreakGlassRefusal::AuthorityRequired));
     }
-
-    let existing = sqlx::query_as::<_, TerminalBreakGlassEvidence>(
+    let result = sqlx::query_as::<_, (Uuid, bool)>(
+        r#"SELECT evidence_id,created FROM company_reconciler_break_glass(
+               $1,$2,$3,$4,$5,$6,$7,$8
+           )"#,
+    )
+    .bind(request.company_id)
+    .bind(request.task_id)
+    .bind(request.target_state.as_str())
+    .bind(request.expected_run_id)
+    .bind(actor)
+    .bind(request.principal_token_hash)
+    .bind(&canonical_reason)
+    .bind(idempotency_key)
+    .fetch_one(&mut **tx)
+    .await;
+    let (evidence_id, created) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            let refusal = error
+                .as_database_error()
+                .and_then(|database_error| match database_error.message() {
+                    "break_glass_invalid_request" => {
+                        Some(TerminalBreakGlassRefusal::InvalidRequest)
+                    }
+                    "break_glass_owner_admin_required" => {
+                        Some(TerminalBreakGlassRefusal::AuthorityRequired)
+                    }
+                    "task_not_found" => Some(TerminalBreakGlassRefusal::NotFound),
+                    "task_already_terminal" => Some(TerminalBreakGlassRefusal::AlreadyTerminal),
+                    "break_glass_unlinked_task" => Some(TerminalBreakGlassRefusal::UnlinkedTask),
+                    "break_glass_settlement_already_satisfied" => {
+                        Some(TerminalBreakGlassRefusal::SettlementAlreadySatisfied)
+                    }
+                    "break_glass_close_pending_required" => {
+                        Some(TerminalBreakGlassRefusal::ClosePendingRequired)
+                    }
+                    "break_glass_wrong_terminal_run" => Some(TerminalBreakGlassRefusal::WrongRun),
+                    "break_glass_link_bound_exceeded" => {
+                        Some(TerminalBreakGlassRefusal::TooManyLinkedBeads)
+                    }
+                    "break_glass_idempotency_mismatch" => {
+                        Some(TerminalBreakGlassRefusal::IdempotencyMismatch)
+                    }
+                    "break_glass_stale_replay" => Some(TerminalBreakGlassRefusal::StaleReplay),
+                    _ => None,
+                });
+            return match refusal {
+                Some(refusal) => Ok(Err(refusal)),
+                None => Err(error),
+            };
+        }
+    };
+    let evidence = sqlx::query_as::<_, TerminalBreakGlassEvidence>(
         r#"SELECT id,company_id,task_id,from_state,to_state,expected_run_id,
                   terminal_generation,reason,actor,idempotency_key,request_hash,
                   residual_inconsistency,receipt_id
-           FROM company_task_terminal_break_glass
-           WHERE company_id=$1 AND idempotency_key=$2"#,
+             FROM company_task_terminal_break_glass
+            WHERE company_id=$1 AND id=$2"#,
     )
     .bind(request.company_id)
-    .bind(idempotency_key)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if let Some(existing) = existing {
-        if existing.request_hash != request_hash {
-            return Ok(Err(TerminalBreakGlassRefusal::IdempotencyMismatch));
-        }
-        if previous_state != existing.to_state {
-            return Ok(Err(TerminalBreakGlassRefusal::StaleReplay));
-        }
-        if terminal_generation != existing.terminal_generation
-            || existing
-                .expected_run_id
-                .is_some_and(|run_id| current_terminal_run_id != Some(run_id))
-        {
-            return Ok(Err(TerminalBreakGlassRefusal::StaleReplay));
-        }
-        return Ok(Ok(TerminalBreakGlassOutcome {
-            evidence: existing,
-            created: false,
-        }));
-    }
-
-    if matches!(previous_state.as_str(), "done" | "closed") {
-        return Ok(Err(TerminalBreakGlassRefusal::AlreadyTerminal));
-    }
-    if previous_state != "close_pending" {
-        return Ok(Err(TerminalBreakGlassRefusal::ClosePendingRequired));
-    }
-    let Some(current_terminal_run_id) = current_terminal_run_id else {
-        return Ok(Err(TerminalBreakGlassRefusal::WrongRun));
-    };
-    if request.expected_run_id != Some(current_terminal_run_id) {
-        return Ok(Err(TerminalBreakGlassRefusal::WrongRun));
-    }
-    let links = terminal_link_evidence_tx(
-        tx,
-        request.company_id,
-        request.task_id,
-        request.expected_run_id,
-    )
-    .await?;
-    if links.is_empty() {
-        return Ok(Err(TerminalBreakGlassRefusal::UnlinkedTask));
-    }
-    if links.len() > MAX_LINKED_BEADS {
-        return Ok(Err(TerminalBreakGlassRefusal::TooManyLinkedBeads));
-    }
-    let residual_inconsistency = redact_value(&residual_json(&links));
-    if residual_inconsistency
-        .as_array()
-        .is_none_or(|residual| residual.is_empty())
-    {
-        return Ok(Err(TerminalBreakGlassRefusal::SettlementAlreadySatisfied));
-    }
-
-    let receipt_payload = with_governance(
-        json!({
-            "schema": BREAK_GLASS_SCHEMA,
-            "task_id": request.task_id,
-            "from_state": previous_state,
-            "to_state": request.target_state.as_str(),
-            "expected_run_id": request.expected_run_id,
-            "terminal_generation": terminal_generation,
-            "reason": canonical_reason,
-            "request_hash": request_hash,
-            "residual_inconsistency": residual_inconsistency,
-            "note": "Exceptional human authority completed a linked Company OS task without definitive external close settlement. The residual inconsistency remains explicit and requires reconciliation.",
-        }),
-        request.governance,
-    );
-    let receipt_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO governance_events(
-               company_id,actor,action,subject_type,subject_id,payload,severity,origin
-           ) VALUES($1,$2,$3,'task',$4,$5,'warn','system')
-           RETURNING id"#,
-    )
-    .bind(request.company_id)
-    .bind(actor)
-    .bind(BREAK_GLASS_ACTION)
-    .bind(request.task_id.to_string())
-    .bind(sqlx::types::Json(receipt_payload))
+    .bind(evidence_id)
     .fetch_one(&mut **tx)
     .await?;
-
-    let evidence = sqlx::query_as::<_, TerminalBreakGlassEvidence>(
-        r#"INSERT INTO company_task_terminal_break_glass(
-               company_id,task_id,from_state,to_state,expected_run_id,terminal_generation,
-               reason,actor,idempotency_key,request_hash,
-               residual_inconsistency,receipt_id
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-           RETURNING id,company_id,task_id,from_state,to_state,expected_run_id,
-                     terminal_generation,reason,actor,idempotency_key,request_hash,
-                     residual_inconsistency,receipt_id"#,
-    )
-    .bind(request.company_id)
-    .bind(request.task_id)
-    .bind(&previous_state)
-    .bind(request.target_state.as_str())
-    .bind(request.expected_run_id)
-    .bind(terminal_generation)
-    .bind(&canonical_reason)
-    .bind(actor)
-    .bind(idempotency_key)
-    .bind(&request_hash)
-    .bind(sqlx::types::Json(residual_inconsistency))
-    .bind(receipt_id)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    let updated = sqlx::query(
-        r#"UPDATE tasks
-           SET state=$1, updated_at=now()
-           WHERE company_id=$2 AND id=$3 AND state=$4"#,
-    )
-    .bind(request.target_state.as_str())
-    .bind(request.company_id)
-    .bind(request.task_id)
-    .bind(&previous_state)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    if updated != 1 {
-        return Ok(Err(TerminalBreakGlassRefusal::StaleReplay));
-    }
-    if let Some(run_id) = request.expected_run_id {
+    if created {
+        let Some(run_id) = request.expected_run_id else {
+            return Ok(Err(TerminalBreakGlassRefusal::WrongRun));
+        };
         super::agent_runs::feedback_learning::derive_for_published_run_tx(
             tx,
             request.company_id,
@@ -675,10 +525,7 @@ pub(crate) async fn break_glass_task_terminal_tx(
         )
         .await?;
     }
-    Ok(Ok(TerminalBreakGlassOutcome {
-        evidence,
-        created: true,
-    }))
+    Ok(Ok(TerminalBreakGlassOutcome { evidence, created }))
 }
 
 #[cfg(test)]
@@ -689,6 +536,11 @@ mod tests {
         begin_execution, prepare, settle_execution, ExecutionObservation, Operation, PrepareRequest,
     };
     use sqlx::PgPool;
+
+    const TEST_OWNER_TOKEN_HASH: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TEST_BINDING_TOKEN_HASH: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     mod break_glass_replay_regression_tests;
     mod break_glass_security_regression_tests;
@@ -1264,7 +1116,7 @@ mod tests {
             "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','company_agent',$3) RETURNING id",
         )
         .bind(company_id)
-        .bind("terminal-break-glass-owner-token-hash")
+        .bind(TEST_OWNER_TOKEN_HASH)
         .bind(owner_id)
         .fetch_one(&pool)
         .await
@@ -1307,6 +1159,7 @@ mod tests {
                 actor: "owner",
                 reason: "External ledger is unavailable during an operator-declared incident.",
                 idempotency_key: "terminal-break-glass-1",
+                principal_token_hash: TEST_OWNER_TOKEN_HASH,
                 governance: &governance,
             },
         )
@@ -1346,6 +1199,7 @@ mod tests {
                 actor: "owner",
                 reason: "External ledger is unavailable during an operator-declared incident.",
                 idempotency_key: "terminal-break-glass-1",
+                principal_token_hash: TEST_OWNER_TOKEN_HASH,
                 governance: &governance,
             },
         )

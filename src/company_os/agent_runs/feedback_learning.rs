@@ -44,7 +44,7 @@ pub(crate) async fn derive_for_published_run_tx(
         return Ok(());
     };
     let fallback = format!("blocker feedback: {}", context.feedback_body);
-    self_improvement::record_failure_event_tx(
+    self_improvement::record_published_feedback_failure_tx(
         tx,
         company_id,
         self_improvement::FailureInput {

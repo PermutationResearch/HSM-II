@@ -1,8 +1,30 @@
 //! Company OS Postgres ledger bootstrap.
 
 use crate::runtime_policy::is_production_app_env;
+use sqlx::postgres::PgConnection;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+const RUNTIME_URL: &str = "HSM_COMPANY_OS_DATABASE_URL";
+const MIGRATION_URL: &str = "HSM_COMPANY_OS_MIGRATION_DATABASE_URL";
+const EXECUTOR_URL: &str = "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL";
+const RECONCILIATION_URL: &str = "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL";
+const READ_ONLY_URL: &str = "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL";
+
+/// Least-privilege Company OS connection lanes.
+///
+/// Every live lane uses a distinct LOGIN with exactly one capability role.
+/// Missing lanes fail at startup in every environment: cloning the runtime
+/// pool would advertise executor/reconciler authority that connection cannot
+/// exercise and would make local behavior differ from deployment behavior.
+#[derive(Clone)]
+pub struct CompanyDatabasePools {
+    pub runtime: PgPool,
+    pub executor: PgPool,
+    pub reconciliation: PgPool,
+    pub read_only: PgPool,
+}
 
 /// Connect the Company OS ledger and run migrations when configured.
 pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
@@ -14,7 +36,9 @@ pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
             .as_str(),
         "0" | "false" | "no" | "off"
     );
-    connect_optional_with_migrations(run_migrations).await
+    Ok(connect_optional_pools_with_migrations(run_migrations)
+        .await?
+        .map(|pools| pools.runtime))
 }
 
 /// Connect to Company OS Postgres and explicitly choose whether this process
@@ -22,50 +46,514 @@ pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
 pub async fn connect_optional_with_migrations(
     run_migrations: bool,
 ) -> anyhow::Result<Option<PgPool>> {
-    connect_optional_with_options(run_migrations, None).await
+    Ok(connect_optional_pools_with_migrations(run_migrations)
+        .await?
+        .map(|pools| pools.runtime))
+}
+
+/// Connect all live Company OS database lanes.
+pub async fn connect_optional_pools() -> anyhow::Result<Option<CompanyDatabasePools>> {
+    let run_migrations = !matches!(
+        std::env::var("HSM_COMPANY_OS_AUTO_MIGRATE")
+            .unwrap_or_else(|_| "1".to_string())
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "false" | "no" | "off"
+    );
+    connect_optional_pools_with_migrations(run_migrations).await
 }
 
 /// Connect with the two connections SQLx migration locking/execution requires.
 pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> {
-    connect_optional_with_options(true, Some(2)).await
-}
-
-async fn connect_optional_with_options(
-    run_migrations: bool,
-    max_connections_override: Option<u32>,
-) -> anyhow::Result<Option<PgPool>> {
-    let Ok(url) = std::env::var("HSM_COMPANY_OS_DATABASE_URL") else {
-        return Ok(None);
-    };
-    let url = url.trim();
-    if url.is_empty() {
+    let migration_url = configured_url(MIGRATION_URL);
+    if migration_url.is_none() && configured_url(RUNTIME_URL).is_none() {
         return Ok(None);
     }
+    let url = migration_url.ok_or_else(|| {
+        anyhow::anyhow!(
+            "migration requires {MIGRATION_URL}; runtime credentials are never a fallback"
+        )
+    })?;
+    let pool =
+        connect_role_url(MIGRATION_URL, &url, 2, "hsm_company_migration_owner", true).await?;
+    sqlx::migrate!("../../migrations").run(&pool).await?;
+    Ok(Some(pool))
+}
+
+async fn connect_optional_pools_with_migrations(
+    run_migrations: bool,
+) -> anyhow::Result<Option<CompanyDatabasePools>> {
+    let Some(runtime_url) = configured_url(RUNTIME_URL) else {
+        return Ok(None);
+    };
+
+    let migration_url = configured_url(MIGRATION_URL);
+    let executor_url = configured_url(EXECUTOR_URL);
+    let reconciliation_url = configured_url(RECONCILIATION_URL);
+    let read_only_url = configured_url(READ_ONLY_URL);
+
+    anyhow::ensure!(
+        !run_migrations || migration_url.is_some(),
+        "auto-migration requires {MIGRATION_URL}; use a separately authenticated migration principal"
+    );
+    for (name, value) in [
+        (EXECUTOR_URL, executor_url.as_ref()),
+        (RECONCILIATION_URL, reconciliation_url.as_ref()),
+        (READ_ONLY_URL, read_only_url.as_ref()),
+    ] {
+        anyhow::ensure!(value.is_some(), "role-separated Company OS requires {name}");
+        anyhow::ensure!(
+            value.map(String::as_str) != Some(runtime_url.as_str()),
+            "{name} must use credentials distinct from {RUNTIME_URL}"
+        );
+    }
+    if let Some(url) = migration_url.as_ref() {
+        anyhow::ensure!(
+            url != &runtime_url,
+            "{MIGRATION_URL} must use credentials distinct from {RUNTIME_URL}"
+        );
+    }
+
+    if run_migrations {
+        let url = migration_url
+            .as_deref()
+            .expect("migration URL checked when auto-migration is enabled");
+        let migration_pool =
+            connect_role_url(MIGRATION_URL, url, 2, "hsm_company_migration_owner", true).await?;
+        sqlx::migrate!("../../migrations")
+            .run(&migration_pool)
+            .await?;
+        migration_pool.close().await;
+    }
+
+    let runtime = connect_role_url(
+        RUNTIME_URL,
+        &runtime_url,
+        max_connections("HSM_COMPANY_OS_DB_MAX_CONNECTIONS", 20),
+        "hsm_company_runtime",
+        false,
+    )
+    .await?;
+    let executor = connect_role_url(
+        EXECUTOR_URL,
+        executor_url
+            .as_deref()
+            .expect("executor URL checked before connecting"),
+        max_connections("HSM_COMPANY_OS_EXECUTOR_DB_MAX_CONNECTIONS", 4),
+        "hsm_company_executor",
+        false,
+    )
+    .await?;
+    let reconciliation = connect_role_url(
+        RECONCILIATION_URL,
+        reconciliation_url
+            .as_deref()
+            .expect("reconciliation URL checked before connecting"),
+        max_connections("HSM_COMPANY_OS_RECONCILIATION_DB_MAX_CONNECTIONS", 4),
+        "hsm_company_reconciler",
+        false,
+    )
+    .await?;
+    let read_only = connect_role_url(
+        READ_ONLY_URL,
+        read_only_url
+            .as_deref()
+            .expect("read-only URL checked before connecting"),
+        max_connections("HSM_COMPANY_OS_READ_ONLY_DB_MAX_CONNECTIONS", 10),
+        "hsm_company_readonly",
+        false,
+    )
+    .await?;
+
+    let principals = [
+        connected_session_user(&runtime).await?,
+        connected_session_user(&executor).await?,
+        connected_session_user(&reconciliation).await?,
+        connected_session_user(&read_only).await?,
+    ];
+    for left in 0..principals.len() {
+        for right in (left + 1)..principals.len() {
+            anyhow::ensure!(
+                principals[left] != principals[right],
+                "database lane LOGIN principals must be pairwise distinct (duplicate: {})",
+                principals[left]
+            );
+        }
+    }
+
+    Ok(Some(CompanyDatabasePools {
+        runtime,
+        executor,
+        reconciliation,
+        read_only,
+    }))
+}
+
+fn configured_url(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn max_connections(name: &str, fallback: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback)
+}
+
+async fn connect_role_url(
+    name: &str,
+    url: &str,
+    max_connections: u32,
+    capability_role: &'static str,
+    prepare_migration_owner: bool,
+) -> anyhow::Result<PgPool> {
+    validate_url(name, url)?;
+    if prepare_migration_owner {
+        // Ownership transfer is a one-time cutover step. Running it in every
+        // pool after_connect hook can occupy both connections SQLx needs for
+        // its migration lock + execution protocol and starve the pool.
+        let mut bootstrap = PgConnection::connect(url).await?;
+        validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+        bootstrap.close().await?;
+    }
+    let pool = PgPoolOptions::new()
+        .max_connections(max_connections)
+        .after_connect(move |connection, _| {
+            Box::pin(async move {
+                validate_and_assume_capability(connection, capability_role, false).await
+            })
+        })
+        .connect(url)
+        .await?;
+    Ok(pool)
+}
+
+fn validate_url(name: &str, url: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         url.starts_with("postgres://") || url.starts_with("postgresql://"),
-        "HSM_COMPANY_OS_DATABASE_URL must be a PostgreSQL URL (got: {}…). \
-         For local dev use: postgres://postgres:postgres@localhost:5432/hsm",
+        "{name} must be a PostgreSQL URL (got: {}…). For local dev use: postgres://postgres:postgres@localhost:5432/hsm",
         &url[..url.len().min(30)]
     );
     if is_production_app_env() && url.contains("sslmode=disable") {
         anyhow::bail!(
-            "refusing to start: APP_ENV/RUST_ENV/HSM_ENV is production but \
-             HSM_COMPANY_OS_DATABASE_URL contains sslmode=disable"
+            "refusing to start: APP_ENV/RUST_ENV/HSM_ENV is production but {name} contains sslmode=disable"
         );
     }
-    let max_conns = max_connections_override.unwrap_or_else(|| {
-        std::env::var("HSM_COMPANY_OS_DB_MAX_CONNECTIONS")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(20)
-    });
-    let pool = PgPoolOptions::new()
-        .max_connections(max_conns)
-        .connect(url)
-        .await?;
-    if run_migrations {
-        sqlx::migrate!("../../migrations").run(&pool).await?;
+    Ok(())
+}
+
+async fn validate_and_assume_capability(
+    connection: &mut PgConnection,
+    capability_role: &'static str,
+    prepare_migration_owner: bool,
+) -> Result<(), sqlx::Error> {
+    let (
+        session_user,
+        current_user,
+        superuser,
+        create_role,
+        create_db,
+        replication,
+        bypass_rls,
+        inherit,
+        login,
+    ): (String, String, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+        r#"SELECT session_user::text,current_user::text,role.rolsuper,
+                  role.rolcreaterole,role.rolcreatedb,role.rolreplication,
+                  role.rolbypassrls,role.rolinherit,role.rolcanlogin
+             FROM pg_roles role WHERE role.rolname=session_user"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if session_user != current_user
+        || !login
+        || superuser
+        || create_role
+        || create_db
+        || replication
+        || bypass_rls
+        || inherit
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "unsafe database LOGIN principal {session_user}: before SET ROLE current_user must equal session_user and LOGIN must be NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        )));
     }
-    Ok(Some(pool))
+    let memberships: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE effective(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM pg_auth_members membership
+                WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+               UNION
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM pg_auth_members membership
+                JOIN effective inherited ON membership.member=inherited.roleid
+           )
+           SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
+                         effective.admin_option,effective.inherit_option,effective.set_option)
+             FROM effective
+           JOIN pg_roles member_role ON member_role.oid=effective.member
+           JOIN pg_roles role ON role.oid=effective.roleid
+           ORDER BY 1"#,
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let expected_memberships: Vec<String> = if capability_role == "hsm_company_migration_owner" {
+        let mut expected = vec![format!(
+            "{session_user}->hsm_company_migration_owner|admin=f|inherit=f|set=t"
+        )];
+        expected.extend(
+            [
+                "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        expected.sort();
+        expected
+    } else {
+        vec![format!(
+            "{session_user}->{capability_role}|admin=f|inherit=f|set=t"
+        )]
+    };
+    if memberships != expected_memberships {
+        return Err(sqlx::Error::Protocol(format!(
+            "database LOGIN {session_user} has unexpected recursive authority for {capability_role}; found {memberships:?}"
+        )));
+    }
+    let safe_capability: bool = sqlx::query_scalar(
+        r#"SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole
+                  AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls
+             FROM pg_roles WHERE rolname=$1"#,
+    )
+    .bind(capability_role)
+    .fetch_optional(&mut *connection)
+    .await?
+    .unwrap_or(false);
+    if !safe_capability {
+        return Err(sqlx::Error::Protocol(format!(
+            "capability role {capability_role} is missing or unsafe"
+        )));
+    }
+    let capability_memberships: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE effective(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM pg_auth_members membership
+                WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=$1)
+               UNION
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM pg_auth_members membership
+                JOIN effective inherited ON membership.member=inherited.roleid
+           )
+           SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
+                         effective.admin_option,effective.inherit_option,effective.set_option)
+             FROM effective
+           JOIN pg_roles member_role ON member_role.oid=effective.member
+           JOIN pg_roles role ON role.oid=effective.roleid
+           ORDER BY 1"#,
+    )
+    .bind(capability_role)
+    .fetch_all(&mut *connection)
+    .await?;
+    let expected_capability_memberships: Vec<String> =
+        if capability_role == "hsm_company_migration_owner" {
+            [
+                "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+        } else {
+            Vec::new()
+        };
+    if capability_memberships != expected_capability_memberships {
+        return Err(sqlx::Error::Protocol(format!(
+            "capability role {capability_role} inherits unexpected authority: {capability_memberships:?}"
+        )));
+    }
+    if prepare_migration_owner {
+        prepare_existing_company_objects(connection).await?;
+    }
+    let login_still_owns_objects: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM pg_class object
+                JOIN pg_namespace namespace ON namespace.oid=object.relnamespace
+               WHERE namespace.nspname='public'
+                 AND object.relowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+           ) OR EXISTS(
+               SELECT 1 FROM pg_proc routine
+                JOIN pg_namespace namespace ON namespace.oid=routine.pronamespace
+               WHERE namespace.nspname='public'
+                 AND routine.proowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+           )"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if login_still_owns_objects {
+        return Err(sqlx::Error::Protocol(format!(
+            "database LOGIN {session_user} must not retain public object ownership"
+        )));
+    }
+    let set_role = match capability_role {
+        "hsm_company_migration_owner" => "SET ROLE hsm_company_migration_owner",
+        "hsm_company_runtime" => "SET ROLE hsm_company_runtime",
+        "hsm_company_executor" => "SET ROLE hsm_company_executor",
+        "hsm_company_reconciler" => "SET ROLE hsm_company_reconciler",
+        "hsm_company_readonly" => "SET ROLE hsm_company_readonly",
+        _ => {
+            return Err(sqlx::Error::Protocol(
+                "unknown Company OS capability role".into(),
+            ))
+        }
+    };
+    sqlx::query(set_role).execute(&mut *connection).await?;
+    let (effective_session, effective_user): (String, String) =
+        sqlx::query_as("SELECT session_user::text,current_user::text")
+            .fetch_one(&mut *connection)
+            .await?;
+    if effective_session != session_user || effective_user != capability_role {
+        return Err(sqlx::Error::Protocol(format!(
+            "database effective identity mismatch: session_user={effective_session}, current_user={effective_user}, expected={capability_role}"
+        )));
+    }
+    Ok(())
+}
+
+async fn prepare_existing_company_objects(
+    connection: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    // One-time cutover for objects created before the owner role existed.  It
+    // transfers only public Company OS objects owned by this already-validated
+    // migration LOGIN. Dedicated VCS objects move to their own NOLOGIN owner;
+    // the remaining Company OS schema moves to the migration owner.
+    let owner_can_create: bool = sqlx::query_scalar(
+        "SELECT has_schema_privilege('hsm_company_migration_owner','public','USAGE,CREATE')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !owner_can_create {
+        return Err(sqlx::Error::Protocol(
+            "hsm_company_migration_owner requires operator-provisioned USAGE, CREATE on schema public"
+                .into(),
+        ));
+    }
+    sqlx::query(
+        r#"DO $ownership$
+           DECLARE object RECORD;
+           BEGIN
+             FOR object IN
+               SELECT c.relkind,n.nspname,c.relname
+                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m')
+                  AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+                  AND c.relname LIKE 'company_vcs_%'
+                  AND (c.relkind<>'S' OR NOT EXISTS (
+                      SELECT 1 FROM pg_depend owned
+                       WHERE owned.classid='pg_class'::regclass
+                         AND owned.objid=c.oid
+                         AND owned.refclassid='pg_class'::regclass
+                         AND owned.deptype IN ('a','i')
+                  ))
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                                   WHERE d.classid='pg_class'::regclass
+                                     AND d.objid=c.oid AND d.deptype='e')
+                ORDER BY CASE c.relkind WHEN 'r' THEN 0 WHEN 'p' THEN 0
+                         WHEN 'v' THEN 1 WHEN 'm' THEN 1 ELSE 2 END,
+                         n.nspname,c.relname
+             LOOP
+               IF object.relkind='S' THEN
+                 EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO hsm_vcs_ledger_owner',object.nspname,object.relname);
+               ELSIF object.relkind='v' THEN
+                 EXECUTE format('ALTER VIEW %I.%I OWNER TO hsm_vcs_ledger_owner',object.nspname,object.relname);
+               ELSIF object.relkind='m' THEN
+                 EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO hsm_vcs_ledger_owner',object.nspname,object.relname);
+               ELSE
+                 EXECUTE format('ALTER TABLE %I.%I OWNER TO hsm_vcs_ledger_owner',object.nspname,object.relname);
+               END IF;
+             END LOOP;
+             FOR object IN
+               SELECT p.oid::regprocedure AS identity
+                 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname='public'
+                  AND p.proowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+                  AND p.proname LIKE 'company_vcs_%'
+             LOOP
+               EXECUTE format('ALTER ROUTINE %s OWNER TO hsm_vcs_ledger_owner',object.identity);
+             END LOOP;
+             FOR object IN
+               SELECT c.relkind,n.nspname,c.relname
+                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m')
+                  AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+                  AND c.relname NOT LIKE 'company_vcs_%'
+                  AND (c.relkind<>'S' OR NOT EXISTS (
+                      SELECT 1 FROM pg_depend owned
+                       WHERE owned.classid='pg_class'::regclass
+                         AND owned.objid=c.oid
+                         AND owned.refclassid='pg_class'::regclass
+                         AND owned.deptype IN ('a','i')
+                  ))
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                                   WHERE d.classid='pg_class'::regclass
+                                     AND d.objid=c.oid AND d.deptype='e')
+                ORDER BY CASE c.relkind WHEN 'r' THEN 0 WHEN 'p' THEN 0
+                         WHEN 'v' THEN 1 WHEN 'm' THEN 1 ELSE 2 END,
+                         n.nspname,c.relname
+             LOOP
+               IF object.relkind='S' THEN
+                 EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO hsm_company_migration_owner',object.nspname,object.relname);
+               ELSIF object.relkind='v' THEN
+                 EXECUTE format('ALTER VIEW %I.%I OWNER TO hsm_company_migration_owner',object.nspname,object.relname);
+               ELSIF object.relkind='m' THEN
+                 EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO hsm_company_migration_owner',object.nspname,object.relname);
+               ELSE
+                 EXECUTE format('ALTER TABLE %I.%I OWNER TO hsm_company_migration_owner',object.nspname,object.relname);
+               END IF;
+             END LOOP;
+             FOR object IN
+               SELECT p.oid::regprocedure AS identity
+                 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname='public'
+                  AND p.proowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+                  AND p.proname NOT LIKE 'company_vcs_%'
+             LOOP
+               EXECUTE format('ALTER ROUTINE %s OWNER TO hsm_company_migration_owner',object.identity);
+             END LOOP;
+           END $ownership$"#,
+    )
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+async fn connected_session_user(pool: &PgPool) -> anyhow::Result<String> {
+    Ok(sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Begin a transaction and install its fail-closed tenant RLS context.
+/// All live-lane callers must use this instead of `PgPool::begin`.
+pub async fn begin_tenant_transaction<'a>(
+    pool: &'a PgPool,
+    company_id: Uuid,
+) -> anyhow::Result<Transaction<'a, Postgres>> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *transaction)
+        .await?;
+    Ok(transaction)
 }

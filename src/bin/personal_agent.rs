@@ -394,17 +394,8 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
     println!("   Web UI:   http://127.0.0.1:3001 (run `cd web && npm run dev`)");
 
     // ── 3b. Company OS Postgres pool (shared by console + intelligence heartbeat)
-    let company_db: Option<sqlx::PgPool> =
-        match hyper_stigmergy::company_os::connect_optional().await {
-            Ok(db) => db,
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "Company OS: PostgreSQL unavailable (set HSM_COMPANY_OS_DATABASE_URL)"
-                );
-                None
-            }
-        };
+    let company_pools = hyper_stigmergy::company_os::connect_optional_pools().await?;
+    let company_db = company_pools.as_ref().map(|pools| pools.runtime.clone());
 
     // ── 3c. Embedded company console API (parity with `hsm_console`) ───────
     if embed_company_console_api_enabled() {
@@ -419,9 +410,9 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             info!("Company OS automation worker started (embedded console)");
         }
 
-        let console_state = ConsoleState::with_paperclip_layer(
+        let console_state = ConsoleState::with_database_pools_and_paperclip(
             home.clone(),
-            company_db.clone(),
+            company_pools.clone(),
             Arc::clone(&intelligence),
         );
         hyper_stigmergy::company_os::start_paperclip_reconcile_worker(console_state.clone());

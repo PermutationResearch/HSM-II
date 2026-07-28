@@ -307,8 +307,8 @@ async fn terminal_link_reopen_race_cannot_reuse_stale_generation(pool: PgPool) {
     .await
     .expect("linker must block on the terminal transaction's task-row lock");
     assert!(
-        waiting_query.contains("FROM tasks") && waiting_query.contains("FOR UPDATE"),
-        "linker must be waiting in the canonical task-row lock query: {waiting_query}"
+        waiting_query.contains("company_runtime_link_bead_to_task"),
+        "linker must be waiting in the constrained procedure that owns the canonical task-row lock: {waiting_query}"
     );
 
     let proof = settle_task_terminal_tx(

@@ -211,7 +211,8 @@ use crate::tools::company_os_tools::with_company_tool_scope;
 const MAX_COMPANY_CONTEXT_MARKDOWN_BYTES: usize = 512 * 1024;
 
 pub use company_os_core::database::{
-    connect_optional, connect_optional_for_migration, connect_optional_with_migrations,
+    connect_optional, connect_optional_for_migration, connect_optional_pools,
+    connect_optional_with_migrations, CompanyDatabasePools,
 };
 
 /// Compatibility shim for binaries that boot Company OS and expect a background

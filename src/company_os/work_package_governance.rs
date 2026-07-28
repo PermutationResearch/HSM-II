@@ -594,28 +594,45 @@ pub async fn verify_principal_token_tx(
     token: &str,
 ) -> Result<Option<(Uuid, String)>, sqlx::Error> {
     let row = sqlx::query(
-        r#"WITH identity AS (
-             SELECT a.id, a.name AS current_name FROM company_agents a
-              WHERE a.company_id=$1 AND a.status='active'
-             UNION ALL
-             SELECT b.id, b.label AS current_name FROM agent_bindings b
-              WHERE b.company_id=$1 AND b.status='active'
-           )
-           UPDATE company_principal_tokens t
-              SET last_used_at=now(), principal=i.current_name
-             FROM identity i
-            WHERE t.company_id=$1 AND t.token_hash=$2 AND t.status='active'
-              AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
-              AND t.principal_id=i.id
-              AND ((t.principal_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a WHERE a.id=i.id))
-                   OR (t.principal_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b WHERE b.id=i.id)))
-           RETURNING t.id, t.principal"#,
+        r#"SELECT token_id,principal
+             FROM company_authenticate_principal_token($1,$2,TRUE)"#,
     )
     .bind(company_id)
     .bind(hash_principal_token(token))
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(row.map(|r| (r.get::<Uuid, _>("id"), r.get::<String, _>("principal"))))
+    Ok(row.map(|r| {
+        (
+            r.get::<Uuid, _>("token_id"),
+            r.get::<String, _>("principal"),
+        )
+    }))
+}
+
+/// Authenticate a principal token without mutating its usage timestamp.
+///
+/// Read-only database lanes use this variant so authentication cannot turn a
+/// bounded projection query into hidden DML. Mutating endpoints continue to
+/// use [`verify_principal_token_tx`] and retain the usage stamp.
+pub async fn verify_principal_token_read_only_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    token: &str,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT token_id,principal
+             FROM company_authenticate_principal_token($1,$2,FALSE)"#,
+    )
+    .bind(company_id)
+    .bind(hash_principal_token(token))
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|row| {
+        (
+            row.get::<Uuid, _>("token_id"),
+            row.get::<String, _>("principal"),
+        )
+    }))
 }
 
 fn internal_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
@@ -695,6 +712,69 @@ pub async fn resolve_principal_tx(
             "auth_mode": "principal_token",
             "principal_token_id": token_id,
             "authenticated_principal": principal,
+        })),
+    ))
+}
+
+/// Read-only counterpart to [`resolve_principal_tx`]. It preserves the exact
+/// claim/impersonation policy while deliberately omitting `last_used_at` DML.
+pub async fn resolve_principal_read_only_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    claimed: &str,
+    default_actor: &str,
+) -> Result<(String, Option<Value>), (StatusCode, Json<Value>)> {
+    let claimed = claimed.trim();
+    let presented = headers
+        .get(PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let Some(token) = presented else {
+        if principal_token_required_tx(tx, company_id)
+            .await
+            .map_err(internal_err)?
+            || delegation_enforced_tx(tx, company_id)
+                .await
+                .map_err(internal_err)?
+        {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "principal token required by company policy" })),
+            ));
+        }
+        let actor = if claimed.is_empty() {
+            default_actor.to_string()
+        } else {
+            redact_text(claimed)
+        };
+        return Ok((actor, None));
+    };
+
+    let Some((token_id, principal)) = verify_principal_token_read_only_tx(tx, company_id, token)
+        .await
+        .map_err(internal_err)?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "invalid, expired, revoked, or inactive principal token" })),
+        ));
+    };
+    if !claimed.is_empty() && claimed != default_actor && claimed != principal {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "actor does not match authenticated principal" })),
+        ));
+    }
+    Ok((
+        principal.clone(),
+        Some(json!({
+            "auth_mode": "principal_token",
+            "principal_token_id": token_id,
+            "authenticated_principal": principal,
+            "usage_stamp": "omitted_on_read_only_lane",
         })),
     ))
 }

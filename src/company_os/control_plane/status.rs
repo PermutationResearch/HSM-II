@@ -9,7 +9,7 @@ pub(super) async fn post_operation_status_query(
     let Some(pool) = state.company_db.as_ref() else {
         return Err(no_db());
     };
-    let mut tx = begin_control_tx(pool).await?;
+    let mut tx = begin_control_tx(pool, envelope.company_id).await?;
     precheck_company_agent_principal_tx(&mut tx, envelope.company_id, headers).await?;
     let task_id: Uuid = sqlx::query_scalar(
         r#"SELECT task_id

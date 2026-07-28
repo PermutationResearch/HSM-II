@@ -35,6 +35,14 @@ pub struct ConsoleState {
     pub home: PathBuf,
     /// When set (`HSM_COMPANY_OS_DATABASE_URL`), Company OS CRUD is available under `/api/company/*`.
     pub company_db: Option<PgPool>,
+    /// Trusted external-executor lane. In local single-user development this
+    /// is a clone of `company_db`; production startup requires distinct
+    /// credentials.
+    pub company_db_executor: Option<PgPool>,
+    /// Reconciliation and recovery lane.
+    pub company_db_reconciliation: Option<PgPool>,
+    /// Operator/read-model lane with no mutation authority in production.
+    pub company_db_read_only: Option<PgPool>,
     /// When set, `POST …/sync/paperclip-goals` and `…/sync/paperclip-dris` can read from this layer without a JSON body.
     pub paperclip: Option<Arc<Mutex<crate::paperclip::IntelligenceLayer>>>,
     /// Lazy-loaded agent for `/api/console/email-draft` (first request may take several seconds).
@@ -59,9 +67,15 @@ impl ConsoleState {
     }
 
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
+        let company_db_executor = company_db.clone();
+        let company_db_reconciliation = company_db.clone();
+        let company_db_read_only = company_db.clone();
         Self {
             home,
             company_db,
+            company_db_executor,
+            company_db_reconciliation,
+            company_db_read_only,
             paperclip: None,
             draft_agent: Arc::new(Mutex::new(None)),
             company_chat_agent: Arc::new(Mutex::new(None)),
@@ -76,9 +90,46 @@ impl ConsoleState {
         company_db: Option<PgPool>,
         layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
     ) -> Self {
+        let company_db_executor = company_db.clone();
+        let company_db_reconciliation = company_db.clone();
+        let company_db_read_only = company_db.clone();
         Self {
             home,
             company_db,
+            company_db_executor,
+            company_db_reconciliation,
+            company_db_read_only,
+            paperclip: Some(layer),
+            draft_agent: Arc::new(Mutex::new(None)),
+            company_chat_agent: Arc::new(Mutex::new(None)),
+            worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
+            llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
+        }
+    }
+
+    /// Construct the live server with independently authenticated database
+    /// lanes. Test and embedded callers can keep using [`Self::new`].
+    pub fn with_database_pools_and_paperclip(
+        home: PathBuf,
+        pools: Option<crate::company_os::CompanyDatabasePools>,
+        layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
+    ) -> Self {
+        let (company_db, company_db_executor, company_db_reconciliation, company_db_read_only) =
+            match pools {
+                Some(pools) => (
+                    Some(pools.runtime),
+                    Some(pools.executor),
+                    Some(pools.reconciliation),
+                    Some(pools.read_only),
+                ),
+                None => (None, None, None, None),
+            };
+        Self {
+            home,
+            company_db,
+            company_db_executor,
+            company_db_reconciliation,
+            company_db_read_only,
             paperclip: Some(layer),
             draft_agent: Arc::new(Mutex::new(None)),
             company_chat_agent: Arc::new(Mutex::new(None)),

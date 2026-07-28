@@ -3,27 +3,15 @@
 //! This is intentionally a one-shot operator binary. It never prints the
 //! database URL and exits non-zero if any migration cannot be applied.
 
-use anyhow::{anyhow, Context};
-use sqlx::postgres::PgPoolOptions;
+use anyhow::anyhow;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let database_url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
-        .map_err(|_| anyhow!("HSM_COMPANY_OS_DATABASE_URL is required"))?;
-    if database_url.trim().is_empty() {
-        return Err(anyhow!("HSM_COMPANY_OS_DATABASE_URL is required"));
-    }
-
-    let pool = PgPoolOptions::new()
-        .min_connections(1)
-        .max_connections(1)
-        .connect(&database_url)
-        .await
-        .context("Company OS migration database connection failed")?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .context("Company OS migrations failed")?;
+    let Some(pool) = company_os_core::database::connect_optional_for_migration().await? else {
+        return Err(anyhow!(
+            "HSM_COMPANY_OS_MIGRATION_DATABASE_URL is required (development may explicitly use HSM_COMPANY_OS_DATABASE_URL)"
+        ));
+    };
     pool.close().await;
     println!("Company OS migrations applied successfully");
     Ok(())

@@ -42,6 +42,12 @@ Fly uses this pattern through its release command. Migrations are forward-only; 
 backup before rollout. Runtime-policy and promotion rollback do not replace database restore.
 Bind to `0.0.0.0` only behind a production ingress layer that terminates TLS and enforces auth.
 
+Production database credentials are lane-specific: migration owner, runtime,
+trusted executor, reconciler, and read-only. The role matrix, receipt-chain,
+tenant-RLS transaction contract, cluster-role provisioning/restore steps,
+residual limitation, rollout sequence, and break-glass procedure are defined in
+[`DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md`](./DATABASE_ROLE_AND_TERMINAL_RECEIPTS.md).
+
 ## Smoke safety
 
 `bash scripts/company-os-harness.sh smoke` refuses to kill existing port listeners and cleans up

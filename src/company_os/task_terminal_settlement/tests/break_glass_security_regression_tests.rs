@@ -25,6 +25,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
             actor: "owner",
             reason: "Authority check under test.",
             idempotency_key: "terminal-break-glass-authority",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &governance,
         },
     )
@@ -52,7 +53,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
         "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','agent_binding',$3) RETURNING id",
     )
     .bind(company_id)
-    .bind("terminal-break-glass-binding-token-hash")
+    .bind(TEST_BINDING_TOKEN_HASH)
     .bind(binding_id)
     .fetch_one(&pool)
     .await
@@ -69,6 +70,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
             actor: "owner",
             reason: "Authority check under test.",
             idempotency_key: "terminal-break-glass-authority",
+            principal_token_hash: TEST_BINDING_TOKEN_HASH,
             governance: &binding_governance,
         },
     )
@@ -82,7 +84,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
         "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','company_agent',$3) RETURNING id",
     )
     .bind(company_id)
-    .bind("terminal-break-glass-authority-owner-token-hash")
+    .bind(TEST_OWNER_TOKEN_HASH)
     .bind(owner_id)
     .fetch_one(&pool)
     .await
@@ -115,6 +117,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
             actor: "owner",
             reason: "Authority check under test.",
             idempotency_key: "terminal-break-glass-authority",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &owner_governance,
         },
     )
@@ -134,6 +137,7 @@ async fn break_glass_requires_resolved_active_owner_and_company_cascade_survives
             actor: "owner",
             reason: "Authority check under test.",
             idempotency_key: "terminal-break-glass-authority",
+            principal_token_hash: TEST_BINDING_TOKEN_HASH,
             governance: &binding_governance,
         },
     )
@@ -167,7 +171,7 @@ async fn break_glass_canonicalizes_credential_shaped_evidence(pool: PgPool) {
         "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'owner',$2,'test','company_agent',$3) RETURNING id",
     )
     .bind(company_id)
-    .bind("terminal-break-glass-redaction-token-hash")
+    .bind(TEST_OWNER_TOKEN_HASH)
     .bind(owner_id)
     .fetch_one(&pool)
     .await
@@ -199,6 +203,7 @@ async fn break_glass_canonicalizes_credential_shaped_evidence(pool: PgPool) {
             actor: "owner",
             reason: &reason,
             idempotency_key: "terminal-break-glass-redaction",
+            principal_token_hash: TEST_OWNER_TOKEN_HASH,
             governance: &governance,
         },
     )

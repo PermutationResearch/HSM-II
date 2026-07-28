@@ -52,7 +52,27 @@ pub const DECLARED: &[DeclaredVar] = &[
     DeclaredVar {
         name: "HSM_COMPANY_OS_DATABASE_URL",
         requirement: Requirement::Required,
-        purpose: "Company OS Postgres ledger",
+        purpose: "Company OS runtime Postgres lane",
+    },
+    DeclaredVar {
+        name: "HSM_COMPANY_OS_MIGRATION_DATABASE_URL",
+        requirement: Requirement::Optional,
+        purpose: "separate migration-owner lane; required for production auto-migration",
+    },
+    DeclaredVar {
+        name: "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
+        requirement: Requirement::Required,
+        purpose: "trusted external-settlement executor lane",
+    },
+    DeclaredVar {
+        name: "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
+        requirement: Requirement::Required,
+        purpose: "recovery and reconciliation lane",
+    },
+    DeclaredVar {
+        name: "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+        requirement: Requirement::Required,
+        purpose: "read-model and operator-query lane",
     },
     DeclaredVar {
         name: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN",

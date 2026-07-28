@@ -703,12 +703,14 @@ async fn record_selection(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
     let (actor, auth) = resolve_principal_tx(
         &mut tx,
         company_id,
@@ -1046,12 +1048,14 @@ async fn record_bead_evidence(
         source_revision,
     ]);
     let digest = format!("{:x}", Sha256::digest(canonical.to_string().as_bytes()));
-    let mut tx = pool.begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
     let task_exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR KEY SHARE")
             .bind(company_id)
