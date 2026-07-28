@@ -3,6 +3,7 @@ use axum::{
     body::{to_bytes, Body},
     http::{Method, Request},
 };
+use sqlx::types::Json as SqlxJson;
 use tower::ServiceExt;
 
 async fn post_selection(
@@ -74,6 +75,125 @@ async fn record_hold(pool: &PgPool, company_id: Uuid, task_id: Uuid) {
     .execute(pool)
     .await
     .unwrap();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settled_outbox_fixture(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    bead_id: &str,
+    operation: &str,
+    idempotency_key: &str,
+    request_hash: &str,
+    receipt_id: Uuid,
+    event_kind: &str,
+    settled_at: chrono::DateTime<Utc>,
+) -> Uuid {
+    let operation_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_bead_outbox_operations(
+               company_id,bead_id,task_id,operation,idempotency_key,request_hash,
+               status,receipt_id,created_by)
+           VALUES($1,$2,$3,$4,$5,$6,'prepared',$7,'test') RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(bead_id)
+    .bind(task_id)
+    .bind(operation)
+    .bind(idempotency_key)
+    .bind(request_hash)
+    .bind(receipt_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at) VALUES($1,0,'prepared',$2)",
+    )
+    .bind(operation_id)
+    .bind(settled_at - chrono::Duration::milliseconds(2))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE company_bead_outbox_operations SET status='executing' WHERE id=$1")
+        .bind(operation_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at) VALUES($1,1,'executing',$2)",
+    )
+    .bind(operation_id)
+    .bind(settled_at - chrono::Duration::milliseconds(1))
+    .execute(pool)
+    .await
+    .unwrap();
+    let attempt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_bead_outbox_attempts(
+               operation_id,attempt_number,execution_key,executor_identity,executor_version,
+               expected_before,expected_after,started_at)
+           VALUES($1,1,$2,'flywheel-test-fixture','v1','before','after',$3)
+           RETURNING id"#,
+    )
+    .bind(operation_id)
+    .bind(format!("fixture-{operation_id}"))
+    .bind(settled_at - chrono::Duration::milliseconds(1))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let classification = if event_kind.contains("refused") {
+        "refused"
+    } else {
+        "applied"
+    };
+    let external_status = if classification == "applied" {
+        "in_progress"
+    } else {
+        "open"
+    };
+    let observation = json!({
+        "classification":classification,
+        "external_status":external_status
+    });
+    let resolution_hash = "f".repeat(64);
+    sqlx::query(
+        r#"INSERT INTO company_bead_outbox_attempt_results(
+               attempt_id,resolution_hash,classification,external_status,detail,recorded_at)
+           VALUES($1,$2,$3,$4,$5,$6)"#,
+    )
+    .bind(attempt_id)
+    .bind(&resolution_hash)
+    .bind(classification)
+    .bind(external_status)
+    .bind(SqlxJson(observation.clone()))
+    .bind(settled_at)
+    .execute(pool)
+    .await
+    .unwrap();
+    let status = if classification == "applied" {
+        "applied"
+    } else {
+        "refused"
+    };
+    sqlx::query(
+        "UPDATE company_bead_outbox_operations SET status=$2,external_observation=$3,resolution_hash=$4 WHERE id=$1",
+    )
+    .bind(operation_id)
+    .bind(status)
+    .bind(SqlxJson(observation))
+    .bind(resolution_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,detail,created_at) VALUES($1,2,$2,'{}',$3)",
+    )
+    .bind(operation_id)
+    .bind(event_kind)
+    .bind(settled_at)
+    .execute(pool)
+    .await
+    .unwrap();
+    operation_id
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -176,7 +296,7 @@ async fn admission_flow_counts_direct_and_reconciled_claim_application(pool: PgP
         ("claim", "applied"),
         ("claim", "reconciled_applied"),
         ("claim", "refused"),
-        ("close", "reconciled_applied"),
+        ("claim", "reconciled_refused"),
     ];
     for (index, (operation_kind, event_kind)) in fixtures.into_iter().enumerate() {
         let task_id: Uuid = sqlx::query_scalar(
@@ -196,35 +316,19 @@ async fn admission_flow_counts_direct_and_reconciled_claim_application(pool: PgP
         .fetch_one(&pool)
         .await
         .unwrap();
-        let operation_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_bead_outbox_operations(
-                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-                   status,receipt_id,created_by
-               ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'test') RETURNING id"#,
+        settled_outbox_fixture(
+            &pool,
+            company_id,
+            task_id,
+            &format!("hsm-claim-flow-{index}"),
+            operation_kind,
+            &format!("claim-flow-{index}"),
+            &format!("request-{index}"),
+            receipt_id,
+            event_kind,
+            Utc::now(),
         )
-        .bind(company_id)
-        .bind(format!("hsm-claim-flow-{index}"))
-        .bind(task_id)
-        .bind(operation_kind)
-        .bind(format!("claim-flow-{index}"))
-        .bind(format!("request-{index}"))
-        .bind(if event_kind == "refused" {
-            "refused"
-        } else {
-            "applied"
-        })
-        .bind(receipt_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,detail) VALUES($1,0,$2,'{}')",
-        )
-        .bind(operation_id)
-        .bind(event_kind)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
     }
 
     let (_, _, flows) = load_window(&pool, company_id, 7).await.unwrap();

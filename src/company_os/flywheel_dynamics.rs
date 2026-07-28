@@ -13,17 +13,16 @@ use axum::{
 };
 use chrono::Utc;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::flywheel_selector::FlywheelRecommendation;
 use super::{db_err, no_db, verify_company};
 
+mod exploration_persistence;
 mod outcome_attribution;
+pub(crate) use exploration_persistence::persist_selection_slate_tx;
 use outcome_attribution::{load_outcomes, OutcomeRow};
 
 const REPORT_WINDOWS_DAYS: [i32; 2] = [7, 30];
@@ -68,92 +67,6 @@ struct FrontierRow {
     ready_count: i64,
     oldest_ready_age_hours: Option<f64>,
     average_ready_age_hours: Option<f64>,
-}
-
-/// Persist a complete bounded slate in the same transaction as its selection
-/// decision. Candidate rows precede the sealing header because the deferred FK
-/// and insert trigger make a slate impossible to extend after it is sealed.
-pub(crate) async fn persist_selection_slate_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    decision_id: Uuid,
-    selected_task_id: Uuid,
-    candidates: &[FlywheelRecommendation],
-) -> Result<Uuid, sqlx::Error> {
-    if candidates.is_empty() || candidates.len() > 50 {
-        return Err(sqlx::Error::Protocol(
-            "selection slate must contain 1..=50 candidates".into(),
-        ));
-    }
-    let selected_index = candidates
-        .iter()
-        .position(|candidate| candidate.task_id == selected_task_id)
-        .ok_or_else(|| sqlx::Error::Protocol("selected task is absent from slate".into()))?;
-    let evaluated_at = candidates[0].evaluated_at;
-    let selector_version = candidates[0].selector_version;
-    if candidates.iter().any(|candidate| {
-        candidate.evaluated_at != evaluated_at || candidate.selector_version != selector_version
-    }) {
-        return Err(sqlx::Error::Protocol(
-            "selection slate mixes selector evaluations".into(),
-        ));
-    }
-
-    let slate_id = Uuid::new_v4();
-    for (index, candidate) in candidates.iter().enumerate() {
-        let components =
-            serde_json::to_value(&candidate.score_components).unwrap_or_else(|_| json!([]));
-        let digest = format!("{:x}", Sha256::digest(components.to_string().as_bytes()));
-        sqlx::query(
-            r#"INSERT INTO company_flywheel_selection_slate_candidates
-               (company_id,slate_id,task_id,rank,selected,agent_ref,score,
-                score_components,score_components_digest,required_skills,matched_skills,
-                capability_fit,evidence_status,evidence_snapshot_digest,
-                selector_version,evaluated_at,advisory_only)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,true)"#,
-        )
-        .bind(company_id)
-        .bind(slate_id)
-        .bind(candidate.task_id)
-        .bind((index + 1) as i16)
-        .bind(index == selected_index)
-        .bind(&candidate.agent_ref)
-        .bind(candidate.score)
-        .bind(SqlxJson(components))
-        .bind(digest)
-        .bind(SqlxJson(json!(candidate.required_skills)))
-        .bind(SqlxJson(json!(candidate.matched_skills)))
-        .bind(&candidate.capability_fit)
-        .bind(&candidate.bead_evidence.status)
-        .bind(&candidate.bead_evidence.snapshot_digest)
-        .bind(candidate.selector_version)
-        .bind(candidate.evaluated_at)
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    let returned_count = candidates.len() as i16;
-    sqlx::query(
-        r#"INSERT INTO company_flywheel_selection_slates
-           (id,company_id,decision_id,selected_task_id,selected_rank,
-            selector_version,evaluated_at,eligible_candidate_count,
-            returned_candidate_count,advisory_only)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true)"#,
-    )
-    .bind(slate_id)
-    .bind(company_id)
-    .bind(decision_id)
-    .bind(selected_task_id)
-    .bind((selected_index + 1) as i16)
-    .bind(selector_version)
-    .bind(evaluated_at)
-    // The selector returns only eligible candidates. This is the exact,
-    // bounded eligible/returned denominator, not an uncapped frontier claim.
-    .bind(candidates.len() as i32)
-    .bind(returned_count)
-    .execute(&mut **tx)
-    .await?;
-    Ok(slate_id)
 }
 
 async fn load_window(

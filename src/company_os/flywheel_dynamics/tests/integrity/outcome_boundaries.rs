@@ -36,29 +36,19 @@ async fn applied_claim(
     .fetch_one(pool)
     .await
     .unwrap();
-    let operation_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_bead_outbox_operations(
-               company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-               status,receipt_id,created_by)
-           VALUES($1,$2,$3,'claim',$4,$5,'applied',$6,'test') RETURNING id"#,
+    let operation_id = super::super::settled_outbox_fixture(
+        pool,
+        company_id,
+        task_id,
+        bead_id,
+        "claim",
+        key,
+        &format!("hash-{key}"),
+        receipt_id,
+        "applied",
+        applied_at,
     )
-    .bind(company_id)
-    .bind(bead_id)
-    .bind(task_id)
-    .bind(key)
-    .bind(format!("hash-{key}"))
-    .bind(receipt_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at) VALUES($1,0,'applied',$2)",
-    )
-    .bind(operation_id)
-    .bind(applied_at)
-    .execute(pool)
-    .await
-    .unwrap();
+    .await;
     if let Some(decision_key) = decision_key {
         let decision_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_flywheel_selection_decisions WHERE company_id=$1 AND idempotency_key=$2",

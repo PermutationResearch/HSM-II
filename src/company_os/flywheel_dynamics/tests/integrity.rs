@@ -49,28 +49,19 @@ async fn apply_selection_claim(
     .fetch_one(pool)
     .await
     .unwrap();
-    let operation_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_bead_outbox_operations(
-               company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-               status,receipt_id,created_by)
-           VALUES($1,$2,$3,'claim',$4,$5,'applied',$6,'test') RETURNING id"#,
+    let operation_id = super::settled_outbox_fixture(
+        pool,
+        company_id,
+        task_id,
+        bead_id,
+        "claim",
+        &format!("claim-{decision_key}"),
+        &format!("hash-{decision_key}"),
+        receipt_id,
+        "applied",
+        Utc::now(),
     )
-    .bind(company_id)
-    .bind(bead_id)
-    .bind(task_id)
-    .bind(format!("claim-{decision_key}"))
-    .bind(format!("hash-{decision_key}"))
-    .bind(receipt_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'applied')",
-    )
-    .bind(operation_id)
-    .execute(pool)
-    .await
-    .unwrap();
+    .await;
     sqlx::query("INSERT INTO company_flywheel_claim_handoffs(decision_id,company_id,operation_id) VALUES($1,$2,$3)")
         .bind(decision_id).bind(company_id).bind(operation_id).execute(pool).await.unwrap();
 }
@@ -191,7 +182,7 @@ async fn outcomes_require_exact_applied_handoff_bead_and_nonoverlapping_claim_wi
     complete_bead(&pool, company_id, tasks[0], "bead-positive", "success").await;
     apply_selection_claim(&pool, company_id, tasks[1], "cross", "bead-selected").await;
     complete_bead(&pool, company_id, tasks[1], "bead-other", "error").await;
-    apply_selection_claim(&pool, company_id, tasks[2], "repeat-old", "bead-repeat").await;
+    apply_selection_claim(&pool, company_id, tasks[2], "repeat-old", "bead-repeat-old").await;
     apply_selection_claim(&pool, company_id, tasks[2], "repeat-new", "bead-repeat").await;
     complete_bead(&pool, company_id, tasks[2], "bead-repeat", "error").await;
 

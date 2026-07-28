@@ -1,0 +1,513 @@
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::types::BigDecimal;
+use std::collections::BTreeSet;
+use std::str::FromStr;
+use uuid::Uuid;
+
+pub(crate) const EXPLORATION_POLICY_VERSION: &str = "hsm.flywheel.exploration-policy.v1";
+pub(crate) const FEATURE_SCHEMA_VERSION: &str = "hsm.flywheel.exploration-features.v1";
+pub(crate) const ACTION_IDENTITY_VERSION: &str = "hsm.flywheel.task-choice.uuid.v1";
+pub(crate) const RNG_ALGORITHM: &str = "sha256-counter-v1";
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProposedPropensity {
+    pub task_id: Uuid,
+    pub rank: i16,
+    pub probability: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExplorationProposal {
+    pub company_id: Uuid,
+    pub policy_version: String,
+    pub feature_schema_version: String,
+    pub action_identity_version: String,
+    pub policy_body: Value,
+    pub policy_hash: String,
+    pub expires_at: DateTime<Utc>,
+    pub assignment_mode: String,
+    pub rng_algorithm: Option<String>,
+    pub rng_seed: Option<String>,
+    pub rng_draw: Option<String>,
+    pub propensities: Vec<ProposedPropensity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EffectivePropensity {
+    pub task_id: Uuid,
+    pub rank: i16,
+    pub probability: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EffectiveExplorationAssignment {
+    pub policy_version: String,
+    pub feature_schema_version: String,
+    pub action_identity_version: String,
+    pub policy_snapshot: Value,
+    pub policy_hash: String,
+    pub assignment_mode: String,
+    pub fallback_reason: Option<String>,
+    pub rng_algorithm: Option<String>,
+    pub rng_seed: Option<String>,
+    pub rng_draw: Option<String>,
+    pub expires_at: DateTime<Utc>,
+    pub operator_response: String,
+    pub propensities: Vec<EffectivePropensity>,
+}
+
+fn sha256_hex(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn is_lower_hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+pub(crate) fn policy_hash(policy_body: &Value) -> String {
+    sha256_hex(&policy_body.to_string())
+}
+
+/// Canonical `sha256-counter-v1` draw. The first 56 digest bits are scaled
+/// down to an exact 18-place decimal in [0,1). The digest binds the supplied
+/// seed to the tenant, selected action, ordered immutable slate, context, and
+/// policy so a seed/draw pair cannot be replayed against another decision.
+pub(crate) fn rng_draw_for_evidence(
+    company_id: Uuid,
+    selected_task_id: Uuid,
+    candidates: &[Uuid],
+    context_digest: &str,
+    policy_digest: &str,
+    seed: &str,
+) -> Option<String> {
+    if candidates.is_empty()
+        || !is_lower_hex_digest(context_digest)
+        || !is_lower_hex_digest(policy_digest)
+        || !is_lower_hex_digest(seed)
+    {
+        return None;
+    }
+    let candidate_identity = candidates
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let binding = format!(
+        "hsm.flywheel.sha256-counter-v1\ncompany_id={company_id}\nselected_task_id={selected_task_id}\ncontext_digest={context_digest}\npolicy_hash={policy_digest}\nseed={seed}\ncandidates={candidate_identity}"
+    );
+    let digest = Sha256::digest(binding.as_bytes());
+    let counter = digest[..7]
+        .iter()
+        .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+    const SCALE: u128 = 1_000_000_000_000_000_000;
+    const COUNTER_SPACE: u128 = 1_u128 << 56;
+    let scaled = u128::from(counter) * SCALE / COUNTER_SPACE;
+    Some(format!("0.{scaled:018}"))
+}
+
+fn deterministic_shadow(
+    candidates: &[Uuid],
+    selected_task_id: Uuid,
+    decision_time: DateTime<Utc>,
+    reason: &str,
+) -> EffectiveExplorationAssignment {
+    let body = json!({
+        "schema": EXPLORATION_POLICY_VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "action_identity_version": ACTION_IDENTITY_VERSION,
+        "mode": "deterministic_shadow",
+        "exploration_enabled": false,
+    });
+    EffectiveExplorationAssignment {
+        policy_version: EXPLORATION_POLICY_VERSION.into(),
+        feature_schema_version: FEATURE_SCHEMA_VERSION.into(),
+        action_identity_version: ACTION_IDENTITY_VERSION.into(),
+        policy_snapshot: body.clone(),
+        policy_hash: policy_hash(&body),
+        assignment_mode: "deterministic_shadow".into(),
+        fallback_reason: Some(reason.into()),
+        rng_algorithm: None,
+        rng_seed: None,
+        rng_draw: None,
+        expires_at: decision_time + Duration::hours(24),
+        operator_response: "not_requested_shadow_only".into(),
+        propensities: candidates
+            .iter()
+            .enumerate()
+            .map(|(index, task_id)| EffectivePropensity {
+                task_id: *task_id,
+                rank: (index + 1) as i16,
+                probability: if *task_id == selected_task_id {
+                    "1.000000000000000000".into()
+                } else {
+                    "0.000000000000000000".into()
+                },
+                selected: *task_id == selected_task_id,
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn evaluate_assignment(
+    company_id: Uuid,
+    selected_task_id: Uuid,
+    candidates: &[Uuid],
+    context_digest: &str,
+    decision_time: DateTime<Utc>,
+    proposal: Option<&ExplorationProposal>,
+) -> EffectiveExplorationAssignment {
+    let fallback =
+        |reason: &str| deterministic_shadow(candidates, selected_task_id, decision_time, reason);
+    if candidates.is_empty()
+        || !candidates.contains(&selected_task_id)
+        || candidates.iter().copied().collect::<BTreeSet<_>>().len() != candidates.len()
+    {
+        return fallback("invalid_candidate_slate");
+    }
+    let Some(proposal) = proposal else {
+        return fallback("exploration_disabled");
+    };
+    if proposal.company_id != company_id {
+        return fallback("cross_tenant_policy");
+    }
+    if proposal.expires_at <= decision_time {
+        return fallback("stale_policy");
+    }
+    if proposal.action_identity_version != ACTION_IDENTITY_VERSION {
+        return fallback("identity_version_mismatch");
+    }
+    if proposal.policy_version != EXPLORATION_POLICY_VERSION {
+        return fallback("policy_version_mismatch");
+    }
+    if proposal.feature_schema_version != FEATURE_SCHEMA_VERSION {
+        return fallback("feature_schema_version_mismatch");
+    }
+    if proposal.policy_body.get("schema").and_then(Value::as_str)
+        != Some(proposal.policy_version.as_str())
+        || proposal
+            .policy_body
+            .get("feature_schema_version")
+            .and_then(Value::as_str)
+            != Some(proposal.feature_schema_version.as_str())
+        || proposal
+            .policy_body
+            .get("action_identity_version")
+            .and_then(Value::as_str)
+            != Some(proposal.action_identity_version.as_str())
+        || proposal.policy_body.get("mode").and_then(Value::as_str)
+            != Some(proposal.assignment_mode.as_str())
+    {
+        return fallback("policy_snapshot_mismatch");
+    }
+    if proposal.policy_hash != policy_hash(&proposal.policy_body) {
+        return fallback("policy_hash_mismatch");
+    }
+    let Some(seed) = proposal.rng_seed.as_deref() else {
+        return fallback("unverifiable_randomness");
+    };
+    let expected_draw = rng_draw_for_evidence(
+        company_id,
+        selected_task_id,
+        candidates,
+        context_digest,
+        &proposal.policy_hash,
+        seed,
+    );
+    if proposal.assignment_mode != "randomized_shadow"
+        || proposal.rng_algorithm.as_deref() != Some(RNG_ALGORITHM)
+        || proposal.rng_draw.as_deref() != expected_draw.as_deref()
+    {
+        return fallback("unverifiable_randomness");
+    }
+    let zero = BigDecimal::from(0);
+    let one = BigDecimal::from(1);
+    let draw = proposal
+        .rng_draw
+        .as_deref()
+        .and_then(|value| BigDecimal::from_str(value).ok());
+    if !draw
+        .as_ref()
+        .is_some_and(|value| value >= &zero && value < &one)
+    {
+        return fallback("unverifiable_randomness");
+    }
+    if proposal.propensities.len() != candidates.len() {
+        return fallback("malformed_propensities");
+    }
+    let mut seen = BTreeSet::new();
+    let mut sum = BigDecimal::from(0);
+    let mut selected_support = None;
+    let mut effective = Vec::with_capacity(candidates.len());
+    let mut cumulative = BigDecimal::from(0);
+    let mut drawn_task_id = None;
+    let draw = draw.expect("validated draw");
+    for (index, expected_task_id) in candidates.iter().enumerate() {
+        let Some(candidate) = proposal.propensities.get(index) else {
+            return fallback("malformed_propensities");
+        };
+        let decimal_shape_is_bounded =
+            candidate
+                .probability
+                .split_once('.')
+                .is_some_and(|(whole, fraction)| {
+                    matches!(whole, "0" | "1")
+                        && fraction.len() == 18
+                        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+                });
+        let parsed = BigDecimal::from_str(&candidate.probability).ok();
+        if candidate.task_id != *expected_task_id
+            || candidate.rank != (index + 1) as i16
+            || !seen.insert(candidate.task_id)
+            || !decimal_shape_is_bounded
+            || !parsed
+                .as_ref()
+                .is_some_and(|value| value >= &zero && value <= &one)
+        {
+            return fallback("malformed_propensities");
+        }
+        let parsed = parsed.expect("validated decimal");
+        sum += parsed.clone();
+        cumulative += parsed.clone();
+        if drawn_task_id.is_none() && draw < cumulative {
+            drawn_task_id = Some(candidate.task_id);
+        }
+        let selected = candidate.task_id == selected_task_id;
+        if selected {
+            selected_support = Some(parsed.clone());
+        }
+        effective.push(EffectivePropensity {
+            task_id: candidate.task_id,
+            rank: candidate.rank,
+            probability: candidate.probability.clone(),
+            selected,
+        });
+    }
+    let tolerance = BigDecimal::from_str("0.000000000001").expect("constant decimal");
+    let delta = if sum >= one {
+        sum - BigDecimal::from(1)
+    } else {
+        BigDecimal::from(1) - sum
+    };
+    if delta > tolerance
+        || !selected_support.is_some_and(|value| value > zero)
+        || drawn_task_id != Some(selected_task_id)
+    {
+        return fallback("malformed_propensities");
+    }
+
+    EffectiveExplorationAssignment {
+        policy_version: proposal.policy_version.clone(),
+        feature_schema_version: proposal.feature_schema_version.clone(),
+        action_identity_version: proposal.action_identity_version.clone(),
+        policy_snapshot: proposal.policy_body.clone(),
+        policy_hash: proposal.policy_hash.clone(),
+        assignment_mode: proposal.assignment_mode.clone(),
+        fallback_reason: None,
+        rng_algorithm: proposal.rng_algorithm.clone(),
+        rng_seed: proposal.rng_seed.clone(),
+        rng_draw: proposal.rng_draw.clone(),
+        expires_at: proposal.expires_at,
+        operator_response: "not_requested_shadow_only".into(),
+        propensities: effective,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_proposal(
+        company_id: Uuid,
+        candidates: &[Uuid],
+        context_digest: &str,
+        decision_time: DateTime<Utc>,
+    ) -> ExplorationProposal {
+        let body = json!({
+            "schema": EXPLORATION_POLICY_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "action_identity_version": ACTION_IDENTITY_VERSION,
+            "mode": "randomized_shadow",
+        });
+        let policy_digest = policy_hash(&body);
+        let seed = (0..16)
+            .map(|digit| format!("{digit:x}").repeat(64))
+            .find(|seed| {
+                rng_draw_for_evidence(
+                    company_id,
+                    candidates[0],
+                    candidates,
+                    context_digest,
+                    &policy_digest,
+                    seed,
+                )
+                .and_then(|draw| draw.parse::<f64>().ok())
+                .is_some_and(|draw| draw < 0.9)
+            })
+            .expect("one deterministic seed must select the first 0.9 bucket");
+        let rng_draw = rng_draw_for_evidence(
+            company_id,
+            candidates[0],
+            candidates,
+            context_digest,
+            &policy_digest,
+            &seed,
+        )
+        .expect("valid bound RNG evidence");
+        ExplorationProposal {
+            company_id,
+            policy_version: EXPLORATION_POLICY_VERSION.into(),
+            feature_schema_version: FEATURE_SCHEMA_VERSION.into(),
+            action_identity_version: ACTION_IDENTITY_VERSION.into(),
+            policy_hash: policy_digest,
+            policy_body: body,
+            expires_at: decision_time + Duration::hours(1),
+            assignment_mode: "randomized_shadow".into(),
+            rng_algorithm: Some(RNG_ALGORITHM.into()),
+            rng_seed: Some(seed),
+            rng_draw: Some(rng_draw),
+            propensities: vec![
+                ProposedPropensity {
+                    task_id: candidates[0],
+                    rank: 1,
+                    probability: "0.900000000000000000".into(),
+                },
+                ProposedPropensity {
+                    task_id: candidates[1],
+                    rank: 2,
+                    probability: "0.100000000000000000".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn exploration_invalid_inputs_fail_to_deterministic_shadow() {
+        let company_id = Uuid::new_v4();
+        let candidates = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let context_digest = "c".repeat(64);
+        let decision_time = Utc::now();
+
+        let mut malformed = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        malformed.propensities[1].probability = "0.200000000000000000".into();
+        let mut cross_tenant =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        cross_tenant.company_id = Uuid::new_v4();
+        let mut stale = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        stale.expires_at = decision_time;
+        let mut wrong_identity =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        wrong_identity.action_identity_version = "mutable-name.v0".into();
+        let mut unverifiable =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        unverifiable.policy_hash = "0".repeat(64);
+        let mut mismatched_snapshot =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        mismatched_snapshot.policy_body["action_identity_version"] = json!("mutable-name.v0");
+        mismatched_snapshot.policy_hash = policy_hash(&mismatched_snapshot.policy_body);
+
+        for (proposal, expected) in [
+            (malformed, "malformed_propensities"),
+            (cross_tenant, "cross_tenant_policy"),
+            (stale, "stale_policy"),
+            (wrong_identity, "identity_version_mismatch"),
+            (unverifiable, "policy_hash_mismatch"),
+            (mismatched_snapshot, "policy_snapshot_mismatch"),
+        ] {
+            let assignment = evaluate_assignment(
+                company_id,
+                candidates[0],
+                &candidates,
+                &context_digest,
+                decision_time,
+                Some(&proposal),
+            );
+            assert_eq!(assignment.assignment_mode, "deterministic_shadow");
+            assert_eq!(assignment.fallback_reason.as_deref(), Some(expected));
+            assert_eq!(assignment.operator_response, "not_requested_shadow_only");
+            assert_eq!(
+                assignment.propensities[0].probability,
+                "1.000000000000000000"
+            );
+            assert_eq!(
+                assignment.propensities[1].probability,
+                "0.000000000000000000"
+            );
+        }
+    }
+
+    #[test]
+    fn exploration_valid_shadow_policy_preserves_exact_propensities_and_rng_evidence() {
+        let company_id = Uuid::new_v4();
+        let candidates = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let context_digest = "c".repeat(64);
+        let decision_time = Utc::now();
+        let proposal = valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        let assignment = evaluate_assignment(
+            company_id,
+            candidates[0],
+            &candidates,
+            &context_digest,
+            decision_time,
+            Some(&proposal),
+        );
+        assert_eq!(assignment.assignment_mode, "randomized_shadow");
+        assert_eq!(assignment.fallback_reason, None);
+        assert_eq!(
+            assignment.rng_algorithm.as_deref(),
+            Some("sha256-counter-v1")
+        );
+        assert_eq!(assignment.rng_seed.as_deref(), proposal.rng_seed.as_deref());
+        assert_eq!(assignment.rng_draw.as_deref(), proposal.rng_draw.as_deref());
+        assert_eq!(assignment.policy_hash, proposal.policy_hash);
+        assert_eq!(assignment.policy_snapshot, proposal.policy_body);
+        assert_eq!(
+            assignment.propensities[0].probability,
+            "0.900000000000000000"
+        );
+        assert_eq!(
+            assignment.propensities[1].probability,
+            "0.100000000000000000"
+        );
+        assert!(assignment.propensities[0].selected);
+        assert!(!assignment.propensities[1].selected);
+    }
+
+    #[test]
+    fn exploration_rejects_noncanonical_or_contradictory_rng_evidence() {
+        let company_id = Uuid::new_v4();
+        let candidates = vec![Uuid::new_v4(), Uuid::new_v4()];
+        let context_digest = "c".repeat(64);
+        let decision_time = Utc::now();
+
+        let mut uppercase_seed =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        uppercase_seed.rng_seed = Some("A".repeat(64));
+        let mut contradictory_seed =
+            valid_proposal(company_id, &candidates, &context_digest, decision_time);
+        contradictory_seed.rng_seed = Some("b".repeat(64));
+
+        for proposal in [uppercase_seed, contradictory_seed] {
+            let assignment = evaluate_assignment(
+                company_id,
+                candidates[0],
+                &candidates,
+                &context_digest,
+                decision_time,
+                Some(&proposal),
+            );
+            assert_eq!(assignment.assignment_mode, "deterministic_shadow");
+            assert_eq!(
+                assignment.fallback_reason.as_deref(),
+                Some("unverifiable_randomness")
+            );
+            assert!(assignment.rng_seed.is_none());
+            assert!(assignment.rng_draw.is_none());
+        }
+    }
+}
