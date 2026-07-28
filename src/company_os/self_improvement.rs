@@ -22,6 +22,10 @@ use super::work_package_governance::{
     SCOPE_SELF_IMPROVEMENT,
 };
 
+mod failure_recording;
+pub(crate) use failure_recording::record_published_feedback_failure_tx;
+pub use failure_recording::{record_failure_event, FailureInput};
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -118,16 +122,6 @@ struct FailureRow {
     id: Uuid,
     failure_class: String,
     evidence: SqlxJson<Value>,
-}
-
-pub struct FailureInput<'a> {
-    pub run_id: Option<Uuid>,
-    pub task_id: Option<Uuid>,
-    pub company_agent_id: Option<Uuid>,
-    pub status: &'a str,
-    pub summary: Option<&'a str>,
-    pub meta: Option<&'a Value>,
-    pub source: &'a str,
 }
 
 fn flag_value(value: Option<&str>, default_on: bool) -> bool {
@@ -253,109 +247,6 @@ fn classify_failure(
             "summary_excerpt": summary.unwrap_or("").chars().take(240).collect::<String>(),
         }),
     ))
-}
-
-pub async fn record_failure_event(
-    pool: &PgPool,
-    company_id: Uuid,
-    input: FailureInput<'_>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let recorded = record_failure_event_tx(&mut tx, company_id, input).await?;
-    tx.commit().await?;
-    Ok(recorded)
-}
-
-pub(crate) async fn record_failure_event_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    company_id: Uuid,
-    input: FailureInput<'_>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    if !env_flag("HSM_SELF_IMPROVEMENT_TELEMETRY", true) {
-        return Ok(None);
-    }
-    let Some((failure_class, confidence, evidence)) =
-        classify_failure(input.status, input.summary, input.meta)
-    else {
-        return Ok(None);
-    };
-    if let Some(run_id) = input.run_id {
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM run_failure_events
-                   WHERE company_id = $1 AND run_id = $2 AND source = $3
-               )"#,
-        )
-        .bind(company_id)
-        .bind(run_id)
-        .bind(input.source)
-        .fetch_one(&mut **tx)
-        .await?;
-        if exists {
-            return Ok(None);
-        }
-    }
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO run_failure_events
-           (company_id, run_id, task_id, company_agent_id, source, failure_class, confidence, evidence)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(input.run_id)
-    .bind(input.task_id)
-    .bind(input.company_agent_id)
-    .bind(input.source)
-    .bind(failure_class)
-    .bind(confidence)
-    .bind(SqlxJson(evidence))
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(Some(id))
-}
-
-/// Record the blocker-derived failure that becomes visible only when an exact
-/// task-bound run is published. The database function revalidates the
-/// terminal run and persisted blocker and owns the INSERT, so executor and
-/// reconciler lanes never receive raw failure-ledger mutation authority.
-pub(crate) async fn record_published_feedback_failure_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    company_id: Uuid,
-    input: FailureInput<'_>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    if !env_flag("HSM_SELF_IMPROVEMENT_TELEMETRY", true) {
-        return Ok(None);
-    }
-    let Some((failure_class, confidence, evidence)) =
-        classify_failure(input.status, input.summary, input.meta)
-    else {
-        return Ok(None);
-    };
-    let Some(run_id) = input.run_id else {
-        return Err(sqlx::Error::Protocol(
-            "published feedback failure requires a run id".into(),
-        ));
-    };
-    let Some(task_id) = input.task_id else {
-        return Err(sqlx::Error::Protocol(
-            "published feedback failure requires a task id".into(),
-        ));
-    };
-    let id: Uuid = sqlx::query_scalar(
-        r#"SELECT company_record_published_feedback_failure(
-               $1,$2,$3,$4,$5,$6,$7
-           )"#,
-    )
-    .bind(company_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(input.company_agent_id)
-    .bind(failure_class)
-    .bind(confidence)
-    .bind(SqlxJson(evidence))
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(Some(id))
 }
 
 #[derive(Deserialize)]

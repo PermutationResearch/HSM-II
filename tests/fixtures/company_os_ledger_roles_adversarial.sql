@@ -49,6 +49,13 @@ INSERT INTO agent_runs(id,company_id,task_id,status,external_system)
 VALUES ('97000000-0000-0000-0000-000000000001',
         '91000000-0000-0000-0000-000000000002',
         '92000000-0000-0000-0000-000000000003','settlement_pending','fixture');
+INSERT INTO agent_runs(id,company_id,task_id,status,external_system,summary)
+VALUES ('97000000-0000-0000-0000-000000000002',
+        '91000000-0000-0000-0000-000000000002',
+        '92000000-0000-0000-0000-000000000002','error','fixture','connection timed out');
+INSERT INTO agent_runs(id,company_id,status,external_system)
+VALUES ('97000000-0000-0000-0000-000000000003',
+        '91000000-0000-0000-0000-000000000002','running','fixture');
 INSERT INTO governance_events(
     id,company_id,actor,action,subject_type,subject_id,payload,severity,origin
 ) VALUES (

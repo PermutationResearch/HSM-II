@@ -61,7 +61,9 @@ async fn blocker_feedback_defers_learning_until_the_run_is_published(pool: sqlx:
         .execute(&pool)
         .await
         .expect("publish run for regression");
-    let mut publication = pool.begin().await.expect("begin publication");
+    let mut publication = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+        .await
+        .expect("begin tenant-scoped publication");
     feedback_learning::derive_for_published_run_tx(&mut publication, company_id, run_id)
         .await
         .expect("derive the original persisted blocker");

@@ -633,12 +633,14 @@ async fn patch_agent_run(
     let requested_mutation =
         status_upd.is_some() || summary_upd.is_some() || meta_upd.is_some() || finished;
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let current: Option<(Option<Uuid>, String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT task_id,status,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
@@ -803,11 +805,29 @@ async fn post_run_feedback(
         .unwrap_or("comment")
         .to_string();
 
-    let task_id: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT task_id FROM agent_runs WHERE id = $1 AND company_id = $2")
-            .bind(run_id)
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?;
+    let feedback_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT company_runtime_append_run_feedback($1,$2,$3,$4,$5,$6,$7)")
             .bind(company_id)
-            .fetch_optional(pool)
+            .bind(run_id)
+            .bind(body.step_index)
+            .bind(
+                body.step_external_id
+                    .as_ref()
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty()),
+            )
+            .bind(actor)
+            .bind(&kind)
+            .bind(text)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| {
                 (
@@ -815,80 +835,20 @@ async fn post_run_feedback(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-    let Some(task_id) = task_id else {
+    let Some(feedback_id) = feedback_id else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "run not found" })),
         ));
     };
-
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if let Some(task_id) = task_id {
-        let task_exists: bool = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE",
-        )
-        .bind(company_id)
-        .bind(task_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?
-        .is_some();
-        if !task_exists {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "run task not found" })),
-            ));
-        }
-    }
-    let locked_task_id: Option<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT task_id FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(run_id)
-    .bind(company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    if locked_task_id != Some(task_id) {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "run task changed while posting feedback" })),
-        ));
-    }
-
     let row = sqlx::query_as::<_, FeedbackEventRow>(
-        r#"INSERT INTO run_feedback_events
-           (run_id, company_id, step_index, step_external_id, actor, kind, body)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, run_id, company_id, step_index, step_external_id, actor, kind, body, created_at::text, spawned_task_id"#,
+        r#"SELECT id,run_id,company_id,step_index,step_external_id,actor,kind,body,
+                  created_at::text,spawned_task_id
+             FROM run_feedback_events
+            WHERE company_id=$1 AND id=$2"#,
     )
-    .bind(run_id)
     .bind(company_id)
-    .bind(body.step_index)
-    .bind(
-        body.step_external_id
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-    )
-    .bind(actor)
-    .bind(&kind)
-    .bind(text)
+    .bind(feedback_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -935,12 +895,14 @@ async fn post_promote_feedback_to_task(
         ));
     }
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
 
     let event_ok: Option<(Uuid,)> = sqlx::query_as(
         r#"SELECT id FROM run_feedback_events
@@ -1010,20 +972,27 @@ async fn post_promote_feedback_to_task(
         )
     })?;
 
-    sqlx::query(
-        "UPDATE run_feedback_events SET spawned_task_id = $1 WHERE id = $2 AND company_id = $3",
-    )
-    .bind(row.id)
-    .bind(event_id)
-    .bind(company_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let feedback_bound: bool =
+        sqlx::query_scalar("SELECT company_runtime_bind_feedback_spawned_task($1,$2,$3,$4)")
+            .bind(company_id)
+            .bind(run_id)
+            .bind(event_id)
+            .bind(row.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    if !feedback_bound {
+        let _ = tx.rollback().await;
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "feedback event not found, wrong run, or already promoted" })),
+        ));
+    }
 
     let actor = row
         .owner_persona

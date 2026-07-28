@@ -31,6 +31,12 @@ OLD_CONSOLE="${TEST_ROOT}/hsm-console.previous"
 RUNTIME_LOG="${TEST_ROOT}/hsm-console.log"
 ROLLBACK_RUNTIME_LOG="${TEST_ROOT}/hsm-console.previous.log"
 ROLE_VALIDATION_LOG="${TEST_ROOT}/unsafe-role-validation.log"
+FEEDBACK_RESPONSE_FILE="${TEST_ROOT}/feedback-response.json"
+TERMINAL_FAILURE_RESPONSE_FILE="${TEST_ROOT}/terminal-failure-response.json"
+PROMOTION_FEEDBACK_RESPONSE_FILE="${TEST_ROOT}/promotion-feedback-response.json"
+PROMOTION_RESPONSE_FILE="${TEST_ROOT}/promotion-response.json"
+FEEDBACK_RACE_FIRST_LOG="${TEST_ROOT}/feedback-race-first.log"
+FEEDBACK_RACE_SECOND_LOG="${TEST_ROOT}/feedback-race-second.log"
 RUNTIME_PID=""
 RUNTIME_PORT="${HSM_LEDGER_ROLE_SMOKE_PORT:-48947}"
 ROLE_MIGRATION_PATH="migrations/20260728010000__company_ledger_roles_and_terminal_receipts.sql"
@@ -108,13 +114,18 @@ SQL
 
 MIGRATION_URL="postgresql://hsm_migration_probe@localhost/role_proof?host=${SOCKET_DIR}"
 
-# Before this Bead is committed, HEAD is the pre-cutover tree. Afterwards,
-# the committed parent is the rollback source. Validate that the selected ref
-# really excludes the role migration so the proof cannot silently build the
-# current binary as its supposed rollback target.
-PREVIOUS_SOURCE_REF="HEAD"
-if git -C "${ROOT_DIR}" cat-file -e "HEAD:${ROLE_MIGRATION_PATH}" 2>/dev/null; then
-  PREVIOUS_SOURCE_REF="HEAD^"
+# Before the role migration is committed, HEAD is the pre-cutover tree. After
+# it lands, use the parent of the exact migration-introduction commit rather
+# than HEAD^: later Gate 6/7 commits must not silently move the rollback source
+# forward across the cutover boundary.
+PREVIOUS_SOURCE_REF="${HSM_LEDGER_ROLE_PREVIOUS_REF:-}"
+if [[ -z "${PREVIOUS_SOURCE_REF}" ]]; then
+  ROLE_MIGRATION_COMMIT="$(git -C "${ROOT_DIR}" log --diff-filter=A --format=%H --max-count=1 HEAD -- "${ROLE_MIGRATION_PATH}")"
+  if [[ -n "${ROLE_MIGRATION_COMMIT}" ]]; then
+    PREVIOUS_SOURCE_REF="${ROLE_MIGRATION_COMMIT}^"
+  else
+    PREVIOUS_SOURCE_REF="HEAD"
+  fi
 fi
 if ! git -C "${ROOT_DIR}" rev-parse --verify --quiet "${PREVIOUS_SOURCE_REF}^{commit}" >/dev/null; then
   echo "error: previous source ref ${PREVIOUS_SOURCE_REF} does not resolve to a commit" >&2
@@ -282,7 +293,7 @@ if [[ "${BREAK_GLASS_PUBLISHED}" != "t" ]]; then
 fi
 
 RUNTIME_PROTECTED_DML_DENIED="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -d role_proof -q -tAc \
-  "SELECT bool_and(NOT has_table_privilege('hsm_company_runtime', protected.table_name, 'INSERT,UPDATE,DELETE')) FROM (VALUES ('bead_task_correlations'),('company_bead_outbox_operations'),('company_task_terminal_break_glass'),('company_terminal_receipts')) protected(table_name)")"
+  "SELECT bool_and(NOT has_table_privilege('hsm_company_runtime', protected.table_name, 'INSERT,UPDATE,DELETE')) FROM (VALUES ('bead_task_correlations'),('company_bead_outbox_operations'),('company_task_terminal_break_glass'),('company_terminal_receipts'),('run_feedback_events'),('run_failure_events')) protected(table_name)")"
 if [[ "${RUNTIME_PROTECTED_DML_DENIED}" != "t" ]]; then
   echo "error: runtime retained raw DML on protected authority evidence" >&2
   exit 1
@@ -299,6 +310,89 @@ for probe in \
     exit 1
   fi
 done
+
+# Every live capability is exercised through its real NOINHERIT LOGIN. None
+# may bypass the constrained feedback/failure functions with raw evidence DML.
+for lane_spec in \
+  "hsm_runtime_probe:hsm_company_runtime" \
+  "hsm_executor_probe:hsm_company_executor" \
+  "hsm_reconciler_probe:hsm_company_reconciler" \
+  "hsm_readonly_probe:hsm_company_readonly"; do
+  lane_login="${lane_spec%%:*}"
+  lane_role="${lane_spec##*:}"
+  for evidence_probe in \
+    "INSERT INTO run_feedback_events(run_id,company_id,actor,kind,body) VALUES('97000000-0000-0000-0000-000000000002','91000000-0000-0000-0000-000000000002','forged','blocker','forged')" \
+    "UPDATE run_feedback_events SET body='forged' WHERE company_id='91000000-0000-0000-0000-000000000002'" \
+    "DELETE FROM run_feedback_events WHERE company_id='91000000-0000-0000-0000-000000000002'" \
+    "INSERT INTO run_failure_events(company_id,run_id,source,failure_class) VALUES('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002','forged','reasoning_error')" \
+    "UPDATE run_failure_events SET evidence='{\"forged\":true}'::jsonb WHERE company_id='91000000-0000-0000-0000-000000000002'" \
+    "DELETE FROM run_failure_events WHERE company_id='91000000-0000-0000-0000-000000000002'"; do
+    if "${PG_BIN}/psql" -h "${SOCKET_DIR}" -U "${lane_login}" -d role_proof \
+      -v ON_ERROR_STOP=1 -c "BEGIN; SET ROLE ${lane_role}; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); ${evidence_probe}; COMMIT" >/dev/null 2>&1; then
+      echo "error: ${lane_role} retained raw feedback/failure evidence DML" >&2
+      exit 1
+    fi
+  done
+done
+
+TERMINAL_FAILURE_CREATED="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_runtime; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT company_runtime_record_terminal_run_failure('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002','92000000-0000-0000-0000-000000000002',NULL,'tool_runtime',0.90,'{\"probe\":\"ordinary-terminal\"}'::jsonb) IS NOT NULL; COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
+if [[ "${TERMINAL_FAILURE_CREATED}" != "t" ]]; then
+  echo "error: runtime constrained terminal-failure writer was not allowed" >&2
+  exit 1
+fi
+TERMINAL_FAILURE_REPLAY="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_runtime; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT company_runtime_record_terminal_run_failure('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002','92000000-0000-0000-0000-000000000002',NULL,'tool_runtime',0.90,'{\"probe\":\"ordinary-terminal\"}'::jsonb) IS NULL; COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
+if [[ "${TERMINAL_FAILURE_REPLAY}" != "t" ]]; then
+  echo "error: runtime constrained terminal-failure replay was not idempotent" >&2
+  exit 1
+fi
+
+# Force two transactions through the same feedback-derived failure writer.
+# The first holds the run lock after inserting; the second must wait, then see
+# and return the committed event rather than creating a duplicate.
+FEEDBACK_SEEDED="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -tAc "BEGIN; SET ROLE hsm_company_runtime; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT company_runtime_append_run_feedback('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002',NULL,NULL,'role-reviewer','blocker','forced concurrent derivation') IS NOT NULL; COMMIT" 2>/dev/null | grep -E '^(t|f)$' | tail -n 1)"
+if [[ "${FEEDBACK_SEEDED}" != "t" ]]; then
+  echo "error: runtime could not seed constrained blocker feedback for race proof" >&2
+  exit 1
+fi
+"${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -c "BEGIN; SET application_name='hsm-feedback-race-first'; SET ROLE hsm_company_runtime; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT company_record_published_feedback_failure('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002','92000000-0000-0000-0000-000000000002',NULL,'tool_runtime',0.90,'{\"probe\":\"feedback-race\"}'::jsonb); SELECT pg_sleep(2); COMMIT" >"${FEEDBACK_RACE_FIRST_LOG}" 2>&1 &
+FEEDBACK_RACE_FIRST_PID=$!
+FEEDBACK_RACE_READY=0
+for _ in $(seq 1 100); do
+  if [[ "$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -d role_proof -q -tAc "SELECT count(*)=1 FROM pg_stat_activity WHERE application_name='hsm-feedback-race-first' AND wait_event='PgSleep'")" == "t" ]]; then
+    FEEDBACK_RACE_READY=1
+    break
+  fi
+  sleep 0.05
+done
+if [[ "${FEEDBACK_RACE_READY}" != "1" ]]; then
+  echo "error: first feedback derivation did not reach the forced concurrency barrier" >&2
+  cat "${FEEDBACK_RACE_FIRST_LOG}" >&2 || true
+  wait "${FEEDBACK_RACE_FIRST_PID}" || true
+  exit 1
+fi
+"${PG_BIN}/psql" -h "${SOCKET_DIR}" -U hsm_runtime_probe -d role_proof \
+  -q -v ON_ERROR_STOP=1 -c "BEGIN; SET ROLE hsm_company_runtime; SELECT company_set_tenant_context('91000000-0000-0000-0000-000000000002'); SELECT company_record_published_feedback_failure('91000000-0000-0000-0000-000000000002','97000000-0000-0000-0000-000000000002','92000000-0000-0000-0000-000000000002',NULL,'tool_runtime',0.90,'{\"probe\":\"feedback-race\"}'::jsonb); COMMIT" >"${FEEDBACK_RACE_SECOND_LOG}" 2>&1 &
+FEEDBACK_RACE_SECOND_PID=$!
+if ! wait "${FEEDBACK_RACE_FIRST_PID}"; then
+  echo "error: first forced feedback derivation failed" >&2
+  cat "${FEEDBACK_RACE_FIRST_LOG}" >&2 || true
+  exit 1
+fi
+if ! wait "${FEEDBACK_RACE_SECOND_PID}"; then
+  echo "error: second forced feedback derivation failed" >&2
+  cat "${FEEDBACK_RACE_SECOND_LOG}" >&2 || true
+  exit 1
+fi
+FEEDBACK_RACE_COUNT="$("${PG_BIN}/psql" -h "${SOCKET_DIR}" -d role_proof -q -tAc \
+  "SELECT count(*) FROM run_failure_events WHERE company_id='91000000-0000-0000-0000-000000000002' AND run_id='97000000-0000-0000-0000-000000000002' AND source='feedback_blocker'")"
+if [[ "${FEEDBACK_RACE_COUNT}" != "1" ]]; then
+  echo "error: forced concurrent feedback derivation created ${FEEDBACK_RACE_COUNT} events" >&2
+  exit 1
+fi
 
 for task_probe in \
   "INSERT INTO tasks(company_id,title,state) VALUES('91000000-0000-0000-0000-000000000002','forged terminal task','done')" \
@@ -535,6 +629,55 @@ fi
 
 OWNER_HEADER="x-hsm-principal-token: role-proof-owner-token"
 EXECUTOR_HEADER="x-hsm-beads-outbox-executor: role-proof-executor-token"
+TERMINAL_FAILURE_STATUS="$(curl -sS -o "${TERMINAL_FAILURE_RESPONSE_FILE}" -w '%{http_code}' \
+  -X PATCH -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -d '{"status":"error","expected_status":"running","summary":"connection timeout in restored runtime","finished_at":true}' \
+  "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000003")"
+TERMINAL_FAILURE_HTTP="$(<"${TERMINAL_FAILURE_RESPONSE_FILE}")"
+if [[ "${TERMINAL_FAILURE_STATUS}" != "200" || "${TERMINAL_FAILURE_HTTP}" != *'"status":"error"'* ]]; then
+  echo "error: restored runtime could not consume the constrained terminal-failure writer" >&2
+  echo "status=${TERMINAL_FAILURE_STATUS} body=${TERMINAL_FAILURE_HTTP}" >&2
+  tail -n 80 "${RUNTIME_LOG}" >&2 || true
+  exit 1
+fi
+TERMINAL_FAILURES="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d role_restore -q -tAc \
+  "SELECT count(*) FROM run_failure_events WHERE company_id='91000000-0000-0000-0000-000000000002' AND run_id='97000000-0000-0000-0000-000000000003' AND source='run_terminal'")"
+if [[ "${TERMINAL_FAILURES}" != "1" ]]; then
+  echo "error: restored runtime terminal consumer did not derive exactly one constrained failure event" >&2
+  exit 1
+fi
+PROMOTION_FEEDBACK_STATUS="$(curl -sS -o "${PROMOTION_FEEDBACK_RESPONSE_FILE}" -w '%{http_code}' \
+  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -d '{"actor":"role-owner","body":"promote this exact feedback","kind":"comment"}' \
+  "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback")"
+if [[ "${PROMOTION_FEEDBACK_STATUS}" != "201" ]]; then
+  echo "error: restored runtime could not append promotion feedback" >&2
+  cat "${PROMOTION_FEEDBACK_RESPONSE_FILE}" >&2 || true
+  exit 1
+fi
+PROMOTION_FEEDBACK_ID="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d role_restore -q -tAc \
+  "SELECT id FROM run_feedback_events WHERE company_id='91000000-0000-0000-0000-000000000002' AND run_id='97000000-0000-0000-0000-000000000002' AND body='promote this exact feedback' ORDER BY created_at DESC,id DESC LIMIT 1")"
+if [[ -z "${PROMOTION_FEEDBACK_ID}" ]]; then
+  echo "error: restored runtime promotion feedback id was not persisted" >&2
+  exit 1
+fi
+PROMOTION_STATUS="$(curl -sS -o "${PROMOTION_RESPONSE_FILE}" -w '%{http_code}' \
+  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -d '{"title":"Promoted role proof task","specification":"exact constrained feedback promotion","owner_persona":"role-owner","priority":1}' \
+  "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback/${PROMOTION_FEEDBACK_ID}/promote-task")"
+PROMOTION_HTTP="$(<"${PROMOTION_RESPONSE_FILE}")"
+if [[ "${PROMOTION_STATUS}" != "201" || "${PROMOTION_HTTP}" != *'"title":"Promoted role proof task"'* ]]; then
+  echo "error: restored runtime could not consume the constrained feedback-promotion writer" >&2
+  echo "status=${PROMOTION_STATUS} body=${PROMOTION_HTTP}" >&2
+  tail -n 80 "${RUNTIME_LOG}" >&2 || true
+  exit 1
+fi
+PROMOTION_BOUND="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d role_restore -q -tAc \
+  "SELECT feedback.spawned_task_id=task.id AND task.source_run_id=feedback.run_id AND task.source_feedback_event_id=feedback.id FROM run_feedback_events feedback JOIN tasks task ON task.company_id=feedback.company_id AND task.id=feedback.spawned_task_id WHERE feedback.company_id='91000000-0000-0000-0000-000000000002' AND feedback.id='${PROMOTION_FEEDBACK_ID}'")"
+if [[ "${PROMOTION_BOUND}" != "t" ]]; then
+  echo "error: restored feedback promotion did not bind one exact task/event/run tuple" >&2
+  exit 1
+fi
 OUTBOX_LIST="$(curl -fsS -H "${OWNER_HEADER}" \
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/beads/outbox")"
 if [[ "${OUTBOX_LIST}" != *'94000000-0000-0000-0000-000000000001'* ]]; then
@@ -570,6 +713,23 @@ BREAK_GLASS_REPLAY_HTTP="$(curl -fsS -H 'content-type: application/json' -H "${O
   "http://127.0.0.1:${RUNTIME_PORT}/api/company/tasks/92000000-0000-0000-0000-000000000003/terminal-break-glass")"
 if [[ "${BREAK_GLASS_REPLAY_HTTP}" != *'"created":false'* ]]; then
   echo "error: restored two-pool HTTP break-glass replay was not authenticated and exact" >&2
+  exit 1
+fi
+FEEDBACK_STATUS="$(curl -sS -o "${FEEDBACK_RESPONSE_FILE}" -w '%{http_code}' \
+  -H 'content-type: application/json' -H "${OWNER_HEADER}" \
+  -d '{"actor":"role-owner","body":"connection timed out after published error","kind":"blocker"}' \
+  "http://127.0.0.1:${RUNTIME_PORT}/api/company/companies/91000000-0000-0000-0000-000000000002/agent-runs/97000000-0000-0000-0000-000000000002/feedback")"
+FEEDBACK_HTTP="$(<"${FEEDBACK_RESPONSE_FILE}")"
+if [[ "${FEEDBACK_STATUS}" != "201" || "${FEEDBACK_HTTP}" != *'"kind":"blocker"'* ]]; then
+  echo "error: restored runtime role could not append constrained run feedback" >&2
+  echo "status=${FEEDBACK_STATUS} body=${FEEDBACK_HTTP}" >&2
+  tail -n 80 "${RUNTIME_LOG}" >&2 || true
+  exit 1
+fi
+FEEDBACK_FAILURES="$(${PG_BIN}/psql -h "${RESTORE_SOCKET_DIR}" -d role_restore -q -tAc \
+  "SELECT count(*) FROM run_failure_events WHERE company_id='91000000-0000-0000-0000-000000000002' AND run_id='97000000-0000-0000-0000-000000000002' AND source='feedback_blocker'")"
+if [[ "${FEEDBACK_FAILURES}" != "1" ]]; then
+  echo "error: restored runtime feedback did not derive exactly one constrained failure event" >&2
   exit 1
 fi
 kill "${RUNTIME_PID}" >/dev/null 2>&1 || true
