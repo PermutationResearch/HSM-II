@@ -1,0 +1,15 @@
+[package]
+name = "hsm-executor-linux-sandbox"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+publish = false
+
+[[bin]]
+name = "hsm-executor-linux-sandbox"
+path = "src/main.rs"
+
+# This helper is packaged by services/executor rather than the root Rust
+# workspace. Keeping it standalone prevents a Linux-only release artifact from
+# becoming an implicit dependency of every root workspace check.
+[workspace]

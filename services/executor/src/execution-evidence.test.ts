@@ -151,19 +151,61 @@ test('reusing a finished execution id starts with fresh evidence', () => {
   assert.deepEqual(store.finish('exec-reuse', second.token), { toolResults: [] });
 });
 
-test('persists the sandbox attestation supplied at begin into finished evidence', () => {
+test('persists a runtime-confirmed sandbox attestation into finished and reloadable evidence', () => {
   const store = new ExecutionEvidenceStore();
   const attestation = { mechanism: 'seatbelt', profile: 'code-mode', enforced: true } as const;
-  const scope = store.begin('exec-sandbox', () => {}, attestation);
+  const scope = store.begin('exec-sandbox');
+  store.recordSandbox('exec-sandbox', scope.token, attestation);
   store.recordToolResult('exec-sandbox', scope.token, 'company_list_tasks', 'company_os', true);
-  assert.deepEqual(finish(store, 'exec-sandbox', scope.token), {
+  const expected = {
     toolResults: [{ tool: 'company_list_tasks', source: 'company_os', success: true }],
     sandbox: { mechanism: 'seatbelt', profile: 'code-mode', enforced: true },
-  });
+  };
+  assert.deepEqual(finish(store, 'exec-sandbox', scope.token), expected);
+  assert.deepEqual(store.get('exec-sandbox'), expected);
+});
+
+test('sandbox evidence is host-owned, single-assignment, and returned by copy', () => {
+  const store = new ExecutionEvidenceStore();
+  const scope = store.begin('exec-sandbox-owned');
+  const sandbox = { mechanism: 'landlock-seccomp', profile: 'read-only', enforced: true } as const;
+  store.recordSandbox('exec-sandbox-owned', scope.token, sandbox);
+  assert.throws(
+    () => store.recordSandbox('exec-sandbox-owned', scope.token, sandbox),
+    /sandbox already recorded/,
+  );
+  store.finish('exec-sandbox-owned', scope.token);
+  const loaded = store.get('exec-sandbox-owned');
+  assert.ok(loaded?.sandbox);
+  loaded.sandbox.enforced = false;
+  assert.equal(store.get('exec-sandbox-owned')?.sandbox?.enforced, true);
 });
 
 test('omits the sandbox field when no attestation is supplied', () => {
   const store = new ExecutionEvidenceStore();
   const scope = store.begin('exec-no-sandbox');
   assert.deepEqual(finish(store, 'exec-no-sandbox', scope.token), { toolResults: [] });
+});
+
+test('bounds retained completed evidence and refreshes a resumed execution id', () => {
+  const store = new ExecutionEvidenceStore({ maxCompleted: 2 });
+  for (const executionId of ['exec-oldest', 'exec-resumed', 'exec-newest']) {
+    const scope = store.begin(executionId);
+    store.finish(executionId, scope.token);
+  }
+  assert.equal(store.get('exec-oldest'), undefined);
+  assert.deepEqual(store.get('exec-resumed'), { toolResults: [] });
+
+  const resumed = store.begin('exec-resumed');
+  store.recordSandbox('exec-resumed', resumed.token, {
+    mechanism: 'landlock-seccomp',
+    profile: 'read-only',
+    enforced: true,
+  });
+  store.finish('exec-resumed', resumed.token);
+  assert.deepEqual(store.get('exec-resumed')?.sandbox, {
+    mechanism: 'landlock-seccomp',
+    profile: 'read-only',
+    enforced: true,
+  });
 });

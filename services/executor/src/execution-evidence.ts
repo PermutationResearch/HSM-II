@@ -37,19 +37,24 @@ interface ActiveExecutionEvidence extends ExecutionEvidence {
 interface ExecutionEvidenceLimits {
   maxToolResults?: number;
   maxSummaryChars?: number;
+  maxCompleted?: number;
 }
 
 const DEFAULT_MAX_TOOL_RESULTS = 128;
 const DEFAULT_MAX_SUMMARY_CHARS = 12_000;
+const DEFAULT_MAX_COMPLETED = 1_024;
 
 export class ExecutionEvidenceStore {
   private readonly active = new Map<string, ActiveExecutionEvidence>();
+  private readonly completed = new Map<string, ExecutionEvidence>();
   private readonly maxToolResults: number;
   private readonly maxSummaryChars: number;
+  private readonly maxCompleted: number;
 
   constructor(limits: ExecutionEvidenceLimits = {}) {
     this.maxToolResults = limits.maxToolResults ?? DEFAULT_MAX_TOOL_RESULTS;
     this.maxSummaryChars = limits.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS;
+    this.maxCompleted = limits.maxCompleted ?? DEFAULT_MAX_COMPLETED;
   }
 
   begin(
@@ -114,6 +119,14 @@ export class ExecutionEvidenceStore {
     this.finishToolCall(executionId, token, tool, source, success);
   }
 
+  recordSandbox(executionId: string, token: string, sandbox: SandboxAttestation): void {
+    const evidence = this.requireScope(executionId, token);
+    if (evidence.sandbox) {
+      throw new Error(`execution evidence sandbox already recorded: ${executionId}`);
+    }
+    evidence.sandbox = { ...sandbox };
+  }
+
   recordTerminal(executionId: string, token: string, summary: string): void {
     const evidence = this.requireScope(executionId, token);
     if (evidence.terminal) {
@@ -149,11 +162,19 @@ export class ExecutionEvidenceStore {
       throw new Error(`execution evidence tool call still in flight: ${executionId}`);
     }
     this.active.delete(executionId);
-    return {
+    const finished = {
       toolResults: evidence.toolResults.map((result) => ({ ...result })),
       ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
       ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
     };
+    this.completed.delete(executionId);
+    this.completed.set(executionId, finished);
+    while (this.completed.size > this.maxCompleted) {
+      const oldest = this.completed.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.completed.delete(oldest);
+    }
+    return this.cloneEvidence(finished);
   }
 
   abort(executionId: string, token: string): void {
@@ -167,6 +188,19 @@ export class ExecutionEvidenceStore {
 
   isActive(executionId: string): boolean {
     return this.active.has(executionId);
+  }
+
+  get(executionId: string): ExecutionEvidence | undefined {
+    const evidence = this.completed.get(executionId);
+    return evidence ? this.cloneEvidence(evidence) : undefined;
+  }
+
+  private cloneEvidence(evidence: ExecutionEvidence): ExecutionEvidence {
+    return {
+      toolResults: evidence.toolResults.map((result) => ({ ...result })),
+      ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
+      ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
+    };
   }
 
   private requireScope(executionId: string, token: string): ActiveExecutionEvidence {

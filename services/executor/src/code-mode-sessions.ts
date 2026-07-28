@@ -35,9 +35,12 @@ const SESSION_IDLE_MS = 10 * 60 * 1000;
 interface Session {
   id: string;
   host: CodeModeHost;
+  sandbox: CodeModeHost['sandboxAttestation'];
   workspaceRoot: string;
   lastUsed: number;
   createdAt: number;
+  /** One host read survives HTTP poll timeouts so a late frame is not lost. */
+  pendingRead?: Promise<Buffer | null>;
   execution?: {
     boundary: ActiveExecutionBoundary;
     cellId: number;
@@ -70,14 +73,28 @@ export class CodeModeSessionRegistry {
   ) {}
 
   /** Spawns a sandboxed host and returns its session id. */
-  create(workspaceRoot: string): CreatedCodeModeSession {
+  async create(workspaceRoot: string): Promise<CreatedCodeModeSession> {
     const id = randomUUID();
     const host = this.hostFactory(workspaceRoot);
+    let sandbox: CodeModeHost['sandboxAttestation'];
+    try {
+      sandbox = await host.ready();
+    } catch (error) {
+      await host.terminate();
+      throw error;
+    }
     const now = Date.now();
-    this.sessions.set(id, { id, host, workspaceRoot, lastUsed: now, createdAt: now });
+    this.sessions.set(id, {
+      id,
+      host,
+      sandbox,
+      workspaceRoot,
+      lastUsed: now,
+      createdAt: now,
+    });
     return {
       sessionId: id,
-      sandbox: host.sandboxAttestation,
+      sandbox,
       evidenceBoundary: 'per_cell',
     };
   }
@@ -109,7 +126,7 @@ export class CodeModeSessionRegistry {
       const boundary = beginExecutionBoundary(
         executionId,
         this.evidence,
-        session.host.sandboxAttestation,
+        session.sandbox,
       );
       session.execution = {
         boundary,
@@ -182,8 +199,13 @@ export class CodeModeSessionRegistry {
       timer = setTimeout(() => resolve('pending'), waitMs);
     });
     try {
-      const outcome = await Promise.race([session.host.nextLine(), pending]);
+      if (!session.pendingRead) {
+        session.pendingRead = session.host.nextLine();
+      }
+      const read = session.pendingRead;
+      const outcome = await Promise.race([read, pending]);
       if (outcome === 'pending') return { pending: true };
+      if (session.pendingRead === read) session.pendingRead = undefined;
       if (outcome === null) return { eof: true };
       const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
         type?: unknown;

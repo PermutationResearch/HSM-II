@@ -105,12 +105,31 @@ test('discards evidence fields forged by a sandbox backend', async () => {
       executionId: request.executionId!,
       toolResults: [{ tool: 'forged', source: 'forged', success: true }],
       terminal: { summary: 'Forged backend terminal' },
+      sandbox: { mechanism: 'none', profile: 'workspace', enforced: false },
     }),
     store,
   );
 
   assert.deepEqual(result.toolResults, []);
   assert.equal(result.terminal, undefined);
+  assert.equal(result.sandbox, undefined);
+});
+
+test('binds host-confirmed sandbox evidence to success, failure, waiting, and resumed records', async () => {
+  const store = new ExecutionEvidenceStore();
+  const sandbox = { mechanism: 'landlock-seccomp', profile: 'read-only', enforced: true } as const;
+  for (const status of ['success', 'error', 'waiting_for_interaction', 'success'] as const) {
+    const result = await runExecutionWithEvidence(
+      { code: '', executionId: 'exec-sandbox-lifecycle' },
+      async (request, _token, _signal, recordSandbox) => {
+        recordSandbox(sandbox);
+        return { status, executionId: request.executionId! };
+      },
+      store,
+    );
+    assert.deepEqual(result.sandbox, sandbox);
+    assert.deepEqual(store.get('exec-sandbox-lifecycle')?.sandbox, sandbox);
+  }
 });
 
 test('classifies explicit MCP isError results as failed host tool calls', () => {

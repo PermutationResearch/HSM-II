@@ -1,3 +1,5 @@
+import type { SandboxAttestation } from './kernel-sandbox.js';
+
 // ─── Execution types ─────────────────────────────────────────────────────────
 
 export interface ExecuteRequest {
@@ -41,6 +43,8 @@ export interface ExecuteResult {
   toolResults?: ExecuteToolResult[];
   /** Host-recorded terminal completion; never derived from stdout. */
   terminal?: ExecuteTerminal;
+  /** Host-recorded, runtime-confirmed kernel confinement for this execution. */
+  sandbox?: SandboxAttestation;
 }
 
 // ─── Shell execution (SmolVM-backed) ─────────────────────────────────────────

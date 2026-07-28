@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import type { CodeModeHost } from './code-mode-host.js';
+import { CodeModeHost } from './code-mode-host.js';
 import { CodeModeSessionRegistry } from './code-mode-sessions.js';
 import { ExecutionEvidenceStore } from './execution-evidence.js';
 import { routeRequiresExecutorControl } from './executor-control.js';
+
+const EXPECTED_KERNEL_MECHANISM = process.platform === 'linux'
+  ? 'landlock-seccomp'
+  : 'seatbelt';
 
 function workspace(): string {
   return mkdtempSync(join(tmpdir(), 'code-mode-session-'));
 }
 
-function create(registry: CodeModeSessionRegistry, root: string): string {
-  const created = registry.create(root);
+async function create(registry: CodeModeSessionRegistry, root: string): Promise<string> {
+  const created = await registry.create(root);
   assert.deepEqual(created.sandbox, {
-    mechanism: 'seatbelt',
+    mechanism: EXPECTED_KERNEL_MECHANISM,
     profile: 'code-mode',
     enforced: true,
   });
@@ -58,7 +62,7 @@ test('a session drives a real cell to completion over the registry', async () =>
   const root = workspace();
   const evidence = new ExecutionEvidenceStore();
   const registry = new CodeModeSessionRegistry(evidence);
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     registry.send(id, {
       type: 'execute',
@@ -80,7 +84,7 @@ test('a session drives a real cell to completion over the registry', async () =>
       executionId: `code-mode:${id}:1`,
       status: 'finished',
       toolResultCount: 0,
-      sandbox: { mechanism: 'seatbelt', profile: 'code-mode', enforced: true },
+      sandbox: { mechanism: EXPECTED_KERNEL_MECHANISM, profile: 'code-mode', enforced: true },
     });
     assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
   } finally {
@@ -89,11 +93,45 @@ test('a session drives a real cell to completion over the registry', async () =>
   }
 });
 
+test('Linux session creation fails closed before state or evidence when confirmation is missing', async () => {
+  const root = workspace();
+  const launcherRoot = mkdtempSync(join(tmpdir(), 'code-mode-unconfirmed-launcher-'));
+  const launcher = join(launcherRoot, 'hsm-executor-linux-sandbox');
+  writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  chmodSync(launcher, 0o700);
+  const previousLauncher = process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+  process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = launcher;
+  const evidence = new ExecutionEvidenceStore();
+  let evidenceBegins = 0;
+  const beginEvidence = evidence.begin.bind(evidence);
+  evidence.begin = (...args) => {
+    evidenceBegins += 1;
+    return beginEvidence(...args);
+  };
+  const registry = new CodeModeSessionRegistry(
+    evidence,
+    (workspaceRoot) => new CodeModeHost({ workspaceRoot, platform: 'linux' }),
+  );
+  try {
+    await assert.rejects(
+      () => registry.create(root),
+      /before (?:sandbox )?confirmation|before attestation confirmation/,
+    );
+    assert.equal(registry.size(), 0, 'an unconfirmed launcher must not create a session');
+    assert.equal(evidenceBegins, 0, 'an unconfirmed launcher must not create evidence');
+  } finally {
+    if (previousLauncher === undefined) delete process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
+    else process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = previousLauncher;
+    rmSync(launcherRoot, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('execute source is validated before a cell evidence scope or host write', async () => {
   const root = workspace();
   const evidence = new ExecutionEvidenceStore();
   const registry = new CodeModeSessionRegistry(evidence);
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     assert.throws(
       () => registry.send(id, {
@@ -126,7 +164,7 @@ test('execute source is validated before a cell evidence scope or host write', a
 test('the former arguments[10] require escape has no module or network authority', async () => {
   const root = workspace();
   const registry = new CodeModeSessionRegistry();
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     registry.send(id, {
       type: 'execute',
@@ -155,7 +193,7 @@ test('termination confirms child close before aborting active evidence', async (
   const root = workspace();
   const evidence = new ExecutionEvidenceStore();
   const registry = new CodeModeSessionRegistry(evidence);
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     assert.throws(
       () => registry.send(id, { type: 'tool_result', cell_id: 1, id: 1 }),
@@ -181,12 +219,13 @@ test('unconfirmed termination retains the session and active evidence', async ()
   const evidence = new ExecutionEvidenceStore();
   const host = {
     sandboxAttestation: {},
+    ready: async () => ({}),
     sendLine: () => {},
     nextLine: async () => null,
     terminate: async () => false,
   } as unknown as CodeModeHost;
   const registry = new CodeModeSessionRegistry(evidence, () => host);
-  const id = registry.create(root).sessionId;
+  const id = (await registry.create(root)).sessionId;
   try {
     registry.send(id, {
       type: 'execute',
@@ -204,10 +243,54 @@ test('unconfirmed termination retains the session and active evidence', async ()
   }
 });
 
+test('a protocol read survives a pending poll and delivers the late frame exactly once', async () => {
+  const root = workspace();
+  let resolveRead!: (line: Buffer) => void;
+  const delayedRead = new Promise<Buffer>((resolve) => {
+    resolveRead = resolve;
+  });
+  const host = {
+    sandboxAttestation: {
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    },
+    ready: async () => ({
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    }),
+    sendLine: () => {},
+    nextLine: () => delayedRead,
+    terminate: async () => true,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(new ExecutionEvidenceStore(), () => host);
+  const id = await create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute',
+      cell_id: 1,
+      source: 'text("late");',
+      tools: [],
+      stored: {},
+    });
+    assert.deepEqual(await registry.next(id, 1), { pending: true });
+    resolveRead(Buffer.from('{"type":"done","cell_id":1,"content":[]}'));
+    // Let the host read settle completely before the next HTTP poll. The
+    // session must retain the resolved frame, not merely the in-flight promise.
+    await new Promise((resolve) => setImmediate(resolve));
+    const outcome = await registry.next(id, 100);
+    assert.equal((outcome.line as Frame).type, 'done');
+  } finally {
+    await registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a nested tool call round-trips through send/next', async () => {
   const root = workspace();
   const registry = new CodeModeSessionRegistry();
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     registry.send(id, {
       type: 'execute',
@@ -239,7 +322,7 @@ test('a nested tool call round-trips through send/next', async () => {
 test('a quiet cell reports pending rather than holding the caller', async () => {
   const root = workspace();
   const registry = new CodeModeSessionRegistry();
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     const started = Date.now();
     const outcome = await registry.next(id, 200);
@@ -254,7 +337,7 @@ test('a quiet cell reports pending rather than holding the caller', async () => 
 test('terminate is idempotent and unknown sessions are rejected', async () => {
   const root = workspace();
   const registry = new CodeModeSessionRegistry();
-  const id = create(registry, root);
+  const id = await create(registry, root);
   try {
     assert.equal(registry.size(), 1);
     assert.equal(await registry.terminate(id), true);
@@ -270,7 +353,7 @@ test('terminate is idempotent and unknown sessions are rejected', async () => {
 test('idle sessions are reaped so hosts cannot leak', async () => {
   const root = workspace();
   const registry = new CodeModeSessionRegistry();
-  create(registry, root);
+  await create(registry, root);
   try {
     assert.equal(await registry.sweepIdle(Date.now()), 0, 'a fresh session survives');
     // Far past the idle budget.

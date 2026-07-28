@@ -20,6 +20,7 @@ export type ScopedExecute = (
   request: ExecuteRequest,
   evidenceToken: string,
   terminalSignal: AbortSignal,
+  recordSandbox: (sandbox: SandboxAttestation) => void,
 ) => Promise<ExecuteResult>;
 
 /**
@@ -82,7 +83,12 @@ export async function runExecutionWithEvidence(
     options.terminalAbortSupported === false ? null : () => terminalAbort.abort(),
   );
   try {
-    const result = await execute(scopedRequest, scope.token, terminalAbort.signal);
+    const result = await execute(
+      scopedRequest,
+      scope.token,
+      terminalAbort.signal,
+      (sandbox) => store.recordSandbox(executionId, scope.token, sandbox),
+    );
     if (result.executionId !== executionId) {
       throw new Error('executor executionId mismatch');
     }
@@ -90,11 +96,13 @@ export async function runExecutionWithEvidence(
     const {
       toolResults: _sandboxToolResults,
       terminal: _sandboxTerminal,
+      sandbox: _sandboxAttestation,
       ...baseResult
     } = result;
     return {
       ...baseResult,
       toolResults: evidence.toolResults,
+      ...(evidence.sandbox ? { sandbox: evidence.sandbox } : {}),
       ...(result.status === 'success' && evidence.terminal
         ? { terminal: evidence.terminal }
         : {}),

@@ -37,7 +37,6 @@ export const CODE_MODE_TERMINATION_TIMEOUT_MS = 2_000;
 export interface CodeModeHostOptions {
   nodeBin?: string;
   workspaceRoot: string;
-  env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Test seam; production always uses the exported hard limit. */
   maxSessionMs?: number;
@@ -53,7 +52,11 @@ export class CodeModeHostError extends Error {}
 /** One spawned, sandboxed code-mode host child. */
 export class CodeModeHost {
   private readonly child: ChildProcess;
-  readonly sandboxAttestation: KernelSandboxDecision['attestation'];
+  private confirmedSandboxAttestation: KernelSandboxDecision['attestation'] | undefined;
+  private readonly readiness: Promise<KernelSandboxDecision['attestation']>;
+  private resolveReadiness!: (attestation: KernelSandboxDecision['attestation']) => void;
+  private rejectReadiness!: (error: Error) => void;
+  private readinessSettled = false;
   private buffer: Buffer = Buffer.alloc(0);
   private readonly pendingLines: Buffer[] = [];
   private pendingBytes = 0;
@@ -81,6 +84,14 @@ export class CodeModeHost {
     this.closed = new Promise<void>((resolve) => {
       this.resolveClosed = resolve;
     });
+    this.readiness = new Promise((resolve, reject) => {
+      this.resolveReadiness = resolve;
+      this.rejectReadiness = reject;
+    });
+    // A direct CodeModeHost consumer may only use the protocol and never call
+    // ready(); retain a rejection handler while preserving the original
+    // promise for the session registry's fail-closed await.
+    void this.readiness.catch(() => {});
     const runtimeFile = realpathSync(
       fileURLToPath(new URL('./code-mode-runtime.mjs', import.meta.url)),
     );
@@ -105,15 +116,48 @@ export class CodeModeHost {
       profile: 'code-mode',
       platform: options.platform,
       unsandboxedOptOut: false,
+      attestationFd: (options.platform ?? process.platform) === 'linux' ? 3 : undefined,
     });
     const command = decision.command;
     const args = decision.args;
-    this.sandboxAttestation = decision.attestation;
+    const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
     this.child = spawn(command, args, {
       cwd: workspaceRoot,
-      env: options.env ?? { PATH: process.env.PATH ?? '' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // Never pass request-controlled loader/launcher environment. Code-mode
+      // cells receive capabilities through the protocol, not ambient env.
+      env: { PATH: process.env.PATH ?? '' },
+      stdio: linuxConfirmation
+        ? ['pipe', 'pipe', 'pipe', 'pipe']
+        : ['pipe', 'pipe', 'pipe'],
     });
+    this.child.on('spawn', () => {
+      if (!linuxConfirmation) this.confirmReady(decision.attestation);
+    });
+    if (linuxConfirmation) {
+      let confirmation = '';
+      const confirmationStream = this.child.stdio[3];
+      if (!confirmationStream) {
+        this.fail(new CodeModeHostError('Linux sandbox attestation pipe is unavailable'));
+        void this.terminate();
+      } else {
+        confirmationStream.on('data', (chunk: Buffer) => {
+          if (this.readinessSettled) return;
+          confirmation += chunk.toString('utf8');
+          const expected = 'landlock-seccomp\n';
+          if (!expected.startsWith(confirmation)) {
+            this.fail(new CodeModeHostError('Linux sandbox attestation was malformed'));
+            void this.terminate();
+          } else if (confirmation === expected) {
+            this.confirmReady(decision.attestation);
+          }
+        });
+        confirmationStream.on('end', () => {
+          if (!this.readinessSettled) {
+            this.fail(new CodeModeHostError('Linux sandbox ended before attestation confirmation'));
+          }
+        });
+      }
+    }
     this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
     // Always drain stderr. Model console output is intentionally not part of
     // the protocol, and an unread pipe would let a noisy cell deadlock itself.
@@ -125,6 +169,18 @@ export class CodeModeHost {
       void this.terminate();
     }, options.maxSessionMs ?? MAX_CODE_MODE_SESSION_MS);
     this.leaseTimer.unref();
+  }
+
+  /** Resolves only after the platform boundary is observable at runtime. */
+  ready(): Promise<KernelSandboxDecision['attestation']> {
+    return this.readiness;
+  }
+
+  get sandboxAttestation(): KernelSandboxDecision['attestation'] {
+    if (!this.confirmedSandboxAttestation) {
+      throw new CodeModeHostError('sandbox attestation is not confirmed');
+    }
+    return this.confirmedSandboxAttestation;
   }
 
   /** Sends one protocol message as an NDJSON line. */
@@ -229,6 +285,9 @@ export class CodeModeHost {
     clearTimeout(this.leaseTimer);
     this.ended = true;
     this.resolveClosed();
+    if (!this.readinessSettled) {
+      this.fail(new CodeModeHostError('code-mode host closed before sandbox confirmation'));
+    }
     // Leftover bytes without a newline mirror the Rust decoder's
     // ended-mid-line failure; a clean end resolves null (EOF).
     if (!this.failure && this.buffer.length > 0) {
@@ -241,7 +300,18 @@ export class CodeModeHost {
   private fail(error: Error): void {
     if (this.failure) return;
     this.failure = error;
+    if (!this.readinessSettled) {
+      this.readinessSettled = true;
+      this.rejectReadiness(error);
+    }
     for (const waiter of this.waiters.splice(0)) waiter.reject(error);
     for (const resolve of this.failureWaiters.splice(0)) resolve(error);
+  }
+
+  private confirmReady(attestation: KernelSandboxDecision['attestation']): void {
+    if (this.readinessSettled) return;
+    this.readinessSettled = true;
+    this.confirmedSandboxAttestation = attestation;
+    this.resolveReadiness(attestation);
   }
 }

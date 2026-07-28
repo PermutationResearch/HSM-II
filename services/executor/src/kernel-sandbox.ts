@@ -6,17 +6,19 @@
 // what code is ALLOWED to do. This module adds the KERNEL layer below them —
 // what code CANNOT do even if an application check has a bug. On macOS that is
 // a Seatbelt (sandbox_init) whole-process profile applied by sandbox-exec; on
-// Linux it will be a Landlock+seccomp launcher (not yet built — fail-closed).
+// Linux uses the service-owned Landlock+seccomp launcher.
 //
 // The two layers compose: a deliberately weakened Node permission set still
 // cannot escape the kernel profile. That is the property the escape tests prove.
 //
-// Fail-closed by default: on a platform with no kernel sandbox available, a
-// worker is refused unless HSM_EXECUTOR_UNSANDBOXED=1 is explicitly set
-// (dev-only opt-out, which callers should surface loudly).
+// Fail-closed by default: unsupported platforms are refused, and Linux spawn
+// fails if the packaged launcher is absent or cannot install both policies.
+// The generic resolver retains HSM_EXECUTOR_UNSANDBOXED=1 for local development;
+// every model-authored lane explicitly disables that opt-out.
 
-import { realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, isAbsolute } from 'node:path';
 
 export type SandboxProfileName = 'workspace' | 'read-only' | 'strict' | 'code-mode';
 
@@ -32,6 +34,10 @@ export interface KernelSandboxRequest {
   profile: SandboxProfileName;
   platform?: NodeJS.Platform;
   unsandboxedOptOut?: boolean;
+  /** Explicit Linux launcher path for packaging/tests. */
+  linuxLauncher?: string;
+  /** Host-owned pipe the Linux launcher confirms policy installation through. */
+  attestationFd?: number;
 }
 
 /**
@@ -40,7 +46,7 @@ export interface KernelSandboxRequest {
  * and how. `enforced` is false only on an explicit unsandboxed opt-out.
  */
 export interface SandboxAttestation {
-  mechanism: 'seatbelt' | 'landlock' | 'none';
+  mechanism: 'seatbelt' | 'landlock-seccomp' | 'none';
   profile: SandboxProfileName;
   enforced: boolean;
 }
@@ -54,6 +60,83 @@ export interface KernelSandboxDecision {
 }
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const LINUX_LAUNCHER_NAME = 'hsm-executor-linux-sandbox';
+
+function validateLinuxLauncher(candidate: string, source: string): string {
+  if (!isAbsolute(candidate)) {
+    throw new Error(`${source} must be an absolute path`);
+  }
+  let canonical: string;
+  try {
+    canonical = realpathSync(candidate);
+  } catch (error) {
+    throw new Error(`${source} is unavailable: ${candidate}`, { cause: error });
+  }
+  const metadata = statSync(canonical);
+  if (!metadata.isFile()) {
+    throw new Error(`${source} is not a regular file: ${canonical}`);
+  }
+  if ((metadata.mode & 0o111) === 0) {
+    throw new Error(`${source} is not executable: ${canonical}`);
+  }
+  if ((metadata.mode & 0o022) !== 0) {
+    throw new Error(`${source} must not be group/world writable: ${canonical}`);
+  }
+  const currentUid = process.getuid?.();
+  if (currentUid !== undefined && metadata.uid !== 0 && metadata.uid !== currentUid) {
+    throw new Error(`${source} must be owned by root or the executor uid: ${canonical}`);
+  }
+  return canonical;
+}
+
+function defaultLinuxLauncher(): string {
+  const configured = process.env['HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER']?.trim();
+  if (configured) {
+    return validateLinuxLauncher(configured, 'HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER');
+  }
+  const candidates = [
+    fileURLToPath(new URL(`./${LINUX_LAUNCHER_NAME}`, import.meta.url)),
+    fileURLToPath(new URL(`../dist/${LINUX_LAUNCHER_NAME}`, import.meta.url)),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return validateLinuxLauncher(candidate, 'packaged Linux sandbox launcher');
+    } catch {
+      // Try the other exact package location. There is deliberately no PATH
+      // fallback: a bare command would make request-controlled PATH executable
+      // before Landlock/seccomp are installed.
+    }
+  }
+  throw new Error(
+    `packaged Linux sandbox launcher is unavailable at ${candidates.join(' or ')}`,
+  );
+}
+
+function linuxRuntimeFiles(): string[] {
+  const report = process.report?.getReport();
+  const sharedObjects = report && 'sharedObjects' in report
+    ? report.sharedObjects
+    : [];
+  const candidates = [
+    ...(Array.isArray(sharedObjects) ? sharedObjects : []),
+    '/etc/ld.so.cache',
+    '/etc/localtime',
+    '/etc/ssl/openssl.cnf',
+    '/dev/null',
+    '/dev/urandom',
+  ];
+  const files = new Set<string>();
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !isAbsolute(candidate)) continue;
+    try {
+      files.add(realpathSync(candidate));
+    } catch {
+      // Optional runtime data varies by distribution. The launcher still
+      // derives and grants the exact PT_INTERP loader from the pinned ELF.
+    }
+  }
+  return [...files];
+}
 
 /**
  * Escapes a filesystem path for embedding inside a Seatbelt profile string
@@ -188,12 +271,44 @@ export function resolveKernelSandbox(
     };
   }
 
-  // Linux Landlock+seccomp launcher is not implemented yet. Do NOT silently
-  // run unsandboxed: refuse unless the operator opted out for development.
+  if (platform === 'linux' && !optOut) {
+    const launcher = request.linuxLauncher
+      ? validateLinuxLauncher(request.linuxLauncher, 'linuxLauncher')
+      : defaultLinuxLauncher();
+    const attestationArgs = request.attestationFd === undefined
+      ? []
+      : ['--attestation-fd', String(request.attestationFd)];
+    const runtimeArgs = linuxRuntimeFiles().flatMap((path) => ['--runtime-file', path]);
+    return {
+      command: launcher,
+      args: [
+        '--workspace-root',
+        realpathSync(request.workspaceRoot),
+        '--entry-file',
+        realpathSync(request.entryFile),
+        '--profile',
+        request.profile,
+        ...attestationArgs,
+        ...runtimeArgs,
+        '--',
+        realpathSync(request.nodeBin),
+        ...request.workerArgs,
+      ],
+      attestation: {
+        mechanism: 'landlock-seccomp',
+        profile: request.profile,
+        enforced: true,
+      },
+    };
+  }
+
+  // Unsupported platforms do not silently run unsandboxed. Linux can use the
+  // explicit development opt-out only through callers that do not force it
+  // false; every model-authored lane forces false.
   if (!optOut) {
     throw new Error(
       `refusing to run an executor worker without a kernel sandbox on platform ` +
-        `${platform}; a Landlock/seccomp launcher is not yet available. Set ` +
+        `${platform}; no supported launcher is available. Set ` +
         `HSM_EXECUTOR_UNSANDBOXED=1 to opt out for local development only.`,
     );
   }

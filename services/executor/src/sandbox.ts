@@ -10,7 +10,10 @@
 
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { resolveKernelSandbox } from './kernel-sandbox.js';
+import {
+  resolveKernelSandbox,
+  type SandboxAttestation,
+} from './kernel-sandbox.js';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,16 +55,26 @@ const SANDBOX_HOST_ENV_ALLOWLIST = [
 const SANDBOX_RESERVED_ENV_KEYS = new Set([
   'NODE_OPTIONS',
   'NODE_PATH',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
+  'GLIBC_TUNABLES',
+  'GCONV_PATH',
+  'LOCPATH',
+  'HOSTALIASES',
+  'OPENSSL_CONF',
+  'OPENSSL_MODULES',
+  'RES_OPTIONS',
 ]);
 
 function sandboxEnvironmentKeyAllowed(key: string, requested: ReadonlySet<string>): boolean {
-  if (SANDBOX_RESERVED_ENV_KEYS.has(key) || key.startsWith('DYLD_')) return false;
-  return (
-    (SANDBOX_HOST_ENV_ALLOWLIST as readonly string[]).includes(key) ||
-    requested.has(key)
-  );
+  if (
+    SANDBOX_RESERVED_ENV_KEYS.has(key) ||
+    key.startsWith('DYLD_') ||
+    key.startsWith('LD_') ||
+    key.startsWith('MALLOC_')
+  ) return false;
+  // Host launcher inputs remain host-owned. Request values may populate only
+  // separately allowlisted guest keys, never replace PATH/TMPDIR/locale/etc.
+  if ((SANDBOX_HOST_ENV_ALLOWLIST as readonly string[]).includes(key)) return false;
+  return requested.has(key);
 }
 
 export function buildSandboxEnvironment(
@@ -230,6 +243,7 @@ interface RunResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  sandbox?: SandboxAttestation;
 }
 
 export function executorTempFile(tempDir: string, _executionId: string): string {
@@ -371,30 +385,47 @@ export async function runSubprocess(
       entryFile: executableFile,
       profile: resolveWorkspaceProfile(process.env),
       unsandboxedOptOut: false,
+      attestationFd: process.platform === 'linux' ? 3 : undefined,
     });
     const command = decision.command;
     const args = decision.args;
-    // Deliberately NOT `detached`. A single `child.kill` is sufficient here,
-    // verified empirically (bead hsm-typed-worker-external-lane-5dq):
-    //   1. The worker cannot spawn descendants at all — Node's `--permission`
-    //      denies child_process with ERR_ACCESS_DENIED unless
-    //      `--allow-child-process` is passed, and it never is.
-    //   2. Under the kernel sandbox, `sandbox-exec` EXEC's into node in-place
-    //      (same pid), so there is no intermediate process to orphan.
+    // Deliberately NOT `detached`. A host SIGKILL reaches the complete
+    // platform-specific worker boundary:
+    //   1. On macOS, sandbox-exec execs Node in place and Node's permission
+    //      layer denies child_process.
+    //   2. On Linux, this direct child is the trusted seccomp supervisor. Its
+    //      confined child arms PR_SET_PDEATHSIG=SIGKILL and rechecks its parent
+    //      before installing policy; process-form clone/fork/vfork and
+    //      cross-process signals are denied after confinement.
     // Putting the worker in its own process group would also stop it receiving
     // an operator's Ctrl-C via the foreground group, so it would trade an
-    // unreachable orphan case for a real interrupt regression. Revisit if a
-    // lane is ever granted `--allow-child-process`.
+    // unreachable orphan case for a real interrupt regression. Both platform
+    // lifecycles have focused cancellation proofs.
+    const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
     const child = spawn(command, args, {
       cwd,
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: linuxConfirmation
+        ? ['ignore', 'pipe', 'pipe', 'pipe']
+        : ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     let terminalAborted = false;
+    let spawned = false;
+    let attestationConfirmation = '';
+    let settled = false;
+
+    child.on('spawn', () => {
+      spawned = true;
+    });
+    if (linuxConfirmation) {
+      child.stdio[3]?.on('data', (chunk: Buffer) => {
+        attestationConfirmation = appendCappedOutput(attestationConfirmation, chunk, 256);
+      });
+    }
 
     const abortForTerminal = () => {
       terminalAborted = true;
@@ -415,13 +446,27 @@ export async function runSubprocess(
       stderr = appendCappedOutput(stderr, chunk);
     });
 
-    child.on('close', (code) => {
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       terminalSignal?.removeEventListener('abort', abortForTerminal);
+      resolve({ stdout, stderr: appendCappedOutput(stderr, Buffer.from(error.message)), exitCode: 1 });
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      terminalSignal?.removeEventListener('abort', abortForTerminal);
+      const confirmed = linuxConfirmation
+        ? attestationConfirmation === 'landlock-seccomp\n'
+        : spawned;
       resolve({
         stdout,
         stderr,
         exitCode: terminalAborted ? 0 : timedOut ? -1 : (code ?? 1),
+        ...(confirmed ? { sandbox: decision.attestation } : {}),
       });
     });
   });
@@ -432,6 +477,7 @@ export async function executeCode(
   executorBaseUrl: string,
   evidenceToken: string,
   terminalSignal?: AbortSignal,
+  recordSandbox?: (sandbox: SandboxAttestation) => void,
 ): Promise<ExecuteResult> {
   const executionId = req.executionId ?? `exec-${randomUUID()}`;
   try {
@@ -451,7 +497,13 @@ export async function executeCode(
       error: 'SmolVM execute is disabled because guest termination is not guaranteed',
     };
   }
-  return executeCodeLocal(scopedRequest, executorBaseUrl, evidenceToken, terminalSignal);
+  return executeCodeLocal(
+    scopedRequest,
+    executorBaseUrl,
+    evidenceToken,
+    terminalSignal,
+    recordSandbox,
+  );
 }
 
 async function executeCodeLocal(
@@ -459,6 +511,7 @@ async function executeCodeLocal(
   executorBaseUrl: string,
   evidenceToken: string,
   terminalSignal?: AbortSignal,
+  recordSandbox?: (sandbox: SandboxAttestation) => void,
 ): Promise<ExecuteResult> {
   const executionId = req.executionId ?? `exec-${randomUUID()}`;
   const timeout = req.timeout ?? 30_000;
@@ -488,6 +541,7 @@ async function executeCodeLocal(
       timeout,
       terminalSignal,
     );
+    if (result.sandbox) recordSandbox?.(result.sandbox);
 
     // exitCode 2 = ElicitationNeeded thrown
     if (result.exitCode === 2) {

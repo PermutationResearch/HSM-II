@@ -151,8 +151,8 @@ async function handleExecute(
 
   const result = await runExecutionWithEvidence(
     execReq,
-    (scopedRequest, evidenceToken, terminalSignal) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal),
+    (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox),
     executionEvidence,
     { terminalAbortSupported: sandboxSupportsHostTermination() },
   );
@@ -243,8 +243,8 @@ async function handleResume(
 
   const result = await runExecutionWithEvidence(
     savedReq,
-    (scopedRequest, evidenceToken, terminalSignal) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal),
+    (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox),
     executionEvidence,
     { terminalAbortSupported: sandboxSupportsHostTermination() },
   );
@@ -368,7 +368,7 @@ export function startServer(): http.Server {
           return;
         }
         try {
-          json(res, 200, codeModeSessions.create(body.workspaceRoot));
+          json(res, 200, await codeModeSessions.create(body.workspaceRoot));
         } catch (error) {
           json(res, 400, { error: error instanceof Error ? error.message : String(error) });
         }
