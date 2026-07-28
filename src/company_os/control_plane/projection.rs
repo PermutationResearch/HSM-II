@@ -289,7 +289,6 @@ async fn policy_snapshot_tx(
     work_id: Uuid,
     principal_token_id: Uuid,
     principal_id: Uuid,
-    actor: &str,
 ) -> Result<Value, sqlx::Error> {
     let snapshot: SqlxJson<Value> = sqlx::query_scalar(
         r#"SELECT jsonb_build_object(
@@ -351,7 +350,14 @@ async fn policy_snapshot_tx(
                'agent_spend_cents',(
                    SELECT COALESCE(round(sum(amount)*100),0)::bigint
                    FROM spend_events
-                   WHERE company_id=$1 AND lower(agent_ref)=lower($5)
+                   WHERE company_id=$1 AND company_agent_id=$4
+                     AND created_at>=date_trunc('month',now())
+               ),
+               'unresolved_agent_spend_events',(
+                   SELECT count(*)::bigint
+                   FROM spend_events
+                   WHERE company_id=$1 AND company_agent_id IS NULL
+                     AND agent_ref IS NOT NULL AND btrim(agent_ref)<>''
                      AND created_at>=date_trunc('month',now())
                )
            )"#,
@@ -360,7 +366,6 @@ async fn policy_snapshot_tx(
     .bind(work_id)
     .bind(principal_token_id)
     .bind(principal_id)
-    .bind(actor)
     .fetch_one(&mut **tx)
     .await?;
     Ok(snapshot.0)
@@ -491,7 +496,7 @@ pub(super) async fn project_locked_work_tx(
     work: &LockedWork,
     principal_token_id: Uuid,
     principal_id: Uuid,
-    actor: &str,
+    _actor: &str,
     evaluated_at: DateTime<Utc>,
 ) -> Result<Projection, sqlx::Error> {
     let predecessors = predecessor_snapshot_tx(tx, company_id, work_id).await?;
@@ -499,15 +504,8 @@ pub(super) async fn project_locked_work_tx(
     let (active_runs, active_run_ids) = active_runs_snapshot_tx(tx, company_id, work_id).await?;
     let context_snapshot = context_snapshot_tx(tx, company_id, work_id).await?;
     let links = external_links_tx(tx, company_id, work_id).await?;
-    let policy = policy_snapshot_tx(
-        tx,
-        company_id,
-        work_id,
-        principal_token_id,
-        principal_id,
-        actor,
-    )
-    .await?;
+    let policy =
+        policy_snapshot_tx(tx, company_id, work_id, principal_token_id, principal_id).await?;
     let company = json!({
         "task":work.task_snapshot.0,
         "predecessors":predecessors,

@@ -157,6 +157,58 @@ async fn channel_principal_comes_from_active_canonical_assignment(pool: PgPool) 
     );
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn execute_worker_refuses_uuid_shaped_name_conflict_before_spend_persistence(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "execute-worker-uuid-name-conflict").await;
+    let id_interpretation: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,status) VALUES($1,'id-target','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed UUID identity");
+    sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+        .bind(company_id)
+        .bind(id_interpretation.to_string())
+        .execute(&pool)
+        .await
+        .expect("seed UUID-shaped name identity");
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+    let (status, body) = execute_worker_inner(
+        &state,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some(id_interpretation.to_string()),
+            ..ExecuteTaskWorkerBody::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.0["code"], "active_agent_identity_required");
+    let persisted: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM spend_events WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count persisted spend");
+    assert_eq!(
+        persisted, 0,
+        "ambiguous actor cannot charge either identity"
+    );
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM agent_runs WHERE company_id=$1 AND task_id=$2",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count worker runs");
+    assert_eq!(runs, 0, "ambiguous actor cannot create a worker run");
+}
+
 #[test]
 fn llm_unavailable_reply_is_terminal_error_signal() {
     assert!(worker_reply_is_llm_unavailable(

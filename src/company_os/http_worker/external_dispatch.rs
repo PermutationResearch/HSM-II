@@ -61,8 +61,22 @@ pub(super) async fn try_dispatch(
                 })),
             )
         })?;
-    super::super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &matched_agent_name)
-        .await?;
+    let budget_identity = super::super::http_api::enforce_runtime_budget_stop(
+        pool,
+        task.company_id,
+        &matched_agent_name,
+    )
+    .await?;
+    if budget_identity.id != company_agent_id {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "external agent identity changed during budget admission",
+                "expected_company_agent_id": company_agent_id,
+                "resolved_company_agent_id": budget_identity.id,
+            })),
+        ));
+    }
 
     let external_adapter_config = agent_run_profile.adapter_config.clone();
     let role_instruction_contract = external_adapter_config
@@ -234,5 +248,127 @@ mod tests {
         assert_eq!(persisted.0, Some(company_agent_id));
         assert_eq!(persisted.1.as_deref(), Some("assigned-external-worker"));
         assert_eq!(persisted.2.as_deref(), Some("forged-request-actor"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn external_worker_dispatch_refuses_ambiguous_case_folded_assignment(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('external-worker-ambiguous','External worker ambiguous') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_agents(company_id,name,status,adapter_type,adapter_config)
+               VALUES($1,'Worker','active','external','{"mode":"noop"}'),
+                     ($1,'worker','active','external','{"mode":"noop"}')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed ambiguous external agents");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,checked_out_by) VALUES($1,'Ambiguous external','open',1,'WORKER') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed ambiguous assignment");
+        let task = ExecuteTaskRow {
+            title: "Ambiguous external".to_string(),
+            specification: None,
+            checked_out_by: Some("WORKER".to_string()),
+            owner_persona: None,
+            company_id,
+            goal_ancestry: json!([]),
+            context_notes: json!([]),
+            capability_refs: json!([]),
+            primary_goal_id: None,
+            parent_task_id: None,
+        };
+
+        let dispatched = try_dispatch(
+            &pool,
+            task_id,
+            &task,
+            &ExecuteTaskWorkerBody::default(),
+            "request-actor",
+            "operator-chat",
+        )
+        .await
+        .expect("ambiguous assignment is handled");
+        assert!(
+            dispatched.is_none(),
+            "ambiguous assignment cannot select an external lane"
+        );
+        let runs: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM agent_runs WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count external runs");
+        assert_eq!(runs, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn external_worker_does_not_fall_back_from_ambiguous_checkout_to_owner(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('external-worker-no-fallback','External worker no fallback') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_agents(company_id,name,status,adapter_type,adapter_config)
+               VALUES($1,'Worker','active','external','{"mode":"noop"}'),
+                     ($1,'worker','active','external','{"mode":"noop"}'),
+                     ($1,'owner-external','active','external','{"mode":"noop"}')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed external agents");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,checked_out_by,owner_persona) VALUES($1,'No fallback','open',1,'WORKER','owner-external') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed conflicting assignment");
+        let task = ExecuteTaskRow {
+            title: "No fallback".to_string(),
+            specification: None,
+            checked_out_by: Some("WORKER".to_string()),
+            owner_persona: Some("owner-external".to_string()),
+            company_id,
+            goal_ancestry: json!([]),
+            context_notes: json!([]),
+            capability_refs: json!([]),
+            primary_goal_id: None,
+            parent_task_id: None,
+        };
+
+        let dispatched = try_dispatch(
+            &pool,
+            task_id,
+            &task,
+            &ExecuteTaskWorkerBody::default(),
+            "request-actor",
+            "operator-chat",
+        )
+        .await
+        .expect("ambiguous checkout is handled");
+        assert!(dispatched.is_none());
+        let runs: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM agent_runs WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count runs");
+        assert_eq!(runs, 0);
     }
 }

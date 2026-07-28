@@ -1963,7 +1963,8 @@ pub(crate) async fn execute_worker_inner_for_surface(
         return Ok(response);
     }
 
-    super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &actor).await?;
+    let budget_identity =
+        super::http_api::enforce_runtime_budget_stop(pool, task.company_id, &actor).await?;
 
     // Assemble the base task instruction
     let base_task = body
@@ -2140,7 +2141,6 @@ pub(crate) async fn execute_worker_inner_for_surface(
     .await;
 
     let actor_for_response = actor.clone();
-    let actor_bg = actor.clone();
     let skill_slug_for_response = skill_slug.clone();
     let run_id_for_response = run_id;
     let st_bg = st.clone();
@@ -2155,6 +2155,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
     let prompt_raw_bg = prompt_raw.clone();
     let trace_route_bg = trace_route.clone();
     let channel_principal_bg = channel_principal.clone();
+    let budget_identity_bg = budget_identity.clone();
     tokio::spawn(async move {
         let lease_heartbeat = NativeWorkerLeaseHeartbeat::spawn(
             pool_bg.clone(),
@@ -2385,6 +2386,8 @@ pub(crate) async fn execute_worker_inner_for_surface(
                     run_id,
                     dispatch_identity.dispatch_generation,
                     &actor,
+                    budget_identity_bg.id,
+                    &budget_identity_bg.name,
                     channel_principal_bg.as_ref(),
                     &prompt_raw_bg,
                     workspace_root,
@@ -2524,7 +2527,8 @@ pub(crate) async fn execute_worker_inner_for_surface(
             Some(task_id),
             run_id,
             None,
-            Some(actor_bg.as_str()),
+            Some(budget_identity_bg.id),
+            Some(budget_identity_bg.name.as_str()),
         )
         .await
         {

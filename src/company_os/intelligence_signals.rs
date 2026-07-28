@@ -201,7 +201,7 @@ pub async fn build_snapshot(
            FROM company_agents a
            LEFT JOIN spend_events se
                ON se.company_id = a.company_id
-              AND se.agent_ref = a.name
+              AND se.company_agent_id = a.id
               AND se.unit = 'usd'
               AND se.created_at >= date_trunc('month', now())
            WHERE a.company_id = $1

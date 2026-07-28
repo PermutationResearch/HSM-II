@@ -130,6 +130,7 @@ struct CandidateRow {
     daily_spend_cents: i64,
     agent_budget_cents: Option<i64>,
     agent_spend_cents: i64,
+    unresolved_agent_spend_events: i64,
     bead_id: Option<String>,
     bead_snapshot_digest: Option<String>,
     bead_captured_at: Option<DateTime<Utc>>,
@@ -263,6 +264,9 @@ fn score_candidate(
         Some(_) => "available",
         None => "not_configured",
     };
+    if candidate.agent_budget_cents.is_some() && candidate.unresolved_agent_spend_events > 0 {
+        return None;
+    }
     let agent_budget_status = match candidate.agent_budget_cents {
         Some(limit) if candidate.agent_spend_cents >= limit => return None,
         Some(_) => "available",
@@ -441,26 +445,25 @@ async fn resolve_active_agent(
     company_id: Uuid,
     agent_ref: &str,
 ) -> Result<Option<ResolvedActiveAgent>, sqlx::Error> {
-    let requested = agent_ref.trim();
-    let rows: Vec<(Uuid, String, Option<String>, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT id,name,capabilities,adapter_config FROM company_agents
-           WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'
-           ORDER BY CASE WHEN name=$2 THEN 0 ELSE 1 END,id"#,
+    let Some(identity) =
+        super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref).await?
+    else {
+        return Ok(None);
+    };
+    let row: Option<(String, Option<String>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT name,capabilities,adapter_config FROM company_agents
+           WHERE company_id=$1 AND id=$2 AND status='active'"#,
     )
     .bind(company_id)
-    .bind(requested)
-    .fetch_all(pool)
+    .bind(identity.id)
+    .fetch_optional(pool)
     .await?;
-    let row = match rows.as_slice() {
-        [] => return Ok(None),
-        [only] => only,
-        [exact, ..] if exact.1 == requested => exact,
-        _ => return Ok(None),
+    let Some((name, capabilities, adapter_config)) = row else {
+        return Ok(None);
     };
-    let (id, name, capabilities, adapter_config) = row;
     Ok(Some(ResolvedActiveAgent {
-        id: *id,
-        name: name.clone(),
+        id: identity.id,
+        name,
         skills: agent_skills(capabilities.as_deref(), &adapter_config.0),
     }))
 }
@@ -504,22 +507,37 @@ pub(crate) async fn rank_ready_tasks(
                        SELECT candidate.id
                        FROM (
                          SELECT a.id,a.name,
-                                count(*) OVER () AS folded_match_count,
-                                bool_or(a.name=active_identity.agent_ref) OVER () AS has_exact_match
+                                count(*) FILTER (
+                                  WHERE lower(a.name)=lower(active_identity.agent_ref)
+                                ) OVER () AS folded_match_count,
+                                COALESCE(bool_or(a.name=active_identity.agent_ref) FILTER (
+                                  WHERE lower(a.name)=lower(active_identity.agent_ref)
+                                ) OVER (),false) AS has_exact_match,
+                                public.company_agent_ref_uuid(active_identity.agent_ref) AS parsed_id,
+                                COALESCE(bool_or(a.id=public.company_agent_ref_uuid(active_identity.agent_ref)) OVER (),false) AS has_id_match
                          FROM company_agents a
                          WHERE a.company_id=active_task.company_id
                            AND a.status='active'
-                           AND lower(a.name)=lower(active_identity.agent_ref)
+                           AND (lower(a.name)=lower(active_identity.agent_ref)
+                                OR a.id=public.company_agent_ref_uuid(active_identity.agent_ref))
                        ) candidate
-                       WHERE candidate.name=active_identity.agent_ref
-                          OR (NOT candidate.has_exact_match AND candidate.folded_match_count=1)
+                       WHERE NOT (NOT candidate.has_exact_match AND candidate.folded_match_count>1)
+                         AND (candidate.name=active_identity.agent_ref
+                              OR (lower(candidate.name)=lower(active_identity.agent_ref)
+                                  AND NOT candidate.has_exact_match
+                                  AND candidate.folded_match_count=1)
+                              OR (candidate.id=candidate.parsed_id
+                                  AND candidate.folded_match_count=0))
+                         AND (NOT candidate.has_id_match
+                              OR candidate.folded_match_count=0
+                              OR candidate.id=candidate.parsed_id)
                        ORDER BY CASE WHEN candidate.name=active_identity.agent_ref THEN 0 ELSE 1 END,
                                 candidate.id
                        LIMIT 1
                      ) active_agent ON true
                      WHERE active_task.company_id=t.company_id
                        AND active_task.state='in_progress'
-                       AND active_agent.id=COALESCE($4,owner_agent.id)) AS active_runs_for_owner,
+                       AND active_agent.id=COALESCE($3,owner_agent.id)) AS active_runs_for_owner,
                   (SELECT count(*)::bigint FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.status='running') AS active_company_runs,
                   (SELECT (p.autonomy_enabled AND NOT p.kill_switch) FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS autonomy_allowed,
                   (SELECT max_concurrent_runs::bigint FROM company_autonomy_policies p WHERE p.company_id=t.company_id) AS max_concurrent_runs,
@@ -530,12 +548,18 @@ pub(crate) async fn rank_ready_tasks(
                     WHERE a.company_id=t.company_id
                       AND a.status='active'
                       AND a.budget_monthly_cents > 0
-                      AND a.id=COALESCE($4,owner_agent.id)) AS agent_budget_cents,
+                      AND a.id=COALESCE($3,owner_agent.id)) AS agent_budget_cents,
                   (SELECT COALESCE(round(sum(se.amount) * 100),0)::bigint
                      FROM spend_events se
                     WHERE se.company_id=t.company_id
-                      AND se.agent_ref=COALESCE($3,owner_agent.name)
-                      AND se.created_at >= date_trunc('month',now())) AS agent_spend_cents
+                      AND se.company_agent_id=COALESCE($3,owner_agent.id)
+                      AND se.created_at >= date_trunc('month',now())) AS agent_spend_cents,
+                  (SELECT count(*)::bigint
+                     FROM spend_events se
+                    WHERE se.company_id=t.company_id
+                      AND se.company_agent_id IS NULL
+                      AND se.agent_ref IS NOT NULL AND btrim(se.agent_ref)<>''
+                      AND se.created_at >= date_trunc('month',now())) AS unresolved_agent_spend_events
                   ,bead.bead_id,
                   evidence.snapshot_digest AS bead_snapshot_digest,
                   evidence.captured_at AS bead_captured_at,
@@ -549,15 +573,30 @@ pub(crate) async fn rank_ready_tasks(
                     candidate.adapter_config,candidate.budget_monthly_cents
              FROM (
                SELECT a.id,a.name,a.capabilities,a.adapter_config,a.budget_monthly_cents,
-                      count(*) OVER () AS folded_match_count,
-                      bool_or(a.name=t.owner_persona) OVER () AS has_exact_match
+                      count(*) FILTER (
+                        WHERE lower(a.name)=lower(t.owner_persona)
+                      ) OVER () AS folded_match_count,
+                      COALESCE(bool_or(a.name=t.owner_persona) FILTER (
+                        WHERE lower(a.name)=lower(t.owner_persona)
+                      ) OVER (),false) AS has_exact_match,
+                      public.company_agent_ref_uuid(t.owner_persona) AS parsed_id,
+                      COALESCE(bool_or(a.id=public.company_agent_ref_uuid(t.owner_persona)) OVER (),false) AS has_id_match
                FROM company_agents a
                WHERE a.company_id=t.company_id
                  AND a.status='active'
-                 AND lower(a.name)=lower(t.owner_persona)
+                 AND (lower(a.name)=lower(t.owner_persona)
+                      OR a.id=public.company_agent_ref_uuid(t.owner_persona))
              ) candidate
-             WHERE candidate.name=t.owner_persona
-                OR (NOT candidate.has_exact_match AND candidate.folded_match_count=1)
+             WHERE NOT (NOT candidate.has_exact_match AND candidate.folded_match_count>1)
+               AND (candidate.name=t.owner_persona
+                    OR (lower(candidate.name)=lower(t.owner_persona)
+                        AND NOT candidate.has_exact_match
+                        AND candidate.folded_match_count=1)
+                    OR (candidate.id=candidate.parsed_id
+                        AND candidate.folded_match_count=0))
+               AND (NOT candidate.has_id_match
+                    OR candidate.folded_match_count=0
+                    OR candidate.id=candidate.parsed_id)
              ORDER BY CASE WHEN candidate.name=t.owner_persona THEN 0 ELSE 1 END,candidate.id
              LIMIT 1
            ) owner_agent ON true
@@ -575,7 +614,7 @@ pub(crate) async fn rank_ready_tasks(
            ) evidence ON true
            WHERE t.company_id=$1 AND t.state='open' AND t.requires_human=false
              AND (t.checked_out_by IS NULL OR t.checked_out_until < now())
-             AND ($4 IS NOT NULL OR t.owner_persona IS NULL OR btrim(t.owner_persona)='' OR owner_agent.id IS NOT NULL)
+             AND ($3 IS NOT NULL OR t.owner_persona IS NULL OR btrim(t.owner_persona)='' OR owner_agent.id IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM agent_runs ar WHERE ar.company_id=t.company_id AND ar.task_id=t.id AND ar.status='running')
              AND NOT EXISTS(
                  SELECT 1
@@ -590,7 +629,6 @@ pub(crate) async fn rank_ready_tasks(
     let rows = sqlx::query_as::<_, CandidateRow>(&sql)
         .bind(company_id)
         .bind(limit.clamp(1, MAX_RECOMMENDATIONS))
-        .bind(canonical_agent_ref)
         .bind(explicit_agent_id)
         .fetch_all(pool)
         .await?;
@@ -1587,6 +1625,151 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn selector_refuses_uuid_shaped_name_that_conflicts_with_an_agent_id(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('flywheel-uuid-name-conflict','Flywheel UUID Name Conflict') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let id_interpretation: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status) VALUES($1,'id-target','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+            .bind(company_id)
+            .bind(id_interpretation.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Ready','open',1)",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(
+            rank_ready_tasks(&pool, company_id, Some(&id_interpretation.to_string()), 20)
+                .await
+                .unwrap()
+                .is_empty(),
+            "ambiguous name/UUID identity must fail closed before selection"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn selector_refuses_implicit_uuid_shaped_owner_that_conflicts_with_an_agent_id(
+        pool: PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('flywheel-implicit-uuid-name-conflict','Flywheel Implicit UUID Name Conflict') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let id_interpretation: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status) VALUES($1,'id-target','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+            .bind(company_id)
+            .bind(id_interpretation.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(id_interpretation.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let ranked = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap();
+        assert!(
+            ranked.iter().all(|candidate| candidate.task_id != task_id),
+            "ambiguous implicit owner identity must fail closed before selection"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn selector_refuses_implicit_simple_uuid_owner_conflict(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('flywheel-implicit-simple-uuid-conflict','Flywheel Implicit Simple UUID Conflict') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let id_interpretation: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status) VALUES($1,'id-target','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let simple = id_interpretation.simple().to_string();
+        let parsed: (
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+        ) = sqlx::query_as(
+            r#"SELECT public.company_agent_ref_uuid($1),
+                      public.company_agent_ref_uuid($2),
+                      public.company_agent_ref_uuid($3),
+                      public.company_agent_ref_uuid($4),
+                      public.company_agent_ref_uuid($5),
+                      public.company_agent_ref_uuid($6)"#,
+        )
+        .bind(id_interpretation.to_string())
+        .bind(&simple)
+        .bind(format!("{{{id_interpretation}}}"))
+        .bind(format!("urn:uuid:{id_interpretation}"))
+        .bind(format!("{{{simple}}}"))
+        .bind(format!("URN:UUID:{id_interpretation}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(parsed.0, Some(id_interpretation));
+        assert_eq!(parsed.1, Some(id_interpretation));
+        assert_eq!(parsed.2, Some(id_interpretation));
+        assert_eq!(parsed.3, Some(id_interpretation));
+        assert_eq!(parsed.4, None, "braced simple UUID is not accepted by Rust");
+        assert_eq!(
+            parsed.5, None,
+            "uppercase URN prefix is not accepted by Rust"
+        );
+        sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+            .bind(company_id)
+            .bind(&simple)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(&simple)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let ranked = rank_ready_tasks(&pool, company_id, None, 20).await.unwrap();
+        assert!(ranked.iter().all(|candidate| candidate.task_id != task_id));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn selector_evaluates_the_assigned_active_agents_capabilities_by_default(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('flywheel-owner-fit','Flywheel Owner Fit') RETURNING id",
@@ -1636,8 +1819,8 @@ mod tests {
         .unwrap();
         sqlx::query("INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,2,10)")
             .bind(company_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'worker-a','active',1000)")
-            .bind(company_id).execute(&pool).await.unwrap();
+        let agent_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'worker-a','active',1000) RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
         let ready: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number,owner_persona) VALUES($1,'Ready','open',1,'worker-a') RETURNING id",
         )
@@ -1648,8 +1831,8 @@ mod tests {
         .bind(company_id).fetch_one(&pool).await.unwrap();
         sqlx::query("INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'running','hsm')")
             .bind(company_id).bind(active).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'worker-a','llm',0.50)")
-            .bind(company_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'worker-a','llm',0.50)")
+            .bind(company_id).bind(agent_id).execute(&pool).await.unwrap();
 
         let available = rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
             .await
@@ -1699,6 +1882,25 @@ mod tests {
 
         sqlx::query("UPDATE company_agents SET budget_monthly_cents=1000 WHERE company_id=$1 AND name='worker-a'")
             .bind(company_id).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'retired-or-reused-worker','llm',0.01)",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            rank_ready_tasks(&pool, company_id, Some("worker-a"), 20)
+                .await
+                .unwrap()
+                .is_empty(),
+            "unresolved current-month agent spend must fail closed before ranking"
+        );
+        sqlx::query("DELETE FROM spend_events WHERE company_id=$1 AND company_agent_id IS NULL")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE company_autonomy_policies SET kill_switch=true WHERE company_id=$1")
             .bind(company_id)
             .execute(&pool)

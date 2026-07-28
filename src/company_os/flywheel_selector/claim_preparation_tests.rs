@@ -710,9 +710,10 @@ async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: 
         .await
         .unwrap();
     sqlx::query(
-            "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'WORKER-REFUSAL','llm',10.00)",
+            "INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'WORKER-REFUSAL','llm',10.00)",
         )
         .bind(company_id)
+        .bind(agent_id)
         .execute(&pool)
         .await
         .unwrap();

@@ -191,18 +191,23 @@ pub(super) async fn evaluate_claim_eligibility_after_task_lock_tx(
         ));
     }
 
-    let agent_spend_cents: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events
-           WHERE company_id=$1 AND lower(agent_ref)=lower($2) AND created_at >= date_trunc('month',now())"#,
+    let agent_spend = super::super::spend_identity::monthly_agent_spend_tx(
+        tx,
+        request.company_id,
+        request.principal_id,
     )
-    .bind(request.company_id)
-    .bind(actor)
-    .fetch_one(&mut **tx)
     .await
     .map_err(ClaimPreparationError::internal)?;
+    if agent.budget_monthly_cents.is_some_and(|limit| limit > 0)
+        && agent_spend.unresolved_events > 0
+    {
+        return Err(ClaimPreparationError::eligibility_refusal(
+            "agent_spend_identity_unresolved",
+        ));
+    }
     if agent
         .budget_monthly_cents
-        .is_some_and(|limit| limit > 0 && agent_spend_cents >= i64::from(limit))
+        .is_some_and(|limit| limit > 0 && agent_spend.spend_cents >= i64::from(limit))
     {
         return Err(ClaimPreparationError::eligibility_refusal(
             "agent_monthly_budget_exhausted",

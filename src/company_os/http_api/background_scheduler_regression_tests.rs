@@ -439,21 +439,187 @@ async fn runtime_monthly_budget_excludes_prior_month_spend(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .expect("seed company");
+    let agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'budget-agent','budget-role','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed budget agent");
+    sqlx::query(
+        r#"INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount,created_at)
+               VALUES($1,$2,'budget-agent','llm',100, date_trunc('month',now())-interval '1 day'),
+                     ($1,$2,'budget-agent','llm',3, now())"#,
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .execute(&pool)
+    .await
+    .expect("seed cross-month spend");
     sqlx::query(
         r#"INSERT INTO spend_events(company_id,agent_ref,kind,amount,created_at)
-               VALUES($1,'budget-agent','llm',100, date_trunc('month',now())-interval '1 day'),
-                     ($1,'budget-agent','llm',3, now())"#,
+               VALUES($1,'historical-agent','llm',100,date_trunc('month',now())-interval '1 day'),
+                     ($1,'historical-agent','llm',1,now())"#,
     )
     .bind(company_id)
     .execute(&pool)
     .await
-    .expect("seed cross-month spend");
+    .expect("seed unresolved cross-month spend");
 
-    let (company_total, by_agent) = runtime_budget_usage(&pool, company_id)
+    let (company_total, by_agent, unresolved_events) = runtime_budget_usage(&pool, company_id)
         .await
         .expect("load monthly usage");
-    assert_eq!(company_total, 3.0);
-    assert_eq!(by_agent, vec![("budget-agent".to_string(), 3.0)]);
+    assert_eq!(company_total, 4.0);
+    assert_eq!(by_agent, vec![("budget-role".to_string(), 3.0)]);
+    assert_eq!(unresolved_events, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_role_hard_stop_refuses_unresolved_agent_spend(pool: PgPool) {
+    let home = tempfile::tempdir().expect("operations config home");
+    let config_dir = home.path().join("config");
+    std::fs::create_dir(&config_dir).expect("create config directory");
+    std::fs::write(
+        config_dir.join("operations.yaml"),
+        r#"schema_version: 1
+company_id: runtime-role-budget-unresolved
+budgets:
+  - scope: role
+    id: agent-hard-stop
+    role_id: budget-role
+    kind: llm_usd
+    cap_monthly: 10
+    hard_stop: true
+"#,
+    )
+    .expect("write operations config");
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name,hsmii_home) VALUES('runtime-role-budget-unresolved','Runtime role budget unresolved',$1) RETURNING id",
+    )
+    .bind(home.path().to_string_lossy().as_ref())
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'budget-agent','budget-role','active')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed budget agent");
+    sqlx::query(
+        "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'historical-agent','llm',0.01)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed unresolved agent spend");
+
+    let (status, body) = enforce_runtime_budget_stop(&pool, company_id, "budget-agent")
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.0["code"], "agent_spend_identity_unresolved");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_role_hard_stop_survives_agent_rename(pool: PgPool) {
+    let home = tempfile::tempdir().expect("operations config home");
+    let config_dir = home.path().join("config");
+    std::fs::create_dir(&config_dir).expect("create config directory");
+    std::fs::write(
+        config_dir.join("operations.yaml"),
+        r#"schema_version: 1
+company_id: runtime-role-budget-rename
+budgets:
+  - scope: role
+    id: role-hard-stop
+    role_id: budget-role
+    kind: llm_usd
+    cap_monthly: 10
+    hard_stop: true
+"#,
+    )
+    .expect("write operations config");
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name,hsmii_home) VALUES('runtime-role-budget-rename','Runtime role budget rename',$1) RETURNING id",
+    )
+    .bind(home.path().to_string_lossy().as_ref())
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    let agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'old-name','budget-role','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed budget agent");
+    sqlx::query(
+        "INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'old-name','llm',11)",
+    )
+    .bind(company_id)
+    .bind(agent_id)
+    .execute(&pool)
+    .await
+    .expect("seed role spend");
+    sqlx::query("UPDATE company_agents SET name='new-name' WHERE id=$1")
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("rename agent");
+    assert!(
+        sqlx::query("DELETE FROM company_agents WHERE id=$1")
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .is_err(),
+        "bound spend must preserve its immutable company-agent referent"
+    );
+
+    let (status, body) = enforce_runtime_budget_stop(&pool, company_id, "new-name")
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body.0["budget_id"], "role-hard-stop");
+    assert_eq!(body.0["role_id"], "budget-role");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runtime_agent_budget_cannot_be_skipped_by_uuid_named_peer(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('runtime-agent-budget-uuid-peer','Runtime Agent Budget UUID Peer') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    let budget_agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'budget-agent','active',50) RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed budget agent");
+    sqlx::query("INSERT INTO company_agents(company_id,name,status) VALUES($1,$2,'active')")
+        .bind(company_id)
+        .bind(budget_agent_id.to_string())
+        .execute(&pool)
+        .await
+        .expect("seed UUID-named peer");
+    sqlx::query(
+        "INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'budget-agent','llm',1)",
+    )
+    .bind(company_id)
+    .bind(budget_agent_id)
+    .execute(&pool)
+    .await
+    .expect("seed over-budget spend");
+
+    let (status, body) = enforce_runtime_budget_stop(&pool, company_id, "budget-agent")
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(body.0["error"], "agent monthly budget exhausted");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -482,6 +648,32 @@ async fn ops_overview_uses_current_month_spend(pool: PgPool) {
     .expect("load ops overview");
     assert_eq!(body["overview"]["spend_total_usd"], json!(3.0));
     assert_eq!(body["spend"]["total_usd"], json!(3.0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ops_overview_reports_unattributed_spend_without_null_decode_failure(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('ops-unattributed-spend','Ops Unattributed Spend') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed company");
+    sqlx::query(
+        "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,NULL,'llm',2)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed unattributed spend");
+
+    let Json(body) = company_ops_overview(
+        State(ConsoleState::new(std::env::temp_dir(), Some(pool.clone()))),
+        Path(company_id),
+    )
+    .await
+    .expect("load overview with unattributed spend");
+    assert_eq!(body["spend"]["total_usd"], json!(2.0));
+    assert_eq!(body["spend"]["by_agent_ref"][0]["agent_ref"], "unknown");
 }
 
 #[sqlx::test(migrations = "./migrations")]

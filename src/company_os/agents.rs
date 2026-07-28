@@ -1187,7 +1187,8 @@ fn run_profile_from_row(row: &CompanyAgentRow, matched_as: &str) -> AgentRunProf
     }
 }
 
-/// Load active `company_agents` row by case-insensitive name match.
+/// Load an active `company_agents` row through the shared ambiguity-safe
+/// name/UUID resolver, then hydrate the profile by immutable identity.
 pub async fn load_active_agent_by_name_ci(
     pool: &PgPool,
     company_id: Uuid,
@@ -1197,16 +1198,20 @@ pub async fn load_active_agent_by_name_ci(
     if name.is_empty() {
         return Ok(None);
     }
+    let Some(identity) =
+        super::spend_identity::resolve_active_spend_agent(pool, company_id, name).await?
+    else {
+        return Ok(None);
+    };
     sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
                   created_at::text, updated_at::text
            FROM company_agents
-           WHERE company_id = $1 AND status = 'active' AND lower(trim(name)) = lower(trim($2))
-           LIMIT 1"#,
+           WHERE company_id = $1 AND status = 'active' AND id = $2"#,
     )
     .bind(company_id)
-    .bind(name)
+    .bind(identity.id)
     .fetch_optional(pool)
     .await
 }
@@ -1220,9 +1225,12 @@ pub async fn resolve_run_profile_for_task(
 ) -> Result<AgentRunProfile, sqlx::Error> {
     let cr = checkout_ref.trim();
     if !cr.is_empty() {
-        if let Some(row) = load_active_agent_by_name_ci(pool, company_id, cr).await? {
-            return Ok(run_profile_from_row(&row, "checkout_ref"));
-        }
+        return Ok(
+            match load_active_agent_by_name_ci(pool, company_id, cr).await? {
+                Some(row) => run_profile_from_row(&row, "checkout_ref"),
+                None => empty_run_profile(),
+            },
+        );
     }
     if let Some(p) = owner_persona.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(row) = load_active_agent_by_name_ci(pool, company_id, p).await? {

@@ -83,14 +83,15 @@ test("Per-agent monthly budgets are enforced from roster budgets", () => {
   const httpApi = read("src/company_os/http_api.rs");
   const httpTasks = read("src/company_os/http_tasks.rs");
   const worker = read("src/company_os/http_worker.rs");
+  const externalDispatch = read("src/company_os/http_worker/external_dispatch.rs");
 
-  assert.match(parity, /pub async fn enforce_agent_monthly_budget/);
+  assert.match(parity, /pub\(crate\) async fn enforce_resolved_agent_monthly_budget/);
   assert.match(parity, /budget_warning_80/);
   assert.match(parity, /budget_hard_pause_100/);
-  assert.match(httpApi, /paperclip_parity::enforce_agent_monthly_budget/);
+  assert.match(httpApi, /paperclip_parity::enforce_resolved_agent_monthly_budget/);
   assert.match(httpTasks, /enforce_runtime_budget_stop/);
   assert.match(worker, /enforce_runtime_budget_stop/);
-  assert.match(worker, /hsm\.company_os\.external_runner\.instructions\.v1/);
-  assert.match(worker, /company_tenant_jwt_keys/);
-  assert.match(worker, /role_instruction_contract/);
+  assert.match(externalDispatch, /hsm\.company_os\.external_runner\.instructions\.v1/);
+  assert.match(externalDispatch, /company_tenant_jwt_keys/);
+  assert.match(externalDispatch, /role_instruction_contract/);
 });

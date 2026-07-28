@@ -657,6 +657,8 @@ pub async fn run_execute_worker_rlm(
     run_id: Uuid,
     dispatch_generation: Uuid,
     actor: &str,
+    company_agent_id: Uuid,
+    company_agent_name: &str,
     channel_principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
     prompt_for_actor: &str,
     workspace_root: Option<String>,
@@ -681,7 +683,8 @@ pub async fn run_execute_worker_rlm(
         Some(task_id),
         run_id,
         None,
-        Some(actor),
+        Some(company_agent_id),
+        Some(company_agent_name),
     )
     .await
     {

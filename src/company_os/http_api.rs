@@ -4956,8 +4956,26 @@ pub(crate) async fn enforce_runtime_budget_stop(
     pool: &PgPool,
     company_id: Uuid,
     agent_ref: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    paperclip_parity::enforce_agent_monthly_budget(pool, company_id, agent_ref).await?;
+) -> Result<super::spend_identity::ResolvedSpendAgent, (StatusCode, Json<Value>)> {
+    let identity = super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "active company agent identity is required for hard budget admission",
+                    "code": "active_agent_identity_required",
+                    "agent_ref": agent_ref,
+                })),
+            )
+        })?;
+    paperclip_parity::enforce_resolved_agent_monthly_budget(pool, company_id, &identity).await?;
 
     let company_home: Option<String> =
         sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
@@ -4973,12 +4991,12 @@ pub(crate) async fn enforce_runtime_budget_stop(
             .flatten();
     let ops = load_company_ops_overview(company_home.as_deref());
     let Some(cfg) = ops.config else {
-        return Ok(());
+        return Ok(identity);
     };
     if cfg.budgets.is_empty() {
-        return Ok(());
+        return Ok(identity);
     }
-    let (spend_total, spend_by_agent) =
+    let (spend_total, spend_by_role, unresolved_agent_spend_events) =
         runtime_budget_usage(pool, company_id)
             .await
             .map_err(|error| {
@@ -4993,6 +5011,25 @@ pub(crate) async fn enforce_runtime_budget_stop(
                     Json(json!({ "error": "budget usage unavailable; execution blocked" })),
                 )
             })?;
+    if unresolved_agent_spend_events > 0
+        && cfg.budgets.iter().any(|budget| {
+            budget.hard_stop
+                && budget.cap_monthly > 0.0
+                && matches!(budget.scope, BudgetScope::Role)
+                && budget.role_id.as_deref() == Some(identity.role.as_str())
+        })
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "agent budget identity is unresolved; governed reconciliation required",
+                "code": "agent_spend_identity_unresolved",
+                "company_agent_id": identity.id,
+                "agent_ref": identity.name,
+                "unresolved_events": unresolved_agent_spend_events,
+            })),
+        ));
+    }
     for budget in cfg.budgets {
         if !budget.hard_stop || budget.cap_monthly <= 0.0 {
             continue;
@@ -5000,10 +5037,10 @@ pub(crate) async fn enforce_runtime_budget_stop(
         let usage = match budget.scope {
             BudgetScope::Company => Some(spend_total),
             BudgetScope::Role => budget.role_id.as_ref().and_then(|rid| {
-                if rid == agent_ref {
-                    spend_by_agent
-                        .iter()
-                        .find_map(|(ref_name, amount)| (ref_name == agent_ref).then_some(*amount))
+                if rid == &identity.role {
+                    spend_by_role.iter().find_map(|(role_id, amount)| {
+                        (role_id == &identity.role).then_some(*amount)
+                    })
                 } else {
                     None
                 }
@@ -5020,19 +5057,20 @@ pub(crate) async fn enforce_runtime_budget_stop(
                         "role_id": budget.role_id,
                         "usage_usd": used,
                         "cap_monthly_usd": budget.cap_monthly,
-                        "agent_ref": agent_ref,
+                        "company_agent_id": identity.id,
+                        "agent_ref": identity.name,
                     })),
                 ));
             }
         }
     }
-    Ok(())
+    Ok(identity)
 }
 
 async fn runtime_budget_usage(
     pool: &PgPool,
     company_id: Uuid,
-) -> Result<(f64, Vec<(String, f64)>), sqlx::Error> {
+) -> Result<(f64, Vec<(String, f64)>, i64), sqlx::Error> {
     let spend_total: f64 = sqlx::query_scalar(
         r#"SELECT COALESCE(SUM(amount), 0)::float8
            FROM spend_events
@@ -5042,17 +5080,30 @@ async fn runtime_budget_usage(
     .bind(company_id)
     .fetch_one(pool)
     .await?;
-    let spend_by_agent: Vec<(String, f64)> = sqlx::query_as(
-        r#"SELECT agent_ref, COALESCE(SUM(amount), 0)::float8
-           FROM spend_events
-           WHERE company_id = $1
-             AND created_at >= date_trunc('month', now())
-           GROUP BY agent_ref"#,
+    let spend_by_role: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT agent.role, COALESCE(SUM(event.amount), 0)::float8
+           FROM spend_events event
+           JOIN company_agents agent
+             ON agent.company_id=event.company_id AND agent.id=event.company_agent_id
+           WHERE event.company_id = $1
+             AND event.created_at >= date_trunc('month', now())
+           GROUP BY agent.role
+           ORDER BY agent.role"#,
     )
     .bind(company_id)
     .fetch_all(pool)
     .await?;
-    Ok((spend_total, spend_by_agent))
+    let unresolved_agent_spend_events: i64 = sqlx::query_scalar(
+        r#"SELECT count(*)::bigint
+           FROM spend_events
+           WHERE company_id=$1 AND company_agent_id IS NULL
+             AND agent_ref IS NOT NULL AND btrim(agent_ref)<>''
+             AND created_at >= date_trunc('month',now())"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((spend_total, spend_by_role, unresolved_agent_spend_events))
 }
 
 struct AuditSummary {
@@ -5235,11 +5286,24 @@ async fn company_ops_overview(
     .map_err(db_err_json)?;
     let spend_total_usd: f64 = spend_rows.iter().map(|(_, amount)| *amount).sum();
     let spend_by_agent: Vec<(String, f64)> = sqlx::query_as(
-        r#"SELECT agent_ref, COALESCE(SUM(amount), 0)::float8
+        r#"SELECT COALESCE(agent_ref,'unknown'), COALESCE(SUM(amount), 0)::float8
            FROM spend_events
            WHERE company_id = $1
              AND created_at >= date_trunc('month', now())
            GROUP BY agent_ref ORDER BY agent_ref"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err_json)?;
+    let spend_by_role: Vec<(String, f64)> = sqlx::query_as(
+        r#"SELECT agent.role, COALESCE(SUM(event.amount), 0)::float8
+           FROM spend_events event
+           JOIN company_agents agent
+             ON agent.company_id=event.company_id AND agent.id=event.company_agent_id
+           WHERE event.company_id = $1
+             AND event.created_at >= date_trunc('month', now())
+           GROUP BY agent.role ORDER BY agent.role"#,
     )
     .bind(company_id)
     .fetch_all(pool)
@@ -5394,9 +5458,9 @@ async fn company_ops_overview(
                 let usage_usd = match b.scope {
                     BudgetScope::Company => Some(spend_total_usd),
                     BudgetScope::Role => b.role_id.as_ref().and_then(|rid| {
-                        spend_by_agent
+                        spend_by_role
                             .iter()
-                            .find_map(|(agent_ref, amount)| (agent_ref == rid).then_some(*amount))
+                            .find_map(|(role_id, amount)| (role_id == rid).then_some(*amount))
                     }),
                 };
                 let utilization = usage_usd.map(|used| {
@@ -6561,6 +6625,7 @@ async fn post_agent_chat(
         None,
         run_id,
         bearer_sha,
+        None,
         None,
     )
     .await

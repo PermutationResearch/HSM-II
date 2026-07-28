@@ -137,6 +137,7 @@ mod sentinel;
 mod separate_verifier;
 mod snapshot_service;
 mod spend;
+pub(crate) mod spend_identity;
 mod store_promotion;
 mod structured_runtime;
 pub(crate) mod task_admission;

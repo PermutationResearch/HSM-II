@@ -109,10 +109,13 @@ struct PolicySnapshot {
     daily_budget_cents: Option<i64>,
     active_company_runs: i64,
     daily_spend_cents: i64,
+    agent_id: Option<Uuid>,
     agent_ref: String,
     agent_exists: bool,
     agent_monthly_budget_cents: Option<i64>,
     agent_monthly_spend_cents: i64,
+    unresolved_agent_spend_events: i64,
+    unresolved_agent_spend_cents: i64,
     updated_by: Option<String>,
     updated_at: Option<String>,
 }
@@ -127,10 +130,13 @@ impl PolicySnapshot {
             "dailyBudgetCents": self.daily_budget_cents,
             "activeCompanyRuns": self.active_company_runs,
             "dailySpendCents": self.daily_spend_cents,
+            "companyAgentId": self.agent_id,
             "agentRef": self.agent_ref,
             "agentExists": self.agent_exists,
             "agentMonthlyBudgetCents": self.agent_monthly_budget_cents,
             "agentMonthlySpendCents": self.agent_monthly_spend_cents,
+            "unresolvedAgentSpendEvents": self.unresolved_agent_spend_events,
+            "unresolvedAgentSpendCents": self.unresolved_agent_spend_cents,
             "updatedBy": self.updated_by,
             "updatedAt": self.updated_at,
         })
@@ -157,6 +163,9 @@ impl PolicySnapshot {
             .is_some_and(|limit| self.daily_spend_cents >= limit)
         {
             return Some("company_daily_budget_exhausted");
+        }
+        if self.agent_monthly_budget_cents.is_some() && self.unresolved_agent_spend_events > 0 {
+            return Some("agent_spend_identity_unresolved");
         }
         if self
             .agent_monthly_budget_cents
@@ -238,22 +247,14 @@ async fn load_policy_snapshot(
     .bind(company_id)
     .fetch_one(pool)
     .await?;
-    let agent = sqlx::query(
-        r#"SELECT budget_monthly_cents::bigint AS budget_monthly_cents
-           FROM company_agents
-           WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'"#,
-    )
-    .bind(company_id)
-    .bind(agent_ref)
-    .fetch_optional(pool)
-    .await?;
-    let agent_monthly_spend_cents: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events WHERE company_id=$1 AND lower(agent_ref)=lower($2) AND created_at >= date_trunc('month',now())",
-    )
-    .bind(company_id)
-    .bind(agent_ref)
-    .fetch_one(pool)
-    .await?;
+    let agent =
+        super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref).await?;
+    let agent_spend = match agent.as_ref() {
+        Some(agent) => {
+            super::spend_identity::monthly_agent_spend(pool, company_id, agent.id).await?
+        }
+        None => super::spend_identity::MonthlyAgentSpend::default(),
+    };
 
     Ok(PolicySnapshot {
         configured: policy.is_some(),
@@ -271,12 +272,18 @@ async fn load_policy_snapshot(
             .and_then(|row| row.get("daily_budget_cents")),
         active_company_runs,
         daily_spend_cents,
-        agent_ref: agent_ref.to_string(),
+        agent_id: agent.as_ref().map(|agent| agent.id),
+        agent_ref: agent
+            .as_ref()
+            .map(|agent| agent.name.clone())
+            .unwrap_or_else(|| agent_ref.to_string()),
         agent_exists: agent.is_some(),
         agent_monthly_budget_cents: agent
             .as_ref()
-            .and_then(|row| row.get("budget_monthly_cents")),
-        agent_monthly_spend_cents,
+            .and_then(|agent| agent.budget_monthly_cents.map(i64::from)),
+        agent_monthly_spend_cents: agent_spend.spend_cents,
+        unresolved_agent_spend_events: agent_spend.unresolved_events,
+        unresolved_agent_spend_cents: agent_spend.unresolved_cents,
         updated_by: policy.as_ref().and_then(|row| row.get("updated_by")),
         updated_at: policy.as_ref().and_then(|row| row.get("updated_at")),
     })
@@ -310,6 +317,8 @@ fn policy_preview(
         Some("company_capacity_exhausted")
     } else if before.daily_spend_cents >= proposed.daily_budget_cents {
         Some("company_daily_budget_exhausted")
+    } else if before.unresolved_agent_spend_events > 0 {
+        Some("agent_spend_identity_unresolved")
     } else if before.agent_monthly_spend_cents >= proposed.agent_monthly_budget_cents {
         Some("agent_monthly_budget_exhausted")
     } else {
@@ -602,12 +611,17 @@ async fn confirm_policy(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    let Some(agent_id) = before.agent_id else {
+        return Err(bad_request(
+            "agent_ref no longer identifies one active company agent",
+        ));
+    };
     let updated_agents = sqlx::query(
         r#"UPDATE company_agents SET budget_monthly_cents=$3,updated_at=now()
-           WHERE company_id=$1 AND lower(name)=lower($2) AND status='active'"#,
+           WHERE company_id=$1 AND id=$2 AND status='active'"#,
     )
     .bind(company_id)
-    .bind(body.agent_ref.trim())
+    .bind(agent_id)
     .bind(body.agent_monthly_budget_cents)
     .execute(&mut *tx)
     .await
@@ -1589,15 +1603,105 @@ mod tests {
             daily_budget_cents: None,
             active_company_runs: 0,
             daily_spend_cents: 0,
+            agent_id: None,
             agent_ref: "codex".into(),
             agent_exists: true,
             agent_monthly_budget_cents: None,
             agent_monthly_spend_cents: 0,
+            unresolved_agent_spend_events: 0,
+            unresolved_agent_spend_cents: 0,
             updated_by: None,
             updated_at: None,
         };
         assert_eq!(snapshot.blocking_reason(), Some("capacity_policy_missing"));
         assert_eq!(snapshot.executable_slots(), 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admission_snapshot_uses_immutable_agent_identity_and_surfaces_unresolved_spend(
+        pool: PgPool,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('admission-spend-identity','Admission Spend Identity') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_autonomy_policies(company_id,autonomy_enabled,kill_switch,max_concurrent_runs,daily_budget_usd) VALUES($1,true,false,2,100)",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let original_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'Worker','active',1000) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let collision_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'worker','active',1000) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'Worker','llm',1.00)",
+        )
+        .bind(company_id)
+        .bind(original_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let original = load_policy_snapshot(&pool, company_id, "Worker")
+            .await
+            .unwrap();
+        assert_eq!(original.agent_id, Some(original_id));
+        assert_eq!(original.agent_monthly_spend_cents, 100);
+        let collision = load_policy_snapshot(&pool, company_id, "worker")
+            .await
+            .unwrap();
+        assert_eq!(collision.agent_id, Some(collision_id));
+        assert_eq!(collision.agent_monthly_spend_cents, 0);
+
+        sqlx::query("UPDATE company_agents SET name='retired-worker' WHERE id=$1")
+            .bind(original_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reused_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'Worker','active',1000) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let reused = load_policy_snapshot(&pool, company_id, "Worker")
+            .await
+            .unwrap();
+        assert_eq!(reused.agent_id, Some(reused_id));
+        assert_eq!(reused.agent_monthly_spend_cents, 0);
+
+        sqlx::query(
+            "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'historical-owner','llm',0.01)",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let unresolved = load_policy_snapshot(&pool, company_id, "Worker")
+            .await
+            .unwrap();
+        assert_eq!(unresolved.unresolved_agent_spend_events, 1);
+        assert_eq!(unresolved.unresolved_agent_spend_cents, 1);
+        assert_eq!(
+            unresolved.blocking_reason(),
+            Some("agent_spend_identity_unresolved")
+        );
     }
 
     #[test]

@@ -358,18 +358,18 @@ async fn owner_identity_prefers_exact_case_and_excludes_ambiguous_fallback(pool:
 
 #[sqlx::test(migrations = "./migrations")]
 async fn owner_identity_ignores_expired_checkout_for_load_and_spend(pool: PgPool) {
-    let (company_id, _, task_id, _) = seed_selection_identity(
+    let (company_id, agent_id, task_id, _) = seed_selection_identity(
         &pool,
         "decision-owner-expired-checkout",
         "worker",
         "hsm-decision-owner-expired-checkout",
     )
     .await;
-    sqlx::query(
-        "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'stale-worker','active',10000)",
+    let stale_agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'stale-worker','active',10000) RETURNING id",
     )
     .bind(company_id)
-    .execute(&pool)
+    .fetch_one(&pool)
     .await
     .expect("seed expired checkout principal");
     sqlx::query(
@@ -387,9 +387,11 @@ async fn owner_identity_ignores_expired_checkout_for_load_and_spend(pool: PgPool
     .await
     .expect("seed active owner work");
     sqlx::query(
-        "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'worker','llm',0.50),($1,'stale-worker','llm',0.25)",
+        "INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount) VALUES($1,$2,'worker','llm',0.50),($1,$3,'stale-worker','llm',0.25)",
     )
     .bind(company_id)
+    .bind(agent_id)
+    .bind(stale_agent_id)
     .execute(&pool)
     .await
     .expect("seed owner and expired-checkout spend");

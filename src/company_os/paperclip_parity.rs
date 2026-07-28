@@ -1435,7 +1435,7 @@ async fn agent_budget_status(
            FROM company_agents a
            LEFT JOIN spend_events se
              ON se.company_id = a.company_id
-            AND lower(trim(se.agent_ref)) = lower(trim(a.name))
+            AND se.company_agent_id = a.id
             AND se.created_at >= date_trunc('month', now())
            WHERE a.company_id = $1
            GROUP BY a.id, a.name, a.role, a.budget_monthly_cents
@@ -1443,6 +1443,22 @@ async fn agent_budget_status(
     )
     .bind(company_id)
     .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let (unresolved_events, unresolved_usd): (i64, f64) = sqlx::query_as(
+        r#"SELECT count(*)::bigint,COALESCE(sum(amount),0)::float8
+           FROM spend_events
+           WHERE company_id=$1 AND company_agent_id IS NULL
+             AND agent_ref IS NOT NULL AND btrim(agent_ref)<>''
+             AND created_at>=date_trunc('month',now())"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
     .await
     .map_err(|e| {
         (
@@ -1480,74 +1496,76 @@ async fn agent_budget_status(
             })
         })
         .collect();
-    Ok(Json(
-        json!({ "agents": agents, "receipt": [RECEIPT_BUDGET_WARN, RECEIPT_BUDGET_HARD] }),
-    ))
+    Ok(Json(json!({
+        "agents": agents,
+        "unresolved_agent_spend": {
+            "events": unresolved_events,
+            "amount_usd": unresolved_usd,
+            "admission_policy": "fail_closed_when_agent_budget_is_enforced",
+        },
+        "receipt": [RECEIPT_BUDGET_WARN, RECEIPT_BUDGET_HARD]
+    })))
 }
 
-pub async fn enforce_agent_monthly_budget(
+#[cfg(test)]
+pub(crate) async fn enforce_agent_monthly_budget(
     pool: &PgPool,
     company_id: Uuid,
     agent_ref: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let trimmed = agent_ref.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let agent = sqlx::query(
-        r#"SELECT id, name, budget_monthly_cents
-           FROM company_agents
-           WHERE company_id = $1
-             AND (lower(trim(name)) = lower($2) OR id::text = $2)
-           ORDER BY CASE WHEN lower(trim(name)) = lower($2) THEN 0 ELSE 1 END
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(trimmed)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let agent = super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let Some(agent) = agent else {
         return Ok(());
     };
-    let budget = agent
-        .get::<Option<i32>, _>("budget_monthly_cents")
-        .unwrap_or(0)
-        .max(0);
+    enforce_resolved_agent_monthly_budget(pool, company_id, &agent).await
+}
+
+pub(crate) async fn enforce_resolved_agent_monthly_budget(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent: &super::spend_identity::ResolvedSpendAgent,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let budget = agent.budget_monthly_cents.unwrap_or(0).max(0);
     if budget <= 0 {
         return Ok(());
     }
-    let agent_name: String = agent.get("name");
-    let spend_usd: f64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(SUM(amount), 0)::float8
-           FROM spend_events
-           WHERE company_id = $1
-             AND lower(trim(agent_ref)) = lower(trim($2))
-             AND created_at >= date_trunc('month', now())"#,
-    )
-    .bind(company_id)
-    .bind(&agent_name)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(
-            target: "hsm_company_budget",
-            %company_id,
-            agent_ref = %agent_name,
-            %error,
-            "agent hard-stop budget usage query failed"
-        );
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "budget usage unavailable; execution blocked" })),
-        )
-    })?;
-    let spend_cents = (spend_usd * 100.0).round() as i64;
+    let monthly = super::spend_identity::monthly_agent_spend(pool, company_id, agent.id)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                target: "hsm_company_budget",
+                %company_id,
+                company_agent_id = %agent.id,
+                agent_ref = %agent.name,
+                %error,
+                "agent hard-stop budget usage query failed"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "budget usage unavailable; execution blocked" })),
+            )
+        })?;
+    if monthly.unresolved_events > 0 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "agent budget identity is unresolved; governed reconciliation required",
+                "code": "agent_spend_identity_unresolved",
+                "company_agent_id": agent.id,
+                "agent_ref": agent.name,
+                "unresolved_events": monthly.unresolved_events,
+                "unresolved_cents": monthly.unresolved_cents,
+            })),
+        ));
+    }
+    let spend_cents = monthly.spend_cents;
     let usage = spend_cents as f64 / budget as f64;
     if usage >= 1.0 {
         emit_governance_receipt(
@@ -1556,8 +1574,8 @@ pub async fn enforce_agent_monthly_budget(
             "system",
             RECEIPT_BUDGET_HARD,
             "company_agent",
-            &agent.get::<Uuid, _>("id").to_string(),
-            json!({ "agent_ref": agent_name, "spend_cents": spend_cents, "budget_cents": budget }),
+            &agent.id.to_string(),
+            json!({ "agent_ref": agent.name, "spend_cents": spend_cents, "budget_cents": budget }),
         )
         .await;
         return Err((
@@ -1565,7 +1583,8 @@ pub async fn enforce_agent_monthly_budget(
             Json(json!({
                 "error": "agent monthly budget exhausted",
                 "receipt": RECEIPT_BUDGET_HARD,
-                "agent_ref": agent_name,
+                "company_agent_id": agent.id,
+                "agent_ref": agent.name,
                 "spend_cents": spend_cents,
                 "budget_cents": budget
             })),
@@ -1578,12 +1597,172 @@ pub async fn enforce_agent_monthly_budget(
             "system",
             RECEIPT_BUDGET_WARN,
             "company_agent",
-            &agent.get::<Uuid, _>("id").to_string(),
-            json!({ "agent_ref": agent_name, "spend_cents": spend_cents, "budget_cents": budget }),
+            &agent.id.to_string(),
+            json!({ "agent_ref": agent.name, "spend_cents": spend_cents, "budget_cents": budget }),
         )
         .await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod immutable_spend_identity_tests {
+    use super::enforce_agent_monthly_budget;
+    use axum::http::StatusCode;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id")
+            .bind(slug)
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn agent(pool: &PgPool, company_id: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_agents(company_id,name,status,budget_monthly_cents)
+               VALUES($1,$2,'active',100) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn immutable_identity_survives_rename_and_does_not_charge_case_collision_or_name_reuse(
+        pool: PgPool,
+    ) {
+        let company_id = company(&pool, "spend-identity-rename-reuse").await;
+        let original_id = agent(&pool, company_id, "Worker").await;
+        let case_collision_id = agent(&pool, company_id, "worker").await;
+        let spend_event_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount)
+               VALUES($1,$2,'Worker','llm',1.00) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(original_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let canonicalized: (String, String) = sqlx::query_as(
+            r#"INSERT INTO spend_events(company_id,company_agent_id,kind,amount)
+               VALUES($1,$2,'llm',0.00)
+               RETURNING agent_ref,agent_identity_status"#,
+        )
+        .bind(company_id)
+        .bind(original_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(canonicalized, ("Worker".to_string(), "bound".to_string()));
+        assert!(
+            sqlx::query("UPDATE spend_events SET company_agent_id=$2 WHERE id=$1")
+                .bind(spend_event_id)
+                .bind(case_collision_id)
+                .execute(&pool)
+                .await
+                .is_err(),
+            "bound spend identity must be immutable"
+        );
+
+        let original = enforce_agent_monthly_budget(&pool, company_id, "Worker").await;
+        assert_eq!(original.unwrap_err().0, StatusCode::PAYMENT_REQUIRED);
+        assert!(
+            enforce_agent_monthly_budget(&pool, company_id, "worker")
+                .await
+                .is_ok(),
+            "case-colliding agent must not inherit another UUID's spend"
+        );
+        let ambiguous =
+            super::super::http_api::enforce_runtime_budget_stop(&pool, company_id, "WORKER")
+                .await
+                .unwrap_err();
+        assert_eq!(ambiguous.0, StatusCode::CONFLICT);
+        assert_eq!(ambiguous.1 .0["code"], "active_agent_identity_required");
+
+        sqlx::query("UPDATE company_agents SET name='retired-worker' WHERE id=$1")
+            .bind(original_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            enforce_agent_monthly_budget(&pool, company_id, "retired-worker")
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::PAYMENT_REQUIRED,
+            "rename must not erase spend bound to the immutable agent"
+        );
+        let reused_id = agent(&pool, company_id, "Worker").await;
+        assert_ne!(reused_id, original_id);
+        assert!(
+            enforce_agent_monthly_budget(&pool, company_id, "Worker")
+                .await
+                .is_ok(),
+            "a new agent reusing the exact old name must not inherit historical spend"
+        );
+        assert!(
+            enforce_agent_monthly_budget(&pool, company_id, "worker")
+                .await
+                .is_ok(),
+            "name reuse/collision must not transfer historical spend"
+        );
+
+        let cross_tenant = company(&pool, "spend-identity-cross-tenant").await;
+        let mut attack_session = pool.acquire().await.unwrap();
+        sqlx::query(
+            r#"CREATE TEMP TABLE company_agents(
+                   id UUID,company_id UUID,name TEXT
+               )"#,
+        )
+        .execute(&mut *attack_session)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO pg_temp.company_agents VALUES($1,$2,'forged')")
+            .bind(case_collision_id)
+            .bind(cross_tenant)
+            .execute(&mut *attack_session)
+            .await
+            .unwrap();
+        let cross_tenant_insert = sqlx::query(
+            r#"INSERT INTO spend_events(company_id,company_agent_id,agent_ref,kind,amount)
+               VALUES($1,$2,'forged','llm',1.00)"#,
+        )
+        .bind(cross_tenant)
+        .bind(case_collision_id)
+        .execute(&mut *attack_session)
+        .await;
+        assert!(
+            cross_tenant_insert.is_err(),
+            "cross-tenant UUID must fail even when pg_temp shadows company_agents"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unresolved_historical_agent_spend_fails_closed_without_guessing(pool: PgPool) {
+        let company_id = company(&pool, "spend-identity-unresolved").await;
+        agent(&pool, company_id, "new-owner").await;
+        sqlx::query(
+            r#"INSERT INTO spend_events(company_id,agent_ref,kind,amount)
+               VALUES($1,'retired-or-reused-name','llm',0.01)"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (status, body) = enforce_agent_monthly_budget(&pool, company_id, "new-owner")
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body.0["code"], "agent_spend_identity_unresolved");
+    }
 }
 
 pub fn router() -> Router<ConsoleState> {

@@ -10,9 +10,11 @@ use uuid::Uuid;
 /// - `company_id_override` is set **or** `HSM_COMPANY_ID` is a valid UUID (company must exist)
 ///
 /// When an LLM gateway scope is active (`execute-worker`, agent-chat), `task_id` and
-/// `agent_ref` come from that scope first (checkout actor / worker persona).
+/// immutable `company_agent_id` and `agent_ref` come from that scope first.
 ///
-/// Fallback env: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_AGENT_REF` (default `llm`).
+/// Fallback env: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_COMPANY_AGENT_ID`, and
+/// `HSM_SPEND_AGENT_REF`. Text-only fallback attribution is recorded as
+/// unresolved and therefore fails closed at hard per-agent admission.
 /// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (default `0`) × (completion_tokens / 1000).
 pub fn spawn_record_llm_spend(
     model: &str,
@@ -45,11 +47,17 @@ pub fn spawn_record_llm_spend(
         };
         id
     };
-    let (gateway_task_id, gateway_agent_ref) = model_gateway::active_spend_attribution();
+    let (gateway_task_id, gateway_company_agent_id, gateway_agent_ref) =
+        model_gateway::active_spend_attribution();
     let task_id = gateway_task_id.or_else(|| {
         std::env::var("HSM_COMPANY_TASK_ID")
             .ok()
             .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    });
+    let company_agent_id = gateway_company_agent_id.or_else(|| {
+        std::env::var("HSM_SPEND_COMPANY_AGENT_ID")
+            .ok()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok())
     });
     let agent_ref = gateway_agent_ref
         .filter(|s| !s.trim().is_empty())
@@ -57,8 +65,7 @@ pub fn spawn_record_llm_spend(
             std::env::var("HSM_SPEND_AGENT_REF")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or_else(|| "llm".to_string());
+        });
     let price_per_1k: f64 = std::env::var("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -71,6 +78,15 @@ pub fn spawn_record_llm_spend(
         "latency_ms": latency_ms,
         "completion_tokens": tokens_generated,
         "cached": cached,
+        "agent_identity_source": if gateway_company_agent_id.is_some() {
+            "gateway_scope"
+        } else if company_agent_id.is_some() {
+            "environment_uuid"
+        } else if agent_ref.is_some() {
+            "unresolved_text_fallback"
+        } else {
+            "not_applicable"
+        },
     });
 
     tokio::spawn(async move {
@@ -81,12 +97,13 @@ pub fn spawn_record_llm_spend(
         let tid = task_id;
         let res = sqlx::query(
             r#"INSERT INTO spend_events
-               (company_id, task_id, agent_ref, kind, amount, unit, meta)
-               VALUES ($1, $2, $3, 'llm_output_tokens', $4, 'usd', $5)"#,
+               (company_id, task_id, company_agent_id, agent_ref, kind, amount, unit, meta)
+               VALUES ($1, $2, $3, $4, 'llm_output_tokens', $5, 'usd', $6)"#,
         )
         .bind(company_id)
         .bind(tid)
-        .bind(&agent_ref)
+        .bind(company_agent_id)
+        .bind(agent_ref.as_deref())
         .bind(amount_usd)
         .bind(meta)
         .execute(&pool)

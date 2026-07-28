@@ -25,7 +25,9 @@ pub struct ActiveLlmGateway {
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
     pub api_token_sha256: Option<String>,
     pub max_completion_tokens_per_run: Option<i32>,
-    /// Checkout/worker actor for `spend_events.agent_ref` (matches roster `name` / ops role_id).
+    /// Immutable tenant identity for agent-attributed `spend_events`.
+    pub spend_company_agent_id: Option<Uuid>,
+    /// Backward-compatible display snapshot paired with `spend_company_agent_id`.
     pub spend_agent_ref: Option<String>,
 }
 
@@ -54,10 +56,16 @@ pub fn active_company_id() -> Option<Uuid> {
 }
 
 /// Task and agent attribution for `spend_events` while gateway scope is active.
-pub fn active_spend_attribution() -> (Option<Uuid>, Option<String>) {
+pub fn active_spend_attribution() -> (Option<Uuid>, Option<Uuid>, Option<String>) {
     peek_active()
-        .map(|g| (g.task_id, g.spend_agent_ref.clone()))
-        .unwrap_or((None, None))
+        .map(|g| {
+            (
+                g.task_id,
+                g.spend_company_agent_id,
+                g.spend_agent_ref.clone(),
+            )
+        })
+        .unwrap_or((None, None, None))
 }
 
 pub fn add_tokens_this_run(n: usize) {
@@ -255,6 +263,7 @@ pub async fn enter_company_llm_scope(
     task_id: Option<Uuid>,
     run_id: Uuid,
     bearer_sha256: Option<String>,
+    spend_company_agent_id: Option<Uuid>,
     spend_agent_ref: Option<&str>,
 ) -> Result<(LlmGatewayScopeGuard, ActiveLlmGateway), String> {
     let policy = load_policy(pool, company_id)
@@ -320,6 +329,30 @@ pub async fn enter_company_llm_scope(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
+    match (spend_company_agent_id, spend_agent_ref.as_deref()) {
+        (Some(agent_id), Some(agent_ref)) => {
+            let canonical_name: Option<String> = sqlx::query_scalar(
+                r#"SELECT name FROM company_agents
+                   WHERE company_id=$1 AND id=$2 AND status='active'"#,
+            )
+            .bind(company_id)
+            .bind(agent_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if canonical_name.as_deref() != Some(agent_ref) {
+                return Err(
+                    "LLM spend identity must be an exact active tenant company agent".to_string(),
+                );
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(
+                "LLM spend identity requires company_agent_id and agent_ref together".to_string(),
+            )
+        }
+    }
 
     let g = ActiveLlmGateway {
         pool: pool.clone(),
@@ -332,6 +365,7 @@ pub async fn enter_company_llm_scope(
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,
         max_completion_tokens_per_run,
+        spend_company_agent_id,
         spend_agent_ref,
     };
 
