@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "tests/mixed_dependency_deadlock.rs"]
+mod mixed_dependency_deadlock;
+
 async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     let company_id: Uuid =
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")

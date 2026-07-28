@@ -368,12 +368,19 @@ async fn lock_claim_task_tx(
     task_id: Uuid,
 ) -> Result<ClaimTaskContext, ClaimPreparationError> {
     // This must remain the first domain row lock in both evaluation and
-    // preparation. Canonical admission and the outbox use the same task-first
-    // ordering before policy, identity, and external-evidence locks.
+    // preparation. The canonical admission scope globally orders the current
+    // task and both predecessor representations before policy, identity, and
+    // external-evidence locks.
+    if !super::task_admission::lock_task_admission_scope_tx(tx, company_id, task_id)
+        .await
+        .map_err(ClaimPreparationError::internal)?
+    {
+        return Err(ClaimPreparationError::NotFound("task not found"));
+    }
     let task_context: Option<(SqlxJson<Value>, Option<String>, Option<DateTime<Utc>>)> =
         sqlx::query_as(
             r#"SELECT capability_refs,checked_out_by,checked_out_until
-               FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+               FROM tasks WHERE company_id=$1 AND id=$2"#,
         )
         .bind(company_id)
         .bind(task_id)

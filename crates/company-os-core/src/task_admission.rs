@@ -97,8 +97,49 @@ struct AdmissionTaskRow {
     checked_out_until: Option<DateTime<Utc>>,
 }
 
-/// Lock and evaluate a checkout admission. Dependency rows are SHARE-locked so
-/// predecessor completion and successor admission have a deterministic order.
+const ADMISSION_TASK_LOCK_SCOPE_SQL: &str = r#"
+    WITH admission_scope(id) AS (
+        SELECT current_task.id
+          FROM tasks current_task
+         WHERE current_task.id=$1 AND current_task.company_id=$2
+        UNION
+        SELECT current_task.blocked_by_task_id
+          FROM tasks current_task
+         WHERE current_task.id=$1
+           AND current_task.company_id=$2
+           AND current_task.blocked_by_task_id IS NOT NULL
+        UNION
+        SELECT dependency.depends_on_task_id
+          FROM task_dependencies dependency
+         WHERE dependency.task_id=$1 AND dependency.company_id=$2
+    )
+    SELECT task.id
+      FROM tasks task
+      JOIN admission_scope scope ON scope.id=task.id
+     WHERE task.company_id=$2
+     ORDER BY task.id
+     FOR UPDATE OF task
+"#;
+
+/// Acquire the canonical task/predecessor lock scope before any caller takes a
+/// task-row lock. Callers that need task state before admission must invoke
+/// this first; the admission check itself is safely reentrant in the same
+/// transaction.
+pub async fn lock_task_admission_scope_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let locked_ids: Vec<Uuid> = sqlx::query_scalar(ADMISSION_TASK_LOCK_SCOPE_SQL)
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(locked_ids.binary_search(&task_id).is_ok())
+}
+
+/// Lock and evaluate a checkout admission. The task and every predecessor are
+/// locked in one order so completion and admission serialize deterministically.
 pub async fn check_checkout_admission_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -141,17 +182,23 @@ async fn check_task_admission_tx(
     requested_agent: &str,
     purpose: AdmissionPurpose,
 ) -> Result<Result<TaskAdmissionKind, TaskAdmissionRefusal>, sqlx::Error> {
-    let Some(task) = sqlx::query_as::<_, AdmissionTaskRow>(
+    // Acquire the current task and every predecessor across both dependency
+    // representations in one UUID order. Using one exclusive lock set avoids
+    // current-task lock upgrades and opposing mixed-edge cycles while keeping
+    // all task locks ahead of the operator-hold ledger.
+    if !lock_task_admission_scope_tx(tx, company_id, task_id).await? {
+        return Ok(Err(TaskAdmissionRefusal::NotFound));
+    }
+    let task = sqlx::query_as::<_, AdmissionTaskRow>(
         r#"SELECT state, requires_human, checked_out_by, checked_out_until
-           FROM tasks
-           WHERE id=$1 AND company_id=$2
-           FOR UPDATE"#,
+             FROM tasks
+            WHERE id=$1 AND company_id=$2"#,
     )
     .bind(task_id)
     .bind(company_id)
     .fetch_optional(&mut **tx)
-    .await?
-    else {
+    .await?;
+    let Some(task) = task else {
         return Ok(Err(TaskAdmissionRefusal::NotFound));
     };
 
@@ -189,39 +236,6 @@ async fn check_task_admission_tx(
         "in_progress" if active_checkout && same_agent => TaskAdmissionKind::Renewal,
         _ => return Ok(Err(TaskAdmissionRefusal::StateNotOpen)),
     };
-
-    // Lock every predecessor row in a stable order before evaluating the gate.
-    // FOR SHARE conflicts with a concurrent predecessor UPDATE, so either its
-    // completion commits first and admission observes it, or admission refuses
-    // against the prior state before completion proceeds.
-    sqlx::query(
-        r#"SELECT predecessor.id
-           FROM tasks current_task
-           JOIN tasks predecessor
-             ON predecessor.id = current_task.blocked_by_task_id
-            AND predecessor.company_id = current_task.company_id
-           WHERE current_task.id=$1 AND current_task.company_id=$2
-           ORDER BY predecessor.id
-           FOR SHARE OF predecessor"#,
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    sqlx::query(
-        r#"SELECT predecessor.id
-           FROM task_dependencies dependency
-           JOIN tasks predecessor
-             ON predecessor.id = dependency.depends_on_task_id
-            AND predecessor.company_id = dependency.company_id
-           WHERE dependency.task_id=$1 AND dependency.company_id=$2
-           ORDER BY predecessor.id
-           FOR SHARE OF predecessor"#,
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .fetch_all(&mut **tx)
-    .await?;
 
     let dependency_sql = format!(
         "SELECT ({FRONTIER_DEPENDENCY_GATE_SQL}) FROM tasks t WHERE t.id=$1 AND t.company_id=$2"
@@ -311,6 +325,8 @@ mod tests {
     use super::*;
 
     mod claim_operation_fixture;
+    mod historical_claim_ordering_tests;
+    mod mixed_dependency_deadlock_tests;
 
     use claim_operation_fixture::insert_claim_operation;
 
@@ -495,95 +511,6 @@ mod tests {
                 "case {slug} must refuse execution"
             );
         }
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn causally_newer_unsettled_claim_invalidates_older_settlement(pool: sqlx::PgPool) {
-        let (company_id, _, task_id) =
-            seed_company_and_tasks(&pool, "admission-newer-unsettled-claim").await;
-        let bead_id = "hsm-newer-unsettled-claim";
-        link_task(&pool, company_id, task_id, bead_id).await;
-
-        // Begin this transaction first. Its `now()` value will be older even
-        // though its claim INSERT happens after the settled claim below.
-        let mut early_transaction = pool.begin().await.unwrap();
-        let _: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()")
-            .fetch_one(&mut *early_transaction)
-            .await
-            .unwrap();
-
-        let settled = insert_claim_operation(
-            &pool,
-            company_id,
-            task_id,
-            bead_id,
-            "applied",
-            Some("applied"),
-            Some("in_progress"),
-            Some("applied"),
-        )
-        .await;
-        assert_eq!(
-            execution_admission(&pool, company_id, task_id).await,
-            Ok(TaskAdmissionKind::Fresh)
-        );
-
-        let receipt_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO governance_events(
-                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
-               ) VALUES($1,'test','authored_bead_outbox_prepared','bead',$2,'{}','info','system')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .fetch_one(&mut *early_transaction)
-        .await
-        .unwrap();
-        let unsettled: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_bead_outbox_operations(
-                   company_id,bead_id,task_id,operation,idempotency_key,request_hash,
-                   status,receipt_id,created_by
-               ) VALUES($1,$2,$3,'claim',$4,'test-request-hash','prepared',$5,'test')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(bead_id)
-        .bind(task_id)
-        .bind(format!("test-claim-{}", Uuid::new_v4()))
-        .bind(receipt_id)
-        .fetch_one(&mut *early_transaction)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind) VALUES($1,0,'prepared')",
-        )
-        .bind(unsettled)
-        .execute(&mut *early_transaction)
-        .await
-        .unwrap();
-        early_transaction.commit().await.unwrap();
-
-        let ordering: (bool, bool) = sqlx::query_as(
-            r#"SELECT unsettled.created_at < settled.created_at,
-                      unsettled.ledger_sequence > settled.ledger_sequence
-               FROM company_bead_outbox_operations unsettled
-               JOIN company_bead_outbox_operations settled ON settled.id=$2
-               WHERE unsettled.id=$1"#,
-        )
-        .bind(unsettled)
-        .bind(settled)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(
-            ordering.0,
-            "transaction time must demonstrate the inversion"
-        );
-        assert!(ordering.1, "ledger sequence must preserve INSERT order");
-        assert_eq!(
-            execution_admission(&pool, company_id, task_id).await,
-            Err(TaskAdmissionRefusal::ExternalClaimUnsettled)
-        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]

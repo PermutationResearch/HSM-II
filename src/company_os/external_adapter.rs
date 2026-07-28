@@ -1710,14 +1710,11 @@ pub async fn dispatch_external_wake(
                 "task-bound external wake requires an active company_agent_id".to_string(),
             ));
         };
-        let task_exists: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
-                .bind(task_id)
-                .bind(company_id)
-                .fetch_optional(&mut *tx)
+        let task_exists =
+            super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id)
                 .await
                 .map_err(|error| dispatch_database_error(error, "lock task-bound external wake"))?;
-        if task_exists.is_none() {
+        if !task_exists {
             return Err(ExternalDispatchError::Conflict(
                 "task-bound external wake requires an existing company task".to_string(),
             ));

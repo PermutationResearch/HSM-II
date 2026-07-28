@@ -18,14 +18,20 @@ pub(super) async fn claim_auto_dispatch(
     company_id: Uuid,
 ) -> Result<Option<AutoDispatchClaim>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if !crate::company_os::task_admission::lock_task_admission_scope_tx(
+        &mut tx, company_id, task_id,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
     let Some(requested_agent) = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT COALESCE(
                  NULLIF(btrim(checked_out_by),''),
                  NULLIF(btrim(owner_persona),'')
                )
            FROM tasks
-           WHERE id=$1 AND company_id=$2
-           FOR UPDATE"#,
+           WHERE id=$1 AND company_id=$2"#,
     )
     .bind(task_id)
     .bind(company_id)

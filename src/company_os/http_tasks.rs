@@ -1700,6 +1700,15 @@ async fn post_task_decision(
     }
 
     if decision == "auto" {
+        if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id)
+            .await
+            .map_err(task_db_err)?
+        {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "task not found" })),
+            ));
+        }
         sqlx::query("SAVEPOINT task_decision_auto_release")
             .execute(&mut *tx)
             .await

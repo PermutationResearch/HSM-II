@@ -372,6 +372,9 @@ async fn begin_native_worker_dispatch_with_resume(
     resume_if_stale: bool,
 ) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id).await? {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let task_state: Option<String> = sqlx::query_scalar(NATIVE_WORKER_TASK_LOCK_SQL)
         .bind(task_id)
         .bind(company_id)
