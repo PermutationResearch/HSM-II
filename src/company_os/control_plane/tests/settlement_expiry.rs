@@ -100,7 +100,7 @@ async fn complete_deadline_crossing_is_replayable_without_effect_or_completion(p
                      AND pid<>pg_backend_pid()
                      AND state='active'
                      AND wait_event_type='Lock'
-                     AND query LIKE '%WITH boundary AS MATERIALIZED%'
+                     AND query LIKE '%company_runtime_prepare_outbox%'
                )"#,
         )
         .fetch_one(&pool)

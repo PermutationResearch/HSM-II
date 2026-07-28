@@ -671,7 +671,9 @@ async fn finalize_auto_dispatch(
     succeeded: bool,
     note: Option<Value>,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     // This is the shared authority fence with native dispatch.  It must be
     // acquired before changing the auto-run status: a direct worker either
     // sees and retires this hsm_auto run, or waits until this terminal outcome

@@ -646,7 +646,7 @@ async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(
                          AND pid<>pg_backend_pid()
                          AND state='active'
                          AND wait_event_type='Lock'
-                         AND query LIKE '%WITH boundary AS MATERIALIZED%'
+                         AND query LIKE '%company_runtime_prepare_outbox%'
                    )"#,
             )
             .fetch_one(&pool)
