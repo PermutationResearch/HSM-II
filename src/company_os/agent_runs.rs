@@ -1039,6 +1039,7 @@ mod tests {
     use super::*;
 
     mod pending_feedback_tests;
+    mod worker_dispatch_lifecycle_tests;
 
     #[test]
     fn agent_run_waiting_status_is_canonical() {
