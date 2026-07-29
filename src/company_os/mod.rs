@@ -168,6 +168,7 @@ pub mod work_packages;
 pub mod worker_kill_switch;
 pub mod worker_lane;
 pub mod workflow_contract;
+pub mod workflow_economics;
 mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;

@@ -34,6 +34,12 @@ import {
 } from "@/app/lib/work-mode-policy.mjs";
 import { logTurnPlanCommitted, logOperatorStreamEvent } from "@/app/lib/run-events-client";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
+import {
+  planWorkflowEconomicsConversation,
+  planWorkflowEconomicsFromNotes,
+  renderWorkflowEconomicsReply,
+} from "@/app/lib/agent-chat-workflow-economics.mjs";
+export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   classifyAgentChatOutcome,
   workerLoopStateForStatus,
@@ -882,7 +888,7 @@ export type ScenarioCommand = {
 export const COMPANY_SCENARIO_RUN_TOOL_SCHEMA = {
   name: "company_scenario_run",
   description:
-    "Run Company OS Scenario Lab when the operator asks to simulate, forecast, rehearse a what-if, assess risk/capacity/demand, or compare decisions. Creates or updates a Beads task and returns proof: assumptions, data used, simulated agents, timeline, recommendations, and tasks created.",
+    "Run Company OS Scenario Lab. Workflow economics uses a two-phase typed draft that binds immutable evidence, exposes assumptions/missing inputs, and requires confirmation before deterministic calculation.",
   parameters: {
     type: "object",
     properties: {
@@ -892,7 +898,25 @@ export const COMPANY_SCENARIO_RUN_TOOL_SCHEMA = {
       },
       scenario_type: {
         type: "string",
-        enum: ["what_if", "forecast", "risk", "capacity", "demand", "decision"],
+        enum: ["what_if", "forecast", "risk", "capacity", "demand", "decision", "workflow_economics"],
+      },
+      workflow_economics: {
+        type: "object",
+        description:
+          "Typed conversational request. All caller numbers remain operator assumptions; Company OS alone resolves observed evidence and formula receipts.",
+        properties: {
+          workflow_key: { type: "string" },
+          workflow_version: { type: "string" },
+          evidence_snapshot_id: { type: "string" },
+          pricing_basis: {
+            type: "string",
+            enum: ["customer_value_per_workflow"],
+          },
+          assumptions: { type: "object" },
+          sensitivity: { type: "object" },
+          confirmed: { type: "boolean" },
+        },
+        required: ["workflow_key"],
       },
       source_task_id: {
         type: "string",
@@ -930,6 +954,9 @@ export type ScenarioCommandResult = {
   runId?: string;
   reportId?: string;
   taskId?: string;
+  needsInput?: boolean;
+  confirmationRequired?: boolean;
+  numericSources?: unknown[];
 };
 
 const SCENARIO_TOOL_RETRIEVAL_TERMS = [
@@ -1061,8 +1088,9 @@ async function executeScenarioRunApi(params: {
   prompt: string;
   scenarioType: string;
   createTasks: boolean;
+  workflowEconomics?: unknown;
 }): Promise<ScenarioCommandResult> {
-  const { companyId, taskId, persona, prompt, scenarioType, createTasks } = params;
+  const { companyId, taskId, persona, prompt, scenarioType, createTasks, workflowEconomics } = params;
   const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1072,6 +1100,7 @@ async function executeScenarioRunApi(params: {
       source_task_id: taskId,
       created_by: persona,
       create_tasks: createTasks,
+      ...(workflowEconomics ? { workflow_economics: workflowEconomics } : {}),
     }),
   });
   const payload = await readJsonCapped<unknown>(res).catch(() => ({}));
@@ -1108,6 +1137,94 @@ async function executeScenarioRunApi(params: {
     runId,
     reportId,
     taskId: ledgerTaskId,
+  };
+}
+
+export async function executeWorkflowEconomicsConversation(params: {
+  plan: Record<string, any>;
+  companyId: string;
+  taskId: string;
+  persona: string;
+}): Promise<ScenarioCommandResult> {
+  const economics = params.plan?.parameters?.workflow_economics;
+  if (!economics || typeof economics !== "object") {
+    return {
+      ok: false,
+      status: 400,
+      message: "Workflow economics draft parameters are missing.",
+    };
+  }
+  const resolveResponse = await fetch(
+    UPSTREAM +
+      "/api/company/companies/" +
+      encodeURIComponent(params.companyId) +
+      "/scenarios/economics/resolve",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workflow_key: economics.workflow_key,
+        workflow_version: economics.workflow_version,
+        evidence_snapshot_id: economics.evidence_snapshot_id,
+        source_task_id: params.taskId,
+        pricing_basis: economics.pricing_basis ?? "customer_value_per_workflow",
+        assumptions: economics.assumptions ?? {},
+        sensitivity: economics.sensitivity ?? null,
+        created_by: params.persona,
+      }),
+    },
+  );
+  const resolved = await readJsonCapped<unknown>(resolveResponse).catch(() => ({}));
+  const resolvedObject = toObject(resolved);
+  if (!resolveResponse.ok) {
+    return {
+      ok: false,
+      status: resolveResponse.status,
+      message: String(
+        resolvedObject?.error ??
+          "Workflow economics resolution failed (" + resolveResponse.status + ").",
+      ),
+      data: resolved,
+    };
+  }
+  const renderedDraft = renderWorkflowEconomicsReply(resolved);
+  if (resolvedObject?.status !== "ready" || economics.confirmed !== true) {
+    return {
+      ok: true,
+      status: 200,
+      message: renderedDraft.message,
+      data: resolved,
+      needsInput: resolvedObject?.status === "needs_input",
+      confirmationRequired: resolvedObject?.status === "ready",
+      numericSources: renderedDraft.numericSources,
+    };
+  }
+  const specification = resolvedObject?.workflow_economics;
+  if (!specification || typeof specification !== "object") {
+    return {
+      ok: false,
+      status: 502,
+      message: "The ready draft omitted its typed workflow-economics specification.",
+      data: resolved,
+    };
+  }
+  const run = await executeScenarioRunApi({
+    companyId: params.companyId,
+    taskId: params.taskId,
+    persona: params.persona,
+    prompt: String(params.plan.parameters.prompt ?? "Run workflow economics stress test."),
+    scenarioType: "workflow_economics",
+    createTasks: params.plan.parameters.create_tasks === true,
+    workflowEconomics: specification,
+  });
+  if (!run.ok) return run;
+  const rendered = renderWorkflowEconomicsReply(run.data);
+  return {
+    ...run,
+    message: rendered.message,
+    numericSources: rendered.numericSources,
+    needsInput: rendered.status === "needs_input",
+    confirmationRequired: rendered.status === "confirmation_required",
   };
 }
 

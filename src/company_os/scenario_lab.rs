@@ -26,6 +26,10 @@ use super::work_package_governance::{
 };
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
+mod economics;
+use economics::{EconomicsAnalysis, WorkflowEconomicsScenarioSpec};
+mod economics_conversation;
+
 const MAX_PROMPT_CHARS: usize = 8_000;
 const MAX_TITLE_CHARS: usize = 120;
 const SCENARIO_GOVERNANCE_SCOPE: &str = "company_os:scenario";
@@ -115,6 +119,8 @@ struct ScenarioRequest {
     created_by: Option<String>,
     #[serde(default)]
     create_tasks: Option<bool>,
+    #[serde(default)]
+    workflow_economics: Option<WorkflowEconomicsScenarioSpec>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +133,7 @@ struct ScenarioInput {
     data_inputs: Value,
     created_by: String,
     create_tasks: bool,
+    workflow_economics: Option<WorkflowEconomicsScenarioSpec>,
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +155,10 @@ pub fn router() -> Router<ConsoleState> {
             post(run_new_scenario),
         )
         .route(
+            "/api/company/scenarios/:company_id/economics/resolve",
+            post(economics_conversation::resolve_economics_draft),
+        )
+        .route(
             "/api/company/scenarios/:company_id/:scenario_id",
             get(get_scenario),
         )
@@ -162,6 +173,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/scenarios/run",
             post(run_new_scenario),
+        )
+        .route(
+            "/api/company/companies/:company_id/scenarios/economics/resolve",
+            post(economics_conversation::resolve_economics_draft),
         )
         .route(
             "/api/company/companies/:company_id/scenarios/:scenario_id",
@@ -235,20 +250,22 @@ async fn create_scenario(
     };
     verify_company(pool, company_id).await?;
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
-    let input = normalize_input(body, None, None, None, None)?;
+    let input = normalize_input(body, None, None, None, None, None)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("scenario_lab.create.begin", e))?;
     let (actor, governance) =
         scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
+    let economics_spec = economics_spec_json(&input.workflow_economics)?;
 
     let scenario = sqlx::query_scalar::<_, SqlxJson<Value>>(
         r#"
         WITH inserted AS (
             INSERT INTO company_scenarios
-                (company_id, title, prompt, scenario_type, status, assumptions, data_inputs, created_by)
-            VALUES ($1,$2,$3,$4,'ready',$5,$6,$7)
+                (company_id, title, prompt, scenario_type, status, assumptions, data_inputs,
+                 created_by, workflow_economics_spec)
+            VALUES ($1,$2,$3,$4,'ready',$5,$6,$7,$8)
             RETURNING *
         )
         SELECT to_jsonb(inserted) FROM inserted
@@ -261,6 +278,7 @@ async fn create_scenario(
     .bind(SqlxJson(input.assumptions))
     .bind(SqlxJson(input.data_inputs))
     .bind(&input.created_by)
+    .bind(economics_spec.map(SqlxJson))
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("scenario_lab.create_scenario", e))?
@@ -313,7 +331,7 @@ async fn run_new_scenario(
     };
     verify_company(pool, company_id).await?;
     let claimed = body.created_by.clone().unwrap_or_else(|| "operator".into());
-    let input = normalize_input(body, None, None, None, None)?;
+    let input = normalize_input(body, None, None, None, None, None)?;
 
     let mut tx = pool
         .begin()
@@ -321,11 +339,13 @@ async fn run_new_scenario(
         .map_err(|e| db_err("scenario_lab.run_new.begin", e))?;
     let (actor, governance) =
         scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
+    let economics_spec = economics_spec_json(&input.workflow_economics)?;
     let scenario_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO company_scenarios
-            (company_id, title, prompt, scenario_type, status, assumptions, data_inputs, created_by)
-        VALUES ($1,$2,$3,$4,'running',$5,$6,$7)
+            (company_id, title, prompt, scenario_type, status, assumptions, data_inputs,
+             created_by, workflow_economics_spec)
+        VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8)
         RETURNING id
         "#,
     )
@@ -336,6 +356,7 @@ async fn run_new_scenario(
     .bind(SqlxJson(input.assumptions.clone()))
     .bind(SqlxJson(input.data_inputs.clone()))
     .bind(&input.created_by)
+    .bind(economics_spec.map(SqlxJson))
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("scenario_lab.run_new.insert_scenario", e))?;
@@ -377,9 +398,19 @@ async fn run_existing_scenario(
         .map_err(|e| db_err("scenario_lab.run_existing.begin", e))?;
     let (actor, governance) =
         scenario_governance_tx(&mut tx, company_id, &headers, &claimed).await?;
-    let defaults = sqlx::query_as::<_, (String, String, String, SqlxJson<Value>, SqlxJson<Value>)>(
+    let defaults = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            SqlxJson<Value>,
+            SqlxJson<Value>,
+            Option<SqlxJson<Value>>,
+        ),
+    >(
         r#"
-        SELECT title, prompt, scenario_type, assumptions, data_inputs
+        SELECT title, prompt, scenario_type, assumptions, data_inputs, workflow_economics_spec
         FROM company_scenarios
         WHERE company_id = $1 AND id = $2
         FOR UPDATE
@@ -390,7 +421,8 @@ async fn run_existing_scenario(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("scenario_lab.run_existing.fetch_scenario", e))?;
-    let Some((title, prompt, scenario_type, assumptions, data_inputs)) = defaults else {
+    let Some((title, prompt, scenario_type, assumptions, data_inputs, economics_spec)) = defaults
+    else {
         return Err(not_found("scenario not found"));
     };
     let input = normalize_input(
@@ -399,6 +431,7 @@ async fn run_existing_scenario(
         Some(prompt),
         Some(scenario_type),
         Some((assumptions.0, data_inputs.0)),
+        economics_spec.map(|value| value.0),
     )?;
 
     sqlx::query(
@@ -439,21 +472,53 @@ async fn materialize_run(
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let source_task = fetch_source_task(tx, company_id, input.source_task_id).await?;
     let data_used = build_data_used(tx, company_id, &input, source_task.clone()).await?;
-    let simulated_agents = Value::Array(simulated_agents_for(&input.prompt, &input.scenario_type));
-    let recommendations = Value::Array(recommendations_for(&input.prompt, &input.scenario_type));
-    let confidence = confidence_for(&input, &data_used);
+    let economics_analysis = if let Some(specification) = &input.workflow_economics {
+        Some(
+            economics::prepare_analysis_tx(
+                tx,
+                company_id,
+                &scenario_id.to_string(),
+                specification,
+                Utc::now(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let method = economics_analysis
+        .as_ref()
+        .map(|analysis| analysis.method.as_str())
+        .unwrap_or("company_os_native");
+    let simulated_agents = if economics_analysis.is_some() {
+        json!([])
+    } else {
+        Value::Array(simulated_agents_for(&input.prompt, &input.scenario_type))
+    };
+    let recommendations = economics_analysis
+        .as_ref()
+        .map(EconomicsAnalysis::recommendations)
+        .unwrap_or_else(|| Value::Array(recommendations_for(&input.prompt, &input.scenario_type)));
+    // Legacy Scenario Lab confidence is not statistical and does not score an
+    // economics calculation. Typed economics consumers use completeness.
+    let confidence = if economics_analysis.is_some() {
+        0.0
+    } else {
+        confidence_for(&input, &data_used)
+    };
 
     let run_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO company_scenario_runs
             (company_id, scenario_id, status, method, prompt, assumptions, data_used,
              simulated_agents, recommendations, confidence, started_at)
-        VALUES ($1,$2,'running','company_os_native',$3,$4,$5,$6,$7,$8,now())
+        VALUES ($1,$2,'running',$3,$4,$5,$6,$7,$8,$9,now())
         RETURNING id
         "#,
     )
     .bind(company_id)
     .bind(scenario_id)
+    .bind(method)
     .bind(&input.prompt)
     .bind(SqlxJson(input.assumptions.clone()))
     .bind(SqlxJson(data_used.clone()))
@@ -464,7 +529,7 @@ async fn materialize_run(
     .await
     .map_err(|e| db_err("scenario_lab.materialize_run.insert_run", e))?;
 
-    let capability_refs = scenario_capability_refs(scenario_id, run_id);
+    let capability_refs = scenario_capability_refs(scenario_id, run_id, &input.scenario_type);
     let ledger_task_id = if let Some(task_id) = input.source_task_id {
         append_scenario_note_to_task(
             tx,
@@ -506,12 +571,17 @@ async fn materialize_run(
         }
     }
 
-    let timeline = Value::Array(timeline_for(
-        &input.prompt,
-        input.source_task_id,
-        tasks_created.len(),
-        confidence,
-    ));
+    let timeline = economics_analysis
+        .as_ref()
+        .map(|analysis| analysis.timeline(&input.prompt, input.source_task_id, tasks_created.len()))
+        .unwrap_or_else(|| {
+            Value::Array(timeline_for(
+                &input.prompt,
+                input.source_task_id,
+                tasks_created.len(),
+                confidence,
+            ))
+        });
     insert_scenario_events(
         tx,
         company_id,
@@ -523,35 +593,59 @@ async fn materialize_run(
     )
     .await?;
 
-    let proof = json!({
-        "assumptions": input.assumptions,
-        "data_used": data_used,
-        "simulated_agents": simulated_agents,
-        "timeline": timeline,
-        "recommendations": recommendations,
-        "tasks_created": tasks_created,
-        "ledger_task_id": ledger_task_id,
-        "method": "company_os_native",
-        "external_adapter": null,
-        "adapter_note": "MiroFish-style simulation can be added as a sandboxed adapter; this run used native Company OS logic only."
-    });
-    let receipt = json!({
-        "kind": "company_scenario_run",
-        "scenario_id": scenario_id,
-        "run_id": run_id,
-        "task_id": ledger_task_id,
-        "created_tasks": tasks_created.len(),
-        "confidence": confidence
-    });
-    let summary = scenario_summary(&input, &recommendations, confidence);
-    let markdown = report_markdown(
-        &input,
-        &proof["data_used"],
-        &proof["simulated_agents"],
-        &proof["recommendations"],
-        &proof["tasks_created"],
-        &summary,
-    );
+    let proof = if let Some(analysis) = &economics_analysis {
+        let mut proof = analysis.proof(
+            data_used.clone(),
+            Value::Array(tasks_created.clone()),
+            ledger_task_id,
+        );
+        proof["timeline"] = timeline.clone();
+        proof["simulated_agents"] = simulated_agents.clone();
+        proof
+    } else {
+        json!({
+            "assumptions": input.assumptions,
+            "data_used": data_used,
+            "simulated_agents": simulated_agents,
+            "timeline": timeline,
+            "recommendations": recommendations,
+            "tasks_created": tasks_created,
+            "ledger_task_id": ledger_task_id,
+            "method": "company_os_native",
+            "external_adapter": null,
+            "adapter_note": "MiroFish-style simulation can be added as a sandboxed adapter; this run used native Company OS logic only."
+        })
+    };
+    let receipt = economics_analysis
+        .as_ref()
+        .map(|analysis| analysis.receipt(scenario_id, run_id, ledger_task_id))
+        .unwrap_or_else(|| {
+            json!({
+                "kind": "company_scenario_run",
+                "scenario_id": scenario_id,
+                "run_id": run_id,
+                "task_id": ledger_task_id,
+                "created_tasks": tasks_created.len(),
+                "confidence": confidence
+            })
+        });
+    let summary = economics_analysis
+        .as_ref()
+        .map(EconomicsAnalysis::summary)
+        .unwrap_or_else(|| scenario_summary(&input, &recommendations, confidence));
+    let markdown = economics_analysis
+        .as_ref()
+        .map(|analysis| analysis.markdown(&input.title))
+        .unwrap_or_else(|| {
+            report_markdown(
+                &input,
+                &proof["data_used"],
+                &proof["simulated_agents"],
+                &proof["recommendations"],
+                &proof["tasks_created"],
+                &summary,
+            )
+        });
 
     let report_id = sqlx::query_scalar::<_, Uuid>(
         r#"
@@ -578,19 +672,29 @@ async fn materialize_run(
     .await
     .map_err(|e| db_err("scenario_lab.materialize_run.insert_report", e))?;
 
+    if let Some(analysis) = &economics_analysis {
+        economics::persist_analysis_tx(tx, company_id, scenario_id, run_id, analysis).await?;
+    }
+
+    let final_status = economics_analysis
+        .as_ref()
+        .map(|analysis| analysis.status.as_str())
+        .unwrap_or("completed");
+
     sqlx::query(
         r#"
         UPDATE company_scenario_runs
-        SET status = 'completed',
-            task_id = $3,
-            timeline = $4,
-            receipt = $5,
+        SET status = $3,
+            task_id = $4,
+            timeline = $5,
+            receipt = $6,
             finished_at = now()
         WHERE company_id = $1 AND id = $2
         "#,
     )
     .bind(company_id)
     .bind(run_id)
+    .bind(final_status)
     .bind(ledger_task_id)
     .bind(SqlxJson(proof["timeline"].clone()))
     .bind(SqlxJson(receipt))
@@ -601,24 +705,31 @@ async fn materialize_run(
     sqlx::query(
         r#"
         UPDATE company_scenarios
-        SET status = 'completed', task_id = $3, updated_at = now()
+        SET status = $3, task_id = $4, updated_at = now()
         WHERE company_id = $1 AND id = $2
         "#,
     )
     .bind(company_id)
     .bind(scenario_id)
+    .bind(final_status)
     .bind(ledger_task_id)
     .execute(&mut **tx)
     .await
     .map_err(|e| db_err("scenario_lab.materialize_run.update_scenario", e))?;
 
+    let governance_action = match final_status {
+        "needs_input" => "scenario_lab_run_needs_input",
+        "refused" => "scenario_lab_run_refused",
+        _ => "scenario_lab_run_completed",
+    };
     sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, origin)
-           VALUES ($1,$2,'scenario_lab_run_completed','scenario_run',$3,$4,'system')"#,
+           VALUES ($1,$2,$3,'scenario_run',$4,$5,'system')"#,
     )
     .bind(company_id)
     .bind(actor)
+    .bind(governance_action)
     .bind(run_id.to_string())
     .bind(SqlxJson(with_governance(
         json!({
@@ -626,7 +737,12 @@ async fn materialize_run(
             "report_id": report_id,
             "task_id": ledger_task_id,
             "tasks_created": proof["tasks_created"],
-            "confidence": confidence
+            "confidence": confidence,
+            "method": method,
+            "formula_version": economics_analysis.as_ref().map(|analysis| &analysis.formula_version),
+            "report_digest": economics_analysis.as_ref().map(|analysis| &analysis.report_digest),
+            "can_approve": false,
+            "can_dispatch": false
         }),
         governance,
     )))
@@ -644,7 +760,12 @@ async fn materialize_run(
     .await?;
     let run = fetch_json_tx(
         tx,
-        "SELECT to_jsonb(r) FROM company_scenario_runs r WHERE company_id = $1 AND id = $2",
+        r#"SELECT to_jsonb(r) || jsonb_build_object(
+               'workflow_economics',(
+                   SELECT to_jsonb(e) FROM company_scenario_workflow_economics_runs e
+                    WHERE e.company_id=r.company_id AND e.scenario_run_id=r.id
+               ))
+           FROM company_scenario_runs r WHERE company_id = $1 AND id = $2"#,
         company_id,
         run_id,
         "scenario_lab.materialize_run.fetch_run",
@@ -680,7 +801,14 @@ async fn fetch_scenario_bundle(
         SELECT jsonb_build_object(
             'scenario', to_jsonb(s),
             'runs', COALESCE((
-                SELECT jsonb_agg(to_jsonb(r) ORDER BY r.created_at DESC)
+                SELECT jsonb_agg(
+                    to_jsonb(r) || jsonb_build_object(
+                        'workflow_economics',(
+                            SELECT to_jsonb(e)
+                            FROM company_scenario_workflow_economics_runs e
+                            WHERE e.company_id=r.company_id AND e.scenario_run_id=r.id
+                        )
+                    ) ORDER BY r.created_at DESC)
                 FROM company_scenario_runs r
                 WHERE r.scenario_id = s.id
             ), '[]'::jsonb),
@@ -1006,6 +1134,7 @@ fn normalize_input(
     default_prompt: Option<String>,
     default_type: Option<String>,
     default_arrays: Option<(Value, Value)>,
+    default_economics: Option<Value>,
 ) -> Result<ScenarioInput, (StatusCode, Json<Value>)> {
     let prompt = clean_optional(body.prompt)
         .or(default_prompt)
@@ -1029,6 +1158,28 @@ fn normalize_input(
         extract_assumptions(&prompt),
     );
     let data_inputs = Value::Array(value_array(body.data_inputs.unwrap_or(default_data_inputs)));
+    let default_economics = default_economics
+        .map(serde_json::from_value::<WorkflowEconomicsScenarioSpec>)
+        .transpose()
+        .map_err(|_| bad_request("stored workflow_economics specification is invalid"))?;
+    if let (Some(supplied), Some(stored)) = (&body.workflow_economics, &default_economics) {
+        if supplied != stored {
+            return Err(bad_request(
+                "saved workflow_economics specifications are immutable; create a new scenario to change inputs",
+            ));
+        }
+    }
+    let workflow_economics = default_economics.or(body.workflow_economics);
+    if scenario_type == economics::METHOD && workflow_economics.is_none() {
+        return Err(bad_request(
+            "workflow_economics scenario_type requires workflow_economics specification",
+        ));
+    }
+    if scenario_type != economics::METHOD && workflow_economics.is_some() {
+        return Err(bad_request(
+            "workflow_economics specification requires workflow_economics scenario_type",
+        ));
+    }
     let created_by = clean_optional(body.created_by).unwrap_or_else(|| "operator".to_string());
     // Redact caller-supplied content at this single normalization sink, before
     // it is persisted or materialized into run events. Free-text and structured
@@ -1043,7 +1194,18 @@ fn normalize_input(
         data_inputs: redact_value(&data_inputs),
         created_by: redact_text(&created_by),
         create_tasks: body.create_tasks.unwrap_or(true),
+        workflow_economics,
     })
+}
+
+fn economics_spec_json(
+    specification: &Option<WorkflowEconomicsScenarioSpec>,
+) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    specification
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| db_err("scenario_lab.economics.serialize", error))
 }
 
 fn clean_optional(input: Option<String>) -> Option<String> {
@@ -1062,9 +1224,15 @@ fn normalize_scenario_type(
         .filter(|s| !s.is_empty())
         .unwrap_or(inferred);
     match value.as_str() {
-        "what_if" | "forecast" | "risk" | "capacity" | "demand" | "decision" => Ok(value),
+        "what_if"
+        | "forecast"
+        | "risk"
+        | "capacity"
+        | "demand"
+        | "decision"
+        | "workflow_economics" => Ok(value),
         _ => Err(bad_request(
-            "scenario_type must be what_if|forecast|risk|capacity|demand|decision",
+            "scenario_type must be what_if|forecast|risk|capacity|demand|decision|workflow_economics",
         )),
     }
 }
@@ -1313,13 +1481,18 @@ fn timeline_for(
     ]
 }
 
-fn scenario_capability_refs(scenario_id: Uuid, run_id: Uuid) -> Value {
-    json!([
-        { "kind": "mode", "ref": "scenario_lab" },
-        { "kind": "ticket", "ref": format!("scenario:{scenario_id}") },
-        { "kind": "ticket", "ref": format!("scenario-run:{run_id}") },
-        { "kind": "label", "ref": "scenario" }
-    ])
+fn scenario_capability_refs(scenario_id: Uuid, run_id: Uuid, scenario_type: &str) -> Value {
+    let mut refs = vec![
+        json!({ "kind": "mode", "ref": "scenario_lab" }),
+        json!({ "kind": "ticket", "ref": format!("scenario:{scenario_id}") }),
+        json!({ "kind": "ticket", "ref": format!("scenario-run:{run_id}") }),
+        json!({ "kind": "label", "ref": "scenario" }),
+    ];
+    if scenario_type == economics::METHOD {
+        refs.push(json!({"kind":"mode","ref":"workflow_economics"}));
+        refs.push(json!({"kind":"label","ref":"deterministic-calculator"}));
+    }
+    Value::Array(refs)
 }
 
 fn scenario_task_spec(input: &ScenarioInput, recommendations: &Value) -> String {
@@ -1427,6 +1600,7 @@ mod governance_adoption_tests {
             ),
             created_by: Some("operator".into()),
             create_tasks: Some(false),
+            workflow_economics: None,
         }
     }
 

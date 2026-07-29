@@ -54,9 +54,11 @@ import {
   looksPurelyConversationalChitChat,
   operatorChatQuickToolPromptMode,
   executeTaskAction,
+  executeWorkflowEconomicsConversation,
   operatorChatShouldRouteWorker,
   operatorChatTurnPlan,
   parseOptimizeCommand,
+  planWorkflowEconomicsFromNotes,
   parseSentinelReputationCommand,
   parseTaskManagementAction,
   querySentinelReputation,
@@ -1354,6 +1356,80 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         task_action: actionResult.kind,
         task_id: actionResult.taskId,
         data: actionResult.data,
+      });
+      return;
+    }
+
+    const economicsPlan = planWorkflowEconomicsFromNotes(notes);
+    if (economicsPlan) {
+      await write({
+        type: "phase",
+        phase: "workflow_economics_draft",
+        status: economicsPlan.status,
+      });
+      if (economicsPlan.status === "refused" || economicsPlan.status === "needs_input") {
+        await write({
+          type: "done",
+          ok: economicsPlan.status !== "refused",
+          outcome: economicsPlan.status,
+          reply: economicsPlan.message,
+          at: new Date().toISOString(),
+          execution_mode: "server_tool",
+          tool_name: "company_scenario_run",
+          tool_schema: "company_os.tool.company_scenario_run.v2",
+          execution_verified: false,
+          missing_fields: economicsPlan.missing_fields ?? [],
+          refusal_code: economicsPlan.code ?? null,
+          contradictions: economicsPlan.contradictions ?? [],
+          authority: {
+            can_approve: false,
+            can_dispatch: false,
+            can_mutate_operational_inputs: false,
+          },
+        });
+        return;
+      }
+      const economicsResult = await executeWorkflowEconomicsConversation({
+        plan: economicsPlan,
+        companyId,
+        taskId,
+        persona,
+      });
+      await write({
+        type: "done",
+        ok: economicsResult.ok,
+        outcome: economicsResult.needsInput
+          ? "needs_input"
+          : economicsResult.confirmationRequired
+            ? "confirmation_required"
+            : economicsResult.ok
+              ? "final_answer"
+              : "tool_error",
+        reply: economicsResult.message,
+        at: new Date().toISOString(),
+        execution_mode: "server_tool",
+        tool_name: "company_scenario_run",
+        tool_schema: "company_os.tool.company_scenario_run.v2",
+        tool_call_route: "workflow_economics_conversation",
+        tool_parameters: economicsPlan.parameters,
+        tool_evidence: economicsResult.ok,
+        execution_verified:
+          economicsResult.ok &&
+          !economicsResult.needsInput &&
+          !economicsResult.confirmationRequired,
+        requires_confirmation: economicsResult.confirmationRequired ?? false,
+        missing_inputs: economicsResult.needsInput ?? false,
+        numeric_sources: economicsResult.numericSources ?? [],
+        scenario_id: economicsResult.scenarioId,
+        scenario_run_id: economicsResult.runId,
+        scenario_report_id: economicsResult.reportId,
+        task_id: economicsResult.taskId,
+        proof: economicsResult.data,
+        authority: {
+          can_approve: false,
+          can_dispatch: false,
+          can_mutate_operational_inputs: false,
+        },
       });
       return;
     }
