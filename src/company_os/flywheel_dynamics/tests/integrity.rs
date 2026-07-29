@@ -139,7 +139,9 @@ async fn concentration_normalizes_agent_case_and_uses_selected_slates_for_skill_
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn outcomes_require_exact_applied_handoff_bead_and_nonoverlapping_claim_window(pool: PgPool) {
+async fn generic_completions_remain_censored_across_handoffs_beads_and_repeated_decisions(
+    pool: PgPool,
+) {
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES('dynamics-outcomes','Dynamics Outcomes') RETURNING id",
     ).fetch_one(&pool).await.unwrap();
@@ -190,18 +192,14 @@ async fn outcomes_require_exact_applied_handoff_bead_and_nonoverlapping_claim_wi
     assert_eq!(status, StatusCode::OK, "{report}");
     let outcomes = &report["windows"][0]["observedOutcomes"];
     assert_eq!(report["windows"][0]["decisionSlates"], 5);
+    assert_eq!(outcomes["positive"], 0);
+    assert_eq!(outcomes["negative"], 0);
     assert_eq!(
-        outcomes["positive"], 1,
-        "exact handoff/bead/run must attribute"
+        outcomes["missingCensored"], 5,
+        "generic receipts, wrong-bead evidence, repeated decisions, and unclaimed work stay censored"
     );
-    assert_eq!(
-        outcomes["negative"], 1,
-        "one run cannot satisfy both decisions"
-    );
-    assert_eq!(
-        outcomes["missingCensored"], 3,
-        "wrong-bead and unclaimed stay censored"
-    );
+    assert_eq!(outcomes["missingCountsAsSuccess"], false);
+    assert_eq!(outcomes["missingCountsAsZero"], false);
 
     let foreign_write = sqlx::query(
         r#"INSERT INTO company_flywheel_selection_slate_candidates

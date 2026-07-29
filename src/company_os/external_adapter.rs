@@ -1700,8 +1700,7 @@ pub async fn dispatch_external_wake(
         base_ext_run_id
     };
 
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| dispatch_database_error(error, "begin wake creation transaction"))?;
     if let Some(task_id) = body.task_id {
@@ -1916,6 +1915,11 @@ pub async fn dispatch_external_wake(
                 "external task changed before wake activation".to_string(),
             ));
         }
+        super::flywheel_outcome_lineage::bind_authoritative_run_tx(
+            &mut tx, company_id, task_id, run.id,
+        )
+        .await
+        .map_err(|error| dispatch_database_error(error, "bind external wake outcome lineage"))?;
     }
 
     let creation_event = external_event_body(
@@ -3443,6 +3447,39 @@ mod tests {
             .expect("settled linked task is admitted");
         assert_eq!(admitted["idempotent"], false);
         assert_eq!(admitted["run"]["company_agent_id"], json!(task_id));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn analytical_binding_failure_cannot_block_live_external_dispatch(pool: PgPool) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-lineage-binding-fault").await;
+        let bead_id = "bead-external-lineage-binding-fault";
+        link_wake_task(&pool, company_id, task_id, bead_id).await;
+        settle_wake_claim(&pool, company_id, task_id, bead_id).await;
+        sqlx::query(
+            r#"CREATE OR REPLACE FUNCTION company_flywheel_bind_authoritative_run(
+                   p_company_id UUID,p_task_id UUID,p_run_id UUID,p_claim_operation_id UUID
+               ) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+               SET search_path=pg_catalog,public AS $$
+               BEGIN RAISE EXCEPTION 'injected analytical binding failure'; END $$"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let admitted = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("analytical failure is isolated from external dispatch");
+        let run_id = Uuid::parse_str(admitted["run"]["id"].as_str().unwrap()).unwrap();
+        let persisted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2 \
+             AND external_system='external_adapter' AND status='running')",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(persisted);
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -107,7 +107,7 @@ async fn settled_outbox_fixture(
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at) VALUES($1,0,'prepared',$2)",
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at,effect_at) VALUES($1,0,'prepared',$2,$2)",
     )
     .bind(operation_id)
     .bind(settled_at - chrono::Duration::milliseconds(2))
@@ -120,7 +120,7 @@ async fn settled_outbox_fixture(
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at) VALUES($1,1,'executing',$2)",
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,created_at,effect_at) VALUES($1,1,'executing',$2,$2)",
     )
     .bind(operation_id)
     .bind(settled_at - chrono::Duration::milliseconds(1))
@@ -142,10 +142,12 @@ async fn settled_outbox_fixture(
     .unwrap();
     let classification = if event_kind.contains("refused") {
         "refused"
+    } else if event_kind == "reconciled_applied" {
+        "lost_success"
     } else {
         "applied"
     };
-    let external_status = if classification == "applied" {
+    let external_status = if matches!(classification, "applied" | "lost_success") {
         "in_progress"
     } else {
         "open"
@@ -169,7 +171,7 @@ async fn settled_outbox_fixture(
     .execute(pool)
     .await
     .unwrap();
-    let status = if classification == "applied" {
+    let status = if matches!(classification, "applied" | "lost_success") {
         "applied"
     } else {
         "refused"
@@ -185,7 +187,7 @@ async fn settled_outbox_fixture(
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,detail,created_at) VALUES($1,2,$2,'{}',$3)",
+        "INSERT INTO company_bead_outbox_events(operation_id,sequence,kind,detail,created_at,effect_at) VALUES($1,2,$2,'{}',$3,$3)",
     )
     .bind(operation_id)
     .bind(event_kind)

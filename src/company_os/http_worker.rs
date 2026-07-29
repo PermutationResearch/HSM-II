@@ -371,7 +371,7 @@ async fn begin_native_worker_dispatch_with_resume(
     worker_lane: super::worker_lane::WorkerLane,
     resume_if_stale: bool,
 ) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if !super::task_admission::lock_task_admission_scope_tx(&mut tx, company_id, task_id).await? {
         return Err(sqlx::Error::RowNotFound);
     }
@@ -542,6 +542,13 @@ async fn begin_native_worker_dispatch_with_resume(
     if inserted != Some(candidate_identity.run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
+    super::flywheel_outcome_lineage::bind_authoritative_run_tx(
+        &mut tx,
+        company_id,
+        task_id,
+        candidate_identity.run_id,
+    )
+    .await?;
     sqlx::query(NATIVE_WORKER_SNAPSHOT_START_SQL)
         .bind(task_id)
         .bind(company_id)

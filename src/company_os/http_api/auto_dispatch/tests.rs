@@ -1,4 +1,7 @@
 use super::*;
+use axum::{body::Body, http::Request};
+use serde_json::json;
+use tower::ServiceExt;
 
 #[path = "tests/mixed_dependency_deadlock.rs"]
 mod mixed_dependency_deadlock;
@@ -20,6 +23,295 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     .await
     .expect("seed task");
     (company_id, task_id)
+}
+
+async fn prepare_guided_claim(
+    pool: &PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    key: &str,
+) -> crate::company_os::bead_outbox::OutboxOperation {
+    let bead_id = format!("bead-{key}");
+    sqlx::query(
+        r#"INSERT INTO bead_task_correlations(
+               company_id,bead_id,task_id,phase,provenance,created_by)
+           VALUES($1,$2,$3,'linked','test','test')"#,
+    )
+    .bind(company_id)
+    .bind(&bead_id)
+    .bind(task_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) \
+         VALUES($1,'operator','worker','active') ON CONFLICT DO NOTHING",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let response = crate::company_os::flywheel_selector::router()
+        .with_state(crate::console::ConsoleState::new(
+            format!("/tmp/{key}").into(),
+            Some(pool.clone()),
+        ))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/flywheel/selection-decisions"
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"task_id":task_id,"idempotency_key":key}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let decision_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_flywheel_selection_decisions \
+         WHERE company_id=$1 AND idempotency_key=$2",
+    )
+    .bind(company_id)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let claim_key = format!("{key}-claim");
+    let (operation, created) = crate::company_os::bead_outbox::prepare(
+        pool,
+        crate::company_os::bead_outbox::PrepareRequest {
+            company_id,
+            bead_id: &bead_id,
+            task_id,
+            run_id: None,
+            operation: crate::company_os::bead_outbox::Operation::Claim,
+            idempotency_key: &claim_key,
+            actor: "test",
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created);
+    sqlx::query(
+        "INSERT INTO company_flywheel_claim_handoffs(decision_id,company_id,operation_id) \
+         VALUES($1,$2,$3)",
+    )
+    .bind(decision_id)
+    .bind(company_id)
+    .bind(operation.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    crate::company_os::bead_outbox::begin_execution(
+        pool,
+        company_id,
+        operation.id,
+        &format!("{key}-execution"),
+        "test-executor",
+        "v1",
+    )
+    .await
+    .unwrap();
+    operation
+}
+
+async fn settle_guided_claim(pool: &PgPool, company_id: Uuid, operation_id: Uuid) {
+    crate::company_os::bead_outbox::settle_execution(
+        pool,
+        company_id,
+        operation_id,
+        crate::company_os::bead_outbox::ExecutionObservation {
+            classification: "applied".into(),
+            external_status: Some("in_progress".into()),
+            exit_code: Some(0),
+            result_digest: Some("a".repeat(64)),
+            gate_evidence_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn analytical_binding_failure_cannot_block_live_auto_dispatch(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-lineage-fault").await;
+    let operation =
+        prepare_guided_claim(&pool, company_id, task_id, "dispatch-lineage-fault").await;
+    settle_guided_claim(&pool, company_id, operation.id).await;
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION company_flywheel_bind_authoritative_run(
+               p_company_id UUID,p_task_id UUID,p_run_id UUID,p_claim_operation_id UUID
+           ) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+           SET search_path=pg_catalog,public AS $$
+           BEGIN RAISE EXCEPTION 'injected analytical binding failure'; END $$"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let claim = claim_auto_dispatch(&pool, task_id, company_id)
+        .await
+        .expect("analytical failure is isolated")
+        .expect("authoritative auto dispatch still commits");
+    let persisted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE company_id=$1 AND id=$2 \
+         AND status='running')",
+    )
+    .bind(company_id)
+    .bind(claim.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(persisted);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claim_settlement_then_waiting_dispatch_binds_by_task_lock_not_transaction_clock(
+    pool: PgPool,
+) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-lineage-clock-race").await;
+    let operation =
+        prepare_guided_claim(&pool, company_id, task_id, "dispatch-lineage-clock-race").await;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let settle_pool = pool.clone();
+    let settle = tokio::spawn(async move {
+        settle_guided_claim(&settle_pool, company_id, operation.id).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !settle.is_finished(),
+        "claim settlement must wait on task lock"
+    );
+
+    let dispatch_pool = pool.clone();
+    let dispatch =
+        tokio::spawn(async move { claim_auto_dispatch(&dispatch_pool, task_id, company_id).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !dispatch.is_finished(),
+        "dispatch must queue behind settlement"
+    );
+    blocker.commit().await.unwrap();
+    settle.await.unwrap();
+    let admitted = dispatch
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("causally later dispatch is admitted");
+
+    let (run_started_at, claim_effect_at, bound): (
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        bool,
+    ) = sqlx::query_as(
+        r#"SELECT run.started_at,lineage.claim_effect_at,
+                  EXISTS(SELECT 1 FROM company_flywheel_run_claim_lineage bound
+                          WHERE bound.company_id=$1 AND bound.run_id=run.id)
+             FROM agent_runs run
+             JOIN company_flywheel_exploration_claim_lineage lineage
+               ON lineage.company_id=run.company_id
+            WHERE run.company_id=$1 AND run.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(admitted.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        run_started_at < claim_effect_at,
+        "fixture must reproduce transaction-start timestamp inversion"
+    );
+    assert!(bound, "task-lock causal order must bind the later run");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settlement_crossing_claim_deadline_uses_insert_clock_not_transaction_start(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-lineage-deadline-race").await;
+    let operation =
+        prepare_guided_claim(&pool, company_id, task_id, "dispatch-lineage-deadline-race").await;
+    sqlx::query(
+        "ALTER TABLE company_flywheel_exploration_offers DISABLE TRIGGER \
+         company_flywheel_exploration_offers_append_only",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let deadline: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        r#"WITH boundary AS (
+               SELECT clock_timestamp()+interval '200 milliseconds' AS deadline
+           )
+           UPDATE company_flywheel_exploration_offers offer
+              SET claim_not_after=boundary.deadline,
+                  outcome_horizon_at=boundary.deadline+interval '7 days'
+             FROM boundary
+            WHERE offer.company_id=$1 AND offer.task_id=$2
+        RETURNING claim_not_after"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE company_flywheel_exploration_offers ENABLE TRIGGER \
+         company_flywheel_exploration_offers_append_only",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let settle_pool = pool.clone();
+    let settle = tokio::spawn(async move {
+        settle_guided_claim(&settle_pool, company_id, operation.id).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(!settle.is_finished(), "settlement must wait on task lock");
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    blocker.commit().await.unwrap();
+    settle.await.unwrap();
+
+    let (created_at, effect_at): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as(
+            "SELECT created_at,effect_at FROM company_bead_outbox_events \
+         WHERE operation_id=$1 AND kind='applied'",
+        )
+        .bind(operation.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        created_at < deadline && effect_at >= deadline,
+        "fixture must cross the deadline after transaction start"
+    );
+    let lineage: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_flywheel_exploration_claim_lineage \
+         WHERE company_id=$1 AND claim_operation_id=$2",
+    )
+    .bind(company_id)
+    .bind(operation.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(lineage, 0, "late definitive effect must be censored");
 }
 
 #[sqlx::test(migrations = "./migrations")]

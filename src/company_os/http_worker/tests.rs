@@ -582,6 +582,85 @@ fn native_admission_binds_snapshot_to_run_and_dispatch_generation() {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn analytical_binding_failure_cannot_block_live_native_dispatch(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-lineage-binding-fault").await;
+    let bead_id = "bead-native-lineage-binding-fault";
+    super::super::bead_correlation::link_bead_to_task(
+        &pool,
+        company_id,
+        bead_id,
+        task_id,
+        "native_lineage_test",
+        "worker-test",
+    )
+    .await
+    .unwrap();
+    let (operation, _) = super::super::bead_outbox::prepare(
+        &pool,
+        super::super::bead_outbox::PrepareRequest {
+            company_id,
+            bead_id,
+            task_id,
+            run_id: None,
+            operation: super::super::bead_outbox::Operation::Claim,
+            idempotency_key: "native-lineage-binding-claim",
+            actor: "worker-test",
+        },
+    )
+    .await
+    .unwrap();
+    super::super::bead_outbox::begin_execution(
+        &pool,
+        company_id,
+        operation.id,
+        "native-lineage-binding-execution",
+        "test-executor",
+        "v1",
+    )
+    .await
+    .unwrap();
+    super::super::bead_outbox::settle_execution(
+        &pool,
+        company_id,
+        operation.id,
+        super::super::bead_outbox::ExecutionObservation {
+            classification: "applied".into(),
+            external_status: Some("in_progress".into()),
+            exit_code: Some(0),
+            result_digest: Some("a".repeat(64)),
+            gate_evidence_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION company_flywheel_bind_authoritative_run(
+               p_company_id UUID,p_task_id UUID,p_run_id UUID,p_claim_operation_id UUID
+           ) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+           SET search_path=pg_catalog,public AS $$
+           BEGIN RAISE EXCEPTION 'injected analytical binding failure'; END $$"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    begin_native_worker_dispatch_for_test(&pool, task_id, company_id, "worker-test")
+        .await
+        .expect("analytical failure is isolated from native dispatch");
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 \
+         AND external_system='hsm' AND status='running'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(persisted, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn native_worker_required_receipt_start_failure_rolls_back_run(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-receipt-start-rollback").await;

@@ -17,7 +17,7 @@ pub(super) async fn claim_auto_dispatch(
     task_id: Uuid,
     company_id: Uuid,
 ) -> Result<Option<AutoDispatchClaim>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if !crate::company_os::task_admission::lock_task_admission_scope_tx(
         &mut tx, company_id, task_id,
     )
@@ -109,6 +109,10 @@ pub(super) async fn claim_auto_dispatch(
         tx.commit().await?;
         return Ok(None);
     };
+    super::super::flywheel_outcome_lineage::bind_authoritative_run_tx(
+        &mut tx, company_id, task_id, run_id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Some(AutoDispatchClaim {
         run_id,

@@ -549,7 +549,7 @@ async fn connected_session_user(pool: &PgPool) -> anyhow::Result<String> {
 pub async fn begin_tenant_transaction<'a>(
     pool: &'a PgPool,
     company_id: Uuid,
-) -> anyhow::Result<Transaction<'a, Postgres>> {
+) -> Result<Transaction<'a, Postgres>, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
