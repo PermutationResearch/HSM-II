@@ -694,9 +694,22 @@ mod tests {
         ).bind(company_id).bind(memory_ids[23]).bind(memory_ids[24]).execute(&pool).await.unwrap();
 
         sqlx::query(
-            r#"INSERT INTO trace_skill_promotions(company_id,trace_id,proposed_skill_slug,status,skill_snapshot_body_hash,source_outcome,re_run_outcome,verified_at)
-               VALUES($1,$2,'learned-rust','promoted',$3,'success','success',now())"#,
-        ).bind(company_id).bind(trace_id).bind("b".repeat(64)).execute(&pool).await.unwrap();
+            r#"INSERT INTO trace_skill_promotions(
+                   company_id,trace_id,proposed_skill_slug,status,skill_snapshot_body_hash,
+                   source_outcome,re_run_task_id,re_run_trace_id,re_run_expected_run_id,
+                   re_run_outcome,verified_at
+               ) VALUES(
+                   $1,$2,'learned-rust','promoted',$3,'success',$4,$2,$5,'success',now()
+               )"#,
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .bind("b".repeat(64))
+        .bind(task_id)
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let channel = ensure_channel(
             &pool,

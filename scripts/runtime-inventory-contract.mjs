@@ -543,6 +543,30 @@ if (/\b(?:INSERT\s+INTO|UPDATE\s+[A-Za-z_]|DELETE\s+FROM)\b/i.test(flywheelCalib
   failures.push("flywheel calibration production path mutates runtime state");
 }
 
+// Shadow evaluation is evidence, never an authority input. The live GET
+// behavior test proves the report does not mutate these surfaces; this guard
+// prevents a later consumer from quietly closing the loop in production.
+const shadowEvaluationAuthorityConsumers = [
+  "crates/company-os-core/src/task_admission.rs",
+  "src/company_os/flywheel_selector.rs",
+  "src/company_os/claim_preparation.rs",
+  "src/company_os/bead_outbox.rs",
+  "src/company_os/trace_skill_promotion.rs",
+];
+const forbiddenShadowEvaluationInputs = [
+  /\bflywheel_calibration\b/,
+  /\bhsm\.flywheel\.shadow-(?:calibration|policy)\b/,
+  /\brandomizedEvaluation\b/,
+];
+for (const path of shadowEvaluationAuthorityConsumers) {
+  const source = readFileSync(join(root, path), "utf8").split("#[cfg(test)]", 1)[0];
+  for (const pattern of forbiddenShadowEvaluationInputs) {
+    if (pattern.test(source)) {
+      failures.push(`shadow evaluation feeds authority surface ${path}: ${pattern}`);
+    }
+  }
+}
+
 // Gate 6/7 shrink-only ratchet. These are the remaining canonical composition
 // edges to the historical EnhancedPersonalAgent loop. New files and growth are
 // forbidden while the recorded callers migrate onto the small agent crates.

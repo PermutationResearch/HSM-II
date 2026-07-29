@@ -1,9 +1,12 @@
-//! Read-only shadow calibration for the Agent Flywheel selector.
+//! Read-only, propensity-aware shadow evaluation for the Agent Flywheel.
 //!
-//! This report joins append-only selection decisions to receipt-backed run,
-//! gate, spend, reopen, and downstream-unlock outcomes. It never changes the
-//! selector score or task admission. Promotion remains a separate held-out
-//! evidence decision.
+//! The evaluator reads only sealed exploration decisions, exact logged action
+//! propensities, and the definitive outcome-lineage projection. Deterministic
+//! history is reported as descriptive replay and is never presented as causal
+//! uplift. Randomized evidence is evaluated only on a chronological holdout
+//! with supported-action clipped IPS/SNIPS and explicit censoring.
+
+use std::collections::BTreeMap;
 
 use axum::{
     extract::{Path, Query, State},
@@ -12,20 +15,24 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
-use super::{no_db, verify_company};
+use super::{db_err, no_db, verify_company};
 
 const DEFAULT_WINDOW_DAYS: i64 = 30;
 const MAX_WINDOW_DAYS: i64 = 180;
-const DEFAULT_LIMIT: i64 = 100;
-const MAX_LIMIT: i64 = 500;
+const DEFAULT_LIMIT: i64 = 500;
+const MAX_LIMIT: i64 = 2_000;
 const MIN_PROMOTION_SAMPLE: usize = 10;
+const TEMPORAL_HOLDOUT_DENOMINATOR: usize = 5;
+const IMPORTANCE_WEIGHT_CLIP: f64 = 10.0;
+const SHADOW_POLICY_VERSION: &str = "hsm.flywheel.shadow-policy.selector-score-linear.v1";
+const DECISION_FAMILY: &str = "task_selection";
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -45,48 +52,27 @@ fn default_limit() -> i64 {
     DEFAULT_LIMIT
 }
 
-#[derive(Debug, FromRow)]
-struct CalibrationRow {
+#[derive(Clone, Debug, FromRow)]
+struct ShadowDecisionRow {
     decision_id: Uuid,
     task_id: Uuid,
     bead_id: Option<String>,
     selector_version: String,
-    predicted_score: i64,
-    predicted_rank: i64,
-    selected_at: DateTime<Utc>,
-    completion_outcome: Option<String>,
-    completed_at: Option<DateTime<Utc>>,
-    verified_quality: Option<f64>,
-    latency_ms: Option<f64>,
-    cost_usd: f64,
-    gate_passed: Option<bool>,
-    claim_status: Option<String>,
-    reopened: bool,
-    direct_downstream: i64,
-    downstream_unlocked: i64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CalibrationPoint {
-    decision_id: Uuid,
-    task_id: Uuid,
-    bead_id: Option<String>,
-    selector_version: String,
-    predicted_score: i64,
-    predicted_rank: i64,
-    selected_at: DateTime<Utc>,
-    completion_outcome: Option<String>,
-    completed_at: Option<DateTime<Utc>>,
-    verified_quality: Option<f64>,
-    lead_time_hours: Option<f64>,
-    latency_ms: Option<f64>,
-    cost_usd: f64,
-    gate_passed: Option<bool>,
-    claim_status: Option<String>,
-    reopened: bool,
-    direct_downstream: i64,
-    downstream_unlocked: i64,
+    logging_policy_version: String,
+    decision_time: DateTime<Utc>,
+    assignment_mode: String,
+    chosen_task_id: Uuid,
+    chosen_rank: i16,
+    selected_propensity: f64,
+    selected_score: i64,
+    target_task_id: Uuid,
+    target_propensity: f64,
+    target_score: i64,
+    outcome_state: String,
+    outcome_reason: String,
+    outcome_score: Option<f64>,
+    scorable: bool,
+    censored: bool,
 }
 
 async fn load_rows(
@@ -94,142 +80,425 @@ async fn load_rows(
     company_id: Uuid,
     window_days: i64,
     limit: i64,
-) -> Result<Vec<CalibrationRow>, sqlx::Error> {
-    sqlx::query_as::<_, CalibrationRow>(
-        r#"WITH decisions AS (
-               SELECT decision.*,
-                      rank() OVER (
-                          PARTITION BY date_trunc('day',decision.created_at),decision.selector_version
-                          ORDER BY decision.score DESC,decision.id
-                      )::bigint AS predicted_rank
-               FROM company_flywheel_selection_decisions decision
-               WHERE decision.company_id=$1
-                 AND decision.created_at >= now() - make_interval(days => $2::int)
+    as_of: DateTime<Utc>,
+) -> Result<Vec<ShadowDecisionRow>, sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let rows = sqlx::query_as::<_, ShadowDecisionRow>(
+        r#"WITH recent AS (
+               SELECT decision.*
+                 FROM public.company_flywheel_exploration_decisions decision
+                WHERE decision.company_id=$1
+                  AND decision.decision_time>=$4-make_interval(days=>$2::int)
+                  AND decision.decision_time<=$4
+                ORDER BY decision.decision_time DESC,decision.id DESC
+                LIMIT $3
            )
            SELECT decision.id AS decision_id,
-                  decision.task_id,
-                  bead.bead_id,
-                  decision.selector_version,
-                  decision.score AS predicted_score,
-                  decision.predicted_rank,
-                  decision.created_at AS selected_at,
-                  completion.outcome AS completion_outcome,
-                  completion.created_at AS completed_at,
-                  trace.verified_quality,
-                  trace.latency_ms,
-                  COALESCE(spend.cost_usd,0)::float8 AS cost_usd,
-                  gate.gate_passed,
-                  claim.status AS claim_status,
-                  COALESCE(reopen.reopened,false) AS reopened,
-                  COALESCE(downstream.direct_downstream,0) AS direct_downstream,
-                  COALESCE(downstream.downstream_unlocked,0) AS downstream_unlocked
-           FROM decisions decision
-           LEFT JOIN LATERAL (
-               SELECT correlation.bead_id
-               FROM bead_task_correlations correlation
-               WHERE correlation.company_id=decision.company_id
-                 AND correlation.task_id=decision.task_id
-                 AND correlation.phase='linked'
-                 AND correlation.created_at <= decision.created_at
-               ORDER BY correlation.created_at DESC,correlation.id DESC LIMIT 1
-           ) bead ON true
-           LEFT JOIN LATERAL (
-               SELECT correlation.outcome,correlation.created_at
-               FROM bead_task_correlations correlation
-               WHERE correlation.company_id=decision.company_id
-                 AND correlation.task_id=decision.task_id
-                 AND correlation.phase='completed'
-                 AND correlation.created_at >= decision.created_at
-                 AND correlation.receipt_id IS NOT NULL
-               ORDER BY correlation.created_at ASC,correlation.id ASC LIMIT 1
-           ) completion ON true
-           LEFT JOIN LATERAL (
-               SELECT avg(trace.task_quality)::float8 AS verified_quality,
-                      avg(trace.latency_ms)::float8 AS latency_ms
-               FROM agent_run_traces trace
-               WHERE trace.company_id=decision.company_id
-                 AND trace.task_id=decision.task_id
-                 AND trace.outcome <> 'settlement_pending'
-                 AND trace.created_at >= decision.created_at
-                 AND (completion.created_at IS NULL OR trace.created_at <= completion.created_at)
-           ) trace ON true
-           LEFT JOIN LATERAL (
-               SELECT COALESCE(sum(event.amount),0)::float8 AS cost_usd
-               FROM spend_events event
-               WHERE event.company_id=decision.company_id
-                 AND event.task_id=decision.task_id
-                 AND event.created_at >= decision.created_at
-                 AND (completion.created_at IS NULL OR event.created_at <= completion.created_at)
-           ) spend ON true
-           LEFT JOIN LATERAL (
-               SELECT CASE
-                        WHEN operation.status='applied' AND result.gate_evidence_digest IS NOT NULL THEN true
-                        WHEN result.classification='gate_failed' OR operation.status IN ('refused','reconciliation_required') THEN false
-                        ELSE NULL
-                      END AS gate_passed
-               FROM company_bead_outbox_operations operation
-               LEFT JOIN company_bead_outbox_attempts attempt ON attempt.operation_id=operation.id
-               LEFT JOIN company_bead_outbox_attempt_results result ON result.attempt_id=attempt.id
-               WHERE operation.company_id=decision.company_id
-                 AND operation.task_id=decision.task_id
-                 AND operation.operation='close'
-                 AND operation.created_at >= decision.created_at
-               ORDER BY operation.created_at DESC,attempt.attempt_number DESC NULLS LAST LIMIT 1
-           ) gate ON true
-           LEFT JOIN LATERAL (
-               SELECT operation.status
-               FROM company_bead_outbox_operations operation
-               WHERE operation.company_id=decision.company_id
-                 AND operation.task_id=decision.task_id
-                 AND operation.operation='claim'
-                 AND operation.created_at >= decision.created_at
-               ORDER BY operation.created_at DESC,operation.id DESC LIMIT 1
-           ) claim ON true
-           LEFT JOIN LATERAL (
-               SELECT EXISTS(
-                   SELECT 1 FROM governance_events event
-                   WHERE event.company_id=decision.company_id
-                     AND event.subject_type='task'
-                     AND event.subject_id=decision.task_id::text
-                     AND event.action='task_state_changed'
-                     AND event.payload->>'to'='open'
-                     AND completion.created_at IS NOT NULL
-                     AND event.created_at > completion.created_at
-               ) AS reopened
-           ) reopen ON true
-           LEFT JOIN LATERAL (
-               SELECT count(*)::bigint AS direct_downstream,
-                      count(*) FILTER (
-                          WHERE completion.outcome='success'
-                            AND NOT EXISTS (
-                                SELECT 1
-                                FROM task_dependencies other_edge
-                                JOIN tasks prerequisite ON prerequisite.id=other_edge.depends_on_task_id
-                                WHERE other_edge.company_id=edge.company_id
-                                  AND other_edge.task_id=edge.task_id
-                                  AND prerequisite.state NOT IN ('done','closed','cancelled')
-                            )
-                      )::bigint AS downstream_unlocked
-               FROM task_dependencies edge
-               WHERE edge.company_id=decision.company_id
-                 AND edge.depends_on_task_id=decision.task_id
-           ) downstream ON true
-           ORDER BY decision.created_at DESC,decision.id DESC
-           LIMIT $3"#,
+                  decision.chosen_task_id AS task_id,
+                  offer.bead_id,
+                  selection.selector_version,
+                  decision.policy_version AS logging_policy_version,
+                  decision.decision_time,
+                  decision.assignment_mode,
+                  decision.chosen_task_id,
+                  decision.chosen_rank,
+                  selected_propensity.propensity::float8 AS selected_propensity,
+                  selected_candidate.score AS selected_score,
+                  target.task_id AS target_task_id,
+                  target.propensity AS target_propensity,
+                  target.score AS target_score,
+                  outcome.outcome_state,
+                  outcome.outcome_reason,
+                  outcome.score AS outcome_score,
+                  outcome.scorable,
+                  outcome.censored
+             FROM recent decision
+             JOIN public.company_flywheel_selection_decisions selection
+               ON selection.company_id=decision.company_id
+              AND selection.id=decision.selection_decision_id
+             JOIN public.company_flywheel_selection_slate_candidates selected_candidate
+               ON selected_candidate.company_id=decision.company_id
+              AND selected_candidate.slate_id=decision.slate_id
+              AND selected_candidate.task_id=decision.chosen_task_id
+              AND selected_candidate.selected
+             JOIN public.company_flywheel_exploration_propensities selected_propensity
+               ON selected_propensity.company_id=decision.company_id
+              AND selected_propensity.exploration_decision_id=decision.id
+              AND selected_propensity.task_id=decision.chosen_task_id
+              AND selected_propensity.selected
+             JOIN LATERAL (
+                 SELECT candidate.task_id,
+                        propensity.propensity::float8 AS propensity,
+                        candidate.score
+                   FROM public.company_flywheel_selection_slate_candidates candidate
+                   JOIN public.company_flywheel_exploration_propensities propensity
+                     ON propensity.company_id=candidate.company_id
+                    AND propensity.exploration_decision_id=decision.id
+                    AND propensity.task_id=candidate.task_id
+                  WHERE candidate.company_id=decision.company_id
+                    AND candidate.slate_id=decision.slate_id
+                  ORDER BY candidate.score DESC,candidate.task_id ASC
+                  LIMIT 1
+             ) target ON true
+             JOIN public.company_flywheel_exploration_outcomes($1,$4) outcome
+               ON outcome.exploration_decision_id=decision.id
+             LEFT JOIN public.company_flywheel_exploration_offers offer
+               ON offer.company_id=decision.company_id
+              AND offer.exploration_decision_id=decision.id
+            ORDER BY decision.decision_time ASC,decision.id ASC"#,
     )
     .bind(company_id)
     .bind(window_days)
     .bind(limit)
-    .fetch_all(pool)
-    .await
+    .bind(as_of)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
-fn average(values: &[f64]) -> Option<f64> {
+fn average(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let values = values.collect::<Vec<_>>();
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
+
+fn finite(value: f64) -> Option<f64> {
+    value.is_finite().then_some(value)
+}
+
+fn report_json(
+    company_id: Uuid,
+    window_days: i64,
+    record_limit: i64,
+    generated_at: DateTime<Utc>,
+    rows: &[ShadowDecisionRow],
+) -> Value {
+    let deterministic = rows
+        .iter()
+        .filter(|row| row.assignment_mode == "deterministic_shadow")
+        .collect::<Vec<_>>();
+    let randomized = rows
+        .iter()
+        .filter(|row| row.assignment_mode == "randomized_shadow")
+        .collect::<Vec<_>>();
+
+    let deterministic_agreement = deterministic
+        .iter()
+        .filter(|row| row.chosen_task_id == row.target_task_id)
+        .count();
+    let deterministic_score_regret = average(
+        deterministic
+            .iter()
+            .map(|row| row.target_score.saturating_sub(row.selected_score).max(0) as f64),
+    );
+
+    let holdout_count = if randomized.is_empty() {
+        0
+    } else {
+        randomized
+            .len()
+            .div_ceil(TEMPORAL_HOLDOUT_DENOMINATOR)
+            .max(1)
+    };
+    let training_count = randomized.len().saturating_sub(holdout_count);
+    let holdout = &randomized[training_count..];
+    let holdout_cutoff = holdout.first().map(|row| row.decision_time);
+    let support_failures = holdout
+        .iter()
+        .filter(|row| row.target_propensity <= 0.0 || row.selected_propensity <= 0.0)
+        .count();
+    let holdout_censored = holdout.iter().filter(|row| row.censored).count();
+    let holdout_observed = holdout.iter().filter(|row| row.scorable).count();
+
+    let complete_observed_holdout = !holdout.is_empty()
+        && holdout
+            .iter()
+            .all(|row| row.scorable && row.outcome_score.is_some() && !row.censored);
+    let weighted = if complete_observed_holdout && support_failures == 0 {
+        holdout
+            .iter()
+            .filter_map(|row| {
+                let outcome = row.outcome_score?;
+                let raw_weight = if row.chosen_task_id == row.target_task_id {
+                    1.0 / row.selected_propensity
+                } else {
+                    0.0
+                };
+                Some((outcome, raw_weight.min(IMPORTANCE_WEIGHT_CLIP)))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let weight_sum = weighted.iter().map(|(_, weight)| weight).sum::<f64>();
+    let weight_square_sum = weighted
+        .iter()
+        .map(|(_, weight)| weight * weight)
+        .sum::<f64>();
+    let weighted_outcome_sum = weighted
+        .iter()
+        .map(|(outcome, weight)| outcome * weight)
+        .sum::<f64>();
+    let behavior_mean = if complete_observed_holdout {
+        average(holdout.iter().filter_map(|row| row.outcome_score))
+    } else {
+        None
+    };
+    let ips = (complete_observed_holdout && weight_sum > 0.0)
+        .then(|| weighted_outcome_sum / holdout.len() as f64)
+        .and_then(finite);
+    let snips = (complete_observed_holdout && weight_sum > 0.0)
+        .then(|| weighted_outcome_sum / weight_sum)
+        .and_then(finite);
+    let effective_sample_size = (weight_square_sum > 0.0)
+        .then(|| weight_sum * weight_sum / weight_square_sum)
+        .and_then(finite);
+    let estimated_delta = snips
+        .zip(behavior_mean)
+        .and_then(|(policy, behavior)| finite(policy - behavior));
+
+    let identifiability = if randomized.is_empty() {
+        "non_identifiable_deterministic_history"
+    } else if randomized.len() < 2 || training_count == 0 || holdout.is_empty() {
+        "non_identifiable_insufficient_temporal_split"
+    } else if support_failures > 0 {
+        "non_identifiable_unsupported_target_actions"
+    } else if holdout_censored > 0 || !complete_observed_holdout {
+        "non_identifiable_censored_holdout"
+    } else if weight_sum <= 0.0 {
+        "non_identifiable_no_target_action_observations"
+    } else {
+        "identified_supported_randomized_holdout"
+    };
+    let identified = identifiability == "identified_supported_randomized_holdout";
+
+    let target_assigned_count = holdout
+        .iter()
+        .filter(|row| row.chosen_task_id == row.target_task_id)
+        .count();
+    let other_assigned_count = holdout.len().saturating_sub(target_assigned_count);
+    let contrast_support_failures = holdout
+        .iter()
+        .filter(|row| row.target_propensity <= 0.0 || row.target_propensity >= 1.0)
+        .count();
+    let treatment = holdout
+        .iter()
+        .filter(|row| row.chosen_task_id == row.target_task_id)
+        .filter_map(|row| row.outcome_score)
+        .collect::<Vec<_>>();
+    let control = holdout
+        .iter()
+        .filter(|row| row.chosen_task_id != row.target_task_id)
+        .filter_map(|row| row.outcome_score)
+        .collect::<Vec<_>>();
+    let treatment_weighted = if complete_observed_holdout && contrast_support_failures == 0 {
+        holdout
+            .iter()
+            .filter(|row| row.chosen_task_id == row.target_task_id)
+            .filter_map(|row| {
+                row.outcome_score.map(|outcome| {
+                    (
+                        outcome,
+                        (1.0 / row.target_propensity).min(IMPORTANCE_WEIGHT_CLIP),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let control_weighted = if complete_observed_holdout && contrast_support_failures == 0 {
+        holdout
+            .iter()
+            .filter(|row| row.chosen_task_id != row.target_task_id)
+            .filter_map(|row| {
+                row.outcome_score.map(|outcome| {
+                    (
+                        outcome,
+                        (1.0 / (1.0 - row.target_propensity)).min(IMPORTANCE_WEIGHT_CLIP),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let weighted_mean = |pairs: &[(f64, f64)]| {
+        let weight = pairs.iter().map(|(_, weight)| weight).sum::<f64>();
+        (weight > 0.0)
+            .then(|| {
+                pairs
+                    .iter()
+                    .map(|(outcome, item_weight)| outcome * item_weight)
+                    .sum::<f64>()
+                    / weight
+            })
+            .and_then(finite)
+    };
+    let treatment_mean = weighted_mean(&treatment_weighted);
+    let control_mean = weighted_mean(&control_weighted);
+    let contrast_identified = identified
+        && contrast_support_failures == 0
+        && treatment_mean.is_some()
+        && control_mean.is_some();
+    let itt_difference = treatment_mean
+        .zip(control_mean)
+        .and_then(|(treated, control)| finite(treated - control));
+
+    let mut censoring_by_reason = BTreeMap::<String, usize>::new();
+    for row in rows.iter().filter(|row| row.censored) {
+        *censoring_by_reason
+            .entry(row.outcome_reason.clone())
+            .or_default() += 1;
+    }
+    let observed = rows.iter().filter(|row| row.scorable).count();
+    let censored = rows.iter().filter(|row| row.censored).count();
+
+    let points = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "decisionId":row.decision_id,
+                "taskId":row.task_id,
+                "beadId":row.bead_id,
+                "selectorVersion":row.selector_version,
+                "loggingPolicyVersion":row.logging_policy_version,
+                "selectedAt":row.decision_time,
+                "predictedRank":row.chosen_rank,
+                "predictedScore":row.selected_score,
+                "assignmentMode":row.assignment_mode,
+                "selectedPropensity":row.selected_propensity,
+                "targetTaskId":row.target_task_id,
+                "targetPropensity":row.target_propensity,
+                "targetScore":row.target_score,
+                "policyAgrees":row.chosen_task_id==row.target_task_id,
+                "completionOutcome":if row.scorable {
+                    if row.outcome_score==Some(1.0) {Some("success")} else {Some("non_success")}
+                } else {None},
+                "completedAt":Value::Null,
+                "leadTimeHours":Value::Null,
+                "latencyMs":Value::Null,
+                "costUsd":Value::Null,
+                "gatePassed":Value::Null,
+                "claimStatus":Value::Null,
+                "reopened":row.outcome_state=="reopened",
+                "directDownstream":Value::Null,
+                "downstreamUnlocked":Value::Null,
+                "outcomeState":row.outcome_state,
+                "outcomeReason":row.outcome_reason,
+                "outcomeScore":row.outcome_score,
+                "scorable":row.scorable,
+                "censored":row.censored,
+                "verifiedQuality":Value::Null,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    json!({
+        "schema":"hsm.flywheel.shadow-calibration.v2",
+        "companyId":company_id,
+        "generatedAt":generated_at,
+        "windowDays":window_days,
+        "recordLimit":record_limit,
+        "sampleMayBeTruncated":rows.len()>=record_limit as usize,
+        "decisionFamily":DECISION_FAMILY,
+        "advisoryOnly":true,
+        "changesSelectorScore":false,
+        "changesOrdering":false,
+        "changesOffers":false,
+        "changesClaims":false,
+        "changesAdmission":false,
+        "changesPromotion":false,
+        "promotionEligible":false,
+        "promotionGate":"separate_future_gate_with_explicit_operator_approval",
+        "minimumPromotionSample":MIN_PROMOTION_SAMPLE,
+        "status":if identified {"shadow_evaluable"} else {"non_identifiable"},
+        "shadowPolicy":{
+            "version":SHADOW_POLICY_VERSION,
+            "kind":"fixed_linear_contextual_baseline",
+            "formula":"1.0 * sealed_selector_score",
+            "tieBreak":"task_uuid_ascending",
+            "actionScope":"sealed_bounded_eligible_slate",
+        },
+        "summary":{
+            "recordedDecisions":rows.len(),
+            "observedOutcomes":observed,
+            "censoredOutcomes":censored,
+            "deterministicDecisions":deterministic.len(),
+            "randomizedDecisions":randomized.len(),
+            "randomizedHoldoutObservedOutcomes":holdout_observed,
+            "causalUpliftIdentifiable":identified,
+        },
+        "historicalReplay":{
+            "decisions":deterministic.len(),
+            "policyAgreementRate":ratio(deterministic_agreement,deterministic.len()),
+            "averageScoreRegret":deterministic_score_regret,
+            "causalUplift":Value::Null,
+            "identifiability":"non_identifiable_without_randomized_propensities",
+            "allowedClaims":["support","disagreement","score_regret","censoring"],
+        },
+        "randomizedEvaluation":{
+            "identifiability":identifiability,
+            "temporalHoldout":{
+                "ordering":"decision_time_asc_decision_id_asc",
+                "split":"oldest_80_percent_reference_newest_20_percent_holdout",
+                "referenceDecisions":training_count,
+                "holdoutDecisions":holdout.len(),
+                "holdoutCutoffAt":holdout_cutoff,
+                "observedHoldoutOutcomes":holdout_observed,
+                "censoredHoldoutOutcomes":holdout_censored,
+            },
+            "support":{
+                "complete":support_failures==0 && !holdout.is_empty(),
+                "unsupportedTargetActions":support_failures,
+            },
+            "intentionToTreat":{
+                "identifiability":if contrast_identified {
+                    "identified_supported_randomized_assignment_contrast"
+                } else {
+                    "non_identifiable_without_both_supported_assignment_arms"
+                },
+                "method":"clipped_inverse_probability_assignment_contrast",
+                "targetAssignedCount":target_assigned_count,
+                "otherAssignedCount":other_assigned_count,
+                "targetAssignedObservedOutcomes":treatment.len(),
+                "otherAssignedObservedOutcomes":control.len(),
+                "targetAssignedMeanOutcome":if contrast_identified {treatment_mean} else {None},
+                "otherAssignedMeanOutcome":if contrast_identified {control_mean} else {None},
+                "difference":if contrast_identified {itt_difference} else {None},
+            },
+            "offPolicy":{
+                "weightClip":IMPORTANCE_WEIGHT_CLIP,
+                "ips":if identified {ips} else {None},
+                "snips":if identified {snips} else {None},
+                "effectiveSampleSize":if identified {effective_sample_size} else {None},
+                "minimumPrecisionSample":MIN_PROMOTION_SAMPLE,
+                "precisionSufficient":identified
+                    && effective_sample_size.is_some_and(|ess| ess>=MIN_PROMOTION_SAMPLE as f64),
+                "observedBehaviorMean":if identified {behavior_mean} else {None},
+                "estimatedPolicyValueDeltaVsBehavior":if identified {estimated_delta} else {None},
+            },
+        },
+        "censoring":{
+            "total":censored,
+            "rate":ratio(censored,rows.len()),
+            "byReason":censoring_by_reason,
+            "missingCountsAsSuccess":false,
+            "missingCountsAsZero":false,
+        },
+        "rankQualityPairs":[],
+        "points":points,
+        "notes":[
+            "Deterministic history is descriptive replay and cannot identify causal uplift.",
+            "IPS, SNIPS, ESS, ITT, and policy-value deltas are emitted only for a supported randomized chronological holdout with complete definitive outcomes.",
+            "Censored or unsupported holdout evidence suppresses causal estimates instead of imputing success or zero.",
+            "This endpoint is read-only and is not consumed by selector scoring, ordering, offers, claims, admission, or promotion."
+        ]
+    })
 }
 
 async fn calibration_report(
@@ -243,107 +512,17 @@ async fn calibration_report(
     verify_company(pool, company_id).await?;
     let window_days = query.window_days.clamp(1, MAX_WINDOW_DAYS);
     let limit = query.limit.clamp(1, MAX_LIMIT);
-    let rows = load_rows(pool, company_id, window_days, limit)
+    let generated_at = Utc::now();
+    let rows = load_rows(pool, company_id, window_days, limit, generated_at)
         .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":error.to_string()})),
-            )
-        })?;
-
-    let points: Vec<CalibrationPoint> = rows
-        .into_iter()
-        .map(|row| CalibrationPoint {
-            decision_id: row.decision_id,
-            task_id: row.task_id,
-            bead_id: row.bead_id,
-            selector_version: row.selector_version,
-            predicted_score: row.predicted_score,
-            predicted_rank: row.predicted_rank,
-            selected_at: row.selected_at,
-            completion_outcome: row.completion_outcome,
-            completed_at: row.completed_at,
-            verified_quality: row.verified_quality,
-            lead_time_hours: row.completed_at.map(|completed| {
-                completed
-                    .signed_duration_since(row.selected_at)
-                    .num_seconds()
-                    .max(0) as f64
-                    / 3600.0
-            }),
-            latency_ms: row.latency_ms,
-            cost_usd: row.cost_usd,
-            gate_passed: row.gate_passed,
-            claim_status: row.claim_status,
-            reopened: row.reopened,
-            direct_downstream: row.direct_downstream,
-            downstream_unlocked: row.downstream_unlocked,
-        })
-        .collect();
-
-    let completed: Vec<_> = points
-        .iter()
-        .filter(|point| point.completion_outcome.is_some())
-        .collect();
-    let quality: Vec<f64> = points
-        .iter()
-        .filter_map(|point| point.verified_quality)
-        .collect();
-    let lead_time: Vec<f64> = points
-        .iter()
-        .filter_map(|point| point.lead_time_hours)
-        .collect();
-    let gate_observed: Vec<bool> = points
-        .iter()
-        .filter_map(|point| point.gate_passed)
-        .collect();
-    let gate_passes = gate_observed.iter().filter(|passed| **passed).count();
-    let claim_observed: Vec<_> = points
-        .iter()
-        .filter_map(|point| point.claim_status.as_deref())
-        .collect();
-    let failed_claims = claim_observed
-        .iter()
-        .filter(|status| matches!(**status, "refused" | "reconciliation_required"))
-        .count();
-    let reopened = completed.iter().filter(|point| point.reopened).count();
-
-    Ok(Json(json!({
-        "schema":"hsm.flywheel.shadow-calibration.v1",
-        "companyId":company_id,
-        "generatedAt":Utc::now(),
-        "windowDays":window_days,
-        "advisoryOnly":true,
-        "changesSelectorScore":false,
-        "promotionGate":"held_out_evidence_and_explicit_approval_required",
-        "status":if completed.len() >= MIN_PROMOTION_SAMPLE {"shadow_evaluable"} else {"insufficient_outcomes"},
-        "minimumPromotionSample":MIN_PROMOTION_SAMPLE,
-        "summary":{
-            "recordedDecisions":points.len(),
-            "observedOutcomes":completed.len(),
-            "averageVerifiedQuality":average(&quality),
-            "averageLeadTimeHours":average(&lead_time),
-            "totalCostUsd":points.iter().map(|point| point.cost_usd).sum::<f64>(),
-            "gatePassRate":ratio(gate_passes,gate_observed.len()),
-            "gatePassProbabilityShadowEstimate":(gate_passes as f64 + 1.0)/(gate_observed.len() as f64 + 2.0),
-            "failedOrReconciledClaimRate":ratio(failed_claims,claim_observed.len()),
-            "reopenRate":ratio(reopened,completed.len()),
-            "downstreamActuallyUnlocked":points.iter().map(|point| point.downstream_unlocked).sum::<i64>(),
-        },
-        "rankQualityPairs":points.iter().filter_map(|point| point.verified_quality.map(|quality| json!({
-            "decisionId":point.decision_id,
-            "predictedRank":point.predicted_rank,
-            "predictedScore":point.predicted_score,
-            "verifiedQuality":quality,
-        }))).collect::<Vec<_>>(),
-        "points":points,
-        "notes":[
-            "Predicted rank is the score rank among recorded selection decisions in the same UTC day and selector version.",
-            "Missing outcomes remain missing; they are never scored as failures or successes.",
-            "This endpoint is observability only and is not consumed by task admission or selector scoring."
-        ]
-    })))
+        .map_err(|error| db_err("load flywheel shadow evaluation", error))?;
+    Ok(Json(report_json(
+        company_id,
+        window_days,
+        limit,
+        generated_at,
+        &rows,
+    )))
 }
 
 pub fn router() -> Router<ConsoleState> {
@@ -360,64 +539,336 @@ mod tests {
         body::{to_bytes, Body},
         http::{Method, Request},
     };
-    use serde_json::json;
+    use sqlx::types::Json as SqlxJson;
     use tower::ServiceExt;
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn report_joins_predictions_to_verified_outcomes_without_promoting_them(pool: PgPool) {
+    fn row(
+        index: i64,
+        assignment_mode: &str,
+        chosen_is_target: bool,
+        selected_propensity: f64,
+        target_propensity: f64,
+        outcome_score: Option<f64>,
+        outcome_reason: &str,
+    ) -> ShadowDecisionRow {
+        let target_task_id = Uuid::from_u128(10_000 + index as u128);
+        let chosen_task_id = if chosen_is_target {
+            target_task_id
+        } else {
+            Uuid::from_u128(20_000 + index as u128)
+        };
+        ShadowDecisionRow {
+            decision_id: Uuid::from_u128(index as u128),
+            task_id: chosen_task_id,
+            bead_id: Some(format!("bead-{index}")),
+            selector_version: "hsm.flywheel.selector.v1".into(),
+            logging_policy_version: "hsm.flywheel.exploration-policy.v1".into(),
+            decision_time: DateTime::<Utc>::from_timestamp(1_800_000_000 + index, 0).unwrap(),
+            assignment_mode: assignment_mode.into(),
+            chosen_task_id,
+            chosen_rank: if chosen_is_target { 1 } else { 2 },
+            selected_propensity,
+            selected_score: if chosen_is_target { 100 } else { 90 },
+            target_task_id,
+            target_propensity,
+            target_score: 100,
+            outcome_state: if outcome_score.is_some() {
+                "mature".into()
+            } else {
+                "censored".into()
+            },
+            outcome_reason: outcome_reason.into(),
+            outcome_score,
+            scorable: outcome_score.is_some(),
+            censored: outcome_score.is_none(),
+        }
+    }
+
+    #[test]
+    fn deterministic_history_never_produces_causal_estimates() {
+        let rows = vec![
+            row(
+                1,
+                "deterministic_shadow",
+                true,
+                1.0,
+                1.0,
+                Some(1.0),
+                "definitive_terminal_settlement",
+            ),
+            row(
+                2,
+                "deterministic_shadow",
+                true,
+                1.0,
+                1.0,
+                Some(0.0),
+                "definitive_terminal_settlement",
+            ),
+        ];
+        let report = report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &rows);
+        assert_eq!(report["status"], "non_identifiable");
+        assert_eq!(
+            report["randomizedEvaluation"]["identifiability"],
+            "non_identifiable_deterministic_history"
+        );
+        assert!(report["historicalReplay"]["causalUplift"].is_null());
+        assert!(report["randomizedEvaluation"]["offPolicy"]["ips"].is_null());
+        assert!(report["randomizedEvaluation"]["offPolicy"]["snips"].is_null());
+        assert!(report["randomizedEvaluation"]["offPolicy"]["effectiveSampleSize"].is_null());
+    }
+
+    #[test]
+    fn supported_randomized_temporal_holdout_reports_itt_ips_snips_and_ess() {
+        let mut rows = (1..=8)
+            .map(|index| {
+                row(
+                    index,
+                    "randomized_shadow",
+                    index % 2 == 0,
+                    0.5,
+                    0.5,
+                    Some((index % 2 == 0) as u8 as f64),
+                    "definitive_terminal_settlement",
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.push(row(
+            9,
+            "randomized_shadow",
+            false,
+            0.5,
+            0.5,
+            Some(0.0),
+            "definitive_terminal_settlement",
+        ));
+        rows.push(row(
+            10,
+            "randomized_shadow",
+            true,
+            0.5,
+            0.5,
+            Some(1.0),
+            "definitive_terminal_settlement",
+        ));
+
+        let report = report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &rows);
+        let randomized = &report["randomizedEvaluation"];
+        assert_eq!(
+            randomized["identifiability"],
+            "identified_supported_randomized_holdout"
+        );
+        assert_eq!(randomized["temporalHoldout"]["referenceDecisions"], 8);
+        assert_eq!(randomized["temporalHoldout"]["holdoutDecisions"], 2);
+        assert_eq!(randomized["intentionToTreat"]["difference"], json!(1.0));
+        assert_eq!(randomized["offPolicy"]["ips"], json!(1.0));
+        assert_eq!(randomized["offPolicy"]["snips"], json!(1.0));
+        assert_eq!(randomized["offPolicy"]["effectiveSampleSize"], json!(1.0));
+        assert_eq!(randomized["offPolicy"]["observedBehaviorMean"], json!(0.5));
+        assert_eq!(
+            randomized["offPolicy"]["estimatedPolicyValueDeltaVsBehavior"],
+            json!(0.5)
+        );
+    }
+
+    #[test]
+    fn censored_or_unsupported_holdout_suppresses_every_causal_estimate() {
+        let mut censored = (1..=9)
+            .map(|index| {
+                row(
+                    index,
+                    "randomized_shadow",
+                    true,
+                    0.5,
+                    0.5,
+                    Some(1.0),
+                    "definitive_terminal_settlement",
+                )
+            })
+            .collect::<Vec<_>>();
+        censored.push(row(
+            10,
+            "randomized_shadow",
+            true,
+            0.5,
+            0.5,
+            None,
+            "no_definitive_settlement_before_horizon",
+        ));
+        let censored_report = report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &censored);
+        assert_eq!(
+            censored_report["randomizedEvaluation"]["identifiability"],
+            "non_identifiable_censored_holdout"
+        );
+        assert!(censored_report["randomizedEvaluation"]["offPolicy"]["ips"].is_null());
+        assert_eq!(censored_report["censoring"]["total"], 1);
+
+        let mut unsupported = (1..=10)
+            .map(|index| {
+                row(
+                    index,
+                    "randomized_shadow",
+                    true,
+                    0.5,
+                    0.5,
+                    Some(1.0),
+                    "definitive_terminal_settlement",
+                )
+            })
+            .collect::<Vec<_>>();
+        unsupported[9].target_propensity = 0.0;
+        let unsupported_report =
+            report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &unsupported);
+        assert_eq!(
+            unsupported_report["randomizedEvaluation"]["identifiability"],
+            "non_identifiable_unsupported_target_actions"
+        );
+        assert!(unsupported_report["randomizedEvaluation"]["offPolicy"]["snips"].is_null());
+    }
+
+    #[test]
+    fn shadow_report_declares_every_authority_edge_disabled() {
+        let report = report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &[]);
+        for field in [
+            "changesSelectorScore",
+            "changesOrdering",
+            "changesOffers",
+            "changesClaims",
+            "changesAdmission",
+            "changesPromotion",
+            "promotionEligible",
+        ] {
+            assert_eq!(report[field], false, "{field} must remain false");
+        }
+        assert_eq!(report["advisoryOnly"], true);
+    }
+
+    async fn post_selection(
+        state: ConsoleState,
+        company_id: Uuid,
+        task_id: Uuid,
+        key: &str,
+    ) -> StatusCode {
+        super::super::flywheel_selector::router()
+            .with_state(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!(
+                        "/api/company/companies/{company_id}/flywheel/selection-decisions"
+                    ))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"task_id":task_id,"idempotency_key":key}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn company_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid, ConsoleState) {
         let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) VALUES('flywheel-calibration','Flywheel Calibration') RETURNING id",
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
         )
-        .fetch_one(&pool)
+        .bind(slug)
+        .fetch_one(pool)
         .await
         .unwrap();
         let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Calibrate','done',1) RETURNING id",
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Shadow evaluation','open',1) RETURNING id",
         )
         .bind(company_id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
-        let downstream_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Downstream','open',2) RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id,created_by) VALUES($1,$2,$3,'test')")
-            .bind(company_id).bind(downstream_id).bind(task_id).execute(&pool).await.unwrap();
-        let selection_receipt: Uuid = sqlx::query_scalar(
-            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload) VALUES($1,'operator','authored_flywheel_selection_recorded','task',$2,'{}') RETURNING id",
-        )
-        .bind(company_id).bind(task_id.to_string()).fetch_one(&pool).await.unwrap();
-        sqlx::query(
-            r#"INSERT INTO company_flywheel_selection_decisions
-               (company_id,task_id,idempotency_key,selector_version,score,score_components,required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id,created_at)
-               VALUES($1,$2,'calibration-decision','hsm.flywheel.selector.v1',90,'[]','[]','[]','not_required','{}','operator',$3,now()-interval '2 hours')"#,
-        )
-        .bind(company_id).bind(task_id).bind(selection_receipt).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO bead_task_correlations(company_id,bead_id,task_id,phase,provenance,created_by,created_at) VALUES($1,'hsm-calibrate',$2,'linked','test','test',now()-interval '3 hours')")
-            .bind(company_id).bind(task_id).execute(&pool).await.unwrap();
-        let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(company_id,task_id,status,external_system,started_at,finished_at) VALUES($1,$2,'success','test',now()-interval '90 minutes',now()-interval '1 hour') RETURNING id",
-        )
-        .bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
-        let completion_receipt: Uuid = sqlx::query_scalar(
-            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,created_at) VALUES($1,'worker','task_completed','task',$2,'{}',now()-interval '1 hour') RETURNING id",
-        )
-        .bind(company_id).bind(task_id.to_string()).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO bead_task_correlations(company_id,bead_id,task_id,run_id,receipt_id,phase,outcome,provenance,created_by,created_at) VALUES($1,'hsm-calibrate',$2,$3,$4,'completed','success','test','test',now()-interval '1 hour')")
-            .bind(company_id).bind(task_id).bind(run_id).bind(completion_receipt).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_run_traces(company_id,run_id,task_id,actor,prompt_hash,outcome,task_quality,latency_ms,created_at) VALUES($1,$2,$3,'worker','hash','success',88,1200,now()-interval '70 minutes')")
-            .bind(company_id).bind(run_id).bind(task_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO spend_events(company_id,task_id,kind,amount,created_at) VALUES($1,$2,'tokens',1.25,now()-interval '80 minutes')")
-            .bind(company_id).bind(task_id).execute(&pool).await.unwrap();
+        let state = ConsoleState::new(format!("/tmp/{slug}").into(), Some(pool.clone()));
+        (company_id, task_id, state)
+    }
 
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-flywheel-calibration"),
-            Some(pool.clone()),
+    async fn authority_snapshot(pool: &PgPool, company_id: Uuid) -> Value {
+        let SqlxJson(snapshot): SqlxJson<Value> = sqlx::query_scalar(
+            r#"SELECT jsonb_build_object(
+                 'tasks',COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
+                         'id',task.id,'state',task.state,
+                         'checked_out_by',task.checked_out_by,
+                         'checked_out_until',task.checked_out_until,
+                         'requires_human',task.requires_human
+                     ) ORDER BY task.id)
+                       FROM tasks task WHERE task.company_id=$1
+                 ),'[]'::jsonb),
+                 'selection_decisions',COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
+                         'id',decision.id,'task_id',decision.task_id,
+                         'score',decision.score,'recommendation',decision.recommendation
+                     ) ORDER BY decision.id)
+                       FROM company_flywheel_selection_decisions decision
+                      WHERE decision.company_id=$1
+                 ),'[]'::jsonb),
+                 'slate_candidates',COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
+                         'slate_id',candidate.slate_id,'task_id',candidate.task_id,
+                         'rank',candidate.rank,'selected',candidate.selected,
+                         'score',candidate.score
+                     ) ORDER BY candidate.slate_id,candidate.rank)
+                       FROM company_flywheel_selection_slate_candidates candidate
+                      WHERE candidate.company_id=$1
+                 ),'[]'::jsonb),
+                 'offers',COALESCE((
+                     SELECT jsonb_agg(to_jsonb(offer) ORDER BY offer.id)
+                       FROM company_flywheel_exploration_offers offer
+                      WHERE offer.company_id=$1
+                 ),'[]'::jsonb),
+                 'claims',COALESCE((
+                     SELECT jsonb_agg(to_jsonb(lineage) ORDER BY lineage.id)
+                       FROM company_flywheel_exploration_claim_lineage lineage
+                      WHERE lineage.company_id=$1
+                 ),'[]'::jsonb),
+                 'claim_operations',COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object(
+                         'id',operation.id,'status',operation.status,
+                         'ledger_sequence',operation.ledger_sequence
+                     ) ORDER BY operation.id)
+                       FROM company_bead_outbox_operations operation
+                      WHERE operation.company_id=$1 AND operation.operation='claim'
+                 ),'[]'::jsonb),
+                 'admission_overrides',COALESCE((
+                     SELECT jsonb_agg(to_jsonb(override_row) ORDER BY override_row.id)
+                       FROM company_flywheel_admission_overrides override_row
+                      WHERE override_row.company_id=$1
+                 ),'[]'::jsonb),
+                 'promotions',COALESCE((
+                     SELECT jsonb_agg(to_jsonb(promotion) ORDER BY promotion.id)
+                       FROM trace_skill_promotions promotion
+                      WHERE promotion.company_id=$1
+                 ),'[]'::jsonb)
+             )"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        snapshot
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn live_report_is_tenant_scoped_exact_and_read_only(pool: PgPool) {
+        let (company_id, task_id, state) = company_task(&pool, "shadow-eval-tenant-a").await;
+        let (other_company_id, other_task_id, other_state) =
+            company_task(&pool, "shadow-eval-tenant-b").await;
+        assert_eq!(
+            post_selection(state.clone(), company_id, task_id, "tenant-a").await,
+            StatusCode::OK
         );
+        assert_eq!(
+            post_selection(other_state, other_company_id, other_task_id, "tenant-b").await,
+            StatusCode::OK
+        );
+
+        let before = authority_snapshot(&pool, company_id).await;
+
         let response = router()
             .with_state(state)
             .oneshot(
@@ -432,15 +883,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
+        let report: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
                 .unwrap();
-        assert_eq!(body["advisoryOnly"], true);
-        assert_eq!(body["changesSelectorScore"], false);
-        assert_eq!(body["summary"]["observedOutcomes"], 1);
-        assert_eq!(body["summary"]["downstreamActuallyUnlocked"], 1);
-        assert_eq!(body["points"][0]["verifiedQuality"], json!(88.0));
-        assert_eq!(body["points"][0]["completionOutcome"], "success");
-        assert_eq!(body["status"], "insufficient_outcomes");
+
+        let after = authority_snapshot(&pool, company_id).await;
+        assert_eq!(
+            before, after,
+            "GET must not mutate evidence or promotion state"
+        );
+        assert_eq!(report["summary"]["recordedDecisions"], 1);
+        assert_eq!(report["points"].as_array().unwrap().len(), 1);
+        assert_eq!(report["points"][0]["taskId"], json!(task_id));
+        assert_ne!(report["points"][0]["taskId"], json!(other_task_id));
+        assert_eq!(report["status"], "non_identifiable");
+        assert_eq!(report["censoring"]["missingCountsAsSuccess"], false);
+        assert_eq!(report["censoring"]["missingCountsAsZero"], false);
+        assert_eq!(report["changesSelectorScore"], false);
+        assert_eq!(report["changesAdmission"], false);
+        assert_eq!(report["changesPromotion"], false);
     }
 }
