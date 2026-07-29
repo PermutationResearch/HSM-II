@@ -1038,6 +1038,7 @@ async fn post_promote_feedback_to_task(
 mod tests {
     use super::*;
 
+    mod canonical_running_reconciliation_tests;
     mod pending_feedback_tests;
     mod worker_dispatch_lifecycle_tests;
 
