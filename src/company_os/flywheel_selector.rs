@@ -28,6 +28,7 @@ use super::{db_err, no_db, verify_company};
 
 pub(crate) mod canary;
 pub(crate) mod exploration;
+pub(crate) mod promotion;
 
 pub const SELECTOR_VERSION: &str = "hsm.flywheel.selector.v1";
 const MAX_RECOMMENDATIONS: i64 = 50;
@@ -1591,6 +1592,7 @@ pub fn router() -> Router<ConsoleState> {
             post(prepare_claim_offer),
         )
         .merge(canary::router())
+        .merge(promotion::router())
 }
 
 #[cfg(test)]
@@ -1600,6 +1602,10 @@ mod slate_integrity_tests;
 #[cfg(test)]
 #[path = "flywheel_selector/canary_tests.rs"]
 mod canary_tests;
+
+#[cfg(test)]
+#[path = "flywheel_selector/promotion_tests.rs"]
+mod promotion_tests;
 
 #[cfg(test)]
 #[path = "flywheel_selector/claim_preparation_tests.rs"]

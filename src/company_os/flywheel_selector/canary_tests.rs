@@ -613,6 +613,246 @@ async fn approve(state: ConsoleState, company_id: Uuid, reason: &str) -> (Status
     .await
 }
 
+async fn prepare_live_canary_for_kill(
+    pool: &PgPool,
+    state: ConsoleState,
+    company_id: Uuid,
+    label: &str,
+) -> (Uuid, Uuid) {
+    let (first, second) = seed_pair(pool, company_id).await;
+    seed_current_bead_evidence(
+        pool,
+        state.clone(),
+        company_id,
+        first,
+        &format!("hsm-kill-{label}-first"),
+    )
+    .await;
+    seed_current_bead_evidence(
+        pool,
+        state.clone(),
+        company_id,
+        second,
+        &format!("hsm-kill-{label}-second"),
+    )
+    .await;
+    let ranked = rank_ready_tasks(pool, company_id, None, 20).await.unwrap();
+    let requested = ranked[0].task_id;
+    let (approval_status, approval) = approve(
+        state.clone(),
+        company_id,
+        &format!("approve {label} rollback proof"),
+    )
+    .await;
+    assert_eq!(approval_status, StatusCode::CREATED, "{approval}");
+    seed_denominator(pool, company_id, first, 19).await;
+    let (selection_status, selection) = selection_request(
+        state.clone(),
+        company_id,
+        requested,
+        &format!("kill-{label}-canary"),
+    )
+    .await;
+    assert_eq!(selection_status, StatusCode::OK, "{selection}");
+    assert_eq!(
+        selection["recommendation"]["canary"]["assignmentMode"], "randomized_canary",
+        "{selection}"
+    );
+    let decision_id = Uuid::parse_str(selection["decision_id"].as_str().unwrap()).unwrap();
+    let (claim_status, claim) = super::tests::claim_request(
+        state,
+        company_id,
+        decision_id,
+        &format!("kill-{label}-claim"),
+        Some(&company_token(company_id)),
+    )
+    .await;
+    assert_eq!(claim_status, StatusCode::CREATED, "{claim}");
+    let operation_id = Uuid::parse_str(claim["operation"]["id"].as_str().unwrap()).unwrap();
+    (requested, operation_id)
+}
+
+async fn assert_kill_reaches_selection_and_execution(
+    pool: &PgPool,
+    state: ConsoleState,
+    company_id: Uuid,
+    requested: Uuid,
+    operation_id: Uuid,
+    label: &str,
+) {
+    let ranked = rank_ready_tasks(pool, company_id, None, 20).await.unwrap();
+    let mut plan_tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .unwrap();
+    let plan = canary::plan_assignment_tx(&mut plan_tx, company_id, requested, &ranked)
+        .await
+        .unwrap();
+    plan_tx.rollback().await.unwrap();
+    assert!(plan.is_none(), "{label} kill still produced a canary plan");
+
+    let (selection_status, selection) =
+        selection_request(state, company_id, requested, &format!("kill-{label}-after")).await;
+    assert_eq!(selection_status, StatusCode::OK, "{selection}");
+    let mode: String = sqlx::query_scalar(
+        r#"SELECT assignment_mode
+             FROM company_flywheel_exploration_decisions
+            WHERE company_id=$1 AND selection_decision_id=$2"#,
+    )
+    .bind(company_id)
+    .bind(Uuid::parse_str(selection["decision_id"].as_str().unwrap()).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(mode, "deterministic_shadow");
+
+    let begin_error = crate::company_os::bead_outbox::begin_execution(
+        pool,
+        company_id,
+        operation_id,
+        &format!("kill-{label}-execution"),
+        "test-executor",
+        "v1",
+    )
+    .await
+    .unwrap_err();
+    assert!(begin_error.contains("auto-disabled"), "{begin_error}");
+    let retained: (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1),
+             (SELECT count(*) FROM company_flywheel_authority_breaches
+               WHERE company_id=$2 AND operation_id=$1),
+             (SELECT count(*) FROM company_flywheel_exploration_decisions
+               WHERE company_id=$2 AND assignment_mode='randomized_canary')"#,
+    )
+    .bind(operation_id)
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(retained, (0, 0, 1), "{label} rollback evidence drifted");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn policy_company_and_global_kills_stop_live_selection_and_prepared_execution(pool: PgPool) {
+    let (policy_company, policy_state) = seed_company(&pool, "flywheel-policy-kill-live").await;
+    let (policy_requested, policy_operation) =
+        prepare_live_canary_for_kill(&pool, policy_state.clone(), policy_company, "policy").await;
+    let mut policy_tx = company_os_core::database::begin_tenant_transaction(&pool, policy_company)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"SELECT id FROM public.company_revoke_flywheel_exploration(
+               $1,$2,'policy',$3,'live policy rollback proof'
+           )"#,
+    )
+    .bind(policy_company)
+    .bind(company_token(policy_company))
+    .bind(exploration::CANARY_POLICY_VERSION)
+    .execute(&mut *policy_tx)
+    .await
+    .unwrap();
+    policy_tx.commit().await.unwrap();
+    assert_kill_reaches_selection_and_execution(
+        &pool,
+        policy_state,
+        policy_company,
+        policy_requested,
+        policy_operation,
+        "policy",
+    )
+    .await;
+
+    let (company_id, company_state) = seed_company(&pool, "flywheel-company-kill-live").await;
+    let (company_requested, company_operation) =
+        prepare_live_canary_for_kill(&pool, company_state.clone(), company_id, "company").await;
+    let mut company_tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"SELECT id FROM public.company_revoke_flywheel_exploration(
+               $1,$2,'company',NULL,'live company rollback proof'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(company_token(company_id))
+    .execute(&mut *company_tx)
+    .await
+    .unwrap();
+    company_tx.commit().await.unwrap();
+    assert_kill_reaches_selection_and_execution(
+        &pool,
+        company_state,
+        company_id,
+        company_requested,
+        company_operation,
+        "company",
+    )
+    .await;
+
+    let (global_first, global_first_state) =
+        seed_company(&pool, "flywheel-global-kill-first-live").await;
+    let (global_first_requested, global_first_operation) = prepare_live_canary_for_kill(
+        &pool,
+        global_first_state.clone(),
+        global_first,
+        "global-first",
+    )
+    .await;
+    let (global_second, global_second_state) =
+        seed_company(&pool, "flywheel-global-kill-second-live").await;
+    let (global_second_requested, global_second_operation) = prepare_live_canary_for_kill(
+        &pool,
+        global_second_state.clone(),
+        global_second,
+        "global-second",
+    )
+    .await;
+    let mut global_tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE hsm_admin")
+        .execute(&mut *global_tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT id FROM public.company_revoke_flywheel_exploration_global('live global rollback proof')",
+    )
+    .execute(&mut *global_tx)
+    .await
+    .unwrap();
+    global_tx.commit().await.unwrap();
+    assert_kill_reaches_selection_and_execution(
+        &pool,
+        global_first_state,
+        global_first,
+        global_first_requested,
+        global_first_operation,
+        "global-first",
+    )
+    .await;
+    assert_kill_reaches_selection_and_execution(
+        &pool,
+        global_second_state,
+        global_second,
+        global_second_requested,
+        global_second_operation,
+        "global-second",
+    )
+    .await;
+    let receipts: (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM company_flywheel_exploration_kill_receipts
+               WHERE scope='policy' AND company_id=$1),
+             (SELECT count(*) FROM company_flywheel_exploration_kill_receipts
+               WHERE scope='company' AND company_id=$2),
+             (SELECT count(*) FROM company_flywheel_global_exploration_kills)"#,
+    )
+    .bind(policy_company)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, (1, 1, 1));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-live").await;
@@ -861,9 +1101,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
         "v1",
     )
     .await;
-    assert!(stale_begin
-        .unwrap_err()
-        .contains("randomized canary claim execution left its task safety stratum"));
+    assert!(stale_begin.unwrap_err().contains("auto-disabled"));
     let execution_state: (String, i64) = sqlx::query_as(
         r#"SELECT operation.status,
                   (SELECT count(*) FROM company_bead_outbox_attempts attempt
@@ -877,6 +1115,50 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
     .await
     .unwrap();
     assert_eq!(execution_state, ("prepared".into(), 0));
+    let breach_state: (i64, i64, String) = sqlx::query_as(
+        r#"SELECT
+               (SELECT count(*) FROM company_flywheel_authority_breaches
+                 WHERE company_id=$1 AND operation_id=$2),
+               (SELECT count(*) FROM company_flywheel_exploration_kill_receipts
+                 WHERE company_id=$1 AND scope='policy' AND source='authority_breach'),
+               (SELECT status FROM company_bead_outbox_operations
+                 WHERE company_id=$1 AND id=$2)"#,
+    )
+    .bind(company_id)
+    .bind(operation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        breach_state,
+        (1, 1, "prepared".into()),
+        "effect-boundary refusal must preserve the original operation while durably recording and auto-revoking its policy"
+    );
+    let killed_begin = crate::company_os::bead_outbox::begin_execution(
+        &pool,
+        company_id,
+        operation_id,
+        "canary-execution-after-policy-kill",
+        "test-executor",
+        "v1",
+    )
+    .await
+    .unwrap_err();
+    assert!(killed_begin.contains("auto-disabled"), "{killed_begin}");
+    let after_kill: (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM company_bead_outbox_attempts WHERE operation_id=$1),
+             (SELECT count(*) FROM company_flywheel_authority_breaches
+               WHERE company_id=$2 AND operation_id=$1),
+             (SELECT count(*) FROM company_flywheel_exploration_kill_receipts
+               WHERE company_id=$2 AND scope='policy' AND source='authority_breach')"#,
+    )
+    .bind(operation_id)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_kill, (0, 1, 1));
 
     let (replay_status, replay) =
         selection_request(state.clone(), company_id, requested, "canary-live-1").await;
@@ -899,9 +1181,9 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
     .unwrap();
     assert_eq!(mode, "deterministic_shadow");
 
-    // A spend writer and execution begin must serialize on one company budget
-    // boundary.  Once the earlier spend commits, the waiting begin re-reads the
-    // ledger and refuses before creating an executor attempt.
+    // A spend writer and execution begin still serialize on one company budget
+    // boundary. Once the earlier spend commits, the already-recorded policy
+    // kill remains the first durable refusal and no executor attempt appears.
     sqlx::query("UPDATE tasks SET requires_human=false WHERE company_id=$1 AND id=$2")
         .bind(company_id)
         .bind(chosen_task_id)
@@ -956,10 +1238,7 @@ async fn approved_canary_seals_exact_assignment_and_daily_blast_radius(pool: PgP
         .await
         .unwrap()
         .expect_err("committed spend must move the waiting claim to the budget edge");
-    assert!(
-        budget_error.contains("randomized canary claim reached the company budget edge"),
-        "{budget_error}"
-    );
+    assert!(budget_error.contains("auto-disabled"), "{budget_error}");
     let post_budget_state: (String, i64) = sqlx::query_as(
         r#"SELECT operation.status,
                   (SELECT count(*) FROM company_bead_outbox_attempts attempt

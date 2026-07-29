@@ -650,7 +650,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_execute_worker_rlm(
-    _st: &ConsoleState,
+    st: &ConsoleState,
     pool: &PgPool,
     task_id: Uuid,
     company_id: Uuid,
@@ -678,6 +678,7 @@ pub async fn run_execute_worker_rlm(
 
     let (_gw_guard, _) = match super::model_gateway::enter_company_llm_scope(
         pool,
+        st.company_db_executor.as_ref(),
         company_id,
         None,
         Some(task_id),

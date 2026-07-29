@@ -406,7 +406,7 @@ pub async fn begin_execution(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| error.to_string())?;
-    let (attempt_id, created): (Uuid, bool) = sqlx::query_as(
+    let (attempt_id, created): (Option<Uuid>, bool) = sqlx::query_as(
         r#"SELECT attempt_id,created
            FROM company_executor_begin_outbox($1,$2,$3,$4,$5)"#,
     )
@@ -418,6 +418,15 @@ pub async fn begin_execution(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
+    let Some(attempt_id) = attempt_id else {
+        tx.commit()
+            .await
+            .map_err(|error| format!("authority refusal receipt commit failed: {error}"))?;
+        return Err(
+            "randomized canary claim authority recheck failed and exploration was auto-disabled"
+                .into(),
+        );
+    };
     let attempt: ExecutionAttempt = sqlx::query_as(
         "SELECT id,operation_id,attempt_number,execution_key,executor_identity,executor_version,expected_before,expected_after,started_at FROM company_bead_outbox_attempts WHERE id=$1 AND operation_id=$2",
     )

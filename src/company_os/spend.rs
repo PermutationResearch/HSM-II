@@ -47,7 +47,7 @@ pub fn spawn_record_llm_spend(
         };
         id
     };
-    let (gateway_task_id, gateway_company_agent_id, gateway_agent_ref) =
+    let (gateway_task_id, gateway_run_id, gateway_company_agent_id, gateway_agent_ref) =
         model_gateway::active_spend_attribution();
     let task_id = gateway_task_id.or_else(|| {
         std::env::var("HSM_COMPANY_TASK_ID")
@@ -56,6 +56,11 @@ pub fn spawn_record_llm_spend(
     });
     let company_agent_id = gateway_company_agent_id.or_else(|| {
         std::env::var("HSM_SPEND_COMPANY_AGENT_ID")
+            .ok()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok())
+    });
+    let run_id = gateway_run_id.or_else(|| {
+        std::env::var("HSM_COMPANY_RUN_ID")
             .ok()
             .and_then(|value| Uuid::parse_str(value.trim()).ok())
     });
@@ -78,6 +83,13 @@ pub fn spawn_record_llm_spend(
         "latency_ms": latency_ms,
         "completion_tokens": tokens_generated,
         "cached": cached,
+        "run_identity_source": if gateway_run_id.is_some() {
+            "gateway_scope"
+        } else if run_id.is_some() {
+            "environment_uuid"
+        } else {
+            "unresolved"
+        },
         "agent_identity_source": if gateway_company_agent_id.is_some() {
             "gateway_scope"
         } else if company_agent_id.is_some() {
@@ -112,11 +124,12 @@ pub fn spawn_record_llm_spend(
         }
         let res = sqlx::query(
             r#"INSERT INTO spend_events
-               (company_id, task_id, company_agent_id, agent_ref, kind, amount, unit, meta)
-               VALUES ($1, $2, $3, $4, 'llm_output_tokens', $5, 'usd', $6)"#,
+               (company_id, task_id, run_id, company_agent_id, agent_ref, kind, amount, unit, meta)
+               VALUES ($1, $2, $3, $4, $5, 'llm_output_tokens', $6, 'usd', $7)"#,
         )
         .bind(company_id)
         .bind(task_id)
+        .bind(run_id)
         .bind(company_agent_id)
         .bind(agent_ref.as_deref())
         .bind(amount_usd)

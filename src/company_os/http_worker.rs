@@ -2529,6 +2529,7 @@ pub(crate) async fn execute_worker_inner_for_surface(
 
         let (_gw_guard, _) = match self::model_gateway::enter_company_llm_scope(
             &pool_bg,
+            st_bg.company_db_executor.as_ref(),
             task_company_id,
             None,
             Some(task_id),

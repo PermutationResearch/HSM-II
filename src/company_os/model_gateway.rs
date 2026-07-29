@@ -15,6 +15,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct ActiveLlmGateway {
     pub pool: PgPool,
+    pub evidence_pool: PgPool,
     pub company_id: Uuid,
     pub thread_id: Option<Uuid>,
     pub task_id: Option<Uuid>,
@@ -55,17 +56,18 @@ pub fn active_company_id() -> Option<Uuid> {
     Some(peek_active()?.company_id)
 }
 
-/// Task and agent attribution for `spend_events` while gateway scope is active.
-pub fn active_spend_attribution() -> (Option<Uuid>, Option<Uuid>, Option<String>) {
+/// Task, run, and agent attribution for `spend_events` while gateway scope is active.
+pub fn active_spend_attribution() -> (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>) {
     peek_active()
         .map(|g| {
             (
                 g.task_id,
+                Some(g.run_id),
                 g.spend_company_agent_id,
                 g.spend_agent_ref.clone(),
             )
         })
-        .unwrap_or((None, None, None))
+        .unwrap_or((None, None, None, None))
 }
 
 pub fn add_tokens_this_run(n: usize) {
@@ -258,6 +260,7 @@ async fn sum_gateway_cost_month(pool: &PgPool, company_id: Uuid) -> Result<f64, 
 /// Caller must keep `_guard` alive until LLM work completes.
 pub async fn enter_company_llm_scope(
     pool: &PgPool,
+    evidence_pool: Option<&PgPool>,
     company_id: Uuid,
     thread_id: Option<Uuid>,
     task_id: Option<Uuid>,
@@ -266,6 +269,8 @@ pub async fn enter_company_llm_scope(
     spend_company_agent_id: Option<Uuid>,
     spend_agent_ref: Option<&str>,
 ) -> Result<(LlmGatewayScopeGuard, ActiveLlmGateway), String> {
+    let evidence_pool =
+        evidence_pool.ok_or_else(|| "trusted LLM gateway evidence lane unavailable".to_string())?;
     let policy = load_policy(pool, company_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -356,6 +361,7 @@ pub async fn enter_company_llm_scope(
 
     let g = ActiveLlmGateway {
         pool: pool.clone(),
+        evidence_pool: evidence_pool.clone(),
         company_id,
         thread_id,
         task_id,
@@ -414,12 +420,16 @@ pub fn spawn_log_llm_gateway_event(
     api_token_sha256: Option<String>,
 ) {
     tokio::spawn(async move {
+        let Ok(mut tx) =
+            company_os_core::database::begin_tenant_transaction(&pool, company_id).await
+        else {
+            tracing::warn!(target: "hsm_llm_gateway", "gateway receipt tenant transaction failed");
+            return;
+        };
         let res = sqlx::query(
-            r#"INSERT INTO llm_gateway_events (
-                   company_id, thread_id, task_id, run_id, provider, model,
-                   prompt_tokens, completion_tokens, total_tokens, cost_usd,
-                   latency_ms, key_mode, api_token_sha256
-               ) VALUES ($1,$2,$3,$4,'openrouter',$5,$6,$7,$8,$9,$10,$11,$12)"#,
+            r#"SELECT public.company_record_llm_gateway_event(
+                   $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12
+               )"#,
         )
         .bind(company_id)
         .bind(thread_id)
@@ -433,10 +443,14 @@ pub fn spawn_log_llm_gateway_event(
         .bind(latency_ms)
         .bind(&key_mode)
         .bind(api_token_sha256.as_deref())
-        .execute(&pool)
+        .execute(&mut *tx)
         .await;
         if let Err(e) = res {
             tracing::warn!(target: "hsm_llm_gateway", error = %e, "llm_gateway_events insert failed");
+            return;
+        }
+        if let Err(e) = tx.commit().await {
+            tracing::warn!(target: "hsm_llm_gateway", error = %e, "llm_gateway_events commit failed");
         }
     });
 }
@@ -465,7 +479,7 @@ pub fn log_from_active_response(
     let cost = cost_from_body
         .or_else(|| usage.get("cost").and_then(|v| v.as_f64()))
         .or_else(|| usage.get("total_cost").and_then(|v| v.as_f64()));
-    let pool = g.pool.clone();
+    let pool = g.evidence_pool.clone();
     spawn_log_llm_gateway_event(
         pool,
         g.company_id,

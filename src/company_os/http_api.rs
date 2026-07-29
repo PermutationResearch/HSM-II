@@ -6620,6 +6620,7 @@ async fn post_agent_chat(
     };
     let (_gw_guard, _) = match self::model_gateway::enter_company_llm_scope(
         pool,
+        st.company_db_executor.as_ref(),
         company_id,
         Some(thread_id),
         None,

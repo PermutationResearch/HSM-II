@@ -30,8 +30,6 @@ use crate::company_os::work_package_governance::{
 use crate::company_os::{db_err, no_db, verify_company};
 
 const MAX_APPROVAL_LIFETIME_DAYS: i64 = 7;
-const CONTROL_LOCK_KEY: &str = "hsm.flywheel.near-tie-canary.v1";
-
 type ApiError = (StatusCode, Json<Value>);
 
 #[derive(Clone, Debug, FromRow, Serialize)]
@@ -98,11 +96,7 @@ async fn lock_control_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
-        .bind(CONTROL_LOCK_KEY)
-        .bind(company_id.to_string())
-        .execute(&mut **tx)
-        .await?;
+    super::promotion::lock_exploration_controls_tx(tx, company_id).await?;
     Ok(())
 }
 
@@ -218,6 +212,11 @@ pub(crate) async fn plan_assignment_tx(
     candidates: &[FlywheelRecommendation],
 ) -> Result<Option<CanaryPlan>, sqlx::Error> {
     lock_control_tx(tx, company_id).await?;
+    if !super::promotion::exploration_runtime_allowed_tx(tx, company_id, CANARY_POLICY_VERSION)
+        .await?
+    {
+        return Ok(None);
+    }
     let Some(control) = latest_control_tx(tx, company_id).await? else {
         return Ok(None);
     };
