@@ -21,7 +21,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/app/components/ui/select";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
+import { WorkflowEconomicsReport } from "@/app/components/workspace/WorkflowEconomicsReport";
 import { WorkspacePagePattern } from "@/app/components/workspace/WorkspacePagePattern";
+import { readEconomicsReport } from "@/app/components/workspace/scenario-economics-model";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { asArray, asObject } from "@/app/lib/runtime-contract";
@@ -99,15 +101,17 @@ function ProofList({
   items,
   empty,
   taskLinks,
+  id,
 }: {
   title: string;
   icon: ReactNode;
   items: unknown[];
   empty: string;
   taskLinks?: boolean;
+  id?: string;
 }) {
   return (
-    <section className="rounded-lg border border-admin-border bg-background/55 p-4">
+    <section id={id} className="rounded-lg border border-admin-border bg-background/55 p-4">
       <div className="mb-3 flex items-center gap-2">
         <span className="text-muted-foreground">{icon}</span>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
@@ -133,7 +137,7 @@ function ProofList({
                 </div>
                 {detail ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{detail}</p> : null}
                 {taskLinks && id ? (
-                  <Link href={`/workspace/issues?focus=${id}`} className="mt-2 inline-flex text-xs font-medium text-primary hover:underline">
+                  <Link href={`/workspace/issues?focus=${encodeURIComponent(id)}`} className="mt-2 inline-flex text-xs font-medium text-primary hover:underline">
                     Open task
                   </Link>
                 ) : null}
@@ -225,6 +229,58 @@ export default function WorkspaceScenariosPage() {
   const recommendations = asArray(proof?.recommendations);
   const tasksCreated = asArray(proof?.tasks_created);
 
+  // A scenario selection or a fresh run result from one company must never
+  // survive a switch to another company's workspace.
+  const runMutationReset = runMutation.reset;
+  useEffect(() => {
+    setSelectedId(null);
+    runMutationReset();
+  }, [companyId, runMutationReset]);
+
+  // Economics runs get the dedicated deterministic report. Everything else keeps
+  // the generic proof view, so this never renders an empty economics surface.
+  // Passing companyId makes the model refuse a proof whose contract names a
+  // different company than the active workspace.
+  const economicsReport = useMemo(
+    () => (companyId ? readEconomicsReport(proof, { companyId }) : null),
+    [proof, companyId],
+  );
+
+  // Earlier reports of the same scenario are candidate comparison baselines. The
+  // model refuses any pair produced under different rules.
+  const comparableProofs = useMemo(
+    () =>
+      reports
+        .slice(1)
+        .map((entry, index) => {
+          const record = asObject(entry);
+          const candidate = asObject(record?.proof);
+          if (!candidate || !companyId || !readEconomicsReport(candidate, { companyId })) {
+            return null;
+          }
+          return {
+            id: stringValue(record?.id) || `report-${index + 1}`,
+            label: `${formatShortDate(record?.created_at ?? record?.updated_at)} · ${stringValue(record?.summary, "earlier run")}`,
+            proof: candidate,
+          };
+        })
+        .filter(
+          (entry): entry is { id: string; label: string; proof: Record<string, unknown> } =>
+            entry !== null,
+        ),
+    [reports, companyId],
+  );
+
+  // Wall-clock report age is resolved after mount so the server and client
+  // markup match, and re-stamped every minute so a long-open tab does not show
+  // a frozen "calculated 2m ago" on the freshness surface.
+  const [nowIso, setNowIso] = useState<string | null>(null);
+  useEffect(() => {
+    setNowIso(new Date().toISOString());
+    const timer = window.setInterval(() => setNowIso(new Date().toISOString()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [selectedId, proof]);
+
   const routeState = createWorkspaceRouteState({
     kind: !companyId ? "needs_input" : scenariosQuery.error ? "degraded" : "ready",
     label: !companyId ? "Needs company" : scenariosQuery.error ? "Partial" : "Ready",
@@ -248,6 +304,13 @@ export default function WorkspaceScenariosPage() {
         label: "Proof report",
         available: !!proof,
         detail: proof ? "Assumptions, data, agents, timeline, recommendations, and tasks are visible." : "Run a scenario to generate proof.",
+      },
+      {
+        label: "Deterministic economics receipt",
+        available: !!economicsReport,
+        detail: economicsReport
+          ? `${economicsReport.completenessLabel}; formula ${economicsReport.formulaVersion}.`
+          : "This run is not a workflow economics run, so no calculator receipt applies.",
       },
       {
         label: "Tasks created",
@@ -398,7 +461,21 @@ export default function WorkspaceScenariosPage() {
               No proof report selected yet. Run a scenario to create the first assumptions, data, agent timeline, and task receipts.
             </div>
           ) : (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="space-y-5">
+              {economicsReport ? (
+                <>
+                  <WorkflowEconomicsReport
+                    key={selectedId ?? "no-scenario"}
+                    proof={proof}
+                    comparableProofs={comparableProofs}
+                    nowIso={nowIso}
+                    tasksCreated={tasksCreated}
+                    tasksAnchorId="scenario-tasks-created"
+                  />
+                  <hr className="border-admin-border" />
+                </>
+              ) : null}
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               <ProofList
                 title="Assumptions"
                 icon={<CheckCircle2 className="size-4" />}
@@ -430,12 +507,14 @@ export default function WorkspaceScenariosPage() {
                 empty="No recommendations recorded."
               />
               <ProofList
+                id="scenario-tasks-created"
                 title="Tasks created"
                 icon={<GitBranch className="size-4" />}
                 items={tasksCreated}
                 empty="No task beads created."
                 taskLinks
               />
+              </div>
             </div>
           )}
         </CardContent>
