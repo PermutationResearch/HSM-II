@@ -7,6 +7,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::work_package_governance::AuthenticatedCompanyAgent;
+
 /// Normalize persona / agent identifiers for equality checks.
 pub fn normalize_actor(id: &str) -> String {
     id.trim().to_ascii_lowercase()
@@ -19,21 +21,7 @@ pub fn actors_same(verifier: &str, subject: &str) -> bool {
     !v.is_empty() && v == s
 }
 
-/// Human / platform operators are allowed to break ties (email approve, promotion, etc.).
-pub fn is_platform_operator(actor: &str) -> bool {
-    matches!(
-        normalize_actor(actor).as_str(),
-        "admin"
-            | "human"
-            | "operator"
-            | "operator-ui"
-            | "system"
-            | "automation_worker"
-            | "ralph-reviewer"
-    )
-}
-
-/// Reject when verifier and subject are the same agent persona.
+/// Reject when an untrusted verifier claim and subject are the same persona.
 pub fn require_distinct_verifier(
     verifier: &str,
     subject: &str,
@@ -42,11 +30,86 @@ pub fn require_distinct_verifier(
     if subject.trim().is_empty() || verifier.trim().is_empty() {
         return Ok(());
     }
-    if is_platform_operator(verifier) {
-        return Ok(());
-    }
     if actors_same(verifier, subject) {
         return Err(separate_verifier_error(context, verifier, subject));
+    }
+    Ok(())
+}
+
+/// Ensure a compatibility identity field agrees with the immutable principal
+/// resolved from `x-hsm-principal-token`.
+pub(crate) fn require_claim_matches_authenticated_verifier<'a>(
+    verifier: &'a AuthenticatedCompanyAgent,
+    claimed: Option<&str>,
+    context: &str,
+) -> Result<&'a str, (StatusCode, Json<Value>)> {
+    if let Some(claimed) = claimed.map(str::trim).filter(|value| !value.is_empty()) {
+        if !actors_same(&verifier.actor, claimed) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "verifier_does_not_match_authenticated_principal",
+                    "message": "Verifier identity is derived from the authenticated principal token",
+                    "context": context,
+                    "claimed_verifier": claimed,
+                    "authenticated_verifier": verifier.actor,
+                })),
+            ));
+        }
+    }
+    Ok(&verifier.actor)
+}
+
+/// Ensure a submitted proposer name agrees with the principal that authored
+/// the proposal. Without this binding, a caller could name somebody else and
+/// then pass the separate-verifier check with its own token.
+pub(crate) fn require_claim_matches_authenticated_proposer<'a>(
+    proposer: &'a AuthenticatedCompanyAgent,
+    claimed: Option<&str>,
+    context: &str,
+) -> Result<&'a str, (StatusCode, Json<Value>)> {
+    if let Some(claimed) = claimed.map(str::trim).filter(|value| !value.is_empty()) {
+        if !actors_same(&proposer.actor, claimed) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "proposer_does_not_match_authenticated_principal",
+                    "message": "Proposer identity is derived from the authenticated principal token",
+                    "context": context,
+                    "claimed_proposer": claimed,
+                    "authenticated_proposer": proposer.actor,
+                })),
+            ));
+        }
+    }
+    Ok(&proposer.actor)
+}
+
+/// Apply separate-verifier policy to a principal-token-authenticated actor.
+/// Authentication makes the name attributable; it never grants a self-review
+/// exception based on a privileged-looking display name.
+pub(crate) fn require_distinct_authenticated_verifier(
+    verifier: &AuthenticatedCompanyAgent,
+    subject: &str,
+    context: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    require_distinct_verifier(&verifier.actor, subject, context)
+}
+
+/// Immutable-identity form of the separate-verifier rule. Use this whenever
+/// the proposal ledger retains the originating company-agent UUID.
+pub(crate) fn require_distinct_authenticated_principal(
+    verifier: &AuthenticatedCompanyAgent,
+    subject_principal_id: uuid::Uuid,
+    subject_display_name: &str,
+    context: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if verifier.principal_id == subject_principal_id {
+        return Err(separate_verifier_error(
+            context,
+            &verifier.actor,
+            subject_display_name,
+        ));
     }
     Ok(())
 }
@@ -92,19 +155,48 @@ mod tests {
     }
 
     #[test]
-    fn platform_operator_bypasses() {
-        assert!(is_platform_operator("operator-ui"));
-        assert!(!is_platform_operator("sales-sdr"));
-    }
-
-    #[test]
     fn require_distinct_blocks_self_review() {
         let err = require_distinct_verifier("worker-a", "worker-a", "test").unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
     }
 
     #[test]
-    fn require_distinct_allows_operator() {
-        assert!(require_distinct_verifier("operator-ui", "worker-a", "test").is_ok());
+    fn raw_platform_operator_string_cannot_bypass_distinctness() {
+        assert!(require_distinct_verifier("operator", "operator", "test").is_err());
+    }
+
+    fn authenticated(actor: &str) -> AuthenticatedCompanyAgent {
+        AuthenticatedCompanyAgent {
+            actor: actor.to_string(),
+            principal_token_id: uuid::Uuid::nil(),
+            principal_id: uuid::Uuid::nil(),
+            principal_token: "test-token".to_string(),
+        }
+    }
+
+    #[test]
+    fn authenticated_operator_names_do_not_get_a_self_review_exception() {
+        let operator = authenticated("operator");
+        assert!(require_distinct_authenticated_verifier(&operator, "operator", "test").is_err());
+        assert!(require_claim_matches_authenticated_verifier(
+            &operator,
+            Some("forged-reviewer"),
+            "test"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn principal_id_prevents_rename_based_self_review() {
+        let mut renamed = authenticated("alice");
+        renamed.principal_id = uuid::Uuid::from_u128(7);
+        renamed.actor = "bob".to_string();
+        assert!(require_distinct_authenticated_principal(
+            &renamed,
+            uuid::Uuid::from_u128(7),
+            "alice",
+            "test"
+        )
+        .is_err());
     }
 }

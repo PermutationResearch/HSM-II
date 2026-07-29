@@ -31,7 +31,8 @@ use super::reputation::{query_reputation, record_reputation_event};
 use super::separate_verifier;
 use super::work_package_governance::{
     delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
-    redact_text, redact_value, resolve_principal_tx, with_governance, PRINCIPAL_TOKEN_HEADER,
+    redact_text, redact_value, require_company_agent_principal_tx, resolve_principal_tx,
+    with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
 mod terminal_break_glass;
@@ -545,6 +546,61 @@ struct PostHarnessOverlayBody {
     overlay_id: Option<String>,
 }
 
+fn overlay_proposal_digest(text: &str, meta: &Value) -> String {
+    let mut normalized = meta.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        for key in [
+            "promote",
+            "verified_by",
+            "reviewer",
+            "approved_by",
+            "proposal_digest",
+        ] {
+            obj.remove(key);
+        }
+    }
+    let payload = serde_json::to_vec(&json!({"text":text,"meta":normalized}))
+        .expect("overlay proposal payload is serializable");
+    format!("sha256:{:x}", Sha256::digest(payload))
+}
+
+async fn recorded_overlay_proposal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    overlay_id: &str,
+) -> Result<(String, Uuid, String), ApiError> {
+    sqlx::query_as(
+        r#"SELECT actor,
+                  (payload#>>'{governance,identity,agent_id}')::uuid,
+                  payload->>'proposal_digest'
+           FROM governance_events
+           WHERE company_id=$1 AND subject_type='task' AND subject_id=$2
+             AND action='harness_overlay_proposed' AND origin='system'
+             AND payload->>'overlay_id'=$3
+           ORDER BY created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(overlay_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(task_db_err)?
+    .filter(|(proposer, _, digest): &(String, Uuid, String)| {
+        !proposer.trim().is_empty() && !digest.trim().is_empty()
+    })
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"authenticated_overlay_proposal_receipt_required",
+                "message":"Apply the authenticated proposal before promoting it",
+            })),
+        )
+    })
+}
+
 /// Task-local continual-harness overlay: append or clear reversible `context_notes`
 /// surfaced under **Task-local harness overlay** in `llm-context`.
 async fn post_task_harness_overlay(
@@ -643,7 +699,84 @@ async fn post_task_harness_overlay(
                     .or_insert(Value::String(oid.to_string()));
             }
         }
-        super::promotion_gates::validate_ship_artifact_meta(&meta)?;
+        let promote = meta.get("promote").and_then(Value::as_bool) == Some(true);
+        let authenticated =
+            require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+        let recorded_proposer = if promote {
+            let overlay_id = meta
+                .get("overlay_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":"promoted overlay requires overlay_id"})),
+                    )
+                })?;
+            let (proposer, proposer_principal_id, proposal_digest) =
+                recorded_overlay_proposal_tx(&mut tx, company_id, task_id, overlay_id).await?;
+            if let Some(claimed) = meta
+                .get("proposed_by")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if !separate_verifier::actors_same(claimed, &proposer) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error":"promotion_proposer_does_not_match_recorded_proposal",
+                            "claimed_proposer":claimed,
+                            "recorded_proposer":proposer,
+                        })),
+                    ));
+                }
+            }
+            meta.as_object_mut()
+                .expect("overlay metadata normalized to object")
+                .insert("proposed_by".to_string(), json!(&proposer));
+            if overlay_proposal_digest(&text, &meta) != proposal_digest {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error":"promoted_overlay_payload_mismatch",
+                        "message":"Promotion must match the exact recorded proposal payload",
+                    })),
+                ));
+            }
+            meta.as_object_mut()
+                .expect("overlay metadata normalized to object")
+                .insert("proposal_digest".to_string(), json!(proposal_digest));
+            Some((proposer, proposer_principal_id))
+        } else {
+            let proposer = separate_verifier::require_claim_matches_authenticated_proposer(
+                &authenticated,
+                meta.get("proposed_by").and_then(Value::as_str),
+                "harness_overlay_propose",
+            )?
+            .to_string();
+            let obj = meta
+                .as_object_mut()
+                .expect("overlay metadata normalized to object");
+            obj.insert("proposed_by".to_string(), json!(&proposer));
+            for key in ["verified_by", "reviewer", "approved_by"] {
+                obj.remove(key);
+            }
+            let proposal_digest = overlay_proposal_digest(&text, &meta);
+            meta.as_object_mut()
+                .expect("overlay metadata normalized to object")
+                .insert("proposal_digest".to_string(), json!(proposal_digest));
+            None
+        };
+        super::promotion_gates::validate_ship_artifact_meta(
+            &mut meta,
+            promote.then_some(&authenticated),
+            recorded_proposer.as_ref().map(|(name, _)| name.as_str()),
+            recorded_proposer
+                .as_ref()
+                .map(|(_, principal_id)| *principal_id),
+        )?;
         let note = json!({
             "at": chrono::Utc::now().to_rfc3339(),
             "actor": "harness_overlay",
@@ -676,10 +809,32 @@ async fn post_task_harness_overlay(
             )
         })?;
 
-    let action = if body.clear {
-        "harness_overlay_cleared"
+    let (action, receipt_payload) = if body.clear {
+        (
+            "harness_overlay_cleared",
+            json!({"clear":true,"overlay_filter":body.overlay_id}),
+        )
     } else {
-        "harness_overlay_applied"
+        let meta = arr
+            .last()
+            .and_then(|note| note.get("meta"))
+            .expect("applied overlay note has metadata");
+        let promoted = meta.get("promote").and_then(Value::as_bool) == Some(true);
+        (
+            if promoted {
+                "harness_overlay_promoted"
+            } else {
+                "harness_overlay_proposed"
+            },
+            json!({
+                "clear":false,
+                "overlay_id":meta.get("overlay_id"),
+                "proposal_digest":meta.get("proposal_digest"),
+                "proposed_by":meta.get("proposed_by"),
+                "verified_by":meta.get("verified_by"),
+                "promote":promoted,
+            }),
+        )
     };
     task_mutation_receipt_tx(
         &mut tx,
@@ -688,7 +843,7 @@ async fn post_task_harness_overlay(
         action,
         "task",
         &task_id.to_string(),
-        json!({"clear":body.clear,"overlay_filter":body.overlay_id}),
+        receipt_payload,
         &governance,
     )
     .await?;
@@ -3694,6 +3849,204 @@ mod governance_adoption_tests {
             token.parse().unwrap(),
         );
         headers
+    }
+
+    fn promoted_overlay(
+        source_run_id: Uuid,
+        proposed_by: &str,
+        verified_by: Option<&str>,
+        promote: bool,
+    ) -> PostHarnessOverlayBody {
+        let mut meta = json!({
+            "artifact_kind": "harness_overlay",
+            "schema_version": "1",
+            "source_run_id": source_run_id,
+            "proposed_by": proposed_by,
+            "promote": promote,
+        });
+        if let Some(verified_by) = verified_by {
+            meta["verified_by"] = json!(verified_by);
+        }
+        PostHarnessOverlayBody {
+            apply: Some(ApplyHarnessOverlayBody {
+                text: "promoted instruction".to_string(),
+                overlay_id: Some("auth-test".to_string()),
+                meta: Some(meta),
+            }),
+            clear: false,
+            overlay_id: None,
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn promoted_overlay_requires_the_authenticated_distinct_verifier(pool: PgPool) {
+        let (company_id, task_id) =
+            test_company_and_task(&pool, "promoted-overlay-verifier-auth").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-promoted-overlay-verifier-auth"),
+            Some(pool.clone()),
+        );
+        let headers = principal_headers(&pool, company_id, "candidate-a", "worker").await;
+        let source_run_id = Uuid::new_v4();
+        let mut fake_meta = json!({
+            "artifact_kind":"harness_overlay",
+            "schema_version":"1",
+            "source_run_id":source_run_id,
+            "overlay_id":"forged-note",
+            "proposed_by":"other-agent",
+        });
+        let fake_digest = overlay_proposal_digest("promoted instruction", &fake_meta);
+        fake_meta["proposal_digest"] = json!(fake_digest);
+        let _ = post_task_stigmergic_note(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(PostStigmergicNoteBody {
+                text: "promoted instruction".to_string(),
+                actor: "candidate-a".to_string(),
+                meta: Some(fake_meta),
+            }),
+        )
+        .await
+        .expect("ordinary note may carry arbitrary metadata");
+        let mut fake_promotion = promoted_overlay(source_run_id, "other-agent", None, true);
+        let fake_apply = fake_promotion.apply.as_mut().expect("overlay apply");
+        fake_apply.overlay_id = Some("forged-note".to_string());
+        fake_apply.meta.as_mut().expect("overlay meta")["overlay_id"] = json!("forged-note");
+        let forged_note = post_task_harness_overlay(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(fake_promotion),
+        )
+        .await
+        .expect_err("ordinary context notes cannot forge proposal authority");
+        assert_eq!(forged_note.0, StatusCode::CONFLICT);
+
+        let _ = post_task_harness_overlay(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(promoted_overlay(source_run_id, "candidate-a", None, false)),
+        )
+        .await
+        .expect("authenticated proposer records the exact overlay first");
+
+        let missing = post_task_harness_overlay(
+            State(state.clone()),
+            Path(task_id),
+            HeaderMap::new(),
+            Json(promoted_overlay(
+                source_run_id,
+                "candidate-a",
+                Some("operator"),
+                true,
+            )),
+        )
+        .await
+        .expect_err("promotion cannot rely on an unauthenticated operator string");
+        assert_eq!(missing.0, StatusCode::UNAUTHORIZED);
+
+        let forged = post_task_harness_overlay(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(promoted_overlay(
+                source_run_id,
+                "candidate-a",
+                Some("operator"),
+                true,
+            )),
+        )
+        .await
+        .expect_err("submitted verifier cannot replace the token principal");
+        assert_eq!(forged.0, StatusCode::FORBIDDEN);
+
+        let self_review = post_task_harness_overlay(
+            State(state.clone()),
+            Path(task_id),
+            headers.clone(),
+            Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        )
+        .await
+        .expect_err("the authenticated proposer cannot promote its own artifact");
+        assert_eq!(self_review.0, StatusCode::FORBIDDEN);
+        let proposer_principal_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='candidate-a'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("proposal principal id");
+        sqlx::query("UPDATE company_agents SET name='candidate-renamed' WHERE id=$1")
+            .bind(proposer_principal_id)
+            .execute(&pool)
+            .await
+            .expect("rename proposer");
+        let renamed_self_review = post_task_harness_overlay(
+            State(state),
+            Path(task_id),
+            headers,
+            Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        )
+        .await
+        .expect_err("renaming the proposer cannot bypass immutable distinctness");
+        assert_eq!(renamed_self_review.0, StatusCode::FORBIDDEN);
+
+        let reviewer_headers = principal_headers(&pool, company_id, "reviewer-b", "reviewer").await;
+        let mut tampered = promoted_overlay(source_run_id, "candidate-a", None, true);
+        tampered.apply.as_mut().expect("overlay apply").text = "different instruction".to_string();
+        let payload_forgery = post_task_harness_overlay(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-promoted-overlay-payload-forgery"),
+                Some(pool.clone()),
+            )),
+            Path(task_id),
+            reviewer_headers.clone(),
+            Json(tampered),
+        )
+        .await
+        .expect_err("promotion must match the exact recorded proposal payload");
+        assert_eq!(payload_forgery.0, StatusCode::CONFLICT);
+
+        let forged_proposer = post_task_harness_overlay(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-promoted-overlay-proposer-forgery"),
+                Some(pool.clone()),
+            )),
+            Path(task_id),
+            reviewer_headers.clone(),
+            Json(promoted_overlay(source_run_id, "attacker", None, true)),
+        )
+        .await
+        .expect_err("submitted proposer cannot replace the source-run principal");
+        assert_eq!(forged_proposer.0, StatusCode::FORBIDDEN);
+
+        let _ = post_task_harness_overlay(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-promoted-overlay-verifier-success"),
+                Some(pool.clone()),
+            )),
+            Path(task_id),
+            reviewer_headers,
+            Json(promoted_overlay(source_run_id, "candidate-a", None, true)),
+        )
+        .await
+        .expect("distinct authenticated reviewer succeeds");
+        let SqlxJson(notes): SqlxJson<Value> =
+            sqlx::query_scalar("SELECT context_notes FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored overlay");
+        assert_eq!(
+            notes
+                .as_array()
+                .and_then(|items| items.last())
+                .and_then(|item| item.pointer("/meta/verified_by"))
+                .and_then(Value::as_str),
+            Some("reviewer-b")
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

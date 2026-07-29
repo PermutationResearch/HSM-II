@@ -9,10 +9,11 @@
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::separate_verifier;
+use super::work_package_governance::AuthenticatedCompanyAgent;
 
 pub const ARTIFACT_SCHEMA_VERSION: &str = "1";
 
@@ -65,17 +66,84 @@ fn meta_str(meta: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// Typed ship artifact: requires kind + schema + trace/run provenance.
-pub fn validate_ship_artifact_meta(meta: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+pub fn validate_ship_artifact_meta(
+    meta: &mut Value,
+    authenticated_verifier: Option<&AuthenticatedCompanyAgent>,
+    recorded_proposer: Option<&str>,
+    recorded_proposer_principal_id: Option<Uuid>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    // Authentication is not a validation strictness toggle. Even the local
+    // escape hatch may not turn a submitted platform-operator string into an
+    // authority claim.
+    if meta.get("promote").and_then(|v| v.as_bool()) == Some(true) {
+        let proposer = meta_str(meta, &["proposed_by", "author", "actor"]).ok_or_else(|| {
+            gate_error(
+                "promotion_proposer_required",
+                "Promotion requires a proposer identity for the separate-verifier comparison",
+                json!({}),
+            )
+        })?;
+        let recorded_proposer = recorded_proposer.ok_or_else(|| {
+            gate_error(
+                "promotion_proposer_provenance_required",
+                "Promotion requires an authenticated recorded proposal",
+                json!({}),
+            )
+        })?;
+        let recorded_proposer_principal_id = recorded_proposer_principal_id.ok_or_else(|| {
+            gate_error(
+                "promotion_proposer_principal_required",
+                "Promotion requires the immutable principal ID from the proposal receipt",
+                json!({}),
+            )
+        })?;
+        if !separate_verifier::actors_same(&proposer, recorded_proposer) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "promotion_proposer_does_not_match_recorded_proposal",
+                    "claimed_proposer": proposer,
+                    "recorded_proposer": recorded_proposer,
+                })),
+            ));
+        }
+        let claimed_verifier = meta_str(meta, &["verified_by", "reviewer", "approved_by"]);
+        let verifier = authenticated_verifier.ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "authenticated_promotion_verifier_required",
+                    "message": "Promotion requires an authenticated principal token",
+                })),
+            )
+        })?;
+        separate_verifier::require_claim_matches_authenticated_verifier(
+            verifier,
+            claimed_verifier.as_deref(),
+            "harness_artifact_promote",
+        )?;
+        separate_verifier::require_distinct_authenticated_principal(
+            verifier,
+            recorded_proposer_principal_id,
+            recorded_proposer,
+            "harness_artifact_promote",
+        )?;
+        meta.as_object_mut().expect("object checked above").extend([
+            ("proposed_by".to_string(), json!(recorded_proposer)),
+            ("verified_by".to_string(), json!(verifier.actor)),
+        ]);
+    }
+
     if !strict_enforcement_enabled() {
         return Ok(());
     }
-    let obj = meta.as_object().ok_or_else(|| {
-        gate_error(
+    if !meta.is_object() {
+        return Err(gate_error(
             "typed_artifact_required",
             "Ship artifacts must include a JSON meta object (not prose-only)",
             json!({ "hint": "meta: { artifact_kind, schema_version, source_trace_id | source_run_id }" }),
-        )
-    })?;
+        ));
+    }
 
     let kind = meta_str(meta, &["artifact_kind", "kind"]).ok_or_else(|| {
         gate_error(
@@ -119,25 +187,6 @@ pub fn validate_ship_artifact_meta(meta: &Value) -> Result<(), (StatusCode, Json
             "Ship artifacts must cite trace or run provenance in meta",
             json!({ "required_one_of": ["source_trace_id", "source_run_id", "trace_id", "run_id"] }),
         ));
-    }
-
-    // Promotion intent on overlay/policy artifacts needs a distinct verifier when specified.
-    if obj.get("promote").and_then(|v| v.as_bool()) == Some(true) {
-        let proposer = meta_str(meta, &["proposed_by", "author", "actor"]);
-        let verifier = meta_str(meta, &["verified_by", "reviewer", "approved_by"]);
-        match (&proposer, &verifier) {
-            (Some(p), Some(v)) => {
-                separate_verifier::require_distinct_verifier(v, p, "harness_artifact_promote")?;
-            }
-            _ if verifier.is_none() => {
-                return Err(gate_error(
-                    "promotion_verifier_required",
-                    "meta.promote=true requires meta.verified_by (distinct from proposer)",
-                    json!({}),
-                ));
-            }
-            _ => {}
-        }
     }
 
     Ok(())
@@ -242,9 +291,9 @@ pub fn metric_improved(baseline: &Value, candidate: &Value, metrics: &Value, gat
     }
 }
 
-/// Append-only governance audit row (decision-affecting actions).
-pub async fn record_governance_event(
-    pool: &PgPool,
+/// Append a decision-affecting audit row inside the caller's state transaction.
+pub async fn record_governance_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     actor: &str,
     action: &str,
@@ -266,7 +315,7 @@ pub async fn record_governance_event(
     .bind(sqlx::types::Json(payload))
     .bind(decision)
     .bind(severity)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -298,9 +347,15 @@ mod tests {
     #[test]
     fn ship_artifact_requires_kind_schema_trace() {
         std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
-        let bad = json!({ "kind": "note" });
-        assert!(validate_ship_artifact_meta(&bad).is_err());
-        let ok = json!({
+        let mut bad = json!({ "kind": "note" });
+        assert!(validate_ship_artifact_meta(&mut bad, None, None, None).is_err());
+        let verifier = AuthenticatedCompanyAgent {
+            actor: "reviewer-b".to_string(),
+            principal_token_id: Uuid::nil(),
+            principal_id: Uuid::nil(),
+            principal_token: "test-token".to_string(),
+        };
+        let mut ok = json!({
             "artifact_kind": "harness_policy_delta",
             "schema_version": "1",
             "source_run_id": "550e8400-e29b-41d4-a716-446655440000",
@@ -308,7 +363,68 @@ mod tests {
             "promote": true,
             "verified_by": "reviewer-b"
         });
-        assert!(validate_ship_artifact_meta(&ok).is_ok());
+        assert!(validate_ship_artifact_meta(
+            &mut ok,
+            Some(&verifier),
+            Some("worker-a"),
+            Some(Uuid::from_u128(1))
+        )
+        .is_ok());
+        assert_eq!(ok["verified_by"], "reviewer-b");
+        std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
+    }
+
+    #[test]
+    fn promoted_artifact_rejects_a_forged_platform_verifier() {
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "1");
+        let verifier = AuthenticatedCompanyAgent {
+            actor: "worker-a".to_string(),
+            principal_token_id: Uuid::nil(),
+            principal_id: Uuid::nil(),
+            principal_token: "test-token".to_string(),
+        };
+        let mut artifact = json!({
+            "artifact_kind": "harness_policy_delta",
+            "schema_version": "1",
+            "source_run_id": "run-1",
+            "proposed_by": "worker-a",
+            "promote": true,
+            "verified_by": "operator"
+        });
+        assert!(validate_ship_artifact_meta(
+            &mut artifact,
+            Some(&verifier),
+            Some("worker-a"),
+            Some(Uuid::from_u128(1))
+        )
+        .is_err());
+        std::env::set_var("HSM_PROMOTION_GATES_STRICT", "0");
+        assert!(
+            validate_ship_artifact_meta(
+                &mut artifact,
+                None,
+                Some("worker-a"),
+                Some(Uuid::from_u128(1))
+            )
+            .is_err(),
+            "the local validation escape hatch must not disable verifier authentication"
+        );
+        let mut missing_proposer = json!({
+            "artifact_kind": "harness_policy_delta",
+            "schema_version": "1",
+            "source_run_id": "run-1",
+            "promote": true
+        });
+        assert!(
+            validate_ship_artifact_meta(
+                &mut missing_proposer,
+                Some(&verifier),
+                Some("worker-a"),
+                Some(Uuid::from_u128(1))
+            )
+            .is_err(),
+            "promotion must identify the subject of the separate-verifier comparison"
+        );
         std::env::remove_var("HSM_PROMOTION_GATES_STRICT");
     }
 

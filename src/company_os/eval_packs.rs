@@ -11,7 +11,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
@@ -23,6 +23,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use super::no_db;
+use super::work_package_governance::require_company_agent_principal_tx;
 use crate::console::ConsoleState;
 
 pub fn router() -> Router<ConsoleState> {
@@ -972,6 +973,7 @@ async fn list_reviews(
 async fn submit_review(
     State(st): State<ConsoleState>,
     Path((company_id, review_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<SubmitReviewBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -998,28 +1000,28 @@ async fn submit_review(
         ));
     }
 
-    if let Some(reviewer) = body
-        .reviewer
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let candidate: Option<String> = sqlx::query_scalar(
-            r#"SELECT candidate FROM company_eval_reviews
-               WHERE company_id = $1 AND id = $2"#,
-        )
-        .bind(company_id)
-        .bind(review_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_db_err)?;
-        if let Some(cand) = candidate {
-            super::separate_verifier::require_distinct_verifier(
-                reviewer,
-                &cand,
-                "eval_pack_review",
-            )?;
-        }
+    let mut tx = pool.begin().await.map_err(map_db_err)?;
+    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+    let reviewer = super::separate_verifier::require_claim_matches_authenticated_verifier(
+        &authenticated,
+        body.reviewer.as_deref(),
+        "eval_pack_review",
+    )?;
+    let candidate: Option<String> = sqlx::query_scalar(
+        r#"SELECT candidate FROM company_eval_reviews
+           WHERE company_id = $1 AND id = $2"#,
+    )
+    .bind(company_id)
+    .bind(review_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+    if let Some(cand) = candidate.as_deref() {
+        super::separate_verifier::require_distinct_authenticated_verifier(
+            &authenticated,
+            cand,
+            "eval_pack_review",
+        )?;
     }
 
     let affected = sqlx::query(
@@ -1034,10 +1036,10 @@ async fn submit_review(
     .bind(company_id)
     .bind(review_id)
     .bind(status)
-    .bind(body.reviewer.as_deref().map(str::trim))
+    .bind(reviewer)
     .bind(verdict)
     .bind(body.note.as_deref().map(str::trim))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?
     .rows_affected();
@@ -1048,16 +1050,10 @@ async fn submit_review(
             Json(json!({ "error": "no pending review with that id for this company" })),
         ));
     }
-    let actor = body
-        .reviewer
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("eval_reviewer");
-    let _ = super::promotion_gates::record_governance_event(
-        pool,
+    super::promotion_gates::record_governance_event_tx(
+        &mut tx,
         company_id,
-        actor,
+        reviewer,
         "eval_pack_review",
         "company_eval_review",
         &review_id.to_string(),
@@ -1065,14 +1061,178 @@ async fn submit_review(
             "status": status,
             "reviewer_verdict": verdict,
             "note": body.note,
+            "reviewer_principal_id": authenticated.principal_id,
+            "reviewer_token_id": authenticated.principal_token_id,
         }),
         Some(status),
         "info",
     )
-    .await;
+    .await
+    .map_err(map_db_err)?;
+    tx.commit().await.map_err(map_db_err)?;
     Ok(Json(
         json!({ "reviewed": true, "id": review_id, "status": status }),
     ))
+}
+
+#[cfg(test)]
+mod verifier_tests {
+    use super::*;
+    use crate::company_os::work_package_governance::{
+        hash_principal_token, AuthenticatedCompanyAgent, PRINCIPAL_TOKEN_HEADER,
+    };
+    use sqlx::PgPool;
+
+    fn authenticated(actor: &str) -> AuthenticatedCompanyAgent {
+        AuthenticatedCompanyAgent {
+            actor: actor.to_string(),
+            principal_token_id: Uuid::nil(),
+            principal_id: Uuid::nil(),
+            principal_token: "test-token".to_string(),
+        }
+    }
+
+    #[test]
+    fn eval_reviewer_is_bound_to_the_authenticated_principal() {
+        let candidate = authenticated("candidate-a");
+        assert!(
+            super::super::separate_verifier::require_claim_matches_authenticated_verifier(
+                &candidate,
+                Some("operator"),
+                "eval_pack_review"
+            )
+            .is_err()
+        );
+        assert!(
+            super::super::separate_verifier::require_distinct_authenticated_verifier(
+                &candidate,
+                "candidate-a",
+                "eval_pack_review"
+            )
+            .is_err()
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn eval_review_api_rejects_a_forged_operator_and_self_review(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('eval-verifier-auth','Eval Verifier Auth') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'candidate-a','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("principal");
+        let token = "hsmp_eval_verifier_auth";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'candidate-a',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("principal token");
+        let review_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_eval_reviews (company_id,candidate,task_label,scorer) VALUES ($1,'candidate-a','task-1','correctness') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("review");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-eval-verifier-auth"),
+            Some(pool.clone()),
+        );
+
+        let forged = submit_review(
+            State(state.clone()),
+            Path((company_id, review_id)),
+            headers.clone(),
+            Json(SubmitReviewBody {
+                status: "agree".to_string(),
+                reviewer: Some("operator".to_string()),
+                reviewer_verdict: None,
+                note: None,
+            }),
+        )
+        .await
+        .expect_err("a submitted operator name cannot replace the token principal");
+        assert_eq!(forged.0, StatusCode::FORBIDDEN);
+
+        let self_review = submit_review(
+            State(state),
+            Path((company_id, review_id)),
+            headers,
+            Json(SubmitReviewBody {
+                status: "agree".to_string(),
+                reviewer: None,
+                reviewer_verdict: None,
+                note: None,
+            }),
+        )
+        .await
+        .expect_err("the authenticated candidate cannot review its own result");
+        assert_eq!(self_review.0, StatusCode::FORBIDDEN);
+
+        let reviewer_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'reviewer-b','reviewer','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("reviewer principal");
+        let reviewer_token = "hsmp_eval_reviewer_b";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'reviewer-b',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(reviewer_token))
+        .bind(reviewer_id)
+        .execute(&pool)
+        .await
+        .expect("reviewer token");
+        let mut reviewer_headers = HeaderMap::new();
+        reviewer_headers.insert(PRINCIPAL_TOKEN_HEADER, reviewer_token.parse().unwrap());
+        let _ = submit_review(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-eval-verifier-auth-success"),
+                Some(pool.clone()),
+            )),
+            Path((company_id, review_id)),
+            reviewer_headers,
+            Json(SubmitReviewBody {
+                status: "agree".to_string(),
+                reviewer: None,
+                reviewer_verdict: None,
+                note: None,
+            }),
+        )
+        .await
+        .expect("distinct authenticated reviewer succeeds");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT reviewer FROM company_eval_reviews WHERE id=$1")
+                .bind(review_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored reviewer");
+        assert_eq!(stored.as_deref(), Some("reviewer-b"));
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='eval_pack_review' AND actor='reviewer-b'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("review receipt");
+        assert_eq!(receipt_count, 1);
+    }
 }
 
 // ── Preload recorded fixtures into the eval cache ────────────────────────────

@@ -6,7 +6,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -17,9 +17,10 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::db_err;
 use super::no_db;
 use super::separate_verifier;
-use super::{db_err, verify_company};
+use super::work_package_governance::require_company_agent_principal_tx;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -112,22 +113,16 @@ async fn list_runtime_policy_deltas(
 async fn create_runtime_policy_delta(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<CreateDeltaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
 
     let source = clean_required("source", &body.source)?;
     let title = clean_required("title", &body.title)?;
     let rationale = clean_required("rationale", &body.rationale)?;
-    let proposed_by = body
-        .proposed_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
     let source_ref = body
         .source_ref
         .as_deref()
@@ -138,6 +133,12 @@ async fn create_runtime_policy_delta(
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+    let proposed_by = separate_verifier::require_claim_matches_authenticated_proposer(
+        &authenticated,
+        body.proposed_by.as_deref(),
+        "runtime_policy_delta_propose",
+    )?;
     let delta_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO runtime_policy_deltas
            (company_id, source, source_ref, title, rationale, delta, evidence, proposed_by)
@@ -158,8 +159,8 @@ async fn create_runtime_policy_delta(
 
     sqlx::query(
         r#"INSERT INTO governance_events
-           (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, $2, 'runtime_policy_delta_proposed', 'runtime_policy_delta', $3, $4, 'info')"#,
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'runtime_policy_delta_proposed', 'runtime_policy_delta', $3, $4, 'info', 'system')"#,
     )
     .bind(company_id)
     .bind(proposed_by)
@@ -168,7 +169,9 @@ async fn create_runtime_policy_delta(
         "source": source,
         "source_ref": source_ref,
         "status": "pending_review",
-        "activation": "none"
+        "activation": "none",
+        "proposed_by_principal_id": authenticated.principal_id,
+        "proposed_by_token_id": authenticated.principal_token_id,
     })))
     .execute(&mut *tx)
     .await
@@ -194,50 +197,48 @@ struct VerifyDeltaBody {
     notes: Option<String>,
 }
 
-/// A verifier identity must be **asserted**, never defaulted.
-///
-/// This previously fell back to `"operator"`, which
-/// [`separate_verifier::is_platform_operator`] treats as a tie-breaking platform
-/// actor and waves through. Omitting the field therefore turned the
-/// separate-verifier gate off, letting whoever proposed a delta verify it by
-/// sending an empty body. Defaulting an identity that exists solely to be
-/// compared against another identity is never correct.
-fn required_verifier(supplied: Option<&str>) -> Result<&str, (StatusCode, Json<Value>)> {
-    supplied
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": "verifier_required",
-                    "message": "verify requires an explicit verifier; it is checked against the proposer and must never be defaulted",
-                })),
-            )
-        })
-}
-
 async fn verify_runtime_policy_delta(
     State(st): State<ConsoleState>,
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<VerifyDeltaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
 
-    let verifier = required_verifier(body.verifier.as_deref())?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+    let verifier = separate_verifier::require_claim_matches_authenticated_verifier(
+        &authenticated,
+        body.verifier.as_deref(),
+        "runtime_policy_delta_verify",
+    )?;
 
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT status, proposed_by FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2",
+    let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT delta.status, delta.proposed_by,
+                  (SELECT (event.payload->>'proposed_by_principal_id')::uuid
+                   FROM governance_events event
+                   WHERE event.company_id=delta.company_id
+                     AND event.action='runtime_policy_delta_proposed'
+                     AND event.subject_type='runtime_policy_delta'
+                     AND event.subject_id=delta.id::text
+                     AND event.origin='system'
+                   ORDER BY event.created_at DESC, event.id DESC LIMIT 1)
+           FROM runtime_policy_deltas delta
+           WHERE delta.id = $1 AND delta.company_id = $2
+           FOR UPDATE OF delta"#,
     )
     .bind(delta_id)
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?;
 
-    let Some((status, proposed_by)) = row else {
+    let Some((status, proposed_by, proposed_by_principal_id)) = row else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "runtime policy delta not found"})),
@@ -252,8 +253,18 @@ async fn verify_runtime_policy_delta(
         ));
     }
 
-    separate_verifier::require_distinct_verifier(
-        verifier,
+    let proposed_by_principal_id = proposed_by_principal_id.ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"runtime_policy_proposer_principal_missing",
+                "message":"Runtime policy verification requires authenticated proposer provenance",
+            })),
+        )
+    })?;
+    separate_verifier::require_distinct_authenticated_principal(
+        &authenticated,
+        proposed_by_principal_id,
         &proposed_by,
         "runtime_policy_delta_verify",
     )?;
@@ -263,7 +274,7 @@ async fn verify_runtime_policy_delta(
            FROM runtime_policy_deltas WHERE id = $1"#,
     )
     .bind(delta_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?;
 
@@ -274,18 +285,25 @@ async fn verify_runtime_policy_delta(
         ));
     }
 
-    sqlx::query(
+    let affected = sqlx::query(
         r#"UPDATE runtime_policy_deltas
            SET verifier = $1, verified_at = now(), verifier_notes = $2, updated_at = now()
-           WHERE id = $3 AND company_id = $4"#,
+           WHERE id = $3 AND company_id = $4 AND status = 'pending_review'"#,
     )
     .bind(verifier)
     .bind(body.notes.as_deref())
     .bind(delta_id)
     .bind(company_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    .map_err(|e| db_err("runtime_policy_deltas", e))?
+    .rows_affected();
+    if affected != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"runtime policy delta was concurrently reviewed"})),
+        ));
+    }
 
     sqlx::query(
         r#"INSERT INTO governance_events
@@ -295,10 +313,18 @@ async fn verify_runtime_policy_delta(
     .bind(company_id)
     .bind(verifier)
     .bind(delta_id.to_string())
-    .bind(SqlxJson(json!({ "activation": "none" })))
-    .execute(pool)
+    .bind(SqlxJson(json!({
+        "activation": "none",
+        "verifier_principal_id": authenticated.principal_id,
+        "verifier_token_id": authenticated.principal_token_id,
+    })))
+    .execute(&mut *tx)
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| db_err("runtime_policy_deltas", e))?;
 
     Ok(Json(json!({
         "runtime_policy_delta_id": delta_id,
@@ -310,6 +336,7 @@ async fn verify_runtime_policy_delta(
 async fn review_runtime_policy_delta(
     State(st): State<ConsoleState>,
     Path((company_id, delta_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(body): Json<ReviewDeltaBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -329,19 +356,18 @@ async fn review_runtime_policy_delta(
             ))
         }
     };
-    let reviewed_by = body
-        .reviewed_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
-
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_err("runtime_policy_deltas", e))?;
-    let current: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2",
+    let authenticated = require_company_agent_principal_tx(&mut tx, company_id, &headers).await?;
+    let reviewed_by = separate_verifier::require_claim_matches_authenticated_verifier(
+        &authenticated,
+        body.reviewed_by.as_deref(),
+        "runtime_policy_delta_review",
+    )?;
+    let current: Option<(String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT status, verified_at FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2 FOR UPDATE",
     )
     .bind(delta_id)
     .bind(company_id)
@@ -349,7 +375,7 @@ async fn review_runtime_policy_delta(
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?;
 
-    let Some(current_status) = current else {
+    let Some((current_status, verified_at)) = current else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "runtime policy delta not found"})),
@@ -365,15 +391,7 @@ async fn review_runtime_policy_delta(
     }
 
     if decision == "approve" && !super::env_flags::runtime_policy_skip_verify() {
-        let verified: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-            "SELECT verified_at FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2",
-        )
-        .bind(delta_id)
-        .bind(company_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| db_err("runtime_policy_deltas", e))?;
-        if verified.is_none() {
+        if verified_at.is_none() {
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({
@@ -383,7 +401,7 @@ async fn review_runtime_policy_delta(
         }
     }
 
-    sqlx::query(
+    let affected = sqlx::query(
         r#"UPDATE runtime_policy_deltas
            SET status = $1,
                review_decision = $2,
@@ -391,7 +409,7 @@ async fn review_runtime_policy_delta(
                reviewed_at = now(),
                review_notes = $4,
                updated_at = now()
-           WHERE id = $5 AND company_id = $6"#,
+           WHERE id = $5 AND company_id = $6 AND status = 'pending_review'"#,
     )
     .bind(next_status)
     .bind(decision)
@@ -401,7 +419,14 @@ async fn review_runtime_policy_delta(
     .bind(company_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err("runtime_policy_deltas", e))?;
+    .map_err(|e| db_err("runtime_policy_deltas", e))?
+    .rows_affected();
+    if affected != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"runtime policy delta was concurrently reviewed"})),
+        ));
+    }
 
     sqlx::query(
         r#"INSERT INTO governance_events
@@ -414,7 +439,9 @@ async fn review_runtime_policy_delta(
     .bind(SqlxJson(json!({
         "decision": decision,
         "status": next_status,
-        "activation": "none"
+        "activation": "none",
+        "reviewer_principal_id": authenticated.principal_id,
+        "reviewer_token_id": authenticated.principal_token_id,
     })))
     .execute(&mut *tx)
     .await
@@ -448,43 +475,307 @@ fn clean_required<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::work_package_governance::{hash_principal_token, PRINCIPAL_TOKEN_HEADER};
     use super::*;
+    use sqlx::PgPool;
 
-    #[test]
-    fn a_verifier_must_be_asserted_not_defaulted() {
-        // The regression this guards: an omitted verifier used to default to
-        // "operator", which the separate-verifier rule treats as a platform
-        // actor and waves through — so a proposer could verify their own
-        // runtime policy delta by sending an empty body.
-        for omitted in [None, Some(""), Some("   ")] {
-            let refused = required_verifier(omitted);
-            assert!(refused.is_err(), "verifier {omitted:?} must be refused");
-            assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST);
+    fn authenticated(
+        actor: &str,
+    ) -> super::super::work_package_governance::AuthenticatedCompanyAgent {
+        super::super::work_package_governance::AuthenticatedCompanyAgent {
+            actor: actor.to_string(),
+            principal_token_id: Uuid::nil(),
+            principal_id: Uuid::nil(),
+            principal_token: "test-token".to_string(),
         }
-        assert_eq!(
-            required_verifier(Some("  reviewer-b ")).unwrap(),
-            "reviewer-b"
-        );
     }
 
     #[test]
-    fn defaulting_to_a_platform_name_would_have_bypassed_the_gate() {
-        // Pins WHY the default was unsafe rather than merely that it is gone:
-        // the old fallback value is on the bypass list, so the gate could not
-        // have caught a self-verification.
-        assert!(separate_verifier::is_platform_operator("operator"));
+    fn runtime_policy_verifier_is_the_authenticated_principal() {
+        let codex = authenticated("codex");
         assert!(
-            separate_verifier::require_distinct_verifier("operator", "codex", "regression").is_ok(),
-            "a platform-operator verifier bypasses the distinctness check"
+            separate_verifier::require_claim_matches_authenticated_verifier(
+                &codex,
+                Some("operator"),
+                "runtime_policy_delta_verify"
+            )
+            .is_err()
         );
-        // With a real, distinct identity the gate does its job in both directions.
-        assert!(
-            separate_verifier::require_distinct_verifier("codex", "codex", "regression").is_err(),
-            "self-verification by a non-platform actor must be refused"
+        assert!(separate_verifier::require_distinct_authenticated_verifier(
+            &codex,
+            "codex",
+            "runtime_policy_delta_verify"
+        )
+        .is_err());
+        assert_eq!(
+            separate_verifier::require_claim_matches_authenticated_verifier(
+                &codex,
+                None,
+                "runtime_policy_delta_verify"
+            )
+            .unwrap(),
+            "codex"
         );
-        assert!(
-            separate_verifier::require_distinct_verifier("reviewer-b", "codex", "regression")
-                .is_ok()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_policy_api_rejects_a_forged_operator_and_self_verification(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name) VALUES ('runtime-verifier-auth','Runtime Verifier Auth') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("company");
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'candidate-a','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("principal");
+        let token = "hsmp_runtime_verifier_auth";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'candidate-a',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .expect("principal token");
+        let mut headers = HeaderMap::new();
+        headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-verifier-auth"),
+            Some(pool.clone()),
         );
+        let forged_proposer = create_runtime_policy_delta(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(CreateDeltaBody {
+                source: "test".to_string(),
+                source_ref: None,
+                title: "Forged proposer".to_string(),
+                rationale: "test".to_string(),
+                delta: json!({}),
+                evidence: json!({"proof": true}),
+                proposed_by: Some("operator".to_string()),
+            }),
+        )
+        .await
+        .expect_err("a submitted proposer cannot replace the token principal");
+        assert_eq!(forged_proposer.0, StatusCode::FORBIDDEN);
+
+        let created = create_runtime_policy_delta(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(CreateDeltaBody {
+                source: "test".to_string(),
+                source_ref: None,
+                title: "Authenticated proposer".to_string(),
+                rationale: "test".to_string(),
+                delta: json!({}),
+                evidence: json!({"proof": true}),
+                proposed_by: None,
+            }),
+        )
+        .await
+        .expect("authenticated proposer creates the delta");
+        let delta_id = created.0["runtime_policy_delta_id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("created delta id");
+        let stored_proposer: String =
+            sqlx::query_scalar("SELECT proposed_by FROM runtime_policy_deltas WHERE id=$1")
+                .bind(delta_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored proposer");
+        assert_eq!(stored_proposer, "candidate-a");
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin,created_at)
+               VALUES($1,'attacker','runtime_policy_delta_proposed','runtime_policy_delta',$2,$3,'info','external',clock_timestamp()+interval '1 hour')"#,
+        )
+        .bind(company_id)
+        .bind(delta_id.to_string())
+        .bind(SqlxJson(json!({
+            "proposed_by_principal_id": Uuid::new_v4(),
+        })))
+        .execute(&pool)
+        .await
+        .expect("external forged receipt");
+
+        let forged = verify_runtime_policy_delta(
+            State(state.clone()),
+            Path((company_id, delta_id)),
+            headers.clone(),
+            Json(VerifyDeltaBody {
+                verifier: Some("operator".to_string()),
+                notes: None,
+            }),
+        )
+        .await
+        .expect_err("a submitted operator name cannot replace the token principal");
+        assert_eq!(forged.0, StatusCode::FORBIDDEN);
+
+        let self_review = verify_runtime_policy_delta(
+            State(state.clone()),
+            Path((company_id, delta_id)),
+            headers.clone(),
+            Json(VerifyDeltaBody {
+                verifier: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect_err("the authenticated proposer cannot verify its own delta");
+        assert_eq!(self_review.0, StatusCode::FORBIDDEN);
+        sqlx::query("UPDATE company_agents SET name='candidate-renamed' WHERE id=$1")
+            .bind(principal_id)
+            .execute(&pool)
+            .await
+            .expect("rename proposer");
+        let renamed_self_review = verify_runtime_policy_delta(
+            State(state),
+            Path((company_id, delta_id)),
+            headers,
+            Json(VerifyDeltaBody {
+                verifier: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect_err("renaming the proposer cannot bypass immutable distinctness");
+        assert_eq!(renamed_self_review.0, StatusCode::FORBIDDEN);
+
+        let reviewer_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'reviewer-b','reviewer','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("reviewer principal");
+        let reviewer_token = "hsmp_runtime_reviewer_b";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'reviewer-b',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(reviewer_token))
+        .bind(reviewer_id)
+        .execute(&pool)
+        .await
+        .expect("reviewer token");
+        let mut reviewer_headers = HeaderMap::new();
+        reviewer_headers.insert(PRINCIPAL_TOKEN_HEADER, reviewer_token.parse().unwrap());
+        let _ = verify_runtime_policy_delta(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-runtime-verifier-auth-success"),
+                Some(pool.clone()),
+            )),
+            Path((company_id, delta_id)),
+            reviewer_headers.clone(),
+            Json(VerifyDeltaBody {
+                verifier: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect("distinct authenticated reviewer succeeds");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT verifier FROM runtime_policy_deltas WHERE id=$1")
+                .bind(delta_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored verifier");
+        assert_eq!(stored.as_deref(), Some("reviewer-b"));
+
+        let approver_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role,status) VALUES ($1,'reviewer-c','reviewer','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("approver principal");
+        let approver_token = "hsmp_runtime_reviewer_c";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens (company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES ($1,'reviewer-c',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(approver_token))
+        .bind(approver_id)
+        .execute(&pool)
+        .await
+        .expect("approver token");
+        let mut approver_headers = HeaderMap::new();
+        approver_headers.insert(PRINCIPAL_TOKEN_HEADER, approver_token.parse().unwrap());
+        let review_state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-reviewer-auth"),
+            Some(pool.clone()),
+        );
+        let forged_review = review_runtime_policy_delta(
+            State(review_state.clone()),
+            Path((company_id, delta_id)),
+            approver_headers.clone(),
+            Json(ReviewDeltaBody {
+                decision: "approve".to_string(),
+                reviewed_by: Some("operator".to_string()),
+                notes: None,
+            }),
+        )
+        .await
+        .expect_err("submitted reviewer cannot replace the token principal");
+        assert_eq!(forged_review.0, StatusCode::FORBIDDEN);
+        let _ = review_runtime_policy_delta(
+            State(review_state),
+            Path((company_id, delta_id)),
+            approver_headers,
+            Json(ReviewDeltaBody {
+                decision: "approve".to_string(),
+                reviewed_by: None,
+                notes: None,
+            }),
+        )
+        .await
+        .expect("authenticated reviewer approves the verified delta");
+        let reviewed_by: Option<String> =
+            sqlx::query_scalar("SELECT reviewed_by FROM runtime_policy_deltas WHERE id=$1")
+                .bind(delta_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stored reviewer");
+        assert_eq!(reviewed_by.as_deref(), Some("reviewer-c"));
+
+        let late_verify = verify_runtime_policy_delta(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-runtime-late-verifier"),
+                Some(pool.clone()),
+            )),
+            Path((company_id, delta_id)),
+            reviewer_headers,
+            Json(VerifyDeltaBody {
+                verifier: None,
+                notes: Some("must not overwrite approved identity".to_string()),
+            }),
+        )
+        .await
+        .expect_err("verification cannot rewrite an already-reviewed delta");
+        assert_eq!(late_verify.0, StatusCode::CONFLICT);
+        let (verifier, verification_receipts): (Option<String>, i64) = sqlx::query_as(
+            r#"SELECT verifier,
+                      (SELECT count(*) FROM governance_events
+                       WHERE company_id=$2 AND subject_id=$1::text
+                         AND action='runtime_policy_delta_verified')
+               FROM runtime_policy_deltas WHERE id=$1"#,
+        )
+        .bind(delta_id)
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("stored verifier remains stable");
+        assert_eq!(verifier.as_deref(), Some("reviewer-b"));
+        assert_eq!(verification_receipts, 1);
     }
 }
