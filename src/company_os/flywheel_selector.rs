@@ -27,6 +27,7 @@ use super::work_package_governance::{
 use super::{db_err, no_db, verify_company};
 
 pub(crate) mod canary;
+pub(crate) mod choice_classes;
 pub(crate) mod exploration;
 pub(crate) mod promotion;
 
@@ -1592,6 +1593,7 @@ pub fn router() -> Router<ConsoleState> {
             post(prepare_claim_offer),
         )
         .merge(canary::router())
+        .merge(choice_classes::router())
         .merge(promotion::router())
 }
 

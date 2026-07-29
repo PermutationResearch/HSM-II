@@ -27,6 +27,9 @@ use super::vcs_broker::{
     VcsBrokerVault,
 };
 
+mod flywheel_gate;
+pub use flywheel_gate::{select_winner_authenticated, SelectionOutcome};
+
 /// One branch to create at fork time.
 #[derive(Clone, Debug)]
 pub struct ForkBranchSpec {
@@ -40,13 +43,6 @@ pub struct ForkBranchSpec {
 pub struct ForkOutcome {
     pub fork_id: Uuid,
     pub branch_ids: Vec<Uuid>,
-}
-
-/// Result of gate selection.
-#[derive(Clone, Debug)]
-pub struct SelectionOutcome {
-    pub winner_branch_id: Uuid,
-    pub archived_branch_ids: Vec<Uuid>,
 }
 
 /// Creates a fork of `parent_run_id` at `fork_point_sequence` with at least
@@ -71,6 +67,7 @@ pub async fn fork_run(
         .begin()
         .await
         .map_err(|error| format!("fork transaction failed: {error}"))?;
+    flywheel_gate::ensure_parent_company(&mut tx, company_id, parent_run_id).await?;
     let fork_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO company_os_run_forks
              (company_id, parent_run_id, fork_point_sequence, created_by)
