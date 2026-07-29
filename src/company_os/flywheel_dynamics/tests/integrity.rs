@@ -12,6 +12,14 @@ async fn post_selection_as(
     key: &str,
     agent_ref: &str,
 ) -> (StatusCode, Value) {
+    let author = super::super::super::flywheel_selector::tests::seed_selection_test_author(
+        state
+            .company_db
+            .as_ref()
+            .expect("selection tests require Company OS PostgreSQL"),
+        company_id,
+    )
+    .await;
     let response = super::super::super::flywheel_selector::router()
         .with_state(state)
         .oneshot(
@@ -21,6 +29,10 @@ async fn post_selection_as(
                     "/api/company/companies/{company_id}/flywheel/selection-decisions"
                 ))
                 .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    author.token,
+                )
                 .body(Body::from(
                     json!({"task_id":task_id,"idempotency_key":key,"agent_ref":agent_ref})
                         .to_string(),

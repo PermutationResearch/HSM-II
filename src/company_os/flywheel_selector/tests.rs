@@ -5,11 +5,85 @@ use axum::{
 };
 use tower::ServiceExt;
 
+pub(crate) struct SelectionTestAuthor {
+    pub(crate) principal_id: Uuid,
+    pub(crate) principal_token_id: Uuid,
+    pub(crate) token: String,
+}
+
+pub(crate) async fn seed_selection_test_author(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> SelectionTestAuthor {
+    let token = format!("hsmp_selection_test_{company_id}");
+    let token_hash = crate::company_os::work_package_governance::hash_principal_token(&token);
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("begin selection test author seed");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("selection-test-author:{company_id}"))
+        .execute(&mut *tx)
+        .await
+        .expect("lock selection test author seed");
+    let principal_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM company_agents WHERE company_id=$1 AND name='selection-test-author' ORDER BY id LIMIT 1",
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .expect("load selection test author")
+    {
+        Some(author_id) => author_id,
+        None => sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,status,budget_monthly_cents) VALUES($1,'selection-test-author','active',100000) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("seed selection test author"),
+    };
+    sqlx::query(
+        r#"INSERT INTO company_principal_tokens(
+               company_id,principal,token_hash,created_by,principal_kind,principal_id
+           ) VALUES($1,'selection-test-author',$2,'test','company_agent',$3)
+           ON CONFLICT(token_hash) DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(&token_hash)
+    .bind(principal_id)
+    .execute(&mut *tx)
+    .await
+    .expect("seed selection test token");
+    let principal_token_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2",
+    )
+    .bind(company_id)
+    .bind(token_hash)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("load selection test token");
+    tx.commit()
+        .await
+        .expect("commit selection test author seed");
+    SelectionTestAuthor {
+        principal_id,
+        principal_token_id,
+        token,
+    }
+}
+
 pub(super) async fn selection_request(
     state: ConsoleState,
     company_id: Uuid,
     body: Value,
 ) -> (StatusCode, Value) {
+    let pool = state
+        .company_db
+        .as_ref()
+        .expect("selection tests require Company OS PostgreSQL");
+    let author = seed_selection_test_author(pool, company_id).await;
+
     let response = router()
         .with_state(state)
         .oneshot(
@@ -19,6 +93,10 @@ pub(super) async fn selection_request(
                     "/api/company/companies/{company_id}/flywheel/selection-decisions"
                 ))
                 .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    author.token,
+                )
                 .body(Body::from(body.to_string()))
                 .unwrap(),
         )
@@ -597,10 +675,10 @@ async fn selection_decision_is_atomic_idempotent_and_append_only(pool: PgPool) {
         json!({"task_id":task_id,"idempotency_key":"selection-1","actor":"another-operator"}),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         conflict["error"],
-        "idempotency_key is bound to a different selection request"
+        "actor does not match authenticated principal"
     );
     let decision_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_flywheel_selection_decisions WHERE company_id=$1",

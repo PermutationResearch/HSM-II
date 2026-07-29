@@ -297,8 +297,8 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
             "INSERT INTO company_agents(company_id,name,status,capabilities,budget_monthly_cents) VALUES($1,'worker-direct','active','rust',1000) RETURNING id",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
     let token = "hsmp_direct_claim_worker";
-    sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker-direct',$2,'test','company_agent',$3)")
-            .bind(company_id).bind(hash_principal_token(token)).bind(agent_id).execute(&pool).await.unwrap();
+    let principal_token_id: Uuid = sqlx::query_scalar("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker-direct',$2,'test','company_agent',$3) RETURNING id")
+            .bind(company_id).bind(hash_principal_token(token)).bind(agent_id).fetch_one(&pool).await.unwrap();
     let binding_id: Uuid = sqlx::query_scalar(
             "INSERT INTO agent_bindings(company_id,label,runtime_kind) VALUES($1,'worker-direct','test') RETURNING id",
         )
@@ -447,16 +447,19 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         r#"INSERT INTO company_flywheel_selection_decisions(
                    company_id,task_id,agent_ref,company_agent_id,idempotency_key,selector_version,score,
                    score_components,required_skills,matched_skills,capability_fit,
-                   recommendation,created_by,receipt_id)
+                   recommendation,created_by,receipt_id,author_principal_kind,
+                   author_principal_id,author_principal_token_id)
                VALUES($1,$2,'worker-direct',$3,'retrofit-selection','test.selector',999999,
                       '[]','[]','[]','exact',
                       '{"bead_evidence":{"bead_id":"hsm-direct-claim"}}',
-                      'worker-direct',$4) RETURNING id"#,
+                      'worker-direct',$4,'company_agent',$5,$6) RETURNING id"#,
     )
     .bind(company_id)
     .bind(task_id)
     .bind(agent_id)
     .bind(decision_receipt)
+    .bind(agent_id)
+    .bind(principal_token_id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -520,16 +523,19 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         r#"INSERT INTO company_flywheel_selection_decisions(
                    company_id,task_id,agent_ref,company_agent_id,idempotency_key,selector_version,score,
                    score_components,required_skills,matched_skills,capability_fit,
-                   recommendation,created_by,receipt_id)
+                   recommendation,created_by,receipt_id,author_principal_kind,
+                   author_principal_id,author_principal_token_id)
                VALUES($1,$2,'WORKER-DIRECT',$3,'case-collision-selection','test.selector',1,
                       '[]','[]','[]','exact',
                       '{"bead_evidence":{"bead_id":"hsm-direct-claim"}}',
-                      'WORKER-DIRECT',$4) RETURNING id"#,
+                      'WORKER-DIRECT',$4,'company_agent',$5,$6) RETURNING id"#,
     )
     .bind(company_id)
     .bind(task_id)
     .bind(case_agent_id)
     .bind(case_receipt)
+    .bind(agent_id)
+    .bind(principal_token_id)
     .fetch_one(&pool)
     .await
     .unwrap();

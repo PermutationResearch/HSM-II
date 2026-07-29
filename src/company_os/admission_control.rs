@@ -1996,14 +1996,20 @@ mod selection_decision_tests {
         .fetch_one(pool)
         .await
         .expect("receipt");
+        let author = crate::company_os::flywheel_selector::tests::seed_selection_test_author(
+            pool, company_id,
+        )
+        .await;
         let decision_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO company_flywheel_selection_decisions
                  (company_id, task_id, agent_ref, idempotency_key, selector_version,
                   score, score_components, required_skills, matched_skills,
-                  capability_fit, recommendation, created_by, receipt_id)
+                  capability_fit, recommendation, created_by, receipt_id,
+                  author_principal_kind, author_principal_id, author_principal_token_id)
                VALUES ($1, $2, 'codex', $3, 'selector-v1', $4,
                   '{"skill":50,"recency":37}'::jsonb, '["rust"]'::jsonb, '["rust"]'::jsonb,
-                  'exact', '{"admit":true}'::jsonb, 'selector', $5)
+                  'exact', '{"admit":true}'::jsonb, 'selection-test-author', $5,
+                  'company_agent', $6, $7)
                RETURNING id"#,
         )
         .bind(company_id)
@@ -2011,6 +2017,8 @@ mod selection_decision_tests {
         .bind(format!("idem-{}", Uuid::new_v4()))
         .bind(score)
         .bind(receipt_id)
+        .bind(author.principal_id)
+        .bind(author.principal_token_id)
         .fetch_one(pool)
         .await
         .expect("decision");

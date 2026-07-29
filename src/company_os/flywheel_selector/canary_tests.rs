@@ -104,13 +104,29 @@ async fn selection_request(
     task_id: Uuid,
     key: &str,
 ) -> (StatusCode, Value) {
-    request(
-        state,
-        Method::POST,
-        format!("/api/company/companies/{company_id}/flywheel/selection-decisions"),
-        json!({"task_id":task_id,"idempotency_key":key,"actor":"owner"}),
-    )
-    .await
+    let response = router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/company/companies/{company_id}/flywheel/selection-decisions"
+                ))
+                .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    company_token(company_id),
+                )
+                .body(Body::from(
+                    json!({"task_id":task_id,"idempotency_key":key,"actor":"owner"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 async fn seed_company(pool: &PgPool, slug: &str) -> (Uuid, ConsoleState) {
@@ -242,6 +258,7 @@ async fn seed_current_bead_evidence(
 }
 
 async fn seed_denominator(pool: &PgPool, company_id: Uuid, task_id: Uuid, count: usize) {
+    let author = super::tests::seed_selection_test_author(pool, company_id).await;
     for index in 0..count {
         let receipt_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO governance_events(
@@ -258,8 +275,10 @@ async fn seed_denominator(pool: &PgPool, company_id: Uuid, task_id: Uuid, count:
             r#"INSERT INTO company_flywheel_selection_decisions(
                    company_id,task_id,idempotency_key,selector_version,score,
                    score_components,required_skills,matched_skills,capability_fit,
-                   recommendation,created_by,receipt_id
-               ) VALUES($1,$2,$3,$4,0,'[]','[]','[]','not_required',$5,'owner',$6)"#,
+                   recommendation,created_by,receipt_id,author_principal_kind,
+                   author_principal_id,author_principal_token_id
+               ) VALUES($1,$2,$3,$4,0,'[]','[]','[]','not_required',$5,
+                        'selection-test-author',$6,'company_agent',$7,$8)"#,
         )
         .bind(company_id)
         .bind(task_id)
@@ -271,6 +290,8 @@ async fn seed_denominator(pool: &PgPool, company_id: Uuid, task_id: Uuid, count:
             "advisory_only":true,
         })))
         .bind(receipt_id)
+        .bind(author.principal_id)
+        .bind(author.principal_token_id)
         .execute(pool)
         .await
         .unwrap();
@@ -539,6 +560,7 @@ async fn persist_forged_canary_assignment(
     label: &str,
 ) -> String {
     let context_digest = "c".repeat(64);
+    let author = super::tests::seed_selection_test_author(pool, company_id).await;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .unwrap();
@@ -556,8 +578,10 @@ async fn persist_forged_canary_assignment(
     let decision_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions(
                company_id,task_id,idempotency_key,selector_version,score,score_components,
-               required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id
-           ) VALUES($1,$2,$3,$4,0,'[]','[]','[]','not_required',$5,'test',$6)
+               required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id,
+               author_principal_kind,author_principal_id,author_principal_token_id
+           ) VALUES($1,$2,$3,$4,0,'[]','[]','[]','not_required',$5,
+                    'selection-test-author',$6,'company_agent',$7,$8)
            RETURNING id"#,
     )
     .bind(company_id)
@@ -570,6 +594,8 @@ async fn persist_forged_canary_assignment(
         "advisory_only":true,
     })))
     .bind(receipt_id)
+    .bind(author.principal_id)
+    .bind(author.principal_token_id)
     .fetch_one(&mut *tx)
     .await
     .unwrap();

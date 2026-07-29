@@ -943,6 +943,14 @@ mod tests {
         task_id: Uuid,
         key: &str,
     ) -> StatusCode {
+        let author = super::super::flywheel_selector::tests::seed_selection_test_author(
+            state
+                .company_db
+                .as_ref()
+                .expect("selection tests require Company OS PostgreSQL"),
+            company_id,
+        )
+        .await;
         super::super::flywheel_selector::router()
             .with_state(state)
             .oneshot(
@@ -952,6 +960,10 @@ mod tests {
                         "/api/company/companies/{company_id}/flywheel/selection-decisions"
                     ))
                     .header("content-type", "application/json")
+                    .header(
+                        crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        author.token,
+                    )
                     .body(Body::from(
                         json!({"task_id":task_id,"idempotency_key":key}).to_string(),
                     ))

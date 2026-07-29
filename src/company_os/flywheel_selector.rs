@@ -106,8 +106,92 @@ struct ExistingDecision {
     agent_ref: Option<String>,
     company_agent_id: Option<Uuid>,
     requested_agent_ref: Option<String>,
-    created_by: String,
+    author_principal_kind: Option<String>,
+    author_principal_id: Option<Uuid>,
+    author_principal_token_id: Option<Uuid>,
     recommendation: SqlxJson<Value>,
+}
+
+#[derive(Debug, FromRow)]
+struct SelectionAuthorIdentity {
+    principal_token_id: Uuid,
+    principal_kind: String,
+    principal_id: Uuid,
+}
+
+fn is_selection_author_lifecycle_error(code: Option<&str>, message: &str) -> bool {
+    matches!(code, Some("23503"))
+        && matches!(
+            message,
+            "selection decision author token is not active and identity-bound"
+                | "selection decision author principal is not active in this tenant"
+        )
+}
+
+fn selection_author_insert_error(error: sqlx::Error) -> (StatusCode, Json<Value>) {
+    let lifecycle_refusal = match &error {
+        sqlx::Error::Database(database) => {
+            is_selection_author_lifecycle_error(database.code().as_deref(), database.message())
+        }
+        _ => false,
+    };
+    if lifecycle_refusal {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error":"invalid, expired, revoked, or inactive selection author identity"
+            })),
+        );
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"failed to persist flywheel selection decision"})),
+    )
+}
+
+async fn authenticated_selection_author_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    auth: Option<&Value>,
+) -> Result<SelectionAuthorIdentity, (StatusCode, Json<Value>)> {
+    let principal_token_id = auth
+        .and_then(|value| value.get("principal_token_id"))
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error":"authenticated selection author required",
+                    "message":"selection decisions require x-hsm-principal-token"
+                })),
+            )
+        })?;
+    sqlx::query_as::<_, SelectionAuthorIdentity>(
+        r#"SELECT id AS principal_token_id,principal_kind,principal_id
+           FROM company_principal_tokens
+           WHERE company_id=$1 AND id=$2 AND status='active'
+             AND (expires_at IS NULL OR expires_at>clock_timestamp())
+             AND principal_kind IN ('company_agent','agent_binding')
+             AND principal_id IS NOT NULL
+           FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(principal_token_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"active immutable selection author identity required"})),
+        )
+    })
 }
 
 fn default_limit() -> i64 {
@@ -886,6 +970,7 @@ async fn record_selection(
         "operator",
     )
     .await?;
+    let author = authenticated_selection_author_tx(&mut tx, company_id, auth.as_ref()).await?;
     // Serialize equal keys before checking/recomputing. A concurrent retry
     // cannot mint another decision or governance receipt, and keys remain
     // tenant-scoped rather than globally guessable.
@@ -901,7 +986,9 @@ async fn record_selection(
             )
         })?;
     let existing = sqlx::query_as::<_, ExistingDecision>(
-        r#"SELECT id,receipt_id,task_id,agent_ref,company_agent_id,requested_agent_ref,created_by,recommendation
+        r#"SELECT id,receipt_id,task_id,agent_ref,company_agent_id,requested_agent_ref,
+                  author_principal_kind,author_principal_id,
+                  author_principal_token_id,recommendation
            FROM company_flywheel_selection_decisions
            WHERE company_id=$1 AND idempotency_key=$2"#,
     )
@@ -916,6 +1003,28 @@ async fn record_selection(
         )
     })?;
     if let Some(existing) = existing {
+        let (Some(existing_author_kind), Some(existing_author_id), Some(_)) = (
+            existing.author_principal_kind.as_deref(),
+            existing.author_principal_id,
+            existing.author_principal_token_id,
+        ) else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"historical selection decision cannot be replayed without immutable author identity"
+                })),
+            ));
+        };
+        if existing_author_kind != author.principal_kind
+            || existing_author_id != author.principal_id
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"idempotency_key is bound to a different selection author"
+                })),
+            ));
+        }
         // New decisions have immutable agent identity, so preserve an omitted
         // request as exactly `None` even when owner resolution populated
         // `agent_ref`. Historical decisions have no immutable identity and can
@@ -936,10 +1045,7 @@ async fn record_selection(
             .and_then(Value::as_str)
             .and_then(|value| Uuid::parse_str(value).ok())
             .unwrap_or(existing.task_id);
-        if persisted_requested_task_id != body.task_id
-            || persisted_request != requested_agent
-            || existing.created_by != actor
-        {
+        if persisted_requested_task_id != body.task_id || persisted_request != requested_agent {
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({"error":"idempotency_key is bound to a different selection request"})),
@@ -1067,6 +1173,25 @@ async fn record_selection(
             Json(json!({"error":error.to_string()})),
         )
     })?;
+    let mut governance =
+        governance_context_tx(&mut tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error.to_string()})),
+                )
+            })?;
+    if let Some(governance) = governance.as_object_mut() {
+        governance.insert(
+            "authenticated_principal_kind".to_string(),
+            json!(author.principal_kind),
+        );
+        governance.insert(
+            "authenticated_principal_id".to_string(),
+            json!(author.principal_id),
+        );
+    }
     if !matches!(
         admission,
         Ok(super::task_admission::TaskAdmissionKind::Fresh)
@@ -1082,12 +1207,15 @@ async fn record_selection(
         .bind(company_id)
         .bind(&actor)
         .bind(recommendation.task_id.to_string())
-        .bind(SqlxJson(json!({
-            "schema":"hsm.flywheel.selection_refusal.v1",
-            "task_id":recommendation.task_id,
-            "agent_ref":recommendation.agent_ref,
-            "reason":reason,
-        })))
+        .bind(SqlxJson(with_governance(
+            json!({
+                "schema":"hsm.flywheel.selection_refusal.v1",
+                "task_id":recommendation.task_id,
+                "agent_ref":recommendation.agent_ref,
+                "reason":reason,
+            }),
+            &governance,
+        )))
         .execute(&mut *tx)
         .await
         .map_err(|error| {
@@ -1107,14 +1235,6 @@ async fn record_selection(
             Json(json!({"error":"selection refused","reason":reason})),
         ));
     }
-    let governance = governance_context_tx(&mut tx, company_id, &actor, SCOPE_TASKS, auth.as_ref())
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":error.to_string()})),
-            )
-        })?;
     let receipt_payload = with_governance(
         json!({
             "schema":"hsm.flywheel.selection_decision.v1",
@@ -1144,20 +1264,38 @@ async fn record_selection(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
     let decision_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions
-           (company_id,task_id,agent_ref,company_agent_id,requested_agent_ref,idempotency_key,selector_version,score,score_components,required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id"#,
+           (company_id,task_id,agent_ref,company_agent_id,requested_agent_ref,idempotency_key,
+            selector_version,score,score_components,required_skills,matched_skills,
+            capability_fit,recommendation,created_by,receipt_id,author_principal_kind,
+            author_principal_id,author_principal_token_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+           RETURNING id"#,
     )
-    .bind(company_id).bind(recommendation.task_id).bind(&recommendation.agent_ref)
+    .bind(company_id)
+    .bind(recommendation.task_id)
+    .bind(&recommendation.agent_ref)
     .bind(decision_agent.as_ref().map(|agent| agent.id))
     .bind(requested_agent)
-    .bind(idempotency_key).bind(recommendation.selector_version).bind(recommendation.score)
-    .bind(SqlxJson(serde_json::to_value(&recommendation.score_components).unwrap_or_else(|_| json!([]))))
-    .bind(SqlxJson(json!(recommendation.required_skills))).bind(SqlxJson(json!(recommendation.matched_skills)))
+    .bind(idempotency_key)
+    .bind(recommendation.selector_version)
+    .bind(recommendation.score)
+    .bind(SqlxJson(
+        serde_json::to_value(&recommendation.score_components).unwrap_or_else(|_| json!([])),
+    ))
+    .bind(SqlxJson(json!(recommendation.required_skills)))
+    .bind(SqlxJson(json!(recommendation.matched_skills)))
     .bind(&recommendation.capability_fit)
-    .bind(SqlxJson(serde_json::to_value(&recommendation).unwrap_or_else(|_| json!({}))))
-    .bind(&actor).bind(receipt_id)
-    .fetch_one(&mut *tx).await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .bind(SqlxJson(
+        serde_json::to_value(&recommendation).unwrap_or_else(|_| json!({})),
+    ))
+    .bind(&actor)
+    .bind(receipt_id)
+    .bind(&author.principal_kind)
+    .bind(author.principal_id)
+    .bind(author.principal_token_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(selection_author_insert_error)?;
     super::flywheel_dynamics::persist_selection_slate_tx(
         &mut tx,
         company_id,
@@ -1618,4 +1756,4 @@ mod claim_preparation_tests;
 mod decision_identity_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

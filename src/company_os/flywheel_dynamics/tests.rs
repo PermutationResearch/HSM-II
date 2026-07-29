@@ -12,6 +12,14 @@ async fn post_selection(
     task_id: Uuid,
     key: &str,
 ) -> (StatusCode, Value) {
+    let author = super::super::flywheel_selector::tests::seed_selection_test_author(
+        state
+            .company_db
+            .as_ref()
+            .expect("selection tests require Company OS PostgreSQL"),
+        company_id,
+    )
+    .await;
     let response = super::super::flywheel_selector::router()
         .with_state(state)
         .oneshot(
@@ -21,6 +29,10 @@ async fn post_selection(
                     "/api/company/companies/{company_id}/flywheel/selection-decisions"
                 ))
                 .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    author.token,
+                )
                 .body(Body::from(
                     json!({"task_id":task_id,"idempotency_key":key}).to_string(),
                 ))
@@ -362,6 +374,8 @@ async fn slate_seal_rejects_sparse_candidate_ranks(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let author =
+        super::super::flywheel_selector::tests::seed_selection_test_author(&pool, company_id).await;
     let receipt_id: Uuid = sqlx::query_scalar(
         "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,'test','authored_flywheel_selection_recorded','task',$2,'{}','info','system') RETURNING id",
     )
@@ -373,14 +387,18 @@ async fn slate_seal_rejects_sparse_candidate_ranks(pool: PgPool) {
     let decision_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_flywheel_selection_decisions(
                company_id,task_id,idempotency_key,selector_version,score,score_components,
-               required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id
-           ) VALUES($1,$2,'sparse-rank-decision',$3,1,'[]','[]','[]','not_required','{}','test',$4)
+               required_skills,matched_skills,capability_fit,recommendation,created_by,receipt_id,
+               author_principal_kind,author_principal_id,author_principal_token_id
+           ) VALUES($1,$2,'sparse-rank-decision',$3,1,'[]','[]','[]','not_required','{}',
+                    'selection-test-author',$4,'company_agent',$5,$6)
            RETURNING id"#,
     )
     .bind(company_id)
     .bind(selected_task)
     .bind(super::super::flywheel_selector::SELECTOR_VERSION)
     .bind(receipt_id)
+    .bind(author.principal_id)
+    .bind(author.principal_token_id)
     .fetch_one(&pool)
     .await
     .unwrap();
