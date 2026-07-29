@@ -817,6 +817,7 @@ async fn post_command(
             actor: &principal.actor,
             principal_token_id: principal.principal_token_id,
             principal_id: principal.principal_id,
+            principal_token: Some(&principal.principal_token),
             selection_decision_id: None,
             not_after: Some(offer.expires_at),
         },

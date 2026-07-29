@@ -5,7 +5,9 @@ use sqlx::{Postgres, Transaction};
 use std::str::FromStr;
 use uuid::Uuid;
 
-use super::super::flywheel_selector::FlywheelRecommendation;
+use super::super::flywheel_selector::{
+    exploration::EffectiveExplorationAssignment, FlywheelRecommendation,
+};
 
 /// Persist a complete bounded slate in the same transaction as its selection
 /// decision. Candidate rows precede the sealing header because the deferred FK
@@ -18,6 +20,7 @@ pub(crate) async fn persist_selection_slate_tx(
     candidates: &[FlywheelRecommendation],
     eligible_candidate_count: i32,
     context_digest: &str,
+    canary_assignment: Option<(EffectiveExplorationAssignment, String)>,
 ) -> Result<Uuid, sqlx::Error> {
     if candidates.is_empty() || candidates.len() > 50 {
         return Err(sqlx::Error::Protocol(
@@ -118,18 +121,35 @@ pub(crate) async fn persist_selection_slate_tx(
         .iter()
         .map(|candidate| candidate.task_id)
         .collect::<Vec<_>>();
-    // No exploration policy is live in this slice. The policy evaluator is
-    // still exercised on every decision so absence, staleness, malformed
-    // propensities, identity drift, or unverifiable input all produce the same
-    // explicit deterministic shadow assignment.
-    let assignment = super::super::flywheel_selector::exploration::evaluate_assignment(
-        company_id,
-        selected_task_id,
-        &candidate_ids,
-        context_digest,
-        evaluated_at,
-        None,
-    );
+    let (assignment, evidence_context_digest) = match canary_assignment {
+        Some((assignment, slate_context_digest)) => {
+            if assignment.propensities.len() != candidates.len()
+                || slate_context_digest.len() != 64
+                || !slate_context_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            {
+                return Err(sqlx::Error::Protocol(
+                    "canary assignment does not match its immutable slate".into(),
+                ));
+            }
+            // The database independently recomputes this slate digest from the
+            // sealed candidates. The decision context remains the exact chosen
+            // task context for outcome lineage and backwards-compatible reads.
+            (assignment, context_digest)
+        }
+        None => (
+            super::super::flywheel_selector::exploration::evaluate_assignment(
+                company_id,
+                selected_task_id,
+                &candidate_ids,
+                context_digest,
+                evaluated_at,
+                None,
+            ),
+            context_digest,
+        ),
+    };
     let exploration_id = Uuid::new_v4();
     for ((index, candidate), propensity) in candidates
         .iter()
@@ -216,7 +236,7 @@ pub(crate) async fn persist_selection_slate_tx(
     .bind(SqlxJson(assignment.policy_snapshot))
     .bind(policy_canonical)
     .bind(&assignment.policy_hash)
-    .bind(context_digest)
+    .bind(evidence_context_digest)
     .bind(&assignment.assignment_mode)
     .bind(&assignment.fallback_reason)
     .bind(&assignment.rng_algorithm)

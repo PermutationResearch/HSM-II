@@ -4,7 +4,7 @@
 //! budget authority is always `company_agent_id`; current-month text-only rows
 //! are unresolved evidence and therefore fail closed instead of being guessed.
 
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -27,6 +27,23 @@ pub(crate) async fn resolve_active_spend_agent(
     company_id: Uuid,
     agent_ref: &str,
 ) -> Result<Option<ResolvedSpendAgent>, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
+    resolve_active_spend_agent_connection(&mut connection, company_id, agent_ref).await
+}
+
+pub(crate) async fn resolve_active_spend_agent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<Option<ResolvedSpendAgent>, sqlx::Error> {
+    resolve_active_spend_agent_connection(&mut *tx, company_id, agent_ref).await
+}
+
+async fn resolve_active_spend_agent_connection(
+    connection: &mut PgConnection,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<Option<ResolvedSpendAgent>, sqlx::Error> {
     let requested = agent_ref.trim();
     if requested.is_empty() {
         return Ok(None);
@@ -39,7 +56,7 @@ pub(crate) async fn resolve_active_spend_agent(
     )
     .bind(company_id)
     .bind(requested)
-    .fetch_all(pool)
+    .fetch_all(&mut *connection)
     .await?;
     let name_row = match name_rows.as_slice() {
         [] => None,
@@ -56,7 +73,7 @@ pub(crate) async fn resolve_active_spend_agent(
             )
             .bind(company_id)
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *connection)
             .await?
         }
         Err(_) => None,

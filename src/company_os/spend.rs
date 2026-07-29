@@ -94,22 +94,41 @@ pub fn spawn_record_llm_spend(
             tracing::warn!(target: "hsm_company_spend", "spend pool connect failed");
             return;
         };
-        let tid = task_id;
+        let Ok(mut tx) =
+            company_os_core::database::begin_tenant_transaction(&pool, company_id).await
+        else {
+            tracing::warn!(target: "hsm_company_spend", "spend tenant transaction failed");
+            return;
+        };
+        let lock = sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext('hsm.company-budget.v1'),hashtext($1::text))",
+        )
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await;
+        if let Err(e) = lock {
+            tracing::warn!(target: "hsm_company_spend", "spend budget lock failed: {e}");
+            return;
+        }
         let res = sqlx::query(
             r#"INSERT INTO spend_events
                (company_id, task_id, company_agent_id, agent_ref, kind, amount, unit, meta)
                VALUES ($1, $2, $3, $4, 'llm_output_tokens', $5, 'usd', $6)"#,
         )
         .bind(company_id)
-        .bind(tid)
+        .bind(task_id)
         .bind(company_agent_id)
         .bind(agent_ref.as_deref())
         .bind(amount_usd)
         .bind(meta)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await;
         if let Err(e) = res {
             tracing::warn!(target: "hsm_company_spend", "spend_events insert failed: {e}");
+            return;
+        }
+        if let Err(e) = tx.commit().await {
+            tracing::warn!(target: "hsm_company_spend", "spend transaction commit failed: {e}");
         }
     });
 }

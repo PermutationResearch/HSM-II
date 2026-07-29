@@ -6,10 +6,16 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 use uuid::Uuid;
 
+use super::FlywheelRecommendation;
+
 pub(crate) const EXPLORATION_POLICY_VERSION: &str = "hsm.flywheel.exploration-policy.v1";
 pub(crate) const FEATURE_SCHEMA_VERSION: &str = "hsm.flywheel.exploration-features.v1";
 pub(crate) const ACTION_IDENTITY_VERSION: &str = "hsm.flywheel.task-choice.uuid.v1";
 pub(crate) const RNG_ALGORITHM: &str = "sha256-counter-v1";
+pub(crate) const CANARY_RNG_ALGORITHM: &str = "sha256-counter-v2";
+pub(crate) const CANARY_POLICY_VERSION: &str = "hsm.flywheel.near-tie-canary.v1";
+pub(crate) const CANARY_RISK_STRATUM: &str =
+    "low-risk-no-urgent-deadline-no-capability-budget-headroom-v1";
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProposedPropensity {
@@ -109,6 +115,108 @@ pub(crate) fn rng_draw_for_evidence(
     const COUNTER_SPACE: u128 = 1_u128 << 56;
     let scaled = u128::from(counter) * SCALE / COUNTER_SPACE;
     Some(format!("0.{scaled:018}"))
+}
+
+pub(crate) fn score_components_digest(candidate: &FlywheelRecommendation) -> String {
+    let components =
+        serde_json::to_value(&candidate.score_components).unwrap_or_else(|_| serde_json::json!([]));
+    sha256_hex(&components.to_string())
+}
+
+/// Immutable task-choice slate identity used by the live canary RNG. Unlike
+/// the selected-task context digest, this value is available before drawing an
+/// action and therefore does not create a circular "choose, then prove the
+/// choice generated itself" dependency.
+pub(crate) fn canary_slate_context_digest(
+    company_id: Uuid,
+    candidates: &[FlywheelRecommendation],
+) -> Option<String> {
+    if candidates.len() < 2 || candidates.len() > 50 {
+        return None;
+    }
+    let identity = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            format!(
+                "{}:{}:{}:{}:{}:{}:{}",
+                index + 1,
+                candidate.task_id,
+                candidate.score,
+                score_components_digest(candidate),
+                candidate.capability_fit,
+                candidate.bead_evidence.status,
+                candidate
+                    .bead_evidence
+                    .snapshot_digest
+                    .as_deref()
+                    .unwrap_or("-")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(sha256_hex(&format!(
+        "hsm.flywheel.canary-slate-context-v1\ncompany_id={company_id}\ncandidates={identity}"
+    )))
+}
+
+/// Canonical canary draw. Version 2 binds the seed to the ordered immutable
+/// slate rather than to the action ultimately drawn, so exact 0.9/0.1 action
+/// probabilities are identifiable and independently reproducible.
+pub(crate) fn rng_draw_for_canary_evidence(
+    company_id: Uuid,
+    candidates: &[FlywheelRecommendation],
+    slate_context_digest: &str,
+    policy_digest: &str,
+    seed: &str,
+) -> Option<String> {
+    if !is_lower_hex_digest(slate_context_digest)
+        || !is_lower_hex_digest(policy_digest)
+        || !is_lower_hex_digest(seed)
+    {
+        return None;
+    }
+    let candidate_identity = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            format!(
+                "{}:{}:{}:{}:{}:{}:{}",
+                index + 1,
+                candidate.task_id,
+                candidate.score,
+                score_components_digest(candidate),
+                candidate.capability_fit,
+                candidate.bead_evidence.status,
+                candidate
+                    .bead_evidence
+                    .snapshot_digest
+                    .as_deref()
+                    .unwrap_or("-")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let binding = format!(
+        "hsm.flywheel.sha256-counter-v2\ncompany_id={company_id}\nslate_context_digest={slate_context_digest}\npolicy_hash={policy_digest}\nseed={seed}\ncandidates={candidate_identity}"
+    );
+    let digest = Sha256::digest(binding.as_bytes());
+    let counter = digest[..7]
+        .iter()
+        .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+    const SCALE: u128 = 1_000_000_000_000_000_000;
+    const COUNTER_SPACE: u128 = 1_u128 << 56;
+    let scaled = u128::from(counter) * SCALE / COUNTER_SPACE;
+    Some(format!("0.{scaled:018}"))
+}
+
+pub(crate) fn canary_index_for_draw(draw: &str) -> Option<usize> {
+    let digits = draw.strip_prefix("0.")?;
+    if digits.len() != 18 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let scaled = digits.parse::<u64>().ok()?;
+    (scaled < 1_000_000_000_000_000_000).then_some(usize::from(scaled >= 900_000_000_000_000_000))
 }
 
 fn deterministic_shadow(
@@ -509,5 +617,98 @@ mod tests {
             assert!(assignment.rng_seed.is_none());
             assert!(assignment.rng_draw.is_none());
         }
+    }
+
+    fn canary_candidate(task_id: Uuid, score: i64) -> FlywheelRecommendation {
+        FlywheelRecommendation {
+            task_id,
+            title: "low-risk canary task".into(),
+            agent_ref: None,
+            score,
+            score_components: vec![super::super::ScoreComponent {
+                name: "priority",
+                value: 0,
+                contribution: 0,
+                detail: "task priority × 10".into(),
+            }],
+            required_skills: vec![],
+            matched_skills: vec![],
+            capability_fit: "not_required".into(),
+            bead_evidence: super::super::BeadEvidenceProjection {
+                status: "not_linked".into(),
+                bead_id: None,
+                snapshot_digest: None,
+                captured_at: None,
+                expires_at: None,
+                source_revision: None,
+                gate_summary: None,
+                capacity_summary: None,
+            },
+            advisory_context_digest: None,
+            advisory_context: None,
+            selector_version: super::super::SELECTOR_VERSION,
+            evaluated_at: Utc::now(),
+            advisory_only: true,
+            canary: None,
+        }
+    }
+
+    #[test]
+    fn canary_rng_is_bound_to_ordered_slate_without_selected_action_circularity() {
+        let company_id = Uuid::new_v4();
+        let first = canary_candidate(Uuid::new_v4(), 10);
+        let second = canary_candidate(Uuid::new_v4(), 9);
+        let candidates = vec![first.clone(), second.clone()];
+        let slate_digest = canary_slate_context_digest(company_id, &candidates).unwrap();
+        let policy_digest = "a".repeat(64);
+        let seed = "b".repeat(64);
+        let draw = rng_draw_for_canary_evidence(
+            company_id,
+            &candidates,
+            &slate_digest,
+            &policy_digest,
+            &seed,
+        )
+        .unwrap();
+        assert_eq!(draw.len(), 20);
+        assert!(draw.starts_with("0."));
+        assert_eq!(
+            rng_draw_for_canary_evidence(
+                company_id,
+                &candidates,
+                &slate_digest,
+                &policy_digest,
+                &seed,
+            )
+            .as_deref(),
+            Some(draw.as_str())
+        );
+
+        let reversed = vec![second, first];
+        assert_ne!(
+            canary_slate_context_digest(company_id, &reversed).unwrap(),
+            slate_digest
+        );
+        assert_ne!(
+            rng_draw_for_canary_evidence(
+                company_id,
+                &reversed,
+                &canary_slate_context_digest(company_id, &reversed).unwrap(),
+                &policy_digest,
+                &seed,
+            )
+            .unwrap(),
+            draw
+        );
+    }
+
+    #[test]
+    fn canary_bucket_boundary_uses_exact_fixed_decimal_arithmetic() {
+        assert_eq!(canary_index_for_draw("0.899999999999999994"), Some(0));
+        assert_eq!(canary_index_for_draw("0.899999999999999999"), Some(0));
+        assert_eq!(canary_index_for_draw("0.900000000000000000"), Some(1));
+        assert_eq!(canary_index_for_draw("0.999999999999999999"), Some(1));
+        assert_eq!(canary_index_for_draw("0.90000000000000000"), None);
+        assert_eq!(canary_index_for_draw("1.000000000000000000"), None);
     }
 }

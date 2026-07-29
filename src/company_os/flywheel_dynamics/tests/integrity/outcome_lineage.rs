@@ -23,6 +23,13 @@ pub(super) type OutcomeDetail = (
     Option<Uuid>,
 );
 
+pub(super) async fn database_now(pool: &PgPool) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 pub(super) async fn company_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid, ConsoleState) {
     let company_id: Uuid =
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
@@ -278,7 +285,7 @@ async fn later_direct_claim_closes_flywheel_decision_window(pool: PgPool) {
             .0,
         StatusCode::OK
     );
-    let base = Utc::now();
+    let base = database_now(&pool).await;
     guided_claim_with_event(
         &pool,
         company_id,
@@ -321,7 +328,7 @@ async fn later_direct_claim_closes_flywheel_decision_window(pool: PgPool) {
         outcomes.missing_censored, 1,
         "direct claim must close prior Flywheel window"
     );
-    let detail = outcome_detail(&pool, company_id, "selected", Utc::now()).await;
+    let detail = outcome_detail(&pool, company_id, "selected", database_now(&pool).await).await;
     assert_eq!(detail.0, "censored");
     assert_eq!(detail.1, "claim_superseded_by_later_ledger_operation");
     assert_eq!(detail.2, None);
@@ -343,7 +350,7 @@ async fn generic_completions_never_replace_exact_run_and_terminal_receipt_lineag
             .0,
         StatusCode::OK
     );
-    let base = Utc::now();
+    let base = database_now(&pool).await;
     applied_claim(
         &pool,
         company_id,
@@ -420,7 +427,7 @@ async fn completion_requires_matching_run_task_and_outcome(pool: PgPool) {
             .0,
         StatusCode::OK
     );
-    let base = Utc::now();
+    let base = database_now(&pool).await;
     applied_claim(
         &pool,
         company_id,
@@ -502,13 +509,13 @@ async fn exact_terminal_receipt_is_the_only_positive_outcome(pool: PgPool) {
         task_id,
         bead_id,
         "definitive-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("definitive"),
     )
     .await;
     let run_id = definitive_success(&pool, company_id, task_id, bead_id, "definitive-close").await;
 
-    let detail = outcome_detail(&pool, company_id, "definitive", Utc::now()).await;
+    let detail = outcome_detail(&pool, company_id, "definitive", database_now(&pool).await).await;
     assert_eq!(
         (detail.0.as_str(), detail.1.as_str()),
         ("mature", "definitive_terminal_settlement")
@@ -550,7 +557,7 @@ async fn retries_are_exact_attempts_and_settlement_is_not_reused(pool: PgPool) {
         task_id,
         bead_id,
         "retry-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("retry"),
     )
     .await;
@@ -565,7 +572,7 @@ async fn retries_are_exact_attempts_and_settlement_is_not_reused(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(attempts, vec![1, 2]);
-    let detail = outcome_detail(&pool, company_id, "retry", Utc::now()).await;
+    let detail = outcome_detail(&pool, company_id, "retry", database_now(&pool).await).await;
     assert_eq!(detail.0, "mature");
     assert_eq!(detail.2, Some(1.0));
     assert_eq!(detail.6, Some(terminal_run));
@@ -620,13 +627,13 @@ async fn reconciled_claim_retains_provenance_and_score(pool: PgPool) {
         task_id,
         bead_id,
         "reconciled-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("reconciled"),
         "reconciled_applied",
     )
     .await;
     definitive_success(&pool, company_id, task_id, bead_id, "reconciled-close").await;
-    let detail = outcome_detail(&pool, company_id, "reconciled", Utc::now()).await;
+    let detail = outcome_detail(&pool, company_id, "reconciled", database_now(&pool).await).await;
     assert_eq!((detail.0.as_str(), detail.2), ("reconciled", Some(1.0)));
     assert!(detail.3 && !detail.4);
 }
@@ -657,7 +664,7 @@ async fn reopened_generation_is_censored_and_never_keeps_old_success(pool: PgPoo
         task_id,
         bead_id,
         "reopened-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("reopened"),
     )
     .await;
@@ -668,7 +675,7 @@ async fn reopened_generation_is_censored_and_never_keeps_old_success(pool: PgPoo
         .execute(&pool)
         .await
         .unwrap();
-    let detail = outcome_detail(&pool, company_id, "reopened", Utc::now()).await;
+    let detail = outcome_detail(&pool, company_id, "reopened", database_now(&pool).await).await;
     assert_eq!(
         (detail.0.as_str(), detail.1.as_str()),
         ("reopened", "terminal_generation_reopened")
@@ -802,7 +809,7 @@ async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool)
         task_id,
         bead_id,
         "break-glass-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("break-glass"),
     )
     .await;
@@ -885,7 +892,8 @@ async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool)
     assert!(break_glass.created);
     tx.commit().await.unwrap();
 
-    let ambiguous = outcome_detail(&pool, company_id, "break-glass", Utc::now()).await;
+    let ambiguous =
+        outcome_detail(&pool, company_id, "break-glass", database_now(&pool).await).await;
     assert_eq!(
         (ambiguous.0.as_str(), ambiguous.1.as_str(), ambiguous.2),
         ("ambiguous", "break_glass_not_reconciled", None)
@@ -906,7 +914,8 @@ async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool)
     )
     .await
     .unwrap();
-    let reconciled = outcome_detail(&pool, company_id, "break-glass", Utc::now()).await;
+    let reconciled =
+        outcome_detail(&pool, company_id, "break-glass", database_now(&pool).await).await;
     assert_eq!(
         (reconciled.0.as_str(), reconciled.2),
         ("reconciled", Some(1.0))
@@ -929,7 +938,7 @@ async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
         task_id,
         "bead-observational",
         "observational-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("observational"),
     )
     .await;
@@ -968,7 +977,7 @@ async fn failed_later_direct_claim_does_not_supersede_definitive_guided_claim(po
             .0,
         StatusCode::OK
     );
-    let base = Utc::now();
+    let base = database_now(&pool).await;
     applied_claim(
         &pool,
         company_id,
@@ -998,7 +1007,13 @@ async fn failed_later_direct_claim_does_not_supersede_definitive_guided_claim(po
         "failed-direct-close",
     )
     .await;
-    let detail = outcome_detail(&pool, company_id, "failed-direct", Utc::now()).await;
+    let detail = outcome_detail(
+        &pool,
+        company_id,
+        "failed-direct",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!((detail.0.as_str(), detail.2), ("mature", Some(1.0)));
 }
 
@@ -1018,7 +1033,7 @@ async fn immutable_settlement_is_as_of_stable_and_projects_once(pool: PgPool) {
         task_id,
         bead_id,
         "as-of-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("as-of-stable"),
     )
     .await;
@@ -1086,7 +1101,8 @@ async fn immutable_settlement_is_as_of_stable_and_projects_once(pool: PgPool) {
         rows, 1,
         "retry and partial evidence cannot fan out one decision"
     );
-    let current = outcome_detail(&pool, company_id, "as-of-stable", Utc::now()).await;
+    let current =
+        outcome_detail(&pool, company_id, "as-of-stable", database_now(&pool).await).await;
     assert_eq!((current.0.as_str(), current.2), ("mature", Some(1.0)));
     let historical_again = outcome_detail(
         &pool,
@@ -1114,7 +1130,7 @@ async fn settlement_at_preregistered_horizon_remains_censored(pool: PgPool) {
         task_id,
         bead_id,
         "late-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("late-settlement"),
     )
     .await;
@@ -1175,7 +1191,7 @@ async fn run_lineage_rejects_cross_company_substitution(pool: PgPool) {
         task_a,
         bead_id,
         "tenant-a-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("tenant-a"),
     )
     .await;

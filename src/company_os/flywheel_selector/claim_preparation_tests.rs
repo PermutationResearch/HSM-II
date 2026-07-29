@@ -1,6 +1,13 @@
 use super::tests::{bead_evidence_request, claim_request, direct_claim_request, selection_request};
 use super::*;
 
+async fn database_now(pool: &PgPool) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: PgPool) {
     use crate::company_os::bead_correlation::link_bead_to_task;
@@ -34,7 +41,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
         std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = database_now(&pool).await;
     let (evidence_status, evidence) = bead_evidence_request(
         state.clone(),
         company_id,
@@ -71,7 +78,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     )
     .await
     .unwrap();
-    let later = Utc::now();
+    let later = database_now(&pool).await;
     let (later_status, later_evidence) = bead_evidence_request(
         state.clone(),
         company_id,
@@ -164,7 +171,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     )
     .await
     .unwrap();
-    let evidence_time = Utc::now();
+    let evidence_time = database_now(&pool).await;
     let (current_status, current_body) = bead_evidence_request(
         ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-flywheel-claim-handoff"),
@@ -196,7 +203,7 @@ async fn selected_claim_reenters_admission_and_prepares_one_outbox_intent(pool: 
     );
     let superseded_decision: Uuid =
         serde_json::from_value(superseded_selection["decision_id"].clone()).unwrap();
-    let newer_time = Utc::now();
+    let newer_time = database_now(&pool).await;
     let (newer_status, newer_body) = bead_evidence_request(
         superseded_state.clone(),
         company_id,
@@ -319,7 +326,7 @@ async fn direct_claim_offer_is_selector_free_and_only_prepares_outbox(pool: PgPo
         std::path::PathBuf::from("/tmp/hsm-direct-claim-offer"),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = database_now(&pool).await;
     let (evidence_status, evidence) = bead_evidence_request(
         state.clone(),
         company_id,
@@ -618,6 +625,13 @@ async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: 
         .fetch_one(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO company_skills(company_id,slug,name,body,skill_path,source) VALUES($1,'python','Python','','test://python','test')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO company_autonomy_policies(company_id,max_concurrent_runs,daily_budget_usd) VALUES($1,2,100)")
             .bind(company_id).execute(&pool).await.unwrap();
     let agent_id: Uuid = sqlx::query_scalar(
@@ -653,7 +667,7 @@ async fn direct_claim_offer_enforces_hold_capability_and_current_evidence(pool: 
         std::path::PathBuf::from("/tmp/hsm-direct-claim-refusals"),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = database_now(&pool).await;
     for (bead_id, task_id, gates) in [
         (
             "hsm-direct-held",

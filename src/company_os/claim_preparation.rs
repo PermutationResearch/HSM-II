@@ -30,6 +30,7 @@ pub(crate) struct ClaimPreparationRequest<'a> {
     pub actor: &'a str,
     pub principal_token_id: Uuid,
     pub principal_id: Uuid,
+    pub principal_token: Option<&'a str>,
     pub selection_decision_id: Option<Uuid>,
     pub not_after: Option<DateTime<Utc>>,
 }
@@ -556,15 +557,21 @@ pub(crate) async fn prepare_claim_tx(
         }
     })?;
     if let Some(decision_id) = request.selection_decision_id {
-        sqlx::query(
-            "INSERT INTO company_flywheel_claim_handoffs(decision_id,company_id,operation_id) VALUES($1,$2,$3)",
-        )
-        .bind(decision_id)
-        .bind(request.company_id)
-        .bind(operation.id)
-        .execute(&mut **tx)
-        .await
-        .map_err(ClaimPreparationError::internal)?;
+        let principal_token = request
+            .principal_token
+            .ok_or(ClaimPreparationError::Forbidden(
+                "guided claim preparation requires the authenticated principal token",
+            ))?;
+        sqlx::query(r#"SELECT company_bind_flywheel_claim_handoff($1,$2,$3,$4,$5,$6)"#)
+            .bind(decision_id)
+            .bind(request.company_id)
+            .bind(operation.id)
+            .bind(request.actor)
+            .bind(principal_token)
+            .bind(request.principal_token_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(ClaimPreparationError::internal)?;
     }
     Ok(ClaimPreparationOutcome { operation, created })
 }

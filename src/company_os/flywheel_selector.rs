@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ use super::work_package_governance::{
 };
 use super::{db_err, no_db, verify_company};
 
+pub(crate) mod canary;
 pub(crate) mod exploration;
 
 pub const SELECTOR_VERSION: &str = "hsm.flywheel.selector.v1";
@@ -166,6 +167,8 @@ pub struct FlywheelRecommendation {
     pub selector_version: &'static str,
     pub evaluated_at: DateTime<Utc>,
     pub advisory_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) canary: Option<canary::CanarySelectionMetadata>,
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +442,7 @@ fn score_candidate(
         selector_version: SELECTOR_VERSION,
         evaluated_at,
         advisory_only: true,
+        canary: None,
     })
 }
 
@@ -476,6 +480,34 @@ async fn resolve_active_agent(
     }))
 }
 
+async fn resolve_active_agent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<Option<ResolvedActiveAgent>, sqlx::Error> {
+    let Some(identity) =
+        super::spend_identity::resolve_active_spend_agent_tx(tx, company_id, agent_ref).await?
+    else {
+        return Ok(None);
+    };
+    let row: Option<(String, Option<String>, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT name,capabilities,adapter_config FROM company_agents
+           WHERE company_id=$1 AND id=$2 AND status='active'"#,
+    )
+    .bind(company_id)
+    .bind(identity.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((name, capabilities, adapter_config)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(ResolvedActiveAgent {
+        id: identity.id,
+        name,
+        skills: agent_skills(capabilities.as_deref(), &adapter_config.0),
+    }))
+}
+
 pub(crate) async fn rank_ready_tasks_with_total(
     pool: &PgPool,
     company_id: Uuid,
@@ -495,6 +527,45 @@ pub(crate) async fn rank_ready_tasks_with_total(
         },
         None => None,
     };
+    let mut connection = pool.acquire().await?;
+    rank_ready_tasks_with_total_connection(
+        &mut connection,
+        company_id,
+        resolved_agent,
+        returned_limit,
+    )
+    .await
+}
+
+async fn rank_ready_tasks_with_total_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_ref: Option<&str>,
+    limit: i64,
+) -> Result<RankedReadyTasks, sqlx::Error> {
+    let returned_limit = limit.clamp(1, MAX_RECOMMENDATIONS);
+    let resolved_agent = match agent_ref.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(agent) => match resolve_active_agent_tx(tx, company_id, agent).await? {
+            Some(agent) => Some(agent),
+            None => {
+                return Ok(RankedReadyTasks {
+                    recommendations: Vec::new(),
+                    eligible_candidate_count: 0,
+                })
+            }
+        },
+        None => None,
+    };
+    rank_ready_tasks_with_total_connection(&mut **tx, company_id, resolved_agent, returned_limit)
+        .await
+}
+
+async fn rank_ready_tasks_with_total_connection(
+    connection: &mut PgConnection,
+    company_id: Uuid,
+    resolved_agent: Option<ResolvedActiveAgent>,
+    returned_limit: i64,
+) -> Result<RankedReadyTasks, sqlx::Error> {
     let canonical_agent_ref = resolved_agent.as_ref().map(|agent| agent.name.as_str());
     let explicit_agent_id = resolved_agent.as_ref().map(|agent| agent.id);
     let explicit_agent_skills = resolved_agent.as_ref().map(|agent| &agent.skills);
@@ -645,9 +716,15 @@ pub(crate) async fn rank_ready_tasks_with_total(
         .bind(company_id)
         .bind(returned_limit)
         .bind(explicit_agent_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *connection)
         .await?;
-    let evaluated_at = Utc::now();
+    // Use the authoritative ledger clock for every persisted/evaluated boundary.
+    // A host clock can trail PostgreSQL enough for a row returned above to have
+    // `created_at > evaluated_at`, which makes the subsequent as-of context
+    // projection incorrectly report that the ranked task does not exist.
+    let evaluated_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *connection)
+        .await?;
     let mut ranked: Vec<_> = rows
         .iter()
         .filter_map(|row| {
@@ -850,7 +927,14 @@ async fn record_selection(
                 .as_deref()
                 .or(existing.agent_ref.as_deref())
         };
-        if existing.task_id != body.task_id
+        let persisted_requested_task_id = existing
+            .recommendation
+            .0
+            .pointer("/canary/requestedTaskId")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .unwrap_or(existing.task_id);
+        if persisted_requested_task_id != body.task_id
             || persisted_request != requested_agent
             || existing.created_by != actor
         {
@@ -876,7 +960,7 @@ async fn record_selection(
     }
     let resolved_agent = match requested_agent {
         Some(agent) => Some(
-            resolve_active_agent(pool, company_id, agent)
+            resolve_active_agent_tx(&mut tx, company_id, agent)
                 .await
                 .map_err(|error| {
                     (
@@ -896,7 +980,7 @@ async fn record_selection(
     let agent = resolved_agent.as_ref().map(|agent| agent.name.as_str());
     // The score is always recomputed by this server after retry serialization.
     // A caller can record an observation, never submit a score or take work.
-    let ranked = rank_ready_tasks_with_total(pool, company_id, agent, MAX_RECOMMENDATIONS)
+    let ranked = rank_ready_tasks_with_total_tx(&mut tx, company_id, agent, MAX_RECOMMENDATIONS)
         .await
         .map_err(|error| {
             (
@@ -906,9 +990,17 @@ async fn record_selection(
         })?;
     let recommendations = ranked.recommendations;
     let eligible_candidate_count = ranked.eligible_candidate_count;
+    let canary_plan =
+        canary::plan_assignment_tx(&mut tx, company_id, body.task_id, &recommendations)
+            .await
+            .map_err(|error| db_err("plan flywheel near-tie canary", error))?;
+    let selected_task_id = canary_plan
+        .as_ref()
+        .map(|plan| plan.chosen_task_id)
+        .unwrap_or(body.task_id);
     let mut recommendation = recommendations
         .iter()
-        .find(|candidate| candidate.task_id == body.task_id)
+        .find(|candidate| candidate.task_id == selected_task_id)
         .cloned()
         .ok_or_else(|| {
             (
@@ -916,9 +1008,12 @@ async fn record_selection(
                 Json(json!({"error":"task is not currently recommendable"})),
             )
         })?;
+    if let Some(plan) = canary_plan.as_ref() {
+        recommendation.canary = Some(plan.metadata.clone());
+    }
     let decision_agent = match recommendation.agent_ref.as_deref() {
         Some(agent_ref) => Some(
-            resolve_active_agent(pool, company_id, agent_ref)
+            resolve_active_agent_tx(&mut tx, company_id, agent_ref)
                 .await
                 .map_err(|error| {
                     (
@@ -1069,6 +1164,7 @@ async fn record_selection(
         &recommendations,
         eligible_candidate_count,
         &context.context_digest,
+        canary_plan.map(|plan| (plan.assignment, plan.slate_context_digest)),
     )
     .await
     .map_err(|error| db_err("persist flywheel selection slate", error))?;
@@ -1378,6 +1474,7 @@ async fn prepare_claim_offer(
             actor: &authenticated.actor,
             principal_token_id: authenticated.principal_token_id,
             principal_id: authenticated.principal_id,
+            principal_token: Some(&authenticated.principal_token),
             selection_decision_id: body.selection_decision_id,
             not_after: None,
         },
@@ -1462,6 +1559,7 @@ async fn prepare_selected_claim_shared(
             actor: &authenticated.actor,
             principal_token_id: authenticated.principal_token_id,
             principal_id: authenticated.principal_id,
+            principal_token: Some(&authenticated.principal_token),
             selection_decision_id: Some(decision_id),
             not_after: None,
         },
@@ -1492,11 +1590,16 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/flywheel/claim-offers",
             post(prepare_claim_offer),
         )
+        .merge(canary::router())
 }
 
 #[cfg(test)]
 #[path = "flywheel_selector/slate_integrity_tests.rs"]
 mod slate_integrity_tests;
+
+#[cfg(test)]
+#[path = "flywheel_selector/canary_tests.rs"]
+mod canary_tests;
 
 #[cfg(test)]
 #[path = "flywheel_selector/claim_preparation_tests.rs"]

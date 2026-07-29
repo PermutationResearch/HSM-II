@@ -6,7 +6,7 @@
 //! uplift. Randomized evidence is evaluated only on a chronological holdout
 //! with supported-action clipped IPS/SNIPS and explicit censoring.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     extract::{Path, Query, State},
@@ -17,6 +17,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -59,6 +60,7 @@ struct ShadowDecisionRow {
     bead_id: Option<String>,
     selector_version: String,
     logging_policy_version: String,
+    policy_snapshot: SqlxJson<Value>,
     decision_time: DateTime<Utc>,
     assignment_mode: String,
     chosen_task_id: Uuid,
@@ -98,6 +100,7 @@ async fn load_rows(
                   offer.bead_id,
                   selection.selector_version,
                   decision.policy_version AS logging_policy_version,
+                  decision.policy_snapshot,
                   decision.decision_time,
                   decision.assignment_mode,
                   decision.chosen_task_id,
@@ -183,7 +186,16 @@ fn report_json(
         .collect::<Vec<_>>();
     let randomized = rows
         .iter()
-        .filter(|row| row.assignment_mode == "randomized_shadow")
+        .filter(|row| {
+            matches!(
+                row.assignment_mode.as_str(),
+                "randomized_shadow" | "randomized_canary"
+            )
+        })
+        .collect::<Vec<_>>();
+    let canary = rows
+        .iter()
+        .filter(|row| row.assignment_mode == "randomized_canary")
         .collect::<Vec<_>>();
 
     let deterministic_agreement = deterministic
@@ -358,6 +370,92 @@ fn report_json(
     let observed = rows.iter().filter(|row| row.scorable).count();
     let censored = rows.iter().filter(|row| row.censored).count();
 
+    let mut canary_by_utc_day = BTreeMap::<String, usize>::new();
+    let mut canary_control_ids = BTreeSet::<String>::new();
+    let mut canary_risk_strata = BTreeSet::<String>::new();
+    let mut canary_propensity_violations = 0_usize;
+    let mut canary_policy_violations = 0_usize;
+    let mut canary_blast_radius_violations = 0_usize;
+    let mut canary_max_recorded_blast_radius = None::<f64>;
+    for row in &canary {
+        *canary_by_utc_day
+            .entry(row.decision_time.format("%Y-%m-%d").to_string())
+            .or_default() += 1;
+        let policy = &row.policy_snapshot.0;
+        if let Some(control_id) = policy.get("control_id").and_then(Value::as_str) {
+            canary_control_ids.insert(control_id.to_string());
+        } else {
+            canary_policy_violations += 1;
+        }
+        if let Some(risk_stratum) = policy.get("risk_stratum").and_then(Value::as_str) {
+            canary_risk_strata.insert(risk_stratum.to_string());
+            if risk_stratum != "low-risk-no-urgent-deadline-no-capability-budget-headroom-v1" {
+                canary_policy_violations += 1;
+            }
+        } else {
+            canary_policy_violations += 1;
+        }
+        let selected_probability = if row.chosen_rank == 1 { 0.9 } else { 0.1 };
+        if (row.selected_propensity - selected_probability).abs() > 1e-12
+            || (row.target_propensity - 0.9).abs() > 1e-12
+        {
+            canary_propensity_violations += 1;
+        }
+        let counts = policy
+            .get("canary_count_after")
+            .and_then(Value::as_i64)
+            .zip(policy.get("selection_count_after").and_then(Value::as_i64))
+            .zip(policy.get("blast_radius_bps").and_then(Value::as_i64));
+        match counts {
+            Some(((canary_count, selection_count), blast_radius_bps))
+                if canary_count > 0
+                    && selection_count > 0
+                    && (100..=500).contains(&blast_radius_bps) =>
+            {
+                let realized = canary_count as f64 / selection_count as f64;
+                canary_max_recorded_blast_radius = Some(
+                    canary_max_recorded_blast_radius.map_or(realized, |prior| prior.max(realized)),
+                );
+                if canary_count * 10_000 > selection_count * blast_radius_bps {
+                    canary_blast_radius_violations += 1;
+                }
+            }
+            _ => canary_policy_violations += 1,
+        }
+    }
+    let canary_daily_limit_violations = canary_by_utc_day
+        .values()
+        .filter(|count| **count > 1)
+        .count();
+    let canary_rank_one = canary
+        .iter()
+        .filter(|row| row.chosen_rank == 1)
+        .collect::<Vec<_>>();
+    let canary_rank_two = canary
+        .iter()
+        .filter(|row| row.chosen_rank == 2)
+        .collect::<Vec<_>>();
+    let canary_censored = canary.iter().filter(|row| row.censored).count();
+    let canary_complete = !canary.is_empty()
+        && canary
+            .iter()
+            .all(|row| row.scorable && row.outcome_score.is_some() && !row.censored);
+    let canary_rank_one_mean = canary_complete
+        .then(|| average(canary_rank_one.iter().filter_map(|row| row.outcome_score)))
+        .flatten();
+    let canary_rank_two_mean = canary_complete
+        .then(|| average(canary_rank_two.iter().filter_map(|row| row.outcome_score)))
+        .flatten();
+    let canary_itt_identified =
+        canary_complete && canary_rank_one_mean.is_some() && canary_rank_two_mean.is_some();
+    let canary_itt_difference = canary_rank_one_mean
+        .zip(canary_rank_two_mean)
+        .and_then(|(rank_one, rank_two)| finite(rank_one - rank_two));
+    let canary_guardrail_breaches = canary_daily_limit_violations
+        + canary_propensity_violations
+        + canary_policy_violations
+        + canary_blast_radius_violations;
+
     let points = rows
         .iter()
         .map(|row| {
@@ -430,6 +528,7 @@ fn report_json(
             "censoredOutcomes":censored,
             "deterministicDecisions":deterministic.len(),
             "randomizedDecisions":randomized.len(),
+            "randomizedCanaryDecisions":canary.len(),
             "randomizedHoldoutObservedOutcomes":holdout_observed,
             "causalUpliftIdentifiable":identified,
         },
@@ -442,6 +541,7 @@ fn report_json(
             "allowedClaims":["support","disagreement","score_regret","censoring"],
         },
         "randomizedEvaluation":{
+            "includedAssignmentModes":["randomized_shadow","randomized_canary"],
             "identifiability":identifiability,
             "temporalHoldout":{
                 "ordering":"decision_time_asc_decision_id_asc",
@@ -483,6 +583,40 @@ fn report_json(
                 "estimatedPolicyValueDeltaVsBehavior":if identified {estimated_delta} else {None},
             },
         },
+        "canaryEvaluation":{
+            "decisionCount":canary.len(),
+            "observedOutcomes":canary.iter().filter(|row| row.scorable).count(),
+            "censoredOutcomes":canary_censored,
+            "controlIds":canary_control_ids,
+            "riskStrata":canary_risk_strata,
+            "guardrails":{
+                "durableSource":"sealed policy snapshots, exact propensities, and definitive outcome lineage",
+                "dailyCompanyLimit":1,
+                "maximumRecordedAssignmentsInOneUtcDay":canary_by_utc_day.values().copied().max().unwrap_or(0),
+                "dailyLimitViolations":canary_daily_limit_violations,
+                "propensityViolations":canary_propensity_violations,
+                "policyEvidenceViolations":canary_policy_violations,
+                "blastRadiusViolations":canary_blast_radius_violations,
+                "maximumRecordedRealizedBlastRadius":canary_max_recorded_blast_radius,
+                "totalBreaches":canary_guardrail_breaches,
+                "canonicalAuthorityRecheckRequired":true,
+            },
+            "intentionToTreat":{
+                "primary":true,
+                "identifiability":if canary_itt_identified {
+                    "identified_complete_two_arm_randomized_assignment_contrast"
+                } else if canary_censored>0 {
+                    "non_identifiable_censored_canary_outcomes"
+                } else {
+                    "non_identifiable_without_complete_observed_both_assignment_arms"
+                },
+                "rankOneAssignedCount":canary_rank_one.len(),
+                "rankTwoAssignedCount":canary_rank_two.len(),
+                "rankOneMeanOutcome":if canary_itt_identified {canary_rank_one_mean} else {None},
+                "rankTwoMeanOutcome":if canary_itt_identified {canary_rank_two_mean} else {None},
+                "rankOneMinusRankTwo":if canary_itt_identified {canary_itt_difference} else {None},
+            },
+        },
         "censoring":{
             "total":censored,
             "rate":ratio(censored,rows.len()),
@@ -494,7 +628,8 @@ fn report_json(
         "points":points,
         "notes":[
             "Deterministic history is descriptive replay and cannot identify causal uplift.",
-            "IPS, SNIPS, ESS, ITT, and policy-value deltas are emitted only for a supported randomized chronological holdout with complete definitive outcomes.",
+            "Canary intention-to-treat assignment contrast is primary; IPS, SNIPS, ESS, and policy-value deltas remain secondary held-out analyses.",
+            "IPS, SNIPS, ESS, ITT, and policy-value deltas are emitted only for supported randomized evidence with complete definitive outcomes.",
             "Censored or unsupported holdout evidence suppresses causal estimates instead of imputing success or zero.",
             "This endpoint is read-only and is not consumed by selector scoring, ordering, offers, claims, admission, or promotion."
         ]
@@ -512,7 +647,10 @@ async fn calibration_report(
     verify_company(pool, company_id).await?;
     let window_days = query.window_days.clamp(1, MAX_WINDOW_DAYS);
     let limit = query.limit.clamp(1, MAX_LIMIT);
-    let generated_at = Utc::now();
+    let generated_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .map_err(|error| db_err("read flywheel calibration ledger clock", error))?;
     let rows = load_rows(pool, company_id, window_days, limit, generated_at)
         .await
         .map_err(|error| db_err("load flywheel shadow evaluation", error))?;
@@ -563,6 +701,17 @@ mod tests {
             bead_id: Some(format!("bead-{index}")),
             selector_version: "hsm.flywheel.selector.v1".into(),
             logging_policy_version: "hsm.flywheel.exploration-policy.v1".into(),
+            policy_snapshot: SqlxJson(if assignment_mode == "randomized_canary" {
+                json!({
+                    "control_id":Uuid::from_u128(30_000).to_string(),
+                    "risk_stratum":"low-risk-no-urgent-deadline-no-capability-budget-headroom-v1",
+                    "selection_count_after":index*20,
+                    "canary_count_after":index,
+                    "blast_radius_bps":500,
+                })
+            } else {
+                json!({})
+            }),
             decision_time: DateTime::<Utc>::from_timestamp(1_800_000_000 + index, 0).unwrap(),
             assignment_mode: assignment_mode.into(),
             chosen_task_id,
@@ -669,6 +818,51 @@ mod tests {
             randomized["offPolicy"]["estimatedPolicyValueDeltaVsBehavior"],
             json!(0.5)
         );
+    }
+
+    #[test]
+    fn canary_rows_are_reported_as_primary_itt_with_durable_guardrails() {
+        let mut rows = (1..=9)
+            .map(|index| {
+                let mut row = row(
+                    index,
+                    "randomized_canary",
+                    true,
+                    0.9,
+                    0.9,
+                    Some(1.0),
+                    "definitive_terminal_settlement",
+                );
+                row.decision_time =
+                    DateTime::<Utc>::from_timestamp(1_800_000_000 + index * 86_400, 0).unwrap();
+                row
+            })
+            .collect::<Vec<_>>();
+        let mut rank_two = row(
+            10,
+            "randomized_canary",
+            false,
+            0.1,
+            0.9,
+            Some(0.0),
+            "definitive_terminal_settlement",
+        );
+        rank_two.decision_time =
+            DateTime::<Utc>::from_timestamp(1_800_000_000 + 10 * 86_400, 0).unwrap();
+        rows.push(rank_two);
+
+        let report = report_json(Uuid::new_v4(), 30, DEFAULT_LIMIT, Utc::now(), &rows);
+        assert_eq!(report["summary"]["randomizedCanaryDecisions"], 10);
+        assert_eq!(report["canaryEvaluation"]["guardrails"]["totalBreaches"], 0);
+        assert_eq!(
+            report["canaryEvaluation"]["intentionToTreat"]["identifiability"],
+            "identified_complete_two_arm_randomized_assignment_contrast"
+        );
+        assert_eq!(
+            report["canaryEvaluation"]["intentionToTreat"]["rankOneMinusRankTwo"],
+            json!(1.0)
+        );
+        assert_eq!(report["promotionEligible"], false);
     }
 
     #[test]

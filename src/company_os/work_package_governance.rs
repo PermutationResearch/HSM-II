@@ -782,11 +782,12 @@ pub async fn resolve_principal_read_only_tx(
 /// A transport-attested Company OS agent identity. Control-plane commands use
 /// the immutable registry UUIDs for authorization and retain the current name
 /// only for human-readable receipts.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct AuthenticatedCompanyAgent {
     pub actor: String,
     pub principal_token_id: Uuid,
     pub principal_id: Uuid,
+    pub principal_token: String,
 }
 
 /// Cheap, non-locking credential check used before a caller is allowed to
@@ -897,6 +898,18 @@ pub(crate) async fn require_company_agent_principal_tx(
         actor,
         principal_token_id,
         principal_id,
+        principal_token: headers
+            .get(PRINCIPAL_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error":"authenticated principal token required"})),
+                )
+            })?,
     })
 }
 

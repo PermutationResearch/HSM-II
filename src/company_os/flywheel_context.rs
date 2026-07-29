@@ -571,7 +571,10 @@ async fn get_context(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let as_of = Utc::now();
+    let as_of: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .map_err(|error| super::db_err("read selector context ledger clock", error))?;
     let projection = build_selector_context(
         pool,
         company_id,
@@ -741,7 +744,10 @@ mod tests {
             .await
             .unwrap();
 
-        let as_of = Utc::now();
+        let as_of: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let first = build_selector_context(&pool, company_id, task_id, Some("worker-a"), as_of)
             .await
             .unwrap();
@@ -810,7 +816,11 @@ mod tests {
             r#"INSERT INTO company_memory_entries(company_id,scope,title,body,source,entity_type,entity_id,created_at,updated_at)
                VALUES($1,'shared','old','OLD_SECRET','test','task',$2,now()-interval '60 days',now()-interval '60 days')"#,
         ).bind(company_id).bind(task_id.to_string()).execute(&pool).await.unwrap();
-        let projection = build_selector_context(&pool, company_id, task_id, None, Utc::now())
+        let as_of: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let projection = build_selector_context(&pool, company_id, task_id, None, as_of)
             .await
             .unwrap();
         let memory = feature(&projection, "memory_provenance");

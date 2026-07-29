@@ -35,7 +35,7 @@ async fn concurrent_two_task_claim_offers_reserve_one_company_slot(pool: PgPool)
         std::path::PathBuf::from("/tmp/hsm-claim-capacity-reservation"),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = super::database_now(&pool).await;
     for (bead_id, task_id) in [
         ("hsm-capacity-first", first_task),
         ("hsm-capacity-second", second_task),
@@ -220,7 +220,7 @@ async fn eligibility_evaluation_has_no_outbox_or_refusal_effects(pool: PgPool) {
         std::path::PathBuf::from("/tmp/hsm-claim-eligibility-pure"),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = super::database_now(&pool).await;
     let (evidence_status, evidence) = bead_evidence_request(
         state,
         company_id,
@@ -352,7 +352,7 @@ async fn ready_claim_fence_fixture(
         std::path::PathBuf::from(format!("/tmp/{slug}")),
         Some(pool.clone()),
     );
-    let now = Utc::now();
+    let now = super::database_now(&pool).await;
     let (status, body) = bead_evidence_request(
         state.clone(),
         company_id,
@@ -471,7 +471,7 @@ async fn concurrent_different_claim_keys_leave_exactly_one_live_operation(pool: 
 async fn token_expiring_after_eligibility_cannot_create_outbox_effect(pool: PgPool) {
     let token = "hsmp_expiring_claim_fence";
     let bead_id = "hsm-expiring-claim-fence";
-    let expires_at = Utc::now() + chrono::Duration::seconds(3);
+    let expires_at = super::database_now(&pool).await + chrono::Duration::seconds(3);
     let (state, company_id, task_id, _, _) = ready_claim_fence_fixture(
         &pool,
         "expiring-claim-fence",
@@ -575,8 +575,9 @@ async fn expired_offer_deadline_cannot_create_outbox_effect(pool: PgPool) {
             actor: "claim-fence-worker",
             principal_token_id,
             principal_id: agent_id,
+            principal_token: None,
             selection_decision_id: None,
-            not_after: Some(Utc::now() - chrono::Duration::seconds(1)),
+            not_after: Some(super::database_now(&pool).await - chrono::Duration::seconds(1)),
         },
     )
     .await;
@@ -620,7 +621,7 @@ async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(
         .execute(&mut *receipt_lock)
         .await
         .unwrap();
-    let not_after = Utc::now() + chrono::Duration::seconds(2);
+    let not_after = super::database_now(&pool).await + chrono::Duration::seconds(2);
     let mut claim_tx = pool.begin().await.unwrap();
     let claim = prepare_claim_tx(
         &mut claim_tx,
@@ -632,6 +633,7 @@ async fn deadline_crossing_at_database_insert_is_refused_without_orphan_receipt(
             actor: "claim-fence-worker",
             principal_token_id,
             principal_id: agent_id,
+            principal_token: None,
             selection_decision_id: None,
             not_after: Some(not_after),
         },
@@ -707,7 +709,7 @@ async fn successful_offer_effect_uses_wall_clock_creation_time(pool: PgPool) {
     let bead_id = "hsm-wall-clock-offer-fence";
     let (_state, company_id, task_id, principal_token_id, agent_id) =
         ready_claim_fence_fixture(&pool, "wall-clock-offer-fence", bead_id, token, None).await;
-    let not_after = Utc::now() + chrono::Duration::hours(1);
+    let not_after = super::database_now(&pool).await + chrono::Duration::hours(1);
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_sleep(0.1)")
         .execute(&mut *tx)
@@ -723,6 +725,7 @@ async fn successful_offer_effect_uses_wall_clock_creation_time(pool: PgPool) {
             actor: "claim-fence-worker",
             principal_token_id,
             principal_id: agent_id,
+            principal_token: None,
             selection_decision_id: None,
             not_after: Some(not_after),
         },

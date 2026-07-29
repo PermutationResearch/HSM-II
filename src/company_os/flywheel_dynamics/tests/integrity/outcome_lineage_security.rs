@@ -3,7 +3,9 @@
 use super::*;
 use sqlx::postgres::PgPoolOptions;
 
-use super::outcome_lineage::{applied_claim, company_task, definitive_success, outcome_detail};
+use super::outcome_lineage::{
+    applied_claim, company_task, database_now, definitive_success, outcome_detail,
+};
 
 async fn runtime_role_pool(pool: &PgPool) -> PgPool {
     PgPoolOptions::new()
@@ -54,7 +56,7 @@ async fn production_runtime_role_binds_and_reads_tenant_lineage(pool: PgPool) {
         task_id,
         "bead-runtime-role",
         "runtime-role-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("runtime-role"),
     )
     .await;
@@ -122,7 +124,13 @@ async fn failed_offer_capture_remains_an_explicit_censored_decision(pool: PgPool
     .await
     .unwrap();
     assert_eq!((decisions, offers), (1, 0));
-    let detail = outcome_detail(&pool, company_id, "offer-capture-fault", Utc::now()).await;
+    let detail = outcome_detail(
+        &pool,
+        company_id,
+        "offer-capture-fault",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!(
         (detail.0.as_str(), detail.1.as_str(), detail.2, detail.3),
         (
@@ -246,7 +254,7 @@ async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authorit
         claim_task,
         "bead-fault-claim",
         "fault-claim-operation",
-        Utc::now(),
+        database_now(&pool).await,
         Some("fault-claim"),
     )
     .await;
@@ -290,7 +298,7 @@ async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authorit
         terminal_task,
         terminal_bead,
         "fault-terminal-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("fault-terminal"),
     )
     .await;
@@ -342,7 +350,7 @@ async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authorit
         reopen_task,
         reopen_bead,
         "fault-reopen-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("fault-reopen"),
     )
     .await;
@@ -374,7 +382,13 @@ async fn broken_analytics_storage_never_blocks_claim_terminal_or_reopen_authorit
             .await
             .unwrap();
     assert_eq!(reopened, "open");
-    let lost_capture = outcome_detail(&pool, reopen_company, "fault-reopen", Utc::now()).await;
+    let lost_capture = outcome_detail(
+        &pool,
+        reopen_company,
+        "fault-reopen",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!(
         (lost_capture.0.as_str(), lost_capture.2, lost_capture.3),
         ("reopened", None, false),
@@ -398,7 +412,7 @@ async fn exact_receipt_mismatch_or_broken_prefix_is_never_scorable(pool: PgPool)
         task_id,
         bead_id,
         "receipt-integrity-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("receipt-integrity"),
     )
     .await;
@@ -426,7 +440,13 @@ async fn exact_receipt_mismatch_or_broken_prefix_is_never_scorable(pool: PgPool)
     .execute(&pool)
     .await
     .unwrap();
-    let mismatch = outcome_detail(&pool, company_id, "receipt-integrity", Utc::now()).await;
+    let mismatch = outcome_detail(
+        &pool,
+        company_id,
+        "receipt-integrity",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!((mismatch.0.as_str(), mismatch.2), ("ambiguous", None));
 
     sqlx::query(
@@ -452,7 +472,13 @@ async fn exact_receipt_mismatch_or_broken_prefix_is_never_scorable(pool: PgPool)
         .execute(&pool)
         .await
         .unwrap();
-    let broken_prefix = outcome_detail(&pool, company_id, "receipt-integrity", Utc::now()).await;
+    let broken_prefix = outcome_detail(
+        &pool,
+        company_id,
+        "receipt-integrity",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!(
         (broken_prefix.0.as_str(), broken_prefix.2),
         ("ambiguous", None)
@@ -475,12 +501,12 @@ async fn later_receipt_append_cannot_change_historical_scoreability(pool: PgPool
         task_id,
         bead_id,
         "receipt-prefix-claim",
-        Utc::now(),
+        database_now(&pool).await,
         Some("receipt-prefix"),
     )
     .await;
     definitive_success(&pool, company_id, task_id, bead_id, "receipt-prefix-close").await;
-    let as_of = Utc::now();
+    let as_of = database_now(&pool).await;
     let before = outcome_detail(&pool, company_id, "receipt-prefix", as_of).await;
     assert_eq!((before.0.as_str(), before.2), ("mature", Some(1.0)));
 
@@ -533,7 +559,13 @@ async fn later_receipt_append_cannot_change_historical_scoreability(pool: PgPool
     .unwrap();
 
     let historical = outcome_detail(&pool, company_id, "receipt-prefix", as_of).await;
-    let current = outcome_detail(&pool, company_id, "receipt-prefix", Utc::now()).await;
+    let current = outcome_detail(
+        &pool,
+        company_id,
+        "receipt-prefix",
+        database_now(&pool).await,
+    )
+    .await;
     assert_eq!(historical, before);
     assert_eq!((current.0.as_str(), current.2), ("mature", Some(1.0)));
 }

@@ -567,6 +567,24 @@ for (const path of shadowEvaluationAuthorityConsumers) {
   }
 }
 
+// The near-tie canary may choose an advisory selection inside the immutable
+// safe slate, but it must never become an input to downstream authority. Every
+// claim/admission/execution/promotion lane independently re-attests canonical
+// state and remains unaware of the canary control ledger.
+const canaryForbiddenAuthorityConsumers = [
+  "crates/company-os-core/src/task_admission.rs",
+  "src/company_os/claim_preparation.rs",
+  "src/company_os/bead_outbox.rs",
+  "src/company_os/trace_skill_promotion.rs",
+  "src/company_os/extension_host_dispatch.rs",
+];
+for (const path of canaryForbiddenAuthorityConsumers) {
+  const source = readFileSync(join(root, path), "utf8").split("#[cfg(test)]", 1)[0];
+  if (/exploration_canary|randomized_canary|near_tie_canary|canary_controls/.test(source)) {
+    failures.push(`exploration canary feeds downstream authority surface ${path}`);
+  }
+}
+
 // Gate 6/7 shrink-only ratchet. These are the remaining canonical composition
 // edges to the historical EnhancedPersonalAgent loop. New files and growth are
 // forbidden while the recorded callers migrate onto the small agent crates.
