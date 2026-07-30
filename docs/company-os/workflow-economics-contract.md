@@ -184,3 +184,61 @@ The calculator and integration beads must make every output carry:
 - refusal or threshold status when applicable.
 
 An answer without this receipt can be conversational guidance, but it cannot be presented as an authoritative Company OS economics result.
+
+## Measured capacity and failure behavior (6jr.10)
+
+Measured on 2026-07-29 against local PostgreSQL by
+`workflow_economics::evidence::tests::snapshot_capacity_holds_at_realistic_event_volume`:
+
+- 4,003 window events (2,001 attempted runs; one settled terminal receipt):
+  first snapshot materialization **53 ms**, cached replay of the identical
+  request **3 ms**. Counts stay exact at volume — attempts never inflate
+  `successful_runs`, `terminal_runs`, or `outcome_source_count`.
+- Failure behavior at and beyond capacity: identical requests serialize on a
+  per-request-digest advisory lock, so concurrent duplicates wait and then read
+  the persisted row instead of re-aggregating; a replay always returns the
+  original `snapshot_id` and `evidence_digest`. Memory scales linearly with
+  window events (rows are loaded once per first materialization). Refusal
+  semantics (`WorkflowNotFound`, validation errors) are unchanged by volume.
+- The regression bound in the test is deliberately loose (60 s build,
+  replay must not re-aggregate); it exists to catch pathological regressions,
+  not to assert the measured numbers.
+
+## Rollback notes (6jr.10)
+
+- The four economics migrations (`20260729020000`–`20260729050000`) are
+  append-only ledgers plus RLS policies; they hold no execution authority and
+  can remain in place while the surfaces are rolled back.
+- Backend rollback: revert commit `dc616d9` (module `workflow_economics`,
+  `scenario_lab::economics{,_conversation}`, AgentChat economics lanes). The
+  generic Scenario Lab run path does not depend on the economics modules.
+- Console rollback: revert commit `205135f`; the scenarios page then renders
+  the generic proof view for every run, including persisted economics runs.
+- Persisted economics runs, snapshots, and receipts remain queryable after
+  either rollback; nothing rewrites or deletes them (append-only, RLS-scoped).
+
+## Database-layer evidence guards (6jr.10 review hardening)
+
+- `recorded_at` integrity (migration `20260730030000`): every economics
+  evidence ledger refuses future-dated `recorded_at` via trigger; tables with
+  an `occurred_at` enforce `occurred_at <= recorded_at`; and the runtime
+  role's INSERT grant is column-restricted to exclude `recorded_at`, so
+  runtime writers always receive the server clock and cannot back-date into an
+  already-observed as-of window. Historical backfill is owner-only and
+  auditable.
+- Snapshot grounding (migration `20260730040000`): inserts into
+  `company_workflow_economics_snapshots` are validated against the
+  source-guarded run-event ledger inside the transaction — aggregate counts
+  are recomputed, every outcome lineage element must ground to a real terminal
+  event, and every spend lineage element must ground to a real settled spend
+  link. An internally digest-consistent but fabricated snapshot is refused
+  with SQLSTATE 23514. If the Rust aggregation ever diverges from this guard,
+  inserts fail closed rather than accepting unverified evidence.
+- Provenance quarantine (scenario API): caller-supplied contracts have
+  `observed`/`derived` provenance kept only where the server can verify the
+  claim against the cited snapshot (volume = attempted runs; spend =
+  snapshot-derived per-workflow attribution, shared with the conversational
+  resolver). Everything else is persisted as `operator_supplied` with
+  confidence capped at `high`; a snapshot-bound claim that contradicts the
+  snapshot is refused. `llm*` source types can never ground an economics
+  input.

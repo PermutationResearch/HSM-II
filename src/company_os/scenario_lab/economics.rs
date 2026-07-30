@@ -1,6 +1,7 @@
 //! Typed Workflow Economics method for the existing Scenario Lab runner.
 
 use super::{db_err, Json, StatusCode};
+use crate::company_os::workflow_economics::calculator::fixed_decimal::{FixedDecimal, Rounding};
 use crate::company_os::workflow_economics::calculator::{
     calculate, CalculatorRefusal, CalculatorRequest,
 };
@@ -12,8 +13,8 @@ use crate::company_os::workflow_economics::sensitivity::{
     SensitivityRequest,
 };
 use crate::company_os::workflow_economics::{
-    CalculationReceipt, CompletenessGrade, ContractRefusal, EvidenceValue,
-    WorkflowEconomicsContract, FORMULA_VERSION,
+    CalculationReceipt, CompletenessGrade, Confidence, ContractRefusal, EconomicInput,
+    EvidenceValue, Metric, ProvenanceClass, WorkflowEconomicsContract, FORMULA_VERSION,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -345,6 +346,38 @@ pub(super) async fn prepare_analysis_tx(
             None,
         ));
     }
+    // Trust boundary: quarantine caller-claimed provenance before anything is
+    // graded, calculated, or persisted, and re-assess the sanitized contract
+    // so completeness reflects server-verifiable evidence only.
+    let specification = match quarantine_caller_provenance(specification, &snapshot) {
+        Ok(sanitized) => sanitized,
+        Err(refusal) => {
+            return Ok(finalize_analysis(
+                specification,
+                Some(&snapshot),
+                assessment.completeness,
+                EconomicsRunStatus::Refused,
+                vec![EconomicsRefusal::Contract { refusal }],
+                None,
+                None,
+            ));
+        }
+    };
+    let specification = &specification;
+    let assessment = match specification.contract.validate() {
+        Ok(assessment) => assessment,
+        Err(refusal) => {
+            return Ok(finalize_analysis(
+                specification,
+                Some(&snapshot),
+                CompletenessGrade::Insufficient,
+                EconomicsRunStatus::Refused,
+                vec![EconomicsRefusal::Contract { refusal }],
+                None,
+                None,
+            ));
+        }
+    };
     if !assessment.missing_or_unknown.is_empty() {
         return Ok(finalize_analysis(
             specification,
@@ -419,6 +452,123 @@ pub(super) async fn prepare_analysis_tx(
         Some(calculator),
         sensitivity,
     ))
+}
+
+/// The one server-verifiable observed volume for a cited snapshot. Shared with
+/// the conversational resolver so a caller-claimed observed volume is checked
+/// against exactly the value the server itself would derive.
+pub(super) fn snapshot_observed_volume(snapshot: &WorkflowEvidenceSnapshot) -> String {
+    snapshot.evidence.attempted_runs.to_string()
+}
+
+/// The one server-verifiable derived spend-per-workflow for a cited snapshot,
+/// or `None` when the snapshot's spend attribution cannot support a derived
+/// claim. Shared with the conversational resolver for the same reason as
+/// [`snapshot_observed_volume`].
+pub(super) fn snapshot_derived_spend(snapshot: &WorkflowEvidenceSnapshot) -> Option<String> {
+    if snapshot.evidence.attempted_runs == 0
+        || snapshot.evidence.spend.is_empty()
+        || snapshot.quality.unresolved_spend_count > 0
+        || snapshot.quality.mixed_unit_spend_count > 0
+        || snapshot.quality.source_digest_mismatch_count > 0
+    {
+        return None;
+    }
+    let mut total = FixedDecimal::ZERO;
+    for spend in &snapshot.evidence.spend {
+        if !spend
+            .currency
+            .eq_ignore_ascii_case(&snapshot.reporting_currency)
+        {
+            return None;
+        }
+        total = total
+            .checked_add(FixedDecimal::parse(&spend.amount)?)
+            .ok()?;
+    }
+    total
+        .checked_div(
+            FixedDecimal::from_u64(snapshot.evidence.attempted_runs),
+            6,
+            Rounding::HalfEven,
+        )
+        .ok()
+        .map(|value| value.canonical_string())
+}
+
+/// Persistence trust boundary for caller-supplied contracts (6jr.10 review
+/// finding I-3): `observed`/`derived` provenance and `verified` confidence are
+/// kept only when this server can verify the claim against the cited snapshot.
+/// Every other claim is quarantined to operator-supplied authority, and a
+/// value that contradicts its claimed snapshot source is refused outright, so
+/// a persisted `complete_observed` grade always reflects server-verifiable
+/// evidence rather than caller assertion.
+fn quarantine_caller_provenance(
+    specification: &WorkflowEconomicsScenarioSpec,
+    snapshot: &WorkflowEvidenceSnapshot,
+) -> Result<WorkflowEconomicsScenarioSpec, ContractRefusal> {
+    let mut sanitized = specification.clone();
+    let snapshot_source = snapshot.snapshot_id.to_string();
+    for input in &mut sanitized.contract.inputs {
+        let quarantine = |input: &mut EconomicInput| {
+            input.source.provenance = ProvenanceClass::OperatorSupplied;
+            input.source.derivation = None;
+            if input.confidence == Confidence::Verified {
+                input.confidence = Confidence::High;
+            }
+        };
+        match input.source.provenance {
+            ProvenanceClass::Observed => {
+                let snapshot_bound = input.source.source_type == "workflow_evidence_snapshot"
+                    && input.source.source_id == snapshot_source
+                    && input.metric == Metric::WorkflowVolume;
+                if snapshot_bound {
+                    let expected = snapshot_observed_volume(snapshot);
+                    let matches = matches!(
+                        &input.value,
+                        EvidenceValue::Known { decimal } if *decimal == expected
+                    );
+                    if !matches {
+                        return Err(ContractRefusal::InvalidSource {
+                            metric: input.metric.clone(),
+                            detail: "claimed observed volume does not match the cited snapshot"
+                                .into(),
+                        });
+                    }
+                } else {
+                    quarantine(input);
+                }
+            }
+            ProvenanceClass::Derived => {
+                let spend_bound = input.source.source_type == "workflow_evidence_snapshot_spend"
+                    && input.source.source_id == snapshot_source
+                    && input.metric == Metric::VariableCostPerWorkflow;
+                if spend_bound {
+                    let expected = snapshot_derived_spend(snapshot);
+                    let matches = matches!(
+                        (&input.value, &expected),
+                        (EvidenceValue::Known { decimal }, Some(value)) if decimal == value
+                    );
+                    if !matches {
+                        return Err(ContractRefusal::InvalidSource {
+                            metric: input.metric.clone(),
+                            detail:
+                                "claimed derived spend does not match the cited snapshot's attribution"
+                                    .into(),
+                        });
+                    }
+                } else {
+                    quarantine(input);
+                }
+            }
+            ProvenanceClass::OperatorSupplied | ProvenanceClass::Estimated => {
+                if input.confidence == Confidence::Verified {
+                    input.confidence = Confidence::High;
+                }
+            }
+        }
+    }
+    Ok(sanitized)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -573,8 +723,7 @@ mod tests {
         run_existing_scenario, run_new_scenario, ScenarioRequest,
     };
     use crate::company_os::workflow_economics::evidence::{
-        snapshot_digests, EvidenceSnapshotRequest, OutcomeLineage, SnapshotEvidence,
-        SnapshotQuality,
+        materialize_evidence_snapshot, EvidenceSnapshotRequest,
     };
     use crate::company_os::workflow_economics::{
         CohortDefinition, Confidence, EconomicInput, EvidenceSource, Metric, ObservationWindow,
@@ -647,6 +796,22 @@ mod tests {
         as_of: DateTime<Utc>,
         successful_runs: u64,
     ) -> WorkflowEvidenceSnapshot {
+        // The grounding trigger (migration 20260730040000) refuses fabricated
+        // snapshots, so seed real settled runs and materialize through the
+        // production path instead of minting evidence.
+        use crate::company_os::workflow_economics::evidence::test_support;
+        for index in 0..successful_runs {
+            let sequence = test_support::next_lineage_sequence(pool, company_id).await;
+            test_support::seed_settled_workflow_run(
+                pool,
+                company_id,
+                workflow_id,
+                "v3",
+                sequence,
+                ts(20) + chrono::Duration::seconds(index as i64),
+            )
+            .await;
+        }
         let request = EvidenceSnapshotRequest {
             company_id,
             workflow_key: "invoice_reconciliation".into(),
@@ -657,84 +822,10 @@ mod tests {
             cohort_key: "completed".into(),
             reporting_currency: "USD".into(),
         };
-        let outcomes = (0..successful_runs)
-            .map(|index| OutcomeLineage {
-                event_id: Uuid::new_v4(),
-                task_id: Uuid::new_v4(),
-                run_id: Uuid::new_v4(),
-                terminal_generation: 1,
-                outcome: "success".into(),
-                outcome_code: "settled_success".into(),
-                source_table: "company_terminal_receipts".into(),
-                source_id: Uuid::new_v4(),
-                source_digest: format!("{:064x}", index + 1),
-                occurred_at: ts(20),
-                reconciled: false,
-            })
-            .collect::<Vec<_>>();
-        let evidence = SnapshotEvidence {
-            admitted_runs: successful_runs,
-            attempted_runs: successful_runs,
-            terminal_runs: successful_runs,
-            successful_runs,
-            failed_runs: 0,
-            cancelled_runs: 0,
-            retried_runs: 0,
-            recovered_runs: 0,
-            reconciled_runs: 0,
-            reopened_generations: 0,
-            censored_runs: 0,
-            outcomes,
-            spend: vec![],
-        };
-        let quality = SnapshotQuality {
-            latest_source_at: Some(ts(20)),
-            outcome_source_count: successful_runs,
-            spend_source_count: 0,
-            exclusions: vec![],
-            unresolved_spend_count: 0,
-            mixed_unit_spend_count: 0,
-            source_digest_mismatch_count: 0,
-        };
-        let (request_digest, evidence_digest) = snapshot_digests(&request, &evidence, &quality);
-        let snapshot_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO company_workflow_economics_snapshots(
-                   id,company_id,workflow_id,workflow_version,starts_at,ends_at,as_of,
-                   cohort_key,reporting_currency,request_digest,evidence_digest,evidence,quality)
-               VALUES($1,$2,$3,'v3',$4,$5,$6,'completed','USD',$7,$8,$9,$10)"#,
-        )
-        .bind(snapshot_id)
-        .bind(company_id)
-        .bind(workflow_id)
-        .bind(request.starts_at)
-        .bind(request.ends_at)
-        .bind(request.as_of)
-        .bind(&request_digest)
-        .bind(&evidence_digest)
-        .bind(SqlxJson(&evidence))
-        .bind(SqlxJson(&quality))
-        .execute(pool)
-        .await
-        .unwrap();
-        WorkflowEvidenceSnapshot {
-            snapshot_id,
-            company_id,
-            workflow_id,
-            workflow_key: request.workflow_key,
-            workflow_version: request.workflow_version,
-            starts_at: request.starts_at,
-            ends_at: request.ends_at,
-            as_of: request.as_of,
-            cohort_key: request.cohort_key,
-            reporting_currency: request.reporting_currency,
-            request_digest,
-            evidence_digest,
-            evidence,
-            quality,
-        }
+        materialize_evidence_snapshot(pool, &request)
+            .await
+            .expect("seeded snapshot materializes")
     }
-
     fn known(metric: Metric, decimal: &str, unit: Unit, source_id: &str) -> EconomicInput {
         EconomicInput {
             metric,
@@ -964,7 +1055,20 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(agent_runs, 0);
+        // The seeded evidence lineage legitimately contains settled agent runs;
+        // the scenario/economics path itself must not have created any more,
+        // and must never create approvals.
+        let seeded_runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND status='success' AND finished_at IS NOT NULL",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            agent_runs, seeded_runs,
+            "economics runs must not create execution runs"
+        );
         assert_eq!(approvals, 0);
     }
 
@@ -1102,5 +1206,85 @@ mod tests {
         assert_eq!(visible_a, 3);
         assert_eq!(visible_b, 0);
         runtime.rollback().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stolen_snapshot_citation_and_future_evidence_are_refused(pool: PgPool) {
+        let company_a = insert_company(&pool, "lineage-a").await;
+        let company_b = insert_company(&pool, "lineage-b").await;
+        let workflow_a = insert_workflow(&pool, company_a, "invoice_reconciliation").await;
+        let workflow_b = insert_workflow(&pool, company_b, "invoice_reconciliation").await;
+        let snapshot_a = persist_snapshot(&pool, company_a, workflow_a, ts(29), 1).await;
+        let snapshot_b = persist_snapshot(&pool, company_b, workflow_b, ts(29), 1).await;
+        let auth_a = headers(&pool, company_a, "lineage-a").await;
+        let state = ConsoleState::new(
+            PathBuf::from("/tmp/hsm-scenario-economics-lineage"),
+            Some(pool.clone()),
+        );
+
+        // Lineage attack: company A's own identity citing company B's snapshot
+        // id and digest. The tenant-scoped snapshot load must not find it, and
+        // the refusal must persist without any calculator output.
+        let stolen = specification(company_a, &snapshot_b);
+        let refused_citation = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            auth_a.clone(),
+            Json(body(stolen)),
+        )
+        .await
+        .expect("a stolen snapshot citation is a persisted refusal")
+        .1
+         .0;
+        assert_eq!(refused_citation["run"]["status"], "refused");
+        assert_eq!(
+            refused_citation["run"]["workflow_economics"]["refusals"][0]["code"],
+            "snapshot_not_found"
+        );
+        assert!(refused_citation["run"]["workflow_economics"]["calculator_output"].is_null());
+
+        // Future-data attack: an input observed after the contract's as-of
+        // boundary must be refused by the typed contract, not silently used.
+        let mut future = specification(company_a, &snapshot_a);
+        let value = future
+            .contract
+            .inputs
+            .iter_mut()
+            .find(|input| input.metric == Metric::CustomerValuePerWorkflow)
+            .unwrap();
+        value.as_of = ts(30);
+        let refused_future = run_new_scenario(
+            State(state.clone()),
+            Path(company_a),
+            auth_a.clone(),
+            Json(body(future)),
+        )
+        .await
+        .expect("future-dated evidence is a persisted refusal")
+        .1
+         .0;
+        assert_eq!(refused_future["run"]["status"], "refused");
+        let refusal = &refused_future["run"]["workflow_economics"]["refusals"][0];
+        assert_eq!(refusal["code"], "contract");
+        assert_eq!(refusal["refusal"]["code"], "evidence_after_as_of");
+        assert_eq!(
+            refusal["refusal"]["metric"], "customer_value_per_workflow",
+            "the refusal must name the offending metric"
+        );
+        assert!(refused_future["run"]["workflow_economics"]["calculator_output"].is_null());
+
+        // The untouched specification still calculates, proving the refusals
+        // above came from the attacks and not from fixture drift.
+        let completed = run_new_scenario(
+            State(state),
+            Path(company_a),
+            auth_a,
+            Json(body(specification(company_a, &snapshot_a))),
+        )
+        .await
+        .expect("the honest specification still calculates")
+        .1
+         .0;
+        assert_eq!(completed["run"]["status"], "completed");
     }
 }

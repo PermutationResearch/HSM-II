@@ -609,6 +609,231 @@ pub fn canonical_spend_source_digest(
     )
 }
 
+/// Shared live-test seeding for workflow-economics evidence. The snapshot
+/// grounding trigger (migration 20260730040000) refuses fabricated snapshots,
+/// so every test snapshot must be materialized from real, source-guarded
+/// events; this module is the one place tests build that lineage.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use chrono::Duration;
+    use sqlx::PgPool;
+
+    pub(crate) struct SeededRun {
+        pub task_id: Uuid,
+        pub run_id: Uuid,
+        pub agent_id: Uuid,
+        pub terminal_event_id: Uuid,
+    }
+
+    /// Next free per-company sequence usable for both a task display number
+    /// and a terminal-receipt chain position.
+    pub(crate) async fn next_lineage_sequence(pool: &PgPool, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            r#"SELECT greatest(
+                   coalesce((SELECT max(display_number) FROM tasks WHERE company_id=$1),99),
+                   coalesce((SELECT max(sequence) FROM company_terminal_receipts WHERE company_id=$1),99)
+               ) + 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Seeds one settled workflow run under an existing workflow row: task,
+    /// agent, successful agent run, hash-chained terminal receipt, and the
+    /// admitted/attempt_started/terminal_success events. `sequence` must be
+    /// unique per company (it is used for the task display number and the
+    /// receipt chain position).
+    pub(crate) async fn seed_settled_workflow_run(
+        pool: &PgPool,
+        company_id: Uuid,
+        workflow_id: Uuid,
+        workflow_version: &str,
+        sequence: i64,
+        occurred_at: DateTime<Utc>,
+    ) -> SeededRun {
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Economics task','done',$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(sequence)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name) VALUES($1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(format!("worker-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,company_agent_id,status,started_at,finished_at)
+               VALUES($1,$2,$3,'success',$4,$4) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(agent_id)
+        .bind(occurred_at)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let previous_hash: String = sqlx::query_scalar(
+            "SELECT coalesce((SELECT receipt_hash FROM company_terminal_receipts WHERE company_id=$1 AND sequence=$2-1),repeat('0',64))",
+        )
+        .bind(company_id)
+        .bind(sequence)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let receipt_id = Uuid::new_v4();
+        let receipt_hash: String = sqlx::query_scalar(
+            r#"SELECT company_terminal_receipt_hash(
+                   $1,$2,$3,$4,$5,1,'done','terminal_settled',$6,'{}'::jsonb)"#,
+        )
+        .bind(receipt_id)
+        .bind(company_id)
+        .bind(sequence)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(&previous_hash)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_terminal_receipts(
+                   id,company_id,sequence,task_id,run_id,terminal_generation,
+                   terminal_state,receipt_kind,previous_hash,receipt_hash,payload,created_at)
+               VALUES($1,$2,$3,$4,$5,1,'done','terminal_settled',$6,$7,'{}'::jsonb,$8)"#,
+        )
+        .bind(receipt_id)
+        .bind(company_id)
+        .bind(sequence)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(&previous_hash)
+        .bind(&receipt_hash)
+        .bind(occurred_at + Duration::seconds(2))
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut terminal_event_id = Uuid::nil();
+        for (kind, offset, outcome, source_table, source_id, source_digest) in [
+            (
+                "admitted",
+                0_i64,
+                None,
+                "agent_runs",
+                run_id,
+                "a".repeat(64),
+            ),
+            (
+                "attempt_started",
+                1_i64,
+                None,
+                "agent_runs",
+                run_id,
+                "a".repeat(64),
+            ),
+            (
+                "terminal_success",
+                2_i64,
+                Some("settled_success"),
+                "company_terminal_receipts",
+                receipt_id,
+                receipt_hash.clone(),
+            ),
+        ] {
+            let event_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO company_workflow_economics_run_events(
+                       company_id,workflow_id,workflow_version,task_id,run_id,
+                       terminal_generation,event_kind,outcome_code,source_table,
+                       source_id,source_digest,idempotency_key,occurred_at,recorded_at)
+                   VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$12) RETURNING id"#,
+            )
+            .bind(company_id)
+            .bind(workflow_id)
+            .bind(workflow_version)
+            .bind(task_id)
+            .bind(run_id)
+            .bind(kind)
+            .bind(outcome)
+            .bind(source_table)
+            .bind(source_id)
+            .bind(source_digest)
+            .bind(format!("{run_id}:{kind}"))
+            .bind(occurred_at + Duration::seconds(offset))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if kind == "terminal_success" {
+                terminal_event_id = event_id;
+            }
+        }
+        SeededRun {
+            task_id,
+            run_id,
+            agent_id,
+            terminal_event_id,
+        }
+    }
+
+    /// Links one settled spend event to a seeded run's terminal event with a
+    /// canonical source digest, so snapshot spend lineage grounds to reality.
+    pub(crate) async fn seed_spend_link(
+        pool: &PgPool,
+        company_id: Uuid,
+        run: &SeededRun,
+        amount: &str,
+        unit: &str,
+        occurred_at: DateTime<Utc>,
+    ) -> Uuid {
+        let spend_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO spend_events(
+                   company_id,task_id,company_agent_id,agent_ref,kind,amount,unit,created_at)
+               VALUES($1,$2,$3,'worker','llm',$4::numeric,$5,$6) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(run.task_id)
+        .bind(run.agent_id)
+        .bind(amount)
+        .bind(unit)
+        .bind(occurred_at)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let digest = canonical_spend_source_digest(
+            company_id,
+            spend_id,
+            Some(run.task_id),
+            Some(run.agent_id),
+            "llm",
+            amount,
+            unit,
+            occurred_at,
+        );
+        sqlx::query(
+            r#"INSERT INTO company_workflow_economics_spend_links(
+                   company_id,run_event_id,spend_event_id,source_digest,
+                   idempotency_key,occurred_at,recorded_at)
+               VALUES($1,$2,$3,$4,$5,$6,$6)"#,
+        )
+        .bind(company_id)
+        .bind(run.terminal_event_id)
+        .bind(spend_id)
+        .bind(digest)
+        .bind(format!("spend:{spend_id}"))
+        .bind(occurred_at)
+        .execute(pool)
+        .await
+        .unwrap();
+        spend_id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -968,5 +1193,262 @@ mod tests {
         .execute(&pool)
         .await;
         assert!(cross_tenant_link.is_err());
+    }
+
+    /// Capacity proof for hsm-scenario-lab-workflow-economics-6jr.10: the
+    /// snapshot stays exact and responsive at a realistic event volume, and a
+    /// replay of the same request is served from the persisted row instead of
+    /// re-aggregating. The measured timings are printed so the bead can record
+    /// the observed capacity; the asserted bounds are deliberately loose upper
+    /// limits that only fail on a pathological regression.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn snapshot_capacity_holds_at_realistic_event_volume(pool: PgPool) {
+        let company = insert_company(&pool, "capacity").await;
+        let base = Utc::now() - Duration::days(3);
+        let (workflow_id, task_id, _run_id, agent_id) =
+            insert_fixture(&pool, company, "capacity", base).await;
+
+        // 2,000 additional attempted runs, each with an admitted and an
+        // attempt_started event: 4,001 window events beside the fixture's
+        // single settled terminal receipt.
+        const EXTRA_RUNS: i64 = 2_000;
+        sqlx::query(
+            r#"WITH new_runs AS (
+                   INSERT INTO agent_runs(company_id,task_id,company_agent_id,status,started_at,finished_at)
+                   SELECT $1,$2,$3,'error',$4 + make_interval(secs => g),$4 + make_interval(secs => g + 30)
+                   FROM generate_series(1,$5) g
+                   RETURNING id,started_at
+               )
+               INSERT INTO company_workflow_economics_run_events(
+                   company_id,workflow_id,workflow_version,task_id,run_id,
+                   terminal_generation,event_kind,outcome_code,source_table,
+                   source_id,source_digest,idempotency_key,occurred_at,recorded_at)
+               SELECT $1,$6,'v1',$2,new_runs.id,1,events.kind,NULL,'agent_runs',
+                      new_runs.id,repeat('a',64),new_runs.id::text||':'||events.kind,
+                      new_runs.started_at + make_interval(secs => events.offset_s),
+                      new_runs.started_at + make_interval(secs => events.offset_s)
+               FROM new_runs
+               CROSS JOIN (VALUES ('admitted',0),('attempt_started',1)) AS events(kind,offset_s)"#,
+        )
+        .bind(company)
+        .bind(task_id)
+        .bind(agent_id)
+        .bind(base)
+        .bind(EXTRA_RUNS)
+        .bind(workflow_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let request = EvidenceSnapshotRequest {
+            company_id: company,
+            workflow_key: "capacity".into(),
+            workflow_version: "v1".into(),
+            starts_at: base - Duration::hours(1),
+            ends_at: base + Duration::days(1),
+            as_of: base + Duration::days(2),
+            cohort_key: "completed".into(),
+            reporting_currency: "USD".into(),
+        };
+
+        let build_started = std::time::Instant::now();
+        let first = materialize_evidence_snapshot(&pool, &request)
+            .await
+            .unwrap();
+        let build_elapsed = build_started.elapsed();
+
+        // Exactness does not degrade with volume: every attempted run is
+        // counted and the single settled success is not inflated.
+        assert_eq!(first.evidence.attempted_runs, (EXTRA_RUNS as u64) + 1);
+        assert_eq!(first.evidence.admitted_runs, (EXTRA_RUNS as u64) + 1);
+        assert_eq!(first.evidence.successful_runs, 1);
+        assert_eq!(first.evidence.terminal_runs, 1);
+        assert_eq!(
+            first.quality.outcome_source_count, 1,
+            "only the settled terminal receipt is an outcome source; attempts must not inflate it"
+        );
+
+        let replay_started = std::time::Instant::now();
+        let replay = materialize_evidence_snapshot(&pool, &request)
+            .await
+            .unwrap();
+        let replay_elapsed = replay_started.elapsed();
+        assert_eq!(replay.snapshot_id, first.snapshot_id);
+        assert_eq!(replay.evidence_digest, first.evidence_digest);
+
+        eprintln!(
+            "capacity: {} events -> first build {} ms, cached replay {} ms",
+            (2 * EXTRA_RUNS) + 3,
+            build_elapsed.as_millis(),
+            replay_elapsed.as_millis()
+        );
+        assert!(
+            build_elapsed < std::time::Duration::from_secs(60),
+            "snapshot build exceeded the pathological-regression bound: {build_elapsed:?}"
+        );
+        // The snapshot-id equality above is the real caching proof (a
+        // re-aggregation would collide on the unique request digest); this
+        // bound only catches a pathological regression without flaking on CI
+        // I/O stalls.
+        assert!(
+            replay_elapsed < std::time::Duration::from_secs(5),
+            "cached replay took implausibly long: {replay_elapsed:?}"
+        );
+    }
+
+    /// Negative proofs for the 6jr.10 database-layer guards: a fabricated
+    /// snapshot is refused even when internally digest-consistent, and the
+    /// runtime role can neither supply recorded_at nor future-date it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn forged_snapshots_and_backdated_recording_are_refused(pool: PgPool) {
+        let company = insert_company(&pool, "forgery").await;
+        let base = Utc::now() - Duration::days(3);
+        let (workflow_id, task_id, run_id, agent_id) =
+            insert_fixture(&pool, company, "forgery", base).await;
+
+        // Forgery: counts inflated to 100 successes with digests recomputed to
+        // be internally consistent. The grounding trigger must refuse it.
+        let request = EvidenceSnapshotRequest {
+            company_id: company,
+            workflow_key: "forgery".into(),
+            workflow_version: "v1".into(),
+            starts_at: base - Duration::hours(1),
+            ends_at: base + Duration::days(1),
+            as_of: base + Duration::days(2),
+            cohort_key: "completed".into(),
+            reporting_currency: "USD".into(),
+        };
+        let outcomes = (0..100_u64)
+            .map(|index| OutcomeLineage {
+                event_id: Uuid::new_v4(),
+                task_id: Uuid::new_v4(),
+                run_id: Uuid::new_v4(),
+                terminal_generation: 1,
+                outcome: "success".into(),
+                outcome_code: "settled_success".into(),
+                source_table: "company_terminal_receipts".into(),
+                source_id: Uuid::new_v4(),
+                source_digest: format!("{:064x}", index + 1),
+                occurred_at: base,
+                reconciled: false,
+            })
+            .collect::<Vec<_>>();
+        let evidence = SnapshotEvidence {
+            admitted_runs: 100,
+            attempted_runs: 100,
+            terminal_runs: 100,
+            successful_runs: 100,
+            failed_runs: 0,
+            cancelled_runs: 0,
+            retried_runs: 0,
+            recovered_runs: 0,
+            reconciled_runs: 0,
+            reopened_generations: 0,
+            censored_runs: 0,
+            outcomes,
+            spend: vec![],
+        };
+        let quality = SnapshotQuality {
+            latest_source_at: Some(base),
+            outcome_source_count: 100,
+            spend_source_count: 0,
+            exclusions: vec![],
+            unresolved_spend_count: 0,
+            mixed_unit_spend_count: 0,
+            source_digest_mismatch_count: 0,
+        };
+        let (request_digest, evidence_digest) = snapshot_digests(&request, &evidence, &quality);
+        let forged = sqlx::query(
+            r#"INSERT INTO company_workflow_economics_snapshots(
+                   id,company_id,workflow_id,workflow_version,starts_at,ends_at,as_of,
+                   cohort_key,reporting_currency,request_digest,evidence_digest,evidence,quality)
+               VALUES($1,$2,$3,'v1',$4,$5,$6,'completed','USD',$7,$8,$9,$10)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company)
+        .bind(workflow_id)
+        .bind(request.starts_at)
+        .bind(request.ends_at)
+        .bind(request.as_of)
+        .bind(&request_digest)
+        .bind(&evidence_digest)
+        .bind(SqlxJson(&evidence))
+        .bind(SqlxJson(&quality))
+        .execute(&pool)
+        .await;
+        let error = format!("{:?}", forged.expect_err("forged snapshot must be refused"));
+        assert!(
+            error.contains("do not match the run-event ledger"),
+            "unexpected refusal: {error}"
+        );
+
+        // Future-dating: recorded_at ahead of the clock is refused for every
+        // role by the recorded_at guard trigger.
+        let future = sqlx::query(
+            r#"INSERT INTO company_workflow_economics_run_events(
+                   company_id,workflow_id,workflow_version,task_id,run_id,
+                   terminal_generation,event_kind,outcome_code,source_table,
+                   source_id,source_digest,idempotency_key,occurred_at,recorded_at)
+               VALUES($1,$2,'v1',$3,$4,1,'attempt_started',NULL,'agent_runs',
+                      $4,$5,$6,$7,$8)"#,
+        )
+        .bind(company)
+        .bind(workflow_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind("b".repeat(64))
+        .bind(format!("future:{run_id}"))
+        .bind(base)
+        .bind(Utc::now() + Duration::hours(1))
+        .execute(&pool)
+        .await;
+        let error = format!(
+            "{:?}",
+            future.expect_err("future recorded_at must be refused")
+        );
+        assert!(
+            error.contains("recorded_at may not be in the future"),
+            "unexpected refusal: {error}"
+        );
+
+        // The runtime role cannot supply recorded_at at all: its INSERT grant
+        // is column-restricted, so back-dating is a permission error.
+        let mut runtime = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company)
+            .execute(&mut *runtime)
+            .await
+            .unwrap();
+        let backdated = sqlx::query(
+            r#"INSERT INTO company_workflow_economics_run_events(
+                   company_id,workflow_id,workflow_version,task_id,run_id,
+                   terminal_generation,event_kind,outcome_code,source_table,
+                   source_id,source_digest,idempotency_key,occurred_at,recorded_at)
+               VALUES($1,$2,'v1',$3,$4,1,'attempt_started',NULL,'agent_runs',
+                      $4,$5,$6,$7,$7)"#,
+        )
+        .bind(company)
+        .bind(workflow_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind("c".repeat(64))
+        .bind(format!("backdate:{run_id}"))
+        .bind(base)
+        .execute(&mut *runtime)
+        .await;
+        let error = format!(
+            "{:?}",
+            backdated.expect_err("runtime role must not supply recorded_at")
+        );
+        assert!(
+            error.contains("permission denied"),
+            "unexpected refusal: {error}"
+        );
+        runtime.rollback().await.unwrap();
+        let _ = agent_id;
     }
 }

@@ -467,6 +467,20 @@ fn validate_source(input: &EconomicInput) -> Result<(), ContractRefusal> {
             detail: "source_type and source_id are required".into(),
         });
     }
+    // Mirrors the value/procurement ledgers: an LLM-scored source can never
+    // ground an economics input, regardless of claimed provenance.
+    if input
+        .source
+        .source_type
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("llm")
+    {
+        return Err(ContractRefusal::InvalidSource {
+            metric: input.metric.clone(),
+            detail: "llm-scored sources cannot ground economics evidence".into(),
+        });
+    }
     match (&input.source.provenance, &input.source.derivation) {
         (ProvenanceClass::Derived, Some(derivation))
             if !derivation.formula_version.trim().is_empty()

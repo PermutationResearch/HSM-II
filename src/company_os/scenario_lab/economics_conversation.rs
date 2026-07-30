@@ -7,7 +7,7 @@
 
 use super::economics::{WorkflowEconomicsScenarioSpec, WorkflowEconomicsSensitivitySpec};
 use super::{bad_request, db_err, scenario_governance_tx, verify_company, Json, StatusCode};
-use crate::company_os::workflow_economics::calculator::fixed_decimal::{FixedDecimal, Rounding};
+use crate::company_os::workflow_economics::calculator::fixed_decimal::FixedDecimal;
 use crate::company_os::workflow_economics::evidence::{
     load_evidence_snapshot_by_id_tx, WorkflowEvidenceSnapshot,
 };
@@ -375,7 +375,9 @@ fn assumption_or_observed_volume(
     Ok(EconomicInput {
         metric: Metric::WorkflowVolume,
         value: EvidenceValue::Known {
-            decimal: snapshot.evidence.attempted_runs.to_string(),
+            // Shared with the raw-API provenance quarantine so an observed
+            // claim is always checked against exactly this derivation.
+            decimal: super::economics::snapshot_observed_volume(snapshot),
         },
         unit: Unit::Count {
             entity: "workflow".into(),
@@ -408,12 +410,9 @@ fn assumption_or_snapshot_spend(
             money,
         );
     }
-    if snapshot.evidence.attempted_runs == 0
-        || snapshot.evidence.spend.is_empty()
-        || snapshot.quality.unresolved_spend_count > 0
-        || snapshot.quality.mixed_unit_spend_count > 0
-        || snapshot.quality.source_digest_mismatch_count > 0
-    {
+    // Shared with the raw-API provenance quarantine so a derived claim is
+    // always checked against exactly this attribution.
+    let Some(per_workflow) = super::economics::snapshot_derived_spend(snapshot) else {
         return Ok(unknown_input(
             task_id,
             snapshot,
@@ -421,34 +420,7 @@ fn assumption_or_snapshot_spend(
             money,
             "settled, single-currency spend attribution is incomplete",
         ));
-    }
-    let mut total = FixedDecimal::ZERO;
-    for spend in &snapshot.evidence.spend {
-        if !spend
-            .currency
-            .eq_ignore_ascii_case(&snapshot.reporting_currency)
-        {
-            return Ok(unknown_input(
-                task_id,
-                snapshot,
-                Metric::VariableCostPerWorkflow,
-                money,
-                "spend currency differs from the reporting currency",
-            ));
-        }
-        let amount = FixedDecimal::parse(&spend.amount)
-            .ok_or_else(|| bad_request("snapshot contains a noncanonical spend amount"))?;
-        total = total.checked_add(amount).map_err(|_| {
-            bad_request("snapshot spend total exceeds deterministic decimal bounds")
-        })?;
-    }
-    let per_workflow = total
-        .checked_div(
-            FixedDecimal::from_u64(snapshot.evidence.attempted_runs),
-            6,
-            Rounding::HalfEven,
-        )
-        .map_err(|_| bad_request("snapshot spend cannot be divided by workflow volume"))?;
+    };
     let source_ids = snapshot
         .evidence
         .spend
@@ -458,7 +430,7 @@ fn assumption_or_snapshot_spend(
     Ok(EconomicInput {
         metric: Metric::VariableCostPerWorkflow,
         value: EvidenceValue::Known {
-            decimal: per_workflow.canonical_string(),
+            decimal: per_workflow,
         },
         unit: money,
         source: EvidenceSource {
@@ -649,8 +621,7 @@ mod tests {
     use super::*;
     use crate::company_os::scenario_lab::{run_new_scenario, ScenarioRequest};
     use crate::company_os::workflow_economics::evidence::{
-        snapshot_digests, EvidenceSnapshotRequest, OutcomeLineage, SnapshotEvidence,
-        SnapshotQuality, SpendLineage,
+        materialize_evidence_snapshot, EvidenceSnapshotRequest,
     };
     use axum::extract::{Path, State};
     use chrono::TimeZone;
@@ -710,6 +681,12 @@ mod tests {
     }
 
     async fn snapshot(pool: &PgPool, company_id: Uuid) -> WorkflowEvidenceSnapshot {
+        // The grounding trigger (migration 20260730040000) refuses fabricated
+        // snapshots, so seed one real settled run with one settled spend event
+        // and materialize through the production path. The derived spend per
+        // workflow stays 2 USD over 1 attempted run, matching the previous
+        // fixture's economics.
+        use crate::company_os::workflow_economics::evidence::test_support;
         let workflow_id: Uuid = sqlx::query_scalar(
             "INSERT INTO company_workflow_states(company_id,workflow_key,title) VALUES($1,'invoice_reconciliation','Invoice reconciliation') RETURNING id",
         )
@@ -717,6 +694,17 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
+        let sequence = test_support::next_lineage_sequence(pool, company_id).await;
+        let run = test_support::seed_settled_workflow_run(
+            pool,
+            company_id,
+            workflow_id,
+            "v3",
+            sequence,
+            ts(20),
+        )
+        .await;
+        test_support::seed_spend_link(pool, company_id, &run, "2", "usd", ts(20)).await;
         let request = EvidenceSnapshotRequest {
             company_id,
             workflow_key: "invoice_reconciliation".into(),
@@ -727,91 +715,9 @@ mod tests {
             cohort_key: "completed".into(),
             reporting_currency: "USD".into(),
         };
-        let task_id = Uuid::new_v4();
-        let run_id = Uuid::new_v4();
-        let evidence = SnapshotEvidence {
-            admitted_runs: 1,
-            attempted_runs: 1,
-            terminal_runs: 1,
-            successful_runs: 1,
-            failed_runs: 0,
-            cancelled_runs: 0,
-            retried_runs: 0,
-            recovered_runs: 0,
-            reconciled_runs: 0,
-            reopened_generations: 0,
-            censored_runs: 0,
-            outcomes: vec![OutcomeLineage {
-                event_id: Uuid::new_v4(),
-                task_id,
-                run_id,
-                terminal_generation: 1,
-                outcome: "success".into(),
-                outcome_code: "settled_success".into(),
-                source_table: "company_terminal_receipts".into(),
-                source_id: Uuid::new_v4(),
-                source_digest: "a".repeat(64),
-                occurred_at: ts(20),
-                reconciled: false,
-            }],
-            spend: vec![SpendLineage {
-                spend_event_id: Uuid::new_v4(),
-                link_id: Uuid::new_v4(),
-                task_id,
-                run_id,
-                company_agent_id: None,
-                kind: "llm".into(),
-                amount: "2".into(),
-                currency: "USD".into(),
-                occurred_at: ts(20),
-            }],
-        };
-        let quality = SnapshotQuality {
-            latest_source_at: Some(ts(20)),
-            outcome_source_count: 1,
-            spend_source_count: 1,
-            exclusions: vec![],
-            unresolved_spend_count: 0,
-            mixed_unit_spend_count: 0,
-            source_digest_mismatch_count: 0,
-        };
-        let (request_digest, evidence_digest) = snapshot_digests(&request, &evidence, &quality);
-        let snapshot_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO company_workflow_economics_snapshots(
-                   id,company_id,workflow_id,workflow_version,starts_at,ends_at,as_of,
-                   cohort_key,reporting_currency,request_digest,evidence_digest,evidence,quality)
-               VALUES($1,$2,$3,'v3',$4,$5,$6,'completed','USD',$7,$8,$9,$10)"#,
-        )
-        .bind(snapshot_id)
-        .bind(company_id)
-        .bind(workflow_id)
-        .bind(request.starts_at)
-        .bind(request.ends_at)
-        .bind(request.as_of)
-        .bind(&request_digest)
-        .bind(&evidence_digest)
-        .bind(SqlxJson(&evidence))
-        .bind(SqlxJson(&quality))
-        .execute(pool)
-        .await
-        .unwrap();
-        WorkflowEvidenceSnapshot {
-            snapshot_id,
-            company_id,
-            workflow_id,
-            workflow_key: request.workflow_key,
-            workflow_version: request.workflow_version,
-            starts_at: request.starts_at,
-            ends_at: request.ends_at,
-            as_of: request.as_of,
-            cohort_key: request.cohort_key,
-            reporting_currency: request.reporting_currency,
-            request_digest,
-            evidence_digest,
-            evidence,
-            quality,
-        }
+        materialize_evidence_snapshot(pool, &request)
+            .await
+            .expect("seeded snapshot materializes")
     }
 
     fn assumptions(complete: bool) -> EconomicsAssumptions {
@@ -965,7 +871,20 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(agent_runs, 0);
+        // The seeded evidence lineage legitimately contains settled agent runs;
+        // the conversational economics path itself must not have created any
+        // more, and must never create approvals.
+        let seeded_runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND status='success' AND finished_at IS NOT NULL",
+        )
+        .bind(company_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            agent_runs, seeded_runs,
+            "economics chat must not create execution runs"
+        );
         assert_eq!(approvals, 0);
     }
 }
