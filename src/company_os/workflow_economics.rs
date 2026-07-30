@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+pub mod backfill;
 pub mod calculator;
 pub mod evidence;
 pub mod human_effort;

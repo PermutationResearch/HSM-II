@@ -207,6 +207,10 @@ name = "batch_experiment"
 path = "src/bin/batch_experiment.rs"
 
 [[bin]]
+name = "economics_backfill"
+path = "src/bin/economics_backfill.rs"
+
+[[bin]]
 name = "investigate"
 path = "src/bin/investigate.rs"
 
