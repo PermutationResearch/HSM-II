@@ -132,7 +132,21 @@ BEGIN
                   AND r.occurred_at >= NEW.starts_at AND r.occurred_at < NEW.ends_at
                   AND r.occurred_at <= NEW.as_of AND r.recorded_at <= NEW.as_of)
            AND e.occurred_at >= NEW.starts_at AND e.occurred_at < NEW.ends_at
-           AND e.occurred_at <= NEW.as_of AND e.recorded_at <= NEW.as_of);
+           AND e.occurred_at <= NEW.as_of AND e.recorded_at <= NEW.as_of
+           -- The cited event must be the definitive (latest) terminal for its
+           -- task/generation, so a superseded duplicate cannot be presented
+           -- as the outcome while the counts stay ledger-true.
+           AND NOT EXISTS (
+               SELECT 1 FROM company_workflow_economics_run_events newer
+                WHERE newer.company_id = NEW.company_id
+                  AND newer.workflow_id = NEW.workflow_id
+                  AND newer.workflow_version = NEW.workflow_version
+                  AND newer.task_id = e.task_id
+                  AND newer.terminal_generation = e.terminal_generation
+                  AND newer.event_kind IN ('terminal_success','terminal_failure','cancelled')
+                  AND newer.occurred_at >= NEW.starts_at AND newer.occurred_at < NEW.ends_at
+                  AND newer.occurred_at <= NEW.as_of AND newer.recorded_at <= NEW.as_of
+                  AND (newer.occurred_at, newer.id) > (e.occurred_at, e.id)));
     IF ungrounded > 0 THEN
         RAISE EXCEPTION
             'snapshot outcome lineage does not ground to the run-event ledger (% ungrounded)',

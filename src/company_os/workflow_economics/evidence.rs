@@ -200,6 +200,30 @@ pub async fn materialize_evidence_snapshot(
     pool: &PgPool,
     request: &EvidenceSnapshotRequest,
 ) -> Result<WorkflowEvidenceSnapshot, EvidenceSnapshotError> {
+    match materialize_evidence_snapshot_once(pool, request).await {
+        // Under READ COMMITTED an event committed between this builder's
+        // aggregation SELECT and its INSERT makes the grounding trigger
+        // refuse the now-stale honest snapshot (fail closed). One re-read
+        // resolves it; a second refusal is a real integrity error.
+        Err(error) if is_grounding_race(&error) => {
+            materialize_evidence_snapshot_once(pool, request).await
+        }
+        result => result,
+    }
+}
+
+fn is_grounding_race(error: &EvidenceSnapshotError) -> bool {
+    let EvidenceSnapshotError::Database(sqlx::Error::Database(db)) = error else {
+        return false;
+    };
+    db.code().as_deref() == Some("23514")
+        && db.message().contains("do not match the run-event ledger")
+}
+
+async fn materialize_evidence_snapshot_once(
+    pool: &PgPool,
+    request: &EvidenceSnapshotRequest,
+) -> Result<WorkflowEvidenceSnapshot, EvidenceSnapshotError> {
     validate_request(request)?;
     let request_digest = canonical_digest(request);
     let mut tx =
@@ -1293,6 +1317,81 @@ mod tests {
         assert!(
             replay_elapsed < std::time::Duration::from_secs(5),
             "cached replay took implausibly long: {replay_elapsed:?}"
+        );
+    }
+
+    /// Outcome-shaped capacity (hsm-lol item 5): a snapshot whose outcomes
+    /// lineage carries hundreds of real terminal receipts must persist, pass
+    /// the grounding trigger, reload from the persisted row, and re-verify
+    /// its digests exactly.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn snapshot_capacity_holds_with_outcome_shaped_volume(pool: PgPool) {
+        let company = insert_company(&pool, "outcome-capacity").await;
+        let base = Utc::now() - Duration::days(3);
+        let workflow_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_workflow_states(company_id,workflow_key,title) VALUES($1,'outcome_capacity','Outcome capacity') RETURNING id",
+        )
+        .bind(company)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        const RUNS: i64 = 400;
+        let seed_started = std::time::Instant::now();
+        for index in 0..RUNS {
+            test_support::seed_settled_workflow_run(
+                &pool,
+                company,
+                workflow_id,
+                "v1",
+                100 + index,
+                base + Duration::seconds(index * 10),
+            )
+            .await;
+        }
+        let seed_elapsed = seed_started.elapsed();
+
+        let request = EvidenceSnapshotRequest {
+            company_id: company,
+            workflow_key: "outcome_capacity".into(),
+            workflow_version: "v1".into(),
+            starts_at: base - Duration::hours(1),
+            ends_at: base + Duration::days(1),
+            as_of: base + Duration::days(2),
+            cohort_key: "completed".into(),
+            reporting_currency: "USD".into(),
+        };
+        let build_started = std::time::Instant::now();
+        let first = materialize_evidence_snapshot(&pool, &request)
+            .await
+            .unwrap();
+        let build_elapsed = build_started.elapsed();
+
+        assert_eq!(first.evidence.successful_runs, RUNS as u64);
+        assert_eq!(first.evidence.terminal_runs, RUNS as u64);
+        assert_eq!(first.evidence.outcomes.len(), RUNS as usize);
+        assert!(first.has_valid_digests());
+
+        // The reload path must return the persisted row byte-identically and
+        // its recomputed digests must still verify at this lineage size.
+        let reload_started = std::time::Instant::now();
+        let reloaded = materialize_evidence_snapshot(&pool, &request)
+            .await
+            .unwrap();
+        let reload_elapsed = reload_started.elapsed();
+        assert_eq!(reloaded.snapshot_id, first.snapshot_id);
+        assert_eq!(reloaded.evidence, first.evidence);
+        assert!(reloaded.has_valid_digests());
+
+        eprintln!(
+            "outcome capacity: {RUNS} settled runs -> seed {} ms, build {} ms, reload {} ms",
+            seed_elapsed.as_millis(),
+            build_elapsed.as_millis(),
+            reload_elapsed.as_millis()
+        );
+        assert!(
+            build_elapsed < std::time::Duration::from_secs(60),
+            "outcome-shaped build exceeded the pathological bound: {build_elapsed:?}"
         );
     }
 

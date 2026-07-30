@@ -599,6 +599,10 @@ fn finalize_analysis(
         method: METHOD.into(),
         specification: specification.clone(),
         evidence_snapshot_id: snapshot.map(|value| value.snapshot_id),
+        // This is the CLAIMED digest from the caller's specification. On a
+        // refused run (e.g. SnapshotDigestMismatch) it deliberately preserves
+        // the wrong claim beside the real snapshot id as the refusal record;
+        // on a completed run the digest check above proves it matches.
         evidence_snapshot_digest: specification.evidence_snapshot_digest.clone(),
         formula_version: FORMULA_VERSION.into(),
         calculator,
