@@ -1119,11 +1119,28 @@ fn normalize_task_run_status(status: &str) -> Result<&'static str, &'static str>
         "idle" => Ok("idle"),
         "running" => Ok("running"),
         "waiting" => Ok("waiting"),
+        // Live, non-terminal: parked on a sensor predicate. Never stamps
+        // finished_at; see `run_status_is_finished`.
+        "deferred" => Ok("deferred"),
         "settlement_pending" => Ok("settlement_pending"),
         "success" => Ok("success"),
         "error" => Ok("error"),
-        _ => Err("run_status must be idle|running|waiting|settlement_pending|success|error"),
+        _ => {
+            Err("run_status must be idle|running|waiting|deferred|settlement_pending|success|error")
+        }
     }
+}
+
+/// Whether a run status means the run is over, and so stamps `finished_at`.
+///
+/// `waiting` is here because it is this system's TERMINAL operator handoff.
+/// `deferred` is deliberately NOT: it is a run parked on a sensor predicate
+/// that intends to continue, so stamping `finished_at` on it would record live
+/// work as finished and let it reach terminal settlement. That distinction is
+/// the entire reason `deferred` exists as a separate status rather than reusing
+/// `waiting`; see `company_os_core::wait_condition`.
+fn run_status_is_finished(status: &str) -> bool {
+    matches!(status, "waiting" | "success" | "error")
 }
 
 pub use company_os_api::tasks::ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody;
@@ -3318,7 +3335,7 @@ pub(crate) async fn post_task_run_telemetry(
         .clone()
         .unwrap_or_else(|| snap.run_status.clone());
     let finished_at = if body.run_status.is_some() {
-        if status == "waiting" || status == "success" || status == "error" {
+        if run_status_is_finished(&status) {
             Some(chrono::Utc::now())
         } else {
             None

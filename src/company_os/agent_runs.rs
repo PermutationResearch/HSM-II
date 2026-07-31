@@ -172,17 +172,28 @@ fn normalize_run_status(s: &str) -> Result<&'static str, &'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "running" => Ok("running"),
         "waiting" => Ok("waiting"),
+        // Live, non-terminal: a run parked on a sensor predicate. Distinct from
+        // `waiting`, which is the TERMINAL operator handoff. See
+        // `company_os_core::wait_condition` for why the two cannot be merged.
+        "deferred" => Ok("deferred"),
         "settlement_pending" => Ok("settlement_pending"),
         "success" => Ok("success"),
         "error" => Ok("error"),
         "cancelled" => Ok("cancelled"),
-        _ => Err("status must be running|waiting|settlement_pending|success|error|cancelled"),
+        _ => Err(
+            "status must be running|waiting|deferred|settlement_pending|success|error|cancelled",
+        ),
     }
 }
 
 fn normalize_public_run_mutation_status(s: &str) -> Result<&'static str, &'static str> {
     match normalize_run_status(s)? {
         "settlement_pending" => Err("settlement_pending is owned by canonical execution lanes"),
+        // Parking is owned by the sensor lane, which must also write the
+        // durable `run_wait_conditions` row. A public caller that could set
+        // `deferred` on its own would park a run with no resume condition —
+        // a hang with no poller able to clear it.
+        "deferred" => Err("deferred is owned by the sensor lane"),
         status => Ok(status),
     }
 }
@@ -1059,6 +1070,16 @@ mod tests {
             Ok("settlement_pending")
         );
         assert!(normalize_public_run_mutation_status("settlement_pending").is_err());
+    }
+
+    #[test]
+    fn agent_run_deferred_status_is_canonical_but_not_publicly_settable() {
+        assert_eq!(normalize_run_status("deferred"), Ok("deferred"));
+        assert_eq!(normalize_run_status(" DEFERRED "), Ok("deferred"));
+        // Parking is owned by the sensor lane, which also writes the durable
+        // resume condition. A public caller setting `deferred` alone would park
+        // a run that no poller can ever clear.
+        assert!(normalize_public_run_mutation_status("deferred").is_err());
     }
 
     #[test]

@@ -578,7 +578,7 @@ async fn recover_stale_in_progress_tasks(pool: &PgPool) -> Result<u64, sqlx::Err
                  AND t.updated_at < now() - interval '30 minutes'
                  AND NOT EXISTS (
                      SELECT 1 FROM agent_runs ar
-                     WHERE ar.task_id = t.id AND ar.status = 'running'
+                     WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
                  )
                LIMIT 20
            )
@@ -976,7 +976,7 @@ async fn auto_dispatch_eligible_tasks(pool: &PgPool, home: &std::path::Path) {
              -- no running agent_run already in-flight for this task
              AND NOT EXISTS (
                  SELECT 1 FROM agent_runs ar
-                 WHERE ar.task_id = t.id AND ar.status = 'running'
+                 WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
              )
              -- skip tasks flagged for human approval
              AND t.requires_human = false
@@ -3697,7 +3697,7 @@ async fn get_company_dashboard(
              AND t.updated_at < now() - interval '2 hours'
              AND NOT EXISTS (
                  SELECT 1 FROM agent_runs ar
-                 WHERE ar.task_id = t.id AND ar.status = 'running'
+                 WHERE ar.task_id = t.id AND ar.status IN ('running', 'deferred')
              )"#,
     )
     .bind(company_id)
