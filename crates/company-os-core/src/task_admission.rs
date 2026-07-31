@@ -66,6 +66,13 @@ pub enum TaskAdmissionRefusal {
     RunningExecution,
     OperatorHeld,
     ExternalClaimUnsettled,
+    /// The step's declared trigger rule says this task must not run given how
+    /// its predecessors settled.
+    ///
+    /// Distinct from [`Self::DependencyBlocked`] on purpose: blocked means "not
+    /// yet, ask again", skipped means "never, stop asking". A poller that
+    /// cannot tell them apart re-queues a task forever.
+    TriggerRuleSkipped,
 }
 
 impl TaskAdmissionRefusal {
@@ -79,7 +86,18 @@ impl TaskAdmissionRefusal {
             Self::RunningExecution => "running_execution",
             Self::OperatorHeld => "operator_held",
             Self::ExternalClaimUnsettled => "external_claim_unsettled",
+            Self::TriggerRuleSkipped => "trigger_rule_skipped",
         }
+    }
+
+    /// Whether re-asking later could ever change this answer.
+    ///
+    /// The skip decision is derived from predecessors that have already
+    /// settled, so it is stable; every other refusal here describes a state
+    /// that can still move.
+    #[must_use]
+    pub fn is_terminal_for_this_step(self) -> bool {
+        matches!(self, Self::TriggerRuleSkipped)
     }
 }
 
@@ -95,6 +113,40 @@ struct AdmissionTaskRow {
     requires_human: bool,
     checked_out_by: Option<String>,
     checked_out_until: Option<DateTime<Utc>>,
+    step_policy: serde_json::Value,
+}
+
+/// How each predecessor of a task settled, for trigger-rule evaluation.
+///
+/// A task reaches `done` whether its work succeeded or its run errored and was
+/// closed out, so the terminal run status has to participate — see
+/// [`crate::step_policy::derive_outcome`].
+const PREDECESSOR_OUTCOME_SQL: &str = r#"
+    WITH predecessors(id) AS (
+        SELECT t.blocked_by_task_id
+          FROM tasks t
+         WHERE t.id = $1 AND t.company_id = $2 AND t.blocked_by_task_id IS NOT NULL
+        UNION
+        SELECT d.depends_on_task_id
+          FROM task_dependencies d
+         WHERE d.task_id = $1 AND d.company_id = $2
+    )
+    SELECT p.state,
+           (SELECT r.status
+              FROM agent_runs r
+             WHERE r.company_id = $2
+               AND r.task_id = p.id
+               AND r.status IN ('success', 'error', 'cancelled', 'waiting')
+             ORDER BY r.finished_at DESC NULLS LAST
+             LIMIT 1) AS terminal_run_status
+      FROM predecessors pre
+      JOIN tasks p ON p.id = pre.id AND p.company_id = $2
+"#;
+
+#[derive(FromRow)]
+struct PredecessorRow {
+    state: String,
+    terminal_run_status: Option<String>,
 }
 
 const ADMISSION_TASK_LOCK_SCOPE_SQL: &str = r#"
@@ -190,7 +242,7 @@ async fn check_task_admission_tx(
         return Ok(Err(TaskAdmissionRefusal::NotFound));
     }
     let task = sqlx::query_as::<_, AdmissionTaskRow>(
-        r#"SELECT state, requires_human, checked_out_by, checked_out_until
+        r#"SELECT state, requires_human, checked_out_by, checked_out_until, step_policy
              FROM tasks
             WHERE id=$1 AND company_id=$2"#,
     )
@@ -247,6 +299,34 @@ async fn check_task_admission_tx(
         .await?;
     if !dependency_ready {
         return Ok(Err(TaskAdmissionRefusal::DependencyBlocked));
+    }
+
+    // Declarative trigger rule (bead hsm-airflow-primitives-nwy.5). The gate
+    // above is exactly `all_done`, which is also the policy default, so a task
+    // that declares nothing takes the same path it always has — the query
+    // below only runs for a task that opted into a stricter rule.
+    let policy: crate::step_policy::StepPolicy =
+        serde_json::from_value(task.step_policy).unwrap_or_default();
+    if policy.trigger_rule != crate::step_policy::TriggerRule::AllDone {
+        let predecessors = sqlx::query_as::<_, PredecessorRow>(PREDECESSOR_OUTCOME_SQL)
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .map(|row| {
+                crate::step_policy::derive_outcome(&row.state, row.terminal_run_status.as_deref())
+            })
+            .collect::<Vec<_>>();
+        match policy.trigger_rule.evaluate(&predecessors) {
+            crate::step_policy::GateDecision::Admit => {}
+            crate::step_policy::GateDecision::Hold => {
+                return Ok(Err(TaskAdmissionRefusal::DependencyBlocked));
+            }
+            crate::step_policy::GateDecision::Skip => {
+                return Ok(Err(TaskAdmissionRefusal::TriggerRuleSkipped));
+            }
+        }
     }
 
     if kind == TaskAdmissionKind::Fresh {
@@ -428,6 +508,288 @@ mod tests {
             .unwrap();
         tx.rollback().await.unwrap();
         result
+    }
+
+    // ── Declarative trigger rules (bead hsm-airflow-primitives-nwy.5) ────────
+
+    /// Links `successor` behind `predecessor` and settles the predecessor to
+    /// `state`, optionally with a terminal run of `run_status`.
+    async fn settle_predecessor(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        predecessor: Uuid,
+        successor: Uuid,
+        state: &str,
+        run_status: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO task_dependencies(company_id,task_id,depends_on_task_id) VALUES($1,$2,$3)",
+        )
+        .bind(company_id)
+        .bind(successor)
+        .bind(predecessor)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE tasks SET state=$3 WHERE id=$2 AND company_id=$1")
+            .bind(company_id)
+            .bind(predecessor)
+            .bind(state)
+            .execute(pool)
+            .await
+            .unwrap();
+        if let Some(status) = run_status {
+            sqlx::query(
+                r#"INSERT INTO agent_runs(company_id,task_id,status,finished_at)
+                   VALUES($1,$2,$3,now())"#,
+            )
+            .bind(company_id)
+            .bind(predecessor)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn set_trigger_rule(pool: &sqlx::PgPool, company_id: Uuid, task_id: Uuid, rule: &str) {
+        sqlx::query("UPDATE tasks SET step_policy=$3::jsonb WHERE id=$2 AND company_id=$1")
+            .bind(company_id)
+            .bind(task_id)
+            .bind(format!(r#"{{"trigger_rule":"{rule}"}}"#))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_task_declaring_no_policy_keeps_todays_all_done_behaviour(pool: sqlx::PgPool) {
+        // The compatibility guarantee: adopting the policy column changes
+        // nothing until a step opts in. A predecessor whose run ERRORED but
+        // whose task was closed out still releases its successor, exactly as
+        // FRONTIER_DEPENDENCY_GATE_SQL does today.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-default-all-done").await;
+        settle_predecessor(
+            &pool,
+            company_id,
+            predecessor,
+            successor,
+            "done",
+            Some("error"),
+        )
+        .await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh),
+            "an unset policy must not tighten the gate"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn all_success_skips_a_successor_whose_predecessor_failed(pool: sqlx::PgPool) {
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-all-success-failed").await;
+        settle_predecessor(
+            &pool,
+            company_id,
+            predecessor,
+            successor,
+            "done",
+            Some("error"),
+        )
+        .await;
+        set_trigger_rule(&pool, company_id, successor, "all_success").await;
+
+        let refusal = readiness_admission(&pool, company_id, successor)
+            .await
+            .expect_err("all_success must not admit after a failed predecessor");
+        assert_eq!(refusal, TaskAdmissionRefusal::TriggerRuleSkipped);
+        // Skipped is not blocked: a poller must stop re-queueing this step.
+        assert_eq!(refusal.code(), "trigger_rule_skipped");
+        assert!(refusal.is_terminal_for_this_step());
+        assert!(!TaskAdmissionRefusal::DependencyBlocked.is_terminal_for_this_step());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn none_failed_tolerates_a_cancelled_predecessor_but_not_a_failed_one(
+        pool: sqlx::PgPool,
+    ) {
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-none-failed-cancelled").await;
+        settle_predecessor(&pool, company_id, predecessor, successor, "cancelled", None).await;
+        set_trigger_rule(&pool, company_id, successor, "none_failed").await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh),
+            "cancelled is tolerated by none_failed"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn one_failed_admits_the_compensation_step_only_after_a_failure(pool: sqlx::PgPool) {
+        // The repair rule, in both directions: it fires on a failed
+        // predecessor and stays shut when everything succeeded.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-one-failed-fires").await;
+        settle_predecessor(
+            &pool,
+            company_id,
+            predecessor,
+            successor,
+            "done",
+            Some("error"),
+        )
+        .await;
+        set_trigger_rule(&pool, company_id, successor, "one_failed").await;
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+
+        let (clean_company, clean_pred, clean_succ) =
+            seed_company_and_tasks(&pool, "trigger-one-failed-quiet").await;
+        settle_predecessor(
+            &pool,
+            clean_company,
+            clean_pred,
+            clean_succ,
+            "done",
+            Some("success"),
+        )
+        .await;
+        set_trigger_rule(&pool, clean_company, clean_succ, "one_failed").await;
+        assert_eq!(
+            readiness_admission(&pool, clean_company, clean_succ).await,
+            Err(TaskAdmissionRefusal::TriggerRuleSkipped),
+            "no failure means the compensation step must not run"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_execution_path_enforces_the_trigger_rule_too(pool: sqlx::PgPool) {
+        // Both public entry points delegate to check_task_admission_tx, which is
+        // where the trigger rule is evaluated — but only the READINESS path was
+        // covered. The EXECUTION path is the one auto_dispatch uses
+        // (check_checkout_admission_tx), so a refactor that let checkout reach
+        // the dependency gate without the rule would dispatch a step its own
+        // policy says to skip, and every existing trigger test would still pass.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-execution-path").await;
+        settle_predecessor(
+            &pool,
+            company_id,
+            predecessor,
+            successor,
+            "done",
+            Some("error"),
+        )
+        .await;
+        set_trigger_rule(&pool, company_id, successor, "all_success").await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Err(TaskAdmissionRefusal::TriggerRuleSkipped),
+            "readiness must refuse"
+        );
+        assert_eq!(
+            execution_admission(&pool, company_id, successor).await,
+            Err(TaskAdmissionRefusal::TriggerRuleSkipped),
+            "execution must refuse identically — this is the auto_dispatch path"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_default_rule_still_admits_through_both_paths(pool: sqlx::PgPool) {
+        // The compatibility half, so the test above cannot pass by refusing
+        // everything: the SAME failed predecessor under the default all_done
+        // rule admits on both paths, exactly as the frontier gate does today.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-default-both-paths").await;
+        settle_predecessor(
+            &pool,
+            company_id,
+            predecessor,
+            successor,
+            "done",
+            Some("error"),
+        )
+        .await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+        assert_eq!(
+            execution_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_trigger_rule_sees_blocked_by_predecessors_too(pool: sqlx::PgPool) {
+        // Company OS carries dependencies in TWO representations, and
+        // FRONTIER_DEPENDENCY_GATE_SQL checks both. A trigger rule that only
+        // looked at task_dependencies would silently admit a step whose
+        // blocked_by predecessor failed — the stricter rule would be a no-op
+        // exactly where it matters.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-blocked-by-edge").await;
+        sqlx::query("UPDATE tasks SET blocked_by_task_id=$3 WHERE id=$2 AND company_id=$1")
+            .bind(company_id)
+            .bind(successor)
+            .bind(predecessor)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET state='done' WHERE id=$2 AND company_id=$1")
+            .bind(company_id)
+            .bind(predecessor)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,finished_at)
+               VALUES($1,$2,'error',now())"#,
+        )
+        .bind(company_id)
+        .bind(predecessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        set_trigger_rule(&pool, company_id, successor, "all_success").await;
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Err(TaskAdmissionRefusal::TriggerRuleSkipped),
+            "a failed blocked_by predecessor must skip an all_success step"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_malformed_policy_document_falls_back_to_the_default_rule(pool: sqlx::PgPool) {
+        // A policy blob is data written by many writers. An unparseable one
+        // must not wedge admission or silently tighten it — it degrades to
+        // today's behaviour.
+        let (company_id, predecessor, successor) =
+            seed_company_and_tasks(&pool, "trigger-malformed-policy").await;
+        settle_predecessor(&pool, company_id, predecessor, successor, "done", None).await;
+        sqlx::query(
+            r#"UPDATE tasks SET step_policy='{"trigger_rule":"not_a_rule"}'::jsonb
+               WHERE id=$2 AND company_id=$1"#,
+        )
+        .bind(company_id)
+        .bind(successor)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            readiness_admission(&pool, company_id, successor).await,
+            Ok(TaskAdmissionKind::Fresh)
+        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]
