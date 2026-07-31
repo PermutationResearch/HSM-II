@@ -1,6 +1,7 @@
 //! Per-turn context assembly stats (tiers, bytes, truncation) for debugging and cost control.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Rough lifecycle tier (hot = always try to keep; cold = cut first under budget pressure — today used for manifest only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,8 @@ pub struct ContextSectionStat {
     pub emitted_bytes: usize,
     pub truncated: bool,
     pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_sha256: Option<String>,
 }
 
 /// Full snapshot for a single `assemble` call.
@@ -80,7 +83,54 @@ where
             emitted_bytes: bytes,
             truncated: false,
             included: true,
+            digest_sha256: None,
         });
     }
     manifest
+}
+
+/// Content-bearing Company OS manifest. Each emitted section is addressable by
+/// a digest of the exact UTF-8 text supplied to the model.
+pub fn company_task_llm_context_manifest_with_content<F>(
+    chunks: Vec<(&str, &str)>,
+    tier_for: F,
+) -> ContextManifest
+where
+    F: Fn(&str) -> ContextTier,
+{
+    let mut manifest = ContextManifest::default();
+    for (key, content) in chunks {
+        let bytes = content.len();
+        let tier = tier_for(key);
+        manifest.total_raw_bytes += bytes;
+        manifest.total_emitted_bytes += bytes;
+        manifest.sections.push(ContextSectionStat {
+            key: key.to_string(),
+            tier,
+            raw_bytes: bytes,
+            emitted_bytes: bytes,
+            truncated: false,
+            included: true,
+            digest_sha256: Some(format!("sha256:{:x}", Sha256::digest(content.as_bytes()))),
+        });
+    }
+    manifest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_manifest_digests_exact_emitted_sections() {
+        let manifest =
+            company_task_llm_context_manifest_with_content(vec![("task", "hello")], |_| {
+                ContextTier::Hot
+            });
+        assert_eq!(manifest.total_emitted_bytes, 5);
+        assert_eq!(
+            manifest.sections[0].digest_sha256.as_deref(),
+            Some("sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        );
+    }
 }
