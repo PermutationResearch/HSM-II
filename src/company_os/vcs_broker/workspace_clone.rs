@@ -275,6 +275,262 @@ impl VcsBrokerVault {
             .map_err(|error| format!("VCS broker published workspace teardown failed: {error}"))?;
         sync_directory(&self.published)
     }
+
+    /// Changed-file proof of a governed clone against its parent published
+    /// snapshot — the y5x acceptance clause "a clone can be diffed and
+    /// reconciled through the broker (changed-file proof against the source
+    /// snapshot)".
+    ///
+    /// Both trees are enumerated with the same traversal the content digest
+    /// uses: names ordered by raw bytes, `symlink_metadata` so a link is never
+    /// followed, and special files refused. That is deliberate — a proof that
+    /// walked the tree differently from the digest could disagree with the
+    /// digest provisioning already verified.
+    ///
+    /// Entries compare by a per-path digest, never by mtime or size, so an
+    /// in-place edit that preserves length is still a modification. The entry
+    /// kind is part of that digest, so replacing a file with a symlink to
+    /// identical bytes reports as modified rather than unchanged. Paths are
+    /// keyed by their raw bytes, so two names that differ only outside UTF-8
+    /// cannot collapse into one entry.
+    ///
+    /// Read-only: it inspects both trees and mutates neither, so it is safe
+    /// against a live clone.
+    pub fn diff_published_workspace_clone(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+    ) -> Result<WorkspaceCloneDiff, String> {
+        if !is_governed_workspace_slug(parent_slug) || !is_governed_workspace_slug(clone_slug) {
+            return Err("VCS broker workspace clone diff slug is not governed".to_string());
+        }
+        if parent_slug == clone_slug {
+            return Err("VCS broker workspace clone diff requires distinct slugs".to_string());
+        }
+        let parent_root = self.published.join(parent_slug);
+        let clone_root = self.published.join(clone_slug);
+        validate_private_broker_directory(
+            &parent_root,
+            self.broker_uid,
+            self.broker_gid,
+            "workspace clone diff parent",
+        )?;
+        validate_private_broker_directory(
+            &clone_root,
+            self.broker_uid,
+            self.broker_gid,
+            "workspace clone diff clone",
+        )?;
+
+        let parent_entries = enumerate_broker_content_entries(&parent_root)?;
+        let clone_entries = enumerate_broker_content_entries(&clone_root)?;
+        let mut changes = Vec::new();
+        for (path, parent_digest) in &parent_entries {
+            match clone_entries.get(path) {
+                None => changes.push(WorkspaceCloneChange {
+                    path: String::from_utf8_lossy(path).into_owned(),
+                    kind: WorkspaceCloneChangeKind::Removed,
+                    parent_digest: Some(parent_digest.clone()),
+                    clone_digest: None,
+                }),
+                Some(clone_digest) if clone_digest != parent_digest => {
+                    changes.push(WorkspaceCloneChange {
+                        path: String::from_utf8_lossy(path).into_owned(),
+                        kind: WorkspaceCloneChangeKind::Modified,
+                        parent_digest: Some(parent_digest.clone()),
+                        clone_digest: Some(clone_digest.clone()),
+                    })
+                }
+                Some(_) => {}
+            }
+        }
+        for (path, clone_digest) in &clone_entries {
+            if !parent_entries.contains_key(path) {
+                changes.push(WorkspaceCloneChange {
+                    path: String::from_utf8_lossy(path).into_owned(),
+                    kind: WorkspaceCloneChangeKind::Added,
+                    parent_digest: None,
+                    clone_digest: Some(clone_digest.clone()),
+                });
+            }
+        }
+        changes.sort_by(|left, right| left.path.cmp(&right.path));
+
+        Ok(WorkspaceCloneDiff {
+            parent_slug: parent_slug.to_string(),
+            clone_slug: clone_slug.to_string(),
+            parent_digest: digest_broker_content_root(&parent_root)?,
+            clone_digest: digest_broker_content_root(&clone_root)?,
+            changes,
+        })
+    }
+}
+
+/// How one path in a clone differs from the parent snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceCloneChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+
+impl WorkspaceCloneChangeKind {
+    /// Stable wire/ledger token, so a receipt never carries a Debug rendering.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+/// One changed path in a clone, with the digests on each side. A `Removed`
+/// entry has no clone digest and an `Added` entry has no parent digest; a
+/// `Modified` entry carries both, which is what makes the change auditable
+/// rather than merely asserted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceCloneChange {
+    path: String,
+    kind: WorkspaceCloneChangeKind,
+    parent_digest: Option<String>,
+    clone_digest: Option<String>,
+}
+
+impl WorkspaceCloneChange {
+    /// Path relative to the workspace root.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether the path was added, modified, or removed in the clone.
+    pub fn kind(&self) -> WorkspaceCloneChangeKind {
+        self.kind
+    }
+
+    /// Entry digest on the parent side, absent when the path was added.
+    pub fn parent_digest(&self) -> Option<&str> {
+        self.parent_digest.as_deref()
+    }
+
+    /// Entry digest on the clone side, absent when the path was removed.
+    pub fn clone_digest(&self) -> Option<&str> {
+        self.clone_digest.as_deref()
+    }
+}
+
+/// A clone's changed-file proof against its parent snapshot: the whole-tree
+/// digest on each side plus the per-path changes between them. The two tree
+/// digests are the same value provisioning verified, so a caller can bind this
+/// proof to the snapshot it was taken against instead of trusting the path list
+/// alone.
+#[derive(Clone, Debug)]
+pub struct WorkspaceCloneDiff {
+    parent_slug: String,
+    clone_slug: String,
+    parent_digest: String,
+    clone_digest: String,
+    changes: Vec<WorkspaceCloneChange>,
+}
+
+impl WorkspaceCloneDiff {
+    /// Governed slug of the parent snapshot the clone was compared against.
+    pub fn parent_slug(&self) -> &str {
+        &self.parent_slug
+    }
+
+    /// Governed slug of the clone.
+    pub fn clone_slug(&self) -> &str {
+        &self.clone_slug
+    }
+
+    /// Whole-tree content digest of the parent snapshot.
+    pub fn parent_digest(&self) -> &str {
+        &self.parent_digest
+    }
+
+    /// Whole-tree content digest of the clone.
+    pub fn clone_digest(&self) -> &str {
+        &self.clone_digest
+    }
+
+    /// Changed paths, ordered by path.
+    pub fn changes(&self) -> &[WorkspaceCloneChange] {
+        &self.changes
+    }
+
+    /// Whether the clone is byte-identical to its parent snapshot. Derived from
+    /// the tree digests rather than from an empty change list, so the two can
+    /// never disagree.
+    pub fn is_unchanged(&self) -> bool {
+        self.parent_digest == self.clone_digest
+    }
+}
+
+/// Per-path entry digests for a broker content tree, keyed by the path's raw
+/// bytes. Mirrors `digest_broker_content_directory`'s traversal and encoding so
+/// the changed-file proof and the whole-tree digest can never disagree about
+/// what the tree contains.
+fn enumerate_broker_content_entries(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<Vec<u8>, String>, String> {
+    let mut entries = std::collections::BTreeMap::new();
+    enumerate_broker_content_directory(root, Path::new(""), &mut entries)?;
+    Ok(entries)
+}
+
+fn enumerate_broker_content_directory(
+    root: &Path,
+    relative: &Path,
+    entries: &mut std::collections::BTreeMap<Vec<u8>, String>,
+) -> Result<(), String> {
+    let directory = root.join(relative);
+    let mut names = std::fs::read_dir(&directory)
+        .map_err(|error| format!("VCS broker clone diff enumeration failed: {error}"))?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.file_name())
+                .map_err(|error| format!("VCS broker clone diff entry failed: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    for name in names {
+        let child_relative = relative.join(&name);
+        let child = root.join(&child_relative);
+        let metadata = std::fs::symlink_metadata(&child)
+            .map_err(|error| format!("VCS broker clone diff identity failed: {error}"))?;
+        let path_bytes = child_relative.as_os_str().as_bytes().to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(b"hsm-vcs-broker-clone-entry-v1\0");
+        hasher.update(&path_bytes);
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            hasher.update(b"d");
+            entries.insert(path_bytes, format!("{:x}", hasher.finalize()));
+            enumerate_broker_content_directory(root, &child_relative, entries)?;
+        } else if metadata.is_file() && !metadata.file_type().is_symlink() {
+            let file = std::fs::File::open(&child)
+                .map_err(|error| format!("VCS broker clone diff file failed: {error}"))?;
+            let retained = file
+                .metadata()
+                .map_err(|error| format!("VCS broker clone diff descriptor failed: {error}"))?;
+            if retained.dev() != metadata.dev() || retained.ino() != metadata.ino() {
+                return Err("VCS broker content changed during clone diff".to_string());
+            }
+            hasher.update(b"f");
+            hasher.update([u8::from(metadata.mode() & 0o111 != 0)]);
+            hasher.update(digest_open_file(&file)?.as_bytes());
+            entries.insert(path_bytes, format!("{:x}", hasher.finalize()));
+        } else if metadata.file_type().is_symlink() {
+            let target = std::fs::read_link(&child)
+                .map_err(|error| format!("VCS broker clone diff symlink failed: {error}"))?;
+            hasher.update(b"l");
+            hasher.update(target.as_os_str().as_bytes());
+            entries.insert(path_bytes, format!("{:x}", hasher.finalize()));
+        } else {
+            return Err("VCS broker clone diff rejects special files".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Whether `slug` is a governed workspace slug (`workspace-<32 lowercase hex>`,
@@ -1370,6 +1626,131 @@ mod tests {
             vec!["created".to_string(), "torn_down".to_string()],
             "a concurrent teardown must not duplicate the torn_down receipt"
         );
+    }
+
+    /// y5x acceptance: "a clone can be diffed and reconciled through the broker (changed-file
+    /// proof against the source snapshot)". A freshly provisioned clone is byte-identical to its
+    /// parent, and the proof must say so from the tree digests rather than from an empty list —
+    /// an enumeration bug that silently walked nothing would otherwise read as "no changes".
+    #[sqlx::test(migrations = "./migrations")]
+    async fn diff_of_a_fresh_clone_reports_no_change(pool: PgPool) {
+        let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-fresh").await;
+
+        let diff = vault
+            .diff_published_workspace_clone(&scope.parent_slug, &scope.clone_slug)
+            .unwrap();
+
+        assert!(diff.is_unchanged(), "a fresh clone must match its parent");
+        assert!(
+            diff.changes().is_empty(),
+            "unexpected: {:?}",
+            diff.changes()
+        );
+        assert_eq!(diff.parent_digest(), diff.clone_digest());
+        assert_eq!(diff.parent_slug(), scope.parent_slug);
+        assert_eq!(diff.clone_slug(), scope.clone_slug);
+    }
+
+    /// The changed-file proof itself: one path of each kind, with the digests that make each
+    /// change auditable rather than merely asserted. `Removed` is produced by advancing the
+    /// PARENT rather than deleting from the clone, which is the realistic shape — the snapshot
+    /// moved on while the subagent held its isolated copy.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn diff_proves_added_modified_and_removed_paths(pool: PgPool) {
+        let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-changes").await;
+        let parent_root = vault.published_root().join(&scope.parent_slug);
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+
+        // Modified in the clone: same path, different bytes.
+        std::fs::write(clone_root.join("file.txt"), "clone-content\n").unwrap();
+        // Added in the clone.
+        std::fs::write(clone_root.join("clone-only.txt"), "only-in-clone\n").unwrap();
+        // Present in the parent and absent from the clone: the parent advanced.
+        std::fs::write(parent_root.join("parent-only.txt"), "only-in-parent\n").unwrap();
+
+        let diff = vault
+            .diff_published_workspace_clone(&scope.parent_slug, &scope.clone_slug)
+            .unwrap();
+
+        assert!(!diff.is_unchanged());
+        assert_ne!(diff.parent_digest(), diff.clone_digest());
+        let observed: Vec<(&str, &str)> = diff
+            .changes()
+            .iter()
+            .map(|change| (change.path(), change.kind().slug()))
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("clone-only.txt", "added"),
+                ("file.txt", "modified"),
+                ("parent-only.txt", "removed"),
+            ],
+            "changed-file proof must name every differing path, ordered by path"
+        );
+
+        // Digest presence encodes which side each change exists on.
+        for change in diff.changes() {
+            match change.kind() {
+                WorkspaceCloneChangeKind::Added => {
+                    assert!(change.parent_digest().is_none(), "{}", change.path());
+                    assert!(change.clone_digest().is_some(), "{}", change.path());
+                }
+                WorkspaceCloneChangeKind::Removed => {
+                    assert!(change.parent_digest().is_some(), "{}", change.path());
+                    assert!(change.clone_digest().is_none(), "{}", change.path());
+                }
+                WorkspaceCloneChangeKind::Modified => {
+                    assert_ne!(
+                        change.parent_digest(),
+                        change.clone_digest(),
+                        "a modified path must differ on both sides: {}",
+                        change.path()
+                    );
+                }
+            }
+        }
+    }
+
+    /// A same-length edit is the case an mtime or size comparison misses. The proof compares
+    /// content digests, so it must still report the modification.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn diff_detects_a_same_length_edit(pool: PgPool) {
+        let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-samelen").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        // "parent-content\n" and "PARENT-CONTENT\n" are the same byte length.
+        std::fs::write(clone_root.join("file.txt"), "PARENT-CONTENT\n").unwrap();
+
+        let diff = vault
+            .diff_published_workspace_clone(&scope.parent_slug, &scope.clone_slug)
+            .unwrap();
+
+        assert!(!diff.is_unchanged());
+        assert_eq!(diff.changes().len(), 1);
+        assert_eq!(diff.changes()[0].path(), "file.txt");
+        assert_eq!(diff.changes()[0].kind(), WorkspaceCloneChangeKind::Modified);
+    }
+
+    /// The diff inherits the clone lifecycle's containment rules: an ungoverned slug never
+    /// reaches the filesystem, so the proof cannot be pointed at an arbitrary `published/` child.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn diff_refuses_ungoverned_or_identical_slugs(pool: PgPool) {
+        let (_root, vault, scope, _request) = provisioned_clone(&pool, "clone-diff-guard").await;
+
+        for (parent, clone, why) in [
+            ("../escape", scope.clone_slug.as_str(), "path separator"),
+            ("workspace-not-hex", scope.clone_slug.as_str(), "non-hex"),
+            (scope.parent_slug.as_str(), "published", "bare name"),
+        ] {
+            let error = vault
+                .diff_published_workspace_clone(parent, clone)
+                .unwrap_err();
+            assert!(error.contains("not governed"), "{why}: {error}");
+        }
+        let error = vault
+            .diff_published_workspace_clone(&scope.parent_slug, &scope.parent_slug)
+            .unwrap_err();
+        assert!(error.contains("distinct"), "unexpected: {error}");
     }
 
     #[sqlx::test(migrations = "./migrations")]
