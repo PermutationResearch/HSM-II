@@ -60,6 +60,14 @@
         "migration": "Retain only until tool/session callers use the governed runtime."
       },
       {
+        "id": "root-workflow-combinators",
+        "path": "src/workflow.rs",
+        "decision": "retire",
+        "owner": "legacy-runtime",
+        "migration": "Missed by the Gate 1 inventory. Mastra-style step-combinator engine with zero callers; removed 2026-07-31 under hsm-airflow-primitives-nwy.3; rollback = git revert of the removal commit.",
+        "status": "removed"
+      },
+      {
         "id": "autocontext-loop",
         "path": "src/autocontext/agent_loop.rs",
         "decision": "research",

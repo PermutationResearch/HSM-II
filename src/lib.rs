@@ -45,7 +45,6 @@ pub mod skill_markdown;
 pub mod trace2skill;
 pub mod transaction_layer;
 pub mod worker_intent;
-pub mod workflow;
 pub mod world_controller;
 pub mod world_guardrails;
 
@@ -260,7 +259,8 @@ pub use trace2skill::{
 
 // Feature flags for progressive rollout
 pub use context_manifest::{
-    company_task_llm_context_manifest, ContextManifest, ContextSectionStat, ContextTier,
+    company_task_llm_context_manifest, company_task_llm_context_manifest_with_content,
+    ContextManifest, ContextSectionStat, ContextTier,
 };
 pub use flags::{
     EvaluationContext, FeatureFlag, FlagMetadata, FlagStats, FlagStore, FlagsAware, Operator,
@@ -276,9 +276,6 @@ pub use stigmergic_policy::{
 };
 pub use telemetry::{TelemetryCategory, TelemetryClient, TelemetryConfig, TelemetryConsent};
 pub use transaction_layer::{Transaction, TransactionManager};
-pub use workflow::{
-    ContextValue, StepResult, Workflow, WorkflowBuilder, WorkflowContext, WorkflowRegistry,
-};
 pub use world_controller::WorldController;
 
 // Re-export new modules
