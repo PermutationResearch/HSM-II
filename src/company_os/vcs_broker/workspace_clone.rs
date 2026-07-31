@@ -268,7 +268,7 @@ impl VcsBrokerVault {
             Err(error) => {
                 return Err(format!(
                     "VCS broker published workspace teardown metadata failed: {error}"
-                ))
+                ));
             }
         }
         std::fs::remove_dir_all(&target)
@@ -1302,6 +1302,74 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(kinds, vec!["created".to_string(), "torn_down".to_string()]);
+    }
+
+    /// y5x acceptance: "concurrent clone/teardown races settled transactionally".
+    ///
+    /// `deprovision_is_idempotent` proves the SEQUENTIAL case — teardown twice, one after the
+    /// other. That cannot reach the race, because the interesting window is two teardowns whose
+    /// transactions overlap. The teardown function appends its receipt with
+    /// `sequence = COALESCE(MAX(sequence), 0) + 1` over an events table whose primary key is
+    /// (company_id, clone_workspace_slug, sequence), so two writers that both read the same MAX
+    /// would collide on a duplicate key — a 500, not a settled transaction.
+    ///
+    /// What makes it safe is that the state transition is an `UPDATE ... WHERE state IN
+    /// ('created','reconciliation_required')`, which takes the row lock before either writer
+    /// reaches the sequence computation. The second transaction blocks there, re-evaluates
+    /// against the committed state, matches zero rows, and returns the idempotent no-op without
+    /// ever appending an event. This test pins that ordering property, so a future refactor that
+    /// moves the receipt append outside the row-locked path fails here rather than in production.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_teardowns_settle_transactionally(pool: PgPool) {
+        let (_root, vault, scope, request) =
+            provisioned_clone(&pool, "clone-teardown-concurrent").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        assert!(clone_root.exists());
+
+        // Overlapping, not sequential: both futures are in flight across their await points, so
+        // their database transactions interleave.
+        let (first, second) = tokio::join!(
+            super::deprovision_governed_workspace_clone(&vault, &pool, &request),
+            super::deprovision_governed_workspace_clone(&vault, &pool, &request),
+        );
+
+        // Neither may fail. A duplicate-key error here is the race this test exists to catch.
+        for (label, outcome) in [("first", &first), ("second", &second)] {
+            assert!(
+                outcome.is_ok(),
+                "concurrent teardown ({label}) must settle, got: {:?}",
+                outcome.as_ref().err(),
+            );
+        }
+
+        assert!(!clone_root.exists(), "the published clone must be removed");
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "torn_down");
+
+        // Exactly one torn_down receipt: the loser appended nothing rather than racing the
+        // sequence. Duplicate or missing receipts both fail here.
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2 ORDER BY sequence",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec!["created".to_string(), "torn_down".to_string()],
+            "a concurrent teardown must not duplicate the torn_down receipt"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
