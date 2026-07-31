@@ -848,6 +848,120 @@ async fn teardown_workspace_clone_ledger(
     Ok(())
 }
 
+/// How many changed paths a reconciliation receipt carries. The event log is
+/// append-only, so an unbounded list would be permanent bloat; the digests are
+/// the proof, and the paths are the human-readable summary of it. The ledger
+/// function enforces its own limit rather than trusting this one.
+const RECONCILE_EVIDENCE_PATH_LIMIT: usize = 200;
+
+/// Records that a governed clone has diverged from its parent snapshot, with
+/// the changed-file proof, and moves the ledger row to `reconciliation_required`.
+///
+/// This is the ledger half of y5x's "diffed and reconciled through the broker".
+/// It states authoritatively that a named clone diverged and binds that claim to
+/// the two tree digests. It deliberately does NOT merge the clone's changes back
+/// into the parent: CoW addresses write collision, not merge, and applying a
+/// divergence is a separate reviewed operation with its own authority.
+///
+/// A clone that still matches its parent is not an error and not a state
+/// change — there is nothing to reconcile, so the diff is returned and the
+/// ledger is left alone. Recording `reconciliation_required` for an identical
+/// clone would move the state machine on no evidence, and the SQL side refuses
+/// it independently.
+pub async fn reconcile_governed_workspace_clone(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+) -> Result<WorkspaceCloneDiff, String> {
+    let diff = vault.diff_published_workspace_clone(&request.parent_slug, &request.clone_slug)?;
+    if diff.is_unchanged() {
+        return Ok(diff);
+    }
+    record_workspace_clone_reconciliation(pool, request, &diff).await?;
+    Ok(diff)
+}
+
+/// Binding for the reconciliation ledger call: `SET LOCAL ROLE` plus the
+/// `SECURITY DEFINER` function in one transaction, matching
+/// `teardown_workspace_clone_ledger`.
+async fn record_workspace_clone_reconciliation(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    diff: &WorkspaceCloneDiff,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+
+    let mut added = 0usize;
+    let mut modified = 0usize;
+    let mut removed = 0usize;
+    for change in diff.changes() {
+        match change.kind() {
+            WorkspaceCloneChangeKind::Added => added += 1,
+            WorkspaceCloneChangeKind::Modified => modified += 1,
+            WorkspaceCloneChangeKind::Removed => removed += 1,
+        }
+    }
+    let truncated = diff.changes().len() > RECONCILE_EVIDENCE_PATH_LIMIT;
+    let paths: Vec<serde_json::Value> = diff
+        .changes()
+        .iter()
+        .take(RECONCILE_EVIDENCE_PATH_LIMIT)
+        .map(|change| serde_json::json!({ "path": change.path(), "kind": change.kind().slug() }))
+        .collect();
+    // `truncated` is carried explicitly: a reader must be able to tell a
+    // 200-path divergence from a 5000-path one that happens to show 200.
+    let changes = serde_json::json!({
+        "added": added,
+        "modified": modified,
+        "removed": removed,
+        "total": diff.changes().len(),
+        "truncated": truncated,
+        "paths": paths,
+    });
+
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("VCS broker clone reconciliation transaction failed: {error}"))?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_reconcile_workspace_clone(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.clone_slug.as_str())
+    .bind(diff.parent_digest())
+    .bind(diff.clone_digest())
+    .bind(&changes)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone ledger reconciliation failed: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone reconciliation commit failed: {error}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1751,6 +1865,184 @@ mod tests {
             .diff_published_workspace_clone(&scope.parent_slug, &scope.parent_slug)
             .unwrap_err();
         assert!(error.contains("distinct"), "unexpected: {error}");
+    }
+
+    /// Reconciliation records a divergence and binds it to the changed-file proof. The ledger
+    /// has carried the `reconciliation_required` state since 20260724020000 and the transition
+    /// since 20260724030000, but until now nothing could set it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconcile_records_the_divergence_and_its_proof(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-ok").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        std::fs::write(clone_root.join("file.txt"), "diverged\n").unwrap();
+        std::fs::write(clone_root.join("added.txt"), "new\n").unwrap();
+
+        let diff = super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        assert!(!diff.is_unchanged());
+
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "reconciliation_required");
+
+        let (kinds, evidence): (Vec<String>, serde_json::Value) = {
+            let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+                "SELECT kind, evidence FROM company_vcs_broker_workspace_clone_events
+                  WHERE company_id=$1 AND clone_workspace_slug=$2 ORDER BY sequence",
+            )
+            .bind(scope.company_id)
+            .bind(&scope.clone_slug)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let last = rows.last().unwrap().1.clone();
+            (rows.into_iter().map(|row| row.0).collect(), last)
+        };
+        assert_eq!(
+            kinds,
+            vec!["created".to_string(), "reconciliation_required".to_string()]
+        );
+        // The receipt carries the digests, not just a path list: that is what makes the claim
+        // bindable to the snapshot it was taken against.
+        assert_eq!(evidence["parent_digest"], diff.parent_digest());
+        assert_eq!(evidence["clone_digest"], diff.clone_digest());
+        assert_eq!(evidence["changes"]["added"], 1);
+        assert_eq!(evidence["changes"]["modified"], 1);
+        assert_eq!(evidence["changes"]["removed"], 0);
+        assert_eq!(evidence["changes"]["truncated"], false);
+    }
+
+    /// An unchanged clone has nothing to reconcile. Moving the state machine anyway would
+    /// advance it on no evidence, so this is a no-op rather than an error or a transition.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconcile_of_an_unchanged_clone_is_a_no_op(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-noop").await;
+
+        let diff = super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        assert!(diff.is_unchanged());
+
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "created", "an identical clone must not transition");
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2 ORDER BY sequence",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kinds, vec!["created".to_string()]);
+    }
+
+    /// A retried reconciliation of the SAME divergence is idempotent — one receipt, not two.
+    /// Keyed on the digest pair rather than on the row state, because the row carries only the
+    /// state and cannot tell one divergence from another.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconcile_is_idempotent_for_the_same_divergence(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-reconcile-idem").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        std::fs::write(clone_root.join("file.txt"), "diverged\n").unwrap();
+
+        super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+        super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .expect("retrying the same divergence must be a no-op");
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2
+                AND kind='reconciliation_required'",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "a retry must not append a second receipt");
+    }
+
+    /// A SECOND, different divergence on an already-reconciling clone fails closed. The state
+    /// machine has one `reconciliation_required` state, so appending another proof would leave
+    /// two receipts disagreeing about which divergence the state refers to.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_second_distinct_divergence_is_refused(pool: PgPool) {
+        let (_root, vault, scope, request) =
+            provisioned_clone(&pool, "clone-reconcile-second").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        std::fs::write(clone_root.join("file.txt"), "diverged-once\n").unwrap();
+        super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap();
+
+        // The clone moves again: a genuinely different divergence.
+        std::fs::write(clone_root.join("file.txt"), "diverged-twice\n").unwrap();
+        let error = super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("different recorded divergence"),
+            "unexpected: {error}"
+        );
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2
+                AND kind='reconciliation_required'",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "the first proof must survive intact");
+    }
+
+    /// Reconciliation reasserts the clone's own scoped capability, like every other mutation in
+    /// this lifecycle. An unissued capability is refused before the ledger moves.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconcile_without_capability_is_refused(pool: PgPool) {
+        let (_root, vault, scope, mut request) =
+            provisioned_clone(&pool, "clone-reconcile-nocap").await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        std::fs::write(clone_root.join("file.txt"), "diverged\n").unwrap();
+        request.capability_hash = "e".repeat(64);
+
+        let error = super::reconcile_governed_workspace_clone(&vault, &pool, &request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("capability"), "unexpected: {error}");
+
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "created");
     }
 
     #[sqlx::test(migrations = "./migrations")]
