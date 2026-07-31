@@ -109,6 +109,7 @@ for (const line of raw.split('\n').map((l) => l.trim()).filter(Boolean)) {
 if (live.size === 0) die(2, 'FAIL(setup): no public tables returned — is this the Company OS database?')
 
 const unclassified = []
+const undeclaredButGranted = []
 const missingPrivs = []
 const escalated = []
 const staleEntries = []
@@ -136,7 +137,13 @@ for (const [table, privs] of live) {
     continue
   }
 
-  // Runtime holds something: if we declared what it needs, that must be covered.
+  // Runtime holds something. If we declared what it needs, that must be
+  // covered — but if we declared NOTHING, `need` is empty and this check
+  // passes unconditionally. That is a real, narrow weakness: a PARTIAL
+  // revocation (dropping UPDATE while leaving SELECT) is invisible for an
+  // undeclared table, because the only other net is the zero-privilege case
+  // above. Counted so the exposure is a number rather than an implication.
+  if (!entry) undeclaredButGranted.push(table)
   const need = entry?.requires || []
   const held = new Set(privs)
   const absent = need.filter((p) => !held.has(p))
@@ -186,7 +193,8 @@ if (problems.length) {
   console.error(`FAIL: runtime grant check found ${problems.length} problem class(es).\n`)
   for (const p of problems) console.error(`  ${p}\n`)
   console.error(
-    `Scanned ${live.size} public tables against ${Object.keys(classified).length} classifications.`
+    `Scanned ${live.size} public tables against ${Object.keys(classified).length} classifications.` +
+      ` ${undeclaredButGranted.length} granted table(s) have no entry, so their verbs are unverified.`
   )
   process.exit(1)
 }
@@ -195,4 +203,12 @@ console.log(
   `PASS: ${live.size} public tables checked against live ${ROLE} grants. ` +
     `${declaredConsumers} declared runtime consumers hold their required privileges; ` +
     `${declaredNone} are recorded as needing none.`
+)
+// Not a failure: these tables hold grants, so the runtime works today. But
+// nothing declares which verbs they need, so only a TOTAL loss of privileges
+// would be caught — a partial revocation would not. Reported so the number can
+// be driven down deliberately rather than discovered by an outage.
+console.log(
+  `      ${undeclaredButGranted.length} table(s) hold ${ROLE} grants without a classification ` +
+    `entry, so their required verbs are unverified (partial revocation would pass).`
 )

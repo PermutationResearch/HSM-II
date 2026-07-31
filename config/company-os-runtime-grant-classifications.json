@@ -105,6 +105,12 @@
     "company_vcs_broker_publication_events": {
       "consumer": "none",
       "reason": "Owned by hsm_vcs_ledger_owner; broker-written publication events. The runtime reads the companion table company_vcs_broker_publications, which was granted separately in 20260730140000; the event lane itself has no production runtime path."
+    },
+    "run_wait_conditions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "src/company_os/wait_poller.rs owns the park record's whole lifecycle: INSERT on park (park_run_tx), SELECT on each poller tick (due_conditions_tx), UPDATE on reschedule (apply_verdict_tx), DELETE on resume, deadline expiry and abandonment (delete_condition_tx). All four are in non-test code.",
+      "granted_by": "20260731180000"
     }
   }
 }
