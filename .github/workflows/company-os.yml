@@ -87,6 +87,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Postgres-backed sacred loops and migrations
         run: bash scripts/company-os-sacred-loops.sh
+      # Bead hsm-hmd. Must run after migrations, and must be a LIVE assertion:
+      # a missing runtime grant is invisible to the Rust suite because
+      # sqlx::test owns the tables it creates. Fails closed on any public table
+      # that has no hsm_company_runtime grant and no recorded reason.
+      - name: Runtime grant coverage (live)
+        run: node scripts/company-os-runtime-grants-check.mjs
 
   docker-image:
     runs-on: ubuntu-latest

@@ -1,0 +1,110 @@
+{
+  "schema": "hsm.runtime_grant_classifications.v1",
+  "bead": "hsm-hmd",
+  "consumer_role": "hsm_company_runtime",
+  "description": "Every public table that hsm_company_runtime cannot touch must appear here with a stated intended consumer and either the privileges it requires or a recorded reason it needs none. scripts/company-os-runtime-grants-check.mjs asserts this LIVE against information_schema.role_table_grants, because the defect this guards lives in database state rather than in migration text. A newly created table with no runtime grant and no entry here fails the check.",
+  "tables": {
+    "company_control_action_offers": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "src/company_os/control_plane.rs, control_plane/offers.rs, control_plane/settlement_offers.rs write; control_plane/command_storage.rs reads.",
+      "granted_by": "20260731190000"
+    },
+    "company_control_commands": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "src/company_os/control_plane/command_storage.rs writes; control_plane.rs and control_plane/status.rs read.",
+      "granted_by": "20260731190000"
+    },
+    "company_executor_credentials": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "UPDATE"],
+      "evidence": "src/company_os/executor_identity.rs resolve_executor reads the credential and stamps last_used_at. No production INSERT: registration is an out-of-band admin path.",
+      "granted_by": "20260731190000"
+    },
+    "company_os_region_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "src/company_os/region_runtime.rs appends and replays. No production UPDATE or DELETE path.",
+      "granted_by": "20260731190000"
+    },
+    "runtime_daemon_credentials": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "src/company_os/daemon_auth.rs authenticate_daemon reads, mint_daemon_credential inserts, revoke_daemon_credential updates. Revocation is an UPDATE, so DELETE is withheld.",
+      "granted_by": "20260731190000"
+    },
+    "company_vcs_rewind_points": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays with hsm_vcs_ledger_owner via SECURITY DEFINER functions. Follows the 20260730140000 precedent.",
+      "granted_by": "20260731190000"
+    },
+    "company_vcs_workspace_capabilities": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
+      "granted_by": "20260731190000"
+    },
+    "company_vcs_workspace_intents": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
+      "granted_by": "20260731190000"
+    },
+
+    "company_tenant_context_guard": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "SECURITY CRITICAL. Holds signing_secret, read only inside the SECURITY DEFINER functions app_current_company_id() and company_set_tenant_context() (migration 20260728010000). The tenant GUC is caller-writable, so isolation rests entirely on a signature the caller cannot compute. Granting the runtime SELECT would let it read the secret, forge the signature, and set app.current_company_id to any tenant. The defining migration REVOKEs ALL FROM PUBLIC deliberately."
+    },
+    "company_agent_run_lifecycle_classification_receipts": {
+      "consumer": "none",
+      "reason": "Append-only receipt table. Written by the company_agent_run_lifecycle_receipts_append_only() trigger and the SECURITY DEFINER reconciler company_reconcile_worker_dispatch_lifecycle_authority(), whose EXECUTE is granted to hsm_admin only (20260729235940). hsm_company_readonly holds SELECT for observation. No production Rust path touches it.",
+      "observers": ["hsm_company_readonly"]
+    },
+    "company_agent_run_terminal_reconciliation_receipts": {
+      "consumer": "none",
+      "reason": "Append-only receipt table. Written by company_agent_run_terminal_reconciliation_append_only() and the SECURITY DEFINER company_reconcile_stale_canonical_running_agent_runs(), EXECUTE granted to hsm_admin only (20260729235950). No production Rust path touches it.",
+      "observers": ["hsm_company_readonly"]
+    },
+    "company_flywheel_exploration_kill_receipts": {
+      "consumer": "none",
+      "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000, which run as the function owner and need no caller table privilege. hsm_admin holds SELECT for audit. No production Rust path touches it.",
+      "observers": ["hsm_admin"]
+    },
+    "company_flywheel_global_exploration_kills": {
+      "consumer": "none",
+      "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000. hsm_admin holds SELECT for audit. No production Rust path touches it.",
+      "observers": ["hsm_admin"]
+    },
+    "company_flywheel_canary_admin_authorities": {
+      "consumer": "none",
+      "reason": "REVOKE ALL FROM PUBLIC in 20260729010000. The only INSERT found in src/company_os/flywheel_selector/choice_classes.rs is inside an inline #[cfg(test)] module; no production path writes it. Admin authority records are seeded out of band."
+    },
+    "company_vcs_repositories": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner. Reached through SECURITY DEFINER functions whose EXECUTE is granted to hsm_vcs_ledger_client (20260728010000 line 705ff). No production runtime path; the references in src are inside inline #[cfg(test)] modules."
+    },
+    "company_vcs_rewind_events": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner; append-only event lane written through the ledger-owner function surface. No production runtime path."
+    },
+    "company_vcs_workspace_intent_events": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner; written by company_vcs_workspace_ensure_intent and siblings, EXECUTE granted to hsm_vcs_ledger_client. No production runtime path."
+    },
+    "company_vcs_broker_workspace_clones": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner and operated by the VCS broker process, which connects as hsm_vcs_broker_login and asserts pg_has_role(session_user,'hsm_vcs_ledger_client','SET') (src/company_os/vcs_broker.rs:92). No production runtime-pool path."
+    },
+    "company_vcs_broker_workspace_clone_events": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner; broker-written clone lifecycle events. No production runtime-pool path."
+    },
+    "company_vcs_broker_publication_events": {
+      "consumer": "none",
+      "reason": "Owned by hsm_vcs_ledger_owner; broker-written publication events. The runtime reads the companion table company_vcs_broker_publications, which was granted separately in 20260730140000; the event lane itself has no production runtime path."
+    }
+  }
+}
