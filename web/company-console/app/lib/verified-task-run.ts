@@ -86,6 +86,14 @@ export type RunExecutionEventRecord = {
   tool_name?: string | null;
   error_code?: string | null;
   payload?: Record<string, unknown> | null;
+  // Wire fields the API has always returned (see ListedRunExecutionEventRow in
+  // src/company_os/run_execution_events.rs) but the console never declared.
+  // The time-proportional run view (hsm-airflow-primitives-nwy.4) needs them.
+  ts?: string | null;
+  lane?: string | null;
+  backend?: string | null;
+  model?: string | null;
+  duration_ms?: number | null;
 };
 
 export type VerifiedTaskRun = {

@@ -22,6 +22,13 @@ import {
   type VerifiedMutationProposal,
   type VerifiedRunStatus,
 } from "@/app/lib/verified-task-run";
+import { RunGanttChart } from "@/app/components/console/RunTimelineChart";
+
+/**
+ * Execution-event page size. Shared with the fetch below so the Gantt can say
+ * "this is one page" instead of implying it drew the whole run.
+ */
+const RUN_EVENT_PAGE_LIMIT = 500;
 
 function statusVariant(status: VerifiedRunStatus): "default" | "secondary" | "destructive" | "outline" {
   if (status === "succeeded") return "default";
@@ -297,7 +304,10 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
       if (!runRes.ok) throw new Error(String(asObject(runJson)?.error ?? runRes.statusText));
 
       const eventsRes = await fetch(
-        companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs/${runId}/execution-events?limit=500`),
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/agent-runs/${runId}/execution-events?limit=${RUN_EVENT_PAGE_LIMIT}`,
+        ),
       );
       const eventsJson = await eventsRes.json().catch(() => ({}));
       const run = (asObject(runJson)?.run ?? {}) as AgentRunRecord;
@@ -477,24 +487,14 @@ export function VerifiedRunTimeline({ runId }: { runId: string }) {
               )}
             </div>
             <div className="mt-4 space-y-2">
-              <p className="text-[11px] font-medium text-foreground/80">Execution events</p>
-              {verified.events.length === 0 ? (
-                <p className="text-[12px] text-muted-foreground">No execution events are attached to this run yet.</p>
-              ) : (
-                verified.events.map((event, index) => (
-                  <div key={`${event.event_seq ?? index}-${event.event_type}`} className="flex gap-3 rounded border border-admin-border/70 bg-black/10 p-2">
-                    <Clock3 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    <div className="min-w-0 font-mono text-[10px]">
-                      <p className="text-foreground">{event.event_type ?? "event"}</p>
-                      <p className="text-muted-foreground">
-                        seq {event.event_seq ?? index + 1}
-                        {event.tool_name ? ` · ${event.tool_name}` : ""}
-                        {event.error_code ? ` · ${event.error_code}` : ""}
-                      </p>
-                    </div>
-                  </div>
-                ))
-              )}
+              <div className="flex items-center gap-2">
+                <Clock3 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <p className="text-[11px] font-medium text-foreground/80">Execution events</p>
+              </div>
+              <RunGanttChart
+                events={verified.events}
+                truncatedAtLimit={verified.events.length >= RUN_EVENT_PAGE_LIMIT}
+              />
             </div>
           </CardContent>
         </Card>

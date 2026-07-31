@@ -11,6 +11,8 @@ import { companyOsUrl } from "@/app/lib/company-api-url";
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
 import { buildVerifiedTaskRun } from "@/app/lib/verified-task-run";
 import { createWorkspaceRouteState } from "@/app/lib/workspace-page-contract";
+import { RunGridChart } from "@/app/components/console/RunTimelineChart";
+import type { RunGridRunInput } from "@/app/lib/run-timeline-model";
 
 export default function WorkspaceVerifiedRunsPage() {
   const { apiBase, companyId } = useWorkspace();
@@ -60,6 +62,29 @@ export default function WorkspaceVerifiedRunsPage() {
       description="Recent agent runs projected into the verified task envelope: status, missing evidence, final summary, and approval state."
       routeState={routeState}
     >
+      <Card className="pc-panel border-admin-border">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Recent runs over time</CardTitle>
+          <CardDescription>
+            Each bar is one run scaled against a shared axis, so a slow run is visibly slow. Open runs are dashed
+            because no duration has been measured yet.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!companyId ? (
+            <p className="text-sm text-muted-foreground">Select a company to see the run grid.</p>
+          ) : runsQuery.isLoading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : runsQuery.error ? (
+            <p className="text-sm text-muted-foreground">
+              Run grid unavailable while the index is degraded.
+            </p>
+          ) : (
+            <RunGridChart runs={runs as RunGridRunInput[]} />
+          )}
+        </CardContent>
+      </Card>
+
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Run envelopes</CardTitle>
