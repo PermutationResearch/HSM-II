@@ -9,5 +9,6 @@
 pub mod database;
 pub mod identity;
 pub mod runtime_policy;
+pub mod step_policy;
 pub mod task_admission;
 pub mod tenant;
