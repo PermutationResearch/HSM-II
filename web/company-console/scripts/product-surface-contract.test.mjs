@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -8,6 +8,12 @@ const REPO = resolve(ROOT, "..", "..");
 
 function read(path) {
   return readFileSync(resolve(REPO, path), "utf8");
+}
+
+function sourceFiles(path) {
+  return readdirSync(resolve(REPO, path), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(?:js|jsx|ts|tsx)$/.test(entry.name))
+    .map((entry) => resolve(entry.parentPath, entry.name));
 }
 
 test("first-run onboarding exposes stable golden-path browser anchors", () => {
@@ -372,6 +378,59 @@ test("Company OS proxy routes require operator authentication", () => {
     assert.match(source, /verifyOperatorToken/, `${file} must verify operator token`);
     assert.match(source, /unauthorizedResponse\("json"\)/, `${file} must return standard JSON 401`);
   });
+});
+
+test("operational dashboard queries stay company-scoped and out of the Paperclip demo plane", () => {
+  const queries = read("web/company-console/app/lib/hsm-queries.ts");
+  assert.doesNotMatch(
+    queries,
+    /\/api\/paperclip\//,
+    "operational Company OS query hooks must not read task/goal/agent state from the optional Paperclip plane",
+  );
+
+  const queryFunctions = queries.split(/(?=export function )/).filter((chunk) => chunk.includes("useQuery({"));
+  const scoped = queryFunctions.filter((chunk) => chunk.includes("/api/company/companies/${companyId}"));
+  assert.ok(scoped.length >= 12, "expected the operational company-scoped query surface");
+  for (const source of scoped) {
+    const name = /^export function\s+(\w+)/.exec(source)?.[1] ?? "unknown hook";
+    assert.match(source, /queryKey:\s*\[[^\]]*companyId/s, `${name} cache key must include companyId`);
+    assert.match(source, /enabled:\s*(?:!!|Boolean\()companyId/, `${name} must stay disabled without companyId`);
+  }
+
+  for (const file of sourceFiles("web/company-console/app")) {
+    if (file.includes("/app/api/paperclip/")) continue;
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      source,
+      /\/api\/paperclip(?:\/|\?|`|["'])/,
+      `${file} must not present optional Paperclip state as an operational Company OS surface`,
+    );
+  }
+});
+
+test("world-model red flags have fail-closed runtime contracts", () => {
+  const agents = read("src/company_os/agents.rs");
+  const grounding = read("src/company_os/grounded_answer.rs");
+  const worker = read("src/company_os/http_worker.rs");
+  const httpApi = read("src/company_os/http_api.rs");
+  const capabilities = read("src/company_os/capability_integrity.rs");
+  const eligibility = read("src/company_os/claim_preparation/eligibility.rs");
+  const terminalSettlement = read("src/company_os/task_terminal_settlement.rs");
+  const runtimePolicy = read("src/company_os/runtime_policy_activation.rs");
+  const registry = read("src/tools/registry.rs");
+
+  assert.match(agents, /company_task_llm_context_manifest_with_content/, "llm-context sections need exact digests");
+  assert.match(agents, /capability_resolution/, "llm-context must expose capability resolution");
+  assert.match(grounding, /verify_high_risk_answer/, "high-risk answers need a provenance verifier");
+  assert.match(worker, /grounded_answer_refused/, "ungrounded high-risk answers must produce governance evidence");
+  assert.match(httpApi, /execution_mode":"auto_dispatch"/, "unattended model answers must use the grounding gate too");
+  assert.match(capabilities, /required_capability_resolution/, "required refs need canonical catalog resolution");
+  assert.match(eligibility, /required_capability_unresolved/, "unresolved required refs must refuse claims");
+  assert.match(terminalSettlement, /HumanApprovalRequired/, "terminal settlement must recheck human governance");
+  assert.match(terminalSettlement, /RequiredCapabilityUnresolved/, "terminal settlement must recheck required capabilities");
+  assert.match(runtimePolicy, /runtime_policy_mapping\.v1/, "eval imports need a field-mapping receipt");
+  assert.match(runtimePolicy, /pending_review_and_verification/, "eval imports must remain inert before gates");
+  assert.match(registry, /approval_required_for_effect/, "external side effects need server-derived approval");
 });
 
 test("Sentinel reputation proxy fails fast when upstream is unavailable", () => {
@@ -869,13 +928,27 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
     "cm executable not found",
     "cass executable not found",
     "stale_warning",
-    "try_trait_v2 feature gates",
+    "promotion_gate_note",
     "ready_available",
     "robot_triage_available",
   ].forEach((needle) => {
     assert.match(sidecarDependencies, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `sidecar dependency check missing ${needle}`);
   });
   assert.doesNotMatch(sidecarDependencies, /\.filter\(\(dependency\) => dependency\.source !== "asupersync"\)/);
+
+  // The asupersync report must not be able to claim upstream promotion from
+  // process state. Compiling the feature and requesting the candidate are
+  // reported separately (`candidate_active`), while the default executor and
+  // the promotion flag are constants — an env var cannot forge a promotion.
+  assert.match(sidecarDependencies, /candidate_requested/);
+  assert.match(sidecarDependencies, /candidate_active/);
+  assert.match(sidecarDependencies, /default_executor:\s*"company_os_owned_regions"/);
+  assert.match(sidecarDependencies, /upstream_promoted_to_default_executor:\s*false/);
+  assert.doesNotMatch(
+    sidecarDependencies,
+    /(default_executor|upstream_promoted_to_default_executor):\s*process\.env/,
+    "promotion state must not be derived from the environment",
+  );
   assert.match(sidecarDependencies, /default_owned_region_with_optional_upstream_crate/);
   assert.match(sidecarDependencies, /company_os_owned_regions/);
   assert.match(sidecarDependencies, /cancellation_refuses_new_steps_and_reports_lossless_state/);
@@ -1017,7 +1090,8 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(dependencyDoc, /Replace local ready-work snapshots with `br ready --json`/);
   assert.match(dependencyDoc, /Install or sidecar `cass_memory_system`/);
   assert.match(dependencyDoc, /asupersync-runtime/);
-  assert.match(dependencyDoc, /try_trait_v2/);
+  // The upstream crate is a pinned-nightly candidate, never an implicit default.
+  assert.match(dependencyDoc, /nightly/);
   assert.match(dependencyDoc, /Company OS uses owned-region structured execution by default/);
   assert.match(manifest, /AI_PERSONA_ASSISTANT_OPERATING_CONTRACT\.md/);
   assert.match(trlPack, /generate-persona-evidence-pack\.mjs/);
