@@ -315,6 +315,138 @@ pub struct AdvisoryProposal<'a> {
     pub concern_key: &'a str,
 }
 
+// ── Eval hook ────────────────────────────────────────────────────────────────
+//
+// The acceptance asks that advisor notes be "measurable against run outcomes so
+// the role can be scored, not just vibes". Everything below is that hook, and it
+// is built around one refusal: it does not score advice *quality*.
+//
+// A scorer cannot observe whether a note was correct, whether anyone read it, or
+// whether the run would have failed without it. What it CAN observe is
+// co-occurrence — what the advisor said, and how the run ended. Reporting that
+// as a quality number would invent a measurement, and a fabricated metric is
+// worse than none because it gets optimized against.
+//
+// So [`AdvisorScorecard`] reports facts, and [`AdvisorSignal`] is a small,
+// explicitly-defined classification over those facts. The definitions are in the
+// enum, not in a reader's head.
+
+/// How a run ended, from the advisor's point of view. Only the distinction the
+/// scorecard actually uses: a run that failed is the one where a raised blocker
+/// is interesting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Success,
+    Failure,
+    Cancelled,
+}
+
+/// What the advisor did on one run, and how that run ended.
+///
+/// Counts only. The interpretation is [`AdvisorSignal`], kept separate so a
+/// consumer that disagrees with the classification can still use the facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvisorScorecard {
+    pub outcome: RunOutcome,
+    pub concerns: u32,
+    pub blockers: u32,
+    pub drifts: u32,
+    /// Notes the advisor wanted to make but could not, because the per-run
+    /// allowance was already spent. A high value here means the scorecard's
+    /// other numbers are censored, not that the advisor was quiet.
+    pub budget_suppressed: u32,
+}
+
+impl AdvisorScorecard {
+    pub fn total_notes(&self) -> u32 {
+        self.concerns
+            .saturating_add(self.blockers)
+            .saturating_add(self.drifts)
+    }
+
+    /// Whether the allowance cut the advisor off. When true, every other number
+    /// here is a lower bound rather than a measurement.
+    pub fn is_censored(&self) -> bool {
+        self.budget_suppressed > 0
+    }
+
+    /// The classification. See [`AdvisorSignal`] for what each case means and,
+    /// more importantly, what it does not.
+    pub fn signal(&self) -> AdvisorSignal {
+        let spoke = self.total_notes() > 0;
+        match (self.outcome, spoke) {
+            (RunOutcome::Failure, true) if self.blockers > 0 => AdvisorSignal::FlaggedThenFailed,
+            (RunOutcome::Failure, true) => AdvisorSignal::SpokeThenFailed,
+            (RunOutcome::Failure, false) => AdvisorSignal::SilentThenFailed,
+            (_, true) => AdvisorSignal::SpokeWithoutFailure,
+            (_, false) => AdvisorSignal::Silent,
+        }
+    }
+}
+
+/// A co-occurrence classification, NOT a verdict on the advice.
+///
+/// Every variant describes what was observed, and each carries the same caveat:
+/// none of them establishes that the advisor was right, that anyone acted on a
+/// note, or that a note changed the outcome. Aggregate them across many runs to
+/// see whether the role is worth its cost; do not read a single run's signal as
+/// a grade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvisorSignal {
+    /// Raised at least one blocker and the run then failed. The most
+    /// interesting case, and still only correlation: the advisor may have named
+    /// an unrelated problem.
+    FlaggedThenFailed,
+    /// Spoke, but raised no blocker, and the run failed. Either the concern was
+    /// the wrong severity or the failure was elsewhere.
+    SpokeThenFailed,
+    /// Said nothing and the run failed. A missed signal — or a failure nothing
+    /// observable predicted.
+    SilentThenFailed,
+    /// Spoke on a run that did not fail. Possibly noise, possibly a warning
+    /// someone acted on. Indistinguishable from here, and labelling it "noise"
+    /// would be exactly the fabricated judgement this type avoids.
+    SpokeWithoutFailure,
+    /// Said nothing on a run that did not fail.
+    Silent,
+}
+
+/// Builds a scorecard from what the advisor actually emitted and was refused.
+///
+/// Takes decisions rather than notes so budget censorship is visible: a run
+/// where the advisor was cut off after two notes is a different measurement from
+/// one where it chose to stop, and a notes-only input cannot tell them apart.
+pub fn score_run(outcome: RunOutcome, decisions: &[AdvisorDecision]) -> AdvisorScorecard {
+    let mut card = AdvisorScorecard {
+        outcome,
+        concerns: 0,
+        blockers: 0,
+        drifts: 0,
+        budget_suppressed: 0,
+    };
+    for decision in decisions {
+        match decision {
+            AdvisorDecision::Emit(note) => match note.kind() {
+                AdvisoryKind::Concern => card.concerns = card.concerns.saturating_add(1),
+                AdvisoryKind::Blocker => card.blockers = card.blockers.saturating_add(1),
+                AdvisoryKind::Drift => card.drifts = card.drifts.saturating_add(1),
+            },
+            AdvisorDecision::Suppress(SuppressReason::BudgetExhausted) => {
+                card.budget_suppressed = card.budget_suppressed.saturating_add(1)
+            }
+            // Disabled, OutOfScope, AlreadyRaised and Rejected are not
+            // censorship of the advisor's judgement: the first two mean it was
+            // never in play, and the last two mean it had nothing new or nothing
+            // usable to say. Counting them as suppressed would make a
+            // well-behaved advisor look throttled.
+            AdvisorDecision::Suppress(_) => {}
+        }
+    }
+    card
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +649,97 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, vec!["body", "concern_key", "kind", "scope"]);
+    }
+
+    fn note(kind: AdvisoryKind, key: &str) -> AdvisorDecision {
+        AdvisorDecision::Emit(AdvisoryNote::new(scope(), kind, "body", key).unwrap())
+    }
+
+    #[test]
+    fn the_scorecard_counts_what_was_said_and_what_the_budget_censored() {
+        let decisions = vec![
+            note(AdvisoryKind::Concern, "a"),
+            note(AdvisoryKind::Blocker, "b"),
+            note(AdvisoryKind::Drift, "c"),
+            AdvisorDecision::Suppress(SuppressReason::BudgetExhausted),
+            AdvisorDecision::Suppress(SuppressReason::BudgetExhausted),
+        ];
+        let card = score_run(RunOutcome::Failure, &decisions);
+        assert_eq!(card.concerns, 1);
+        assert_eq!(card.blockers, 1);
+        assert_eq!(card.drifts, 1);
+        assert_eq!(card.total_notes(), 3);
+        assert_eq!(card.budget_suppressed, 2);
+        assert!(
+            card.is_censored(),
+            "a cut-off advisor's counts are a lower bound, and the card must say so"
+        );
+    }
+
+    #[test]
+    fn only_budget_exhaustion_counts_as_censorship() {
+        // A well-behaved advisor that had nothing new to say must not look
+        // throttled: only the budget actually silences judgement.
+        let decisions = vec![
+            AdvisorDecision::Suppress(SuppressReason::Disabled),
+            AdvisorDecision::Suppress(SuppressReason::OutOfScope),
+            AdvisorDecision::Suppress(SuppressReason::AlreadyRaised),
+            AdvisorDecision::Suppress(SuppressReason::Rejected(AdvisoryRejection::EmptyBody)),
+        ];
+        let card = score_run(RunOutcome::Success, &decisions);
+        assert_eq!(card.budget_suppressed, 0);
+        assert!(!card.is_censored());
+        assert_eq!(card.signal(), AdvisorSignal::Silent);
+    }
+
+    #[test]
+    fn signal_distinguishes_a_blocker_before_failure_from_mere_noise() {
+        let blocker = vec![note(AdvisoryKind::Blocker, "b")];
+        let concern = vec![note(AdvisoryKind::Concern, "c")];
+        assert_eq!(
+            score_run(RunOutcome::Failure, &blocker).signal(),
+            AdvisorSignal::FlaggedThenFailed
+        );
+        assert_eq!(
+            score_run(RunOutcome::Failure, &concern).signal(),
+            AdvisorSignal::SpokeThenFailed
+        );
+        assert_eq!(
+            score_run(RunOutcome::Failure, &[]).signal(),
+            AdvisorSignal::SilentThenFailed
+        );
+        assert_eq!(
+            score_run(RunOutcome::Success, &blocker).signal(),
+            AdvisorSignal::SpokeWithoutFailure
+        );
+        assert_eq!(
+            score_run(RunOutcome::Success, &[]).signal(),
+            AdvisorSignal::Silent
+        );
+    }
+
+    #[test]
+    fn a_cancelled_run_is_not_treated_as_a_failure() {
+        // Cancellation is an operator decision, not something the advisor
+        // missed. Scoring it as a failure would penalise the role for a human
+        // stopping the work.
+        assert_eq!(
+            score_run(RunOutcome::Cancelled, &[]).signal(),
+            AdvisorSignal::Silent
+        );
+        assert_eq!(
+            score_run(RunOutcome::Cancelled, &[note(AdvisoryKind::Blocker, "b")]).signal(),
+            AdvisorSignal::SpokeWithoutFailure
+        );
+    }
+
+    #[test]
+    fn scorecards_round_trip_so_a_run_can_be_aggregated_later() {
+        let card = score_run(RunOutcome::Failure, &[note(AdvisoryKind::Blocker, "b")]);
+        let encoded = serde_json::to_string(&card).unwrap();
+        let decoded: AdvisorScorecard = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, card);
+        assert_eq!(decoded.signal(), AdvisorSignal::FlaggedThenFailed);
     }
 
     #[test]
