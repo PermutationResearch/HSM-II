@@ -249,6 +249,177 @@ impl VcsBrokerVault {
         })
     }
 
+    /// Fast-forwards a parent published snapshot to a clone's content, atomically.
+    ///
+    /// This is the apply half of y5x's reconcile. It is a FAST-FORWARD, not a
+    /// three-way merge: the clone's tree becomes the parent's tree wholesale.
+    /// Merging divergent edits needs VCS semantics and belongs to the
+    /// worktree/jj layer; the CoW layer's job is write isolation, and its honest
+    /// reconciliation primitive is "adopt this isolated copy, if nothing moved
+    /// underneath it".
+    ///
+    /// Both digests are compare-and-swap preconditions, not decoration. The
+    /// recorded divergence describes one exact pair of trees; if either side has
+    /// moved since, the proof no longer describes reality and applying it would
+    /// silently discard whatever arrived in between.
+    ///
+    /// Crash-safe by digest rather than by lock: the caller performs this BEFORE
+    /// the ledger write, so a crash in between leaves the parent already holding
+    /// the clone's content. A retry detects exactly that — parent already equals
+    /// the expected clone digest — and reports `AlreadyApplied` instead of
+    /// refusing, so the ledger can still be completed.
+    pub fn apply_clone_onto_parent(
+        &self,
+        parent_slug: &str,
+        clone_slug: &str,
+        expected_parent_digest: &str,
+        expected_clone_digest: &str,
+        force_fallback: bool,
+    ) -> Result<WorkspaceCloneApplyOutcome, String> {
+        if !is_governed_workspace_slug(parent_slug) || !is_governed_workspace_slug(clone_slug) {
+            return Err("VCS broker clone apply slug is not governed".to_string());
+        }
+        if parent_slug == clone_slug {
+            return Err("VCS broker clone apply requires distinct slugs".to_string());
+        }
+        if expected_parent_digest == expected_clone_digest {
+            return Err("VCS broker clone apply requires a divergence".to_string());
+        }
+        let parent_root = self.published.join(parent_slug);
+        let clone_root = self.published.join(clone_slug);
+        validate_private_broker_directory(
+            &parent_root,
+            self.broker_uid,
+            self.broker_gid,
+            "clone apply parent",
+        )?;
+        validate_private_broker_directory(
+            &clone_root,
+            self.broker_uid,
+            self.broker_gid,
+            "clone apply source",
+        )?;
+
+        let live_parent_digest = digest_broker_content_root(&parent_root)?;
+        if live_parent_digest == expected_clone_digest {
+            // The swap already landed and the process died before the ledger
+            // write. Nothing to do on disk; let the caller finish the receipt.
+            return Ok(WorkspaceCloneApplyOutcome::AlreadyApplied);
+        }
+        if live_parent_digest != expected_parent_digest {
+            return Err(
+                "VCS broker clone apply refused: the parent snapshot moved since the recorded \
+                 divergence"
+                    .to_string(),
+            );
+        }
+        let live_clone_digest = digest_broker_content_root(&clone_root)?;
+        if live_clone_digest != expected_clone_digest {
+            return Err(
+                "VCS broker clone apply refused: the clone moved since the recorded divergence"
+                    .to_string(),
+            );
+        }
+
+        let staged = self.published.join(format!(".reconcile-{parent_slug}"));
+        if std::fs::symlink_metadata(&staged).is_ok() {
+            return Err("VCS broker prepared reconciliation already exists".to_string());
+        }
+        // Stage a copy of the CLONE rather than renaming the clone itself: the
+        // clone stays a live published artifact with its own ledger row until it
+        // is torn down, and the swap must not consume it.
+        clone_broker_content_tree_cow(
+            &clone_root,
+            &staged,
+            self.broker_uid,
+            self.broker_gid,
+            force_fallback,
+        )?;
+        let staged_digest = digest_broker_content_root(&staged)?;
+        if staged_digest != expected_clone_digest {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(format!(
+                "VCS broker staged reconciliation does not match the clone (expected \
+                 {expected_clone_digest}, staged {staged_digest})"
+            ));
+        }
+        sync_directory(&staged)?;
+
+        let publication_directory =
+            open_broker_directory(&self.published, "clone apply publication parent")?;
+        let parent_name =
+            direct_child_c_string(&parent_root, &self.published, "clone apply parent")?;
+        let staged_name =
+            direct_child_c_string(&staged, &self.published, "clone apply staged tree")?;
+        let visible_parent = std::fs::symlink_metadata(&self.published)
+            .map_err(|error| format!("VCS broker clone apply parent recheck failed: {error}"))?;
+        let retained_parent = publication_directory
+            .metadata()
+            .map_err(|error| format!("VCS broker clone apply parent descriptor failed: {error}"))?;
+        if visible_parent.dev() != retained_parent.dev()
+            || visible_parent.ino() != retained_parent.ino()
+        {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err("VCS broker clone apply parent identity changed before swap".to_string());
+        }
+        // Last-moment recheck: the digests were taken before staging, and staging
+        // is not instantaneous.
+        if digest_broker_content_root(&parent_root)? != expected_parent_digest {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(
+                "VCS broker clone apply refused: the parent snapshot changed during staging"
+                    .to_string(),
+            );
+        }
+
+        #[cfg(target_os = "macos")]
+        if unsafe {
+            libc::renameatx_np(
+                publication_directory.as_raw_fd(),
+                parent_name.as_ptr(),
+                publication_directory.as_raw_fd(),
+                staged_name.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        } != 0
+        {
+            let error = std::io::Error::last_os_error();
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(format!(
+                "VCS broker clone apply atomic swap failed: {error}"
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err("VCS broker clone apply requires macOS RENAME_SWAP".to_string());
+        }
+
+        // After the swap the parent path holds the clone's tree and the staged
+        // path holds the superseded parent.
+        sync_directory(&self.published)?;
+        validate_private_broker_directory(
+            &parent_root,
+            self.broker_uid,
+            self.broker_gid,
+            "clone apply result",
+        )?;
+        let applied_digest = digest_broker_content_root(&parent_root)?;
+        if applied_digest != expected_clone_digest {
+            return Err("VCS broker clone apply result is ambiguous after swap".to_string());
+        }
+        // The superseded parent is discarded only after the new content is proven
+        // in place, so a failure above leaves both trees recoverable.
+        std::fs::remove_dir_all(&staged).map_err(|error| {
+            format!("VCS broker superseded parent snapshot cleanup failed: {error}")
+        })?;
+        sync_directory(&self.published)?;
+        Ok(WorkspaceCloneApplyOutcome::Applied {
+            previous_parent_digest: expected_parent_digest.to_string(),
+            applied_digest,
+        })
+    }
+
     /// Tears down a governed published workspace — e.g. a clone whose ledger
     /// registration failed — so no ungoverned artifact is left behind. Idempotent
     /// (a missing target is a no-op) and refuses a non-governed slug.
@@ -465,6 +636,19 @@ impl WorkspaceCloneDiff {
     pub fn is_unchanged(&self) -> bool {
         self.parent_digest == self.clone_digest
     }
+}
+
+/// What an apply actually did. `AlreadyApplied` is not a failure and not a
+/// no-op the caller may ignore: it is the crash-recovery path, where the swap
+/// landed but the ledger write did not, and the caller must still complete the
+/// receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceCloneApplyOutcome {
+    Applied {
+        previous_parent_digest: String,
+        applied_digest: String,
+    },
+    AlreadyApplied,
 }
 
 /// Per-path entry digests for a broker content tree, keyed by the path's raw
@@ -879,6 +1063,149 @@ pub async fn reconcile_governed_workspace_clone(
     }
     record_workspace_clone_reconciliation(pool, request, &diff).await?;
     Ok(diff)
+}
+
+/// Applies a recorded divergence: fast-forwards the parent snapshot to the
+/// clone's content, then records the outcome as `reconciled`.
+///
+/// FILESYSTEM FIRST, ledger second — the opposite order from teardown, and for
+/// the opposite reason. Teardown is ledger-first because the ledger must never
+/// claim a clone is live when it is gone. Apply is filesystem-first because the
+/// ledger must never claim content landed when it did not. A crash between the
+/// two leaves the parent already holding the clone's content, which a retry
+/// detects by digest and completes.
+///
+/// The two digests are the caller's statement of WHICH divergence is being
+/// applied. They are not trusted: the filesystem half uses them as
+/// compare-and-swap preconditions against the live trees, and the ledger half
+/// independently refuses any pair that does not match a recorded
+/// `reconciliation_required` receipt. So a caller cannot apply content that was
+/// never proven, and cannot apply a stale proof to a moved tree.
+pub async fn apply_governed_workspace_clone_reconciliation(
+    vault: &VcsBrokerVault,
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    previous_parent_digest: &str,
+    applied_digest: &str,
+) -> Result<WorkspaceCloneApplyOutcome, String> {
+    // Authorize BEFORE touching the filesystem. Without this the ordering has a
+    // sharp edge: an apply for a divergence nobody recorded would swap the
+    // parent tree and only then be refused, leaving the parent changed with no
+    // receipt. The ledger answers "is this exact divergence applyable" first.
+    assert_workspace_clone_divergence_ledger(pool, request, previous_parent_digest, applied_digest)
+        .await?;
+    let outcome = vault.apply_clone_onto_parent(
+        &request.parent_slug,
+        &request.clone_slug,
+        previous_parent_digest,
+        applied_digest,
+        request.force_fallback,
+    )?;
+    complete_workspace_clone_reconciliation_ledger(
+        pool,
+        request,
+        previous_parent_digest,
+        applied_digest,
+    )
+    .await?;
+    Ok(outcome)
+}
+
+/// Binding for the pre-swap authorization call.
+async fn assert_workspace_clone_divergence_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    previous_parent_digest: &str,
+    applied_digest: &str,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool.begin().await.map_err(|error| {
+        format!("VCS broker clone apply authorization transaction failed: {error}")
+    })?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_assert_workspace_clone_divergence(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.clone_slug.as_str())
+    .bind(previous_parent_digest)
+    .bind(applied_digest)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone apply is not authorized: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("VCS broker clone apply authorization commit failed: {error}"))?;
+    Ok(())
+}
+
+/// Binding for the reconciliation-completion ledger call.
+async fn complete_workspace_clone_reconciliation_ledger(
+    pool: &sqlx::PgPool,
+    request: &VcsBrokerCloneRequest,
+    previous_parent_digest: &str,
+    applied_digest: &str,
+) -> Result<(), String> {
+    let repository_generation = i64::try_from(request.repository_generation).map_err(|_| {
+        "VCS broker clone repository generation exceeds the database range".to_string()
+    })?;
+    let generation = i64::try_from(request.generation)
+        .map_err(|_| "VCS broker clone generation exceeds the database range".to_string())?;
+    let backend = match request.backend {
+        VcsBackendKind::Git => "git",
+        VcsBackendKind::Jujutsu => "jujutsu",
+    };
+    let mut transaction = pool.begin().await.map_err(|error| {
+        format!("VCS broker clone reconciliation completion transaction failed: {error}")
+    })?;
+    sqlx::query("SET LOCAL ROLE hsm_vcs_broker")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("VCS broker database role is unavailable: {error}"))?;
+    sqlx::query(
+        r#"SELECT company_vcs_broker_complete_workspace_clone_reconciliation(
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
+    )
+    .bind(request.capability_hash.as_str())
+    .bind(request.company_id)
+    .bind(request.repository_id)
+    .bind(repository_generation)
+    .bind(request.task_id)
+    .bind(request.run_id)
+    .bind(request.agent_id.as_str())
+    .bind(generation)
+    .bind(backend)
+    .bind(request.clone_slug.as_str())
+    .bind(previous_parent_digest)
+    .bind(applied_digest)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("VCS broker clone reconciliation completion failed: {error}"))?;
+    transaction.commit().await.map_err(|error| {
+        format!("VCS broker clone reconciliation completion commit failed: {error}")
+    })?;
+    Ok(())
 }
 
 /// Binding for the reconciliation ledger call: `SET LOCAL ROLE` plus the
@@ -2033,6 +2360,240 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("capability"), "unexpected: {error}");
 
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "created");
+    }
+
+    /// Diverge a clone and record the divergence, returning the proof digests the apply needs.
+    async fn diverged_and_reconciled(
+        pool: &PgPool,
+        marker: &str,
+    ) -> (
+        tempfile::TempDir,
+        VcsBrokerVault,
+        CloneLedgerScope,
+        super::VcsBrokerCloneRequest,
+        String,
+        String,
+    ) {
+        let (root, vault, scope, request) = provisioned_clone(pool, marker).await;
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        std::fs::write(clone_root.join("file.txt"), "clone-wins\n").unwrap();
+        std::fs::write(clone_root.join("added.txt"), "from-clone\n").unwrap();
+        let diff = super::reconcile_governed_workspace_clone(&vault, pool, &request)
+            .await
+            .unwrap();
+        let parent_digest = diff.parent_digest().to_string();
+        let clone_digest = diff.clone_digest().to_string();
+        (root, vault, scope, request, parent_digest, clone_digest)
+    }
+
+    /// The apply half: the parent snapshot is fast-forwarded to the clone's content atomically,
+    /// and the ledger records `reconciled` — distinct from `torn_down`, where the clone was
+    /// discarded and the parent never moved.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_fast_forwards_the_parent_and_records_reconciled(pool: PgPool) {
+        let (_root, vault, scope, request, parent_digest, clone_digest) =
+            diverged_and_reconciled(&pool, "clone-apply-ok").await;
+        let parent_root = vault.published_root().join(&scope.parent_slug);
+
+        let outcome = super::apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            &parent_digest,
+            &clone_digest,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            super::WorkspaceCloneApplyOutcome::Applied {
+                previous_parent_digest: parent_digest.clone(),
+                applied_digest: clone_digest.clone(),
+            }
+        );
+
+        // Filesystem: the parent now holds the clone's content, and the staged tree is gone.
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
+            "clone-wins\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("added.txt")).unwrap(),
+            "from-clone\n"
+        );
+        assert!(
+            !vault
+                .published_root()
+                .join(format!(".reconcile-{}", scope.parent_slug))
+                .exists(),
+            "the superseded parent must be cleaned up"
+        );
+        // The clone is untouched: it is still a live published artifact with its own ledger row.
+        assert!(vault.published_root().join(&scope.clone_slug).exists());
+
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "reconciled");
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2 ORDER BY sequence",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec![
+                "created".to_string(),
+                "reconciliation_required".to_string(),
+                "reconciled".to_string()
+            ]
+        );
+    }
+
+    /// The recorded divergence describes one exact pair of trees. If the parent moved after the
+    /// proof was taken, applying it would silently discard whatever arrived in between, so the
+    /// digest precondition refuses and the parent keeps the newer content.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_refuses_when_the_parent_moved_since_the_proof(pool: PgPool) {
+        let (_root, vault, scope, request, parent_digest, clone_digest) =
+            diverged_and_reconciled(&pool, "clone-apply-moved").await;
+        let parent_root = vault.published_root().join(&scope.parent_slug);
+        // Someone else advanced the parent after the divergence was recorded.
+        std::fs::write(parent_root.join("independent.txt"), "arrived-later\n").unwrap();
+
+        let error = super::apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            &parent_digest,
+            &clone_digest,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.contains("parent snapshot moved"),
+            "unexpected: {error}"
+        );
+
+        // The independent write survives and the clone's content was NOT applied.
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("independent.txt")).unwrap(),
+            "arrived-later\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_vcs_broker_workspace_clones
+              WHERE company_id=$1 AND clone_workspace_slug=$2",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "reconciliation_required");
+    }
+
+    /// Crash recovery. The swap lands before the ledger write, so a crash in between leaves the
+    /// parent already holding the clone's content. A retry must detect that by digest and
+    /// complete the receipt rather than refusing or swapping twice.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_retry_after_the_swap_is_idempotent(pool: PgPool) {
+        let (_root, vault, scope, request, parent_digest, clone_digest) =
+            diverged_and_reconciled(&pool, "clone-apply-retry").await;
+
+        super::apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            &parent_digest,
+            &clone_digest,
+        )
+        .await
+        .unwrap();
+        let outcome = super::apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            &parent_digest,
+            &clone_digest,
+        )
+        .await
+        .expect("a retry must complete rather than refuse");
+        assert_eq!(outcome, super::WorkspaceCloneApplyOutcome::AlreadyApplied);
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_vcs_broker_workspace_clone_events
+              WHERE company_id=$1 AND clone_workspace_slug=$2 AND kind='reconciled'",
+        )
+        .bind(scope.company_id)
+        .bind(&scope.clone_slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "a retry must not append a second receipt");
+    }
+
+    /// The apply is filesystem-first so the ledger can never claim content that did not land.
+    /// That ordering is only safe because authorization happens BEFORE the swap: without the
+    /// pre-check, an apply for a divergence nobody recorded would swap the parent and only then
+    /// be refused, leaving the parent changed with no receipt.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn apply_without_a_recorded_divergence_never_touches_the_filesystem(pool: PgPool) {
+        let (_root, vault, scope, request) = provisioned_clone(&pool, "clone-apply-unproven").await;
+        let parent_root = vault.published_root().join(&scope.parent_slug);
+        let clone_root = vault.published_root().join(&scope.clone_slug);
+        // Diverge, but deliberately do NOT reconcile: there is no recorded proof.
+        std::fs::write(clone_root.join("file.txt"), "never-proven\n").unwrap();
+        let diff = vault
+            .diff_published_workspace_clone(&scope.parent_slug, &scope.clone_slug)
+            .unwrap();
+
+        let error = super::apply_governed_workspace_clone_reconciliation(
+            &vault,
+            &pool,
+            &request,
+            diff.parent_digest(),
+            diff.clone_digest(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.contains("no matching recorded divergence"),
+            "unexpected: {error}"
+        );
+
+        // The parent is untouched and no staged tree was left behind.
+        assert_eq!(
+            std::fs::read_to_string(parent_root.join("file.txt")).unwrap(),
+            "parent-content\n"
+        );
+        assert!(!vault
+            .published_root()
+            .join(format!(".reconcile-{}", scope.parent_slug))
+            .exists());
         let state: String = sqlx::query_scalar(
             "SELECT state FROM company_vcs_broker_workspace_clones
               WHERE company_id=$1 AND clone_workspace_slug=$2",
