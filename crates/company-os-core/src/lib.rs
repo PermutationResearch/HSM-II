@@ -11,5 +11,5 @@ pub mod identity;
 pub mod runtime_policy;
 pub mod step_policy;
 pub mod task_admission;
-pub mod wait_condition;
 pub mod tenant;
+pub mod wait_condition;

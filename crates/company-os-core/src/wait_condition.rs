@@ -10,12 +10,11 @@
 //! longer, expires, or is abandoned. It performs no I/O, evaluates no
 //! predicates, and writes no state.
 //!
-//! Deliberately **not** here, because it changes the run state machine and
-//! needs operator sign-off first:
-//!
-//! - the `run_wait_conditions` table and its migration
-//! - the new `deferred` run status (see below)
-//! - the poller loop, slot release, and the park/resume event writes
+//! The effects those decisions imply live in `company_os::wait_poller` — the
+//! `run_wait_conditions` table (migration `20260731110000`), the `deferred` run
+//! status, slot release, the poller loop, and the park/resume event writes.
+//! Keeping them apart is what lets every rule above be tested without a
+//! database, and every effect below be tested against a real one.
 //!
 //! # Why a parked run cannot be `waiting`
 //!
@@ -184,7 +183,9 @@ impl std::fmt::Display for WaitConditionError {
             WaitConditionError::ArgsTooLarge { bytes } => {
                 write!(f, "predicate arguments are {bytes} bytes, over the bound")
             }
-            WaitConditionError::DeadlineMissing => write!(f, "a wait condition requires a deadline"),
+            WaitConditionError::DeadlineMissing => {
+                write!(f, "a wait condition requires a deadline")
+            }
             WaitConditionError::DeadlineInPast => write!(f, "deadline is already past"),
             WaitConditionError::DeadlineTooFar { limit_ms } => {
                 write!(f, "deadline exceeds the {limit_ms}ms bound")
@@ -321,6 +322,384 @@ pub fn decide(
     }
 }
 
+// ── Predicate arguments ──────────────────────────────────────────────────────
+
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+
+/// Longest an evaluation-failure reason may be. A predicate that returns an
+/// unbounded blob must not be able to write it into the ledger.
+pub const MAX_PREDICATE_REASON_BYTES: usize = 2 * 1024;
+
+/// Upper bound on one predicate evaluation. "Bounded in time" is an authority
+/// boundary of the sensor, not a tuning knob, so a larger request is refused
+/// rather than clamped.
+pub const MAX_PREDICATE_TIMEOUT_MS: i64 = 30_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PredicateArgsError {
+    pub field: &'static str,
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for PredicateArgsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for PredicateArgsError {}
+
+fn invalid(field: &'static str, reason: &'static str) -> PredicateArgsError {
+    PredicateArgsError { field, reason }
+}
+
+fn required_str<'a>(
+    args: &'a serde_json::Value,
+    field: &'static str,
+) -> Result<&'a str, PredicateArgsError> {
+    let value = args
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    if value.is_empty() {
+        return Err(invalid(field, "missing, empty, or not a string"));
+    }
+    Ok(value)
+}
+
+/// Wait for a task to reach one of a set of states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskReachesStateArgs {
+    pub task_id: String,
+    /// Non-empty by construction: an empty set reads as either vacuously true
+    /// or vacuously false, and neither is a safe default for a gate.
+    pub states: Vec<String>,
+}
+
+/// Probe an external endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpProbeArgs {
+    pub url: String,
+    /// `None` accepts any 2xx.
+    pub expect_status: Option<u16>,
+    pub timeout_ms: i64,
+}
+
+/// Wait for an artifact to exist in the run's workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceArtifactArgs {
+    /// Workspace-relative, validated to stay inside the workspace.
+    pub path: String,
+}
+
+/// Wait for a recorded human decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanApprovalArgs {
+    pub task_id: String,
+    pub decision_kind: String,
+}
+
+impl HttpProbeArgs {
+    /// Host of the probe URL, lowercased and without a trailing dot.
+    ///
+    /// Normalised the same way the egress allowlist stores its domains, so a
+    /// caller cannot slip past the allowlist with `EXAMPLE.COM.` or a port
+    /// suffix. Returns `None` only for shapes [`validate_probe_url`] already
+    /// refuses, so the caller may treat `None` as fail-closed.
+    pub fn host(&self) -> Option<String> {
+        let rest = self
+            .url
+            .strip_prefix("http://")
+            .or_else(|| self.url.strip_prefix("https://"))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        // Drop userinfo, then the port: `user@host:443` -> `host`.
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let host = host.split(':').next().unwrap_or_default();
+        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            None
+        } else {
+            Some(host)
+        }
+    }
+}
+
+/// Validated arguments for one predicate kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PredicateArgs {
+    TaskReachesState(TaskReachesStateArgs),
+    HttpProbe(HttpProbeArgs),
+    WorkspaceArtifact(WorkspaceArtifactArgs),
+    HumanApproval(HumanApprovalArgs),
+}
+
+/// Reject any path that could resolve outside the workspace.
+///
+/// This is containment, not convenience: a sensor that can probe for
+/// `../../etc/passwd` turns "does this artifact exist" into an arbitrary
+/// filesystem oracle. Both separators are checked because the stored argument
+/// is opaque text, not a parsed platform path.
+fn validate_workspace_path(path: &str) -> Result<(), PredicateArgsError> {
+    if path.contains('\0') {
+        return Err(invalid("path", "must not contain a NUL byte"));
+    }
+    if path.starts_with('/') || path.starts_with('\\') {
+        return Err(invalid("path", "must be workspace-relative, not absolute"));
+    }
+    let mut chars = path.chars();
+    if let (Some(_), Some(':')) = (chars.next(), chars.next()) {
+        return Err(invalid("path", "must not carry a drive prefix"));
+    }
+    if path.split(['/', '\\']).any(|component| component == "..") {
+        return Err(invalid(
+            "path",
+            "must not traverse outside the workspace with ..",
+        ));
+    }
+    Ok(())
+}
+
+/// Check the probe URL's shape.
+///
+/// Deliberately *not* an egress control: it refuses non-`http(s)` schemes and
+/// hostless URLs so a predicate cannot reach `file://` or a scheme handler, but
+/// network policy — private ranges, allowlists, DNS rebinding — belongs to the
+/// evaluator that actually opens the connection, which is the only layer that
+/// sees the resolved address.
+fn validate_probe_url(url: &str) -> Result<(), PredicateArgsError> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| invalid("url", "must be an absolute http or https URL"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() {
+        return Err(invalid("url", "must name a host"));
+    }
+    Ok(())
+}
+
+impl PredicateArgs {
+    /// Parse and validate the opaque argument blob for `kind`.
+    ///
+    /// Every failure mode is a refusal: there is no partially-valid predicate,
+    /// because a sensor that guesses at its own arguments is a sensor that can
+    /// release a run on the wrong condition.
+    pub fn parse(
+        kind: WaitPredicateKind,
+        args: &serde_json::Value,
+    ) -> Result<Self, PredicateArgsError> {
+        match kind {
+            WaitPredicateKind::TaskReachesState => {
+                let task_id = required_str(args, "task_id")?.to_string();
+                let states: Vec<String> = args
+                    .get("states")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(|state| state.trim().to_ascii_lowercase())
+                            .filter(|state| !state.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if states.is_empty() {
+                    return Err(invalid("states", "must list at least one task state"));
+                }
+                Ok(PredicateArgs::TaskReachesState(TaskReachesStateArgs {
+                    task_id,
+                    states,
+                }))
+            }
+            WaitPredicateKind::HttpProbe => {
+                let url = required_str(args, "url")?.to_string();
+                validate_probe_url(&url)?;
+                let expect_status = match args.get("expect_status") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => {
+                        let status = value
+                            .as_u64()
+                            .filter(|status| (100..=599).contains(status))
+                            .ok_or_else(|| invalid("expect_status", "must be 100-599"))?;
+                        Some(status as u16)
+                    }
+                };
+                let timeout_ms = args
+                    .get("timeout_ms")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(5_000);
+                if timeout_ms <= 0 || timeout_ms > MAX_PREDICATE_TIMEOUT_MS {
+                    return Err(invalid("timeout_ms", "must be within the evaluation bound"));
+                }
+                Ok(PredicateArgs::HttpProbe(HttpProbeArgs {
+                    url,
+                    expect_status,
+                    timeout_ms,
+                }))
+            }
+            WaitPredicateKind::WorkspaceArtifact => {
+                let path = required_str(args, "path")?.to_string();
+                validate_workspace_path(&path)?;
+                Ok(PredicateArgs::WorkspaceArtifact(WorkspaceArtifactArgs {
+                    path,
+                }))
+            }
+            WaitPredicateKind::HumanApproval => {
+                let task_id = required_str(args, "task_id")?.to_string();
+                let decision_kind = required_str(args, "decision_kind")?.to_string();
+                Ok(PredicateArgs::HumanApproval(HumanApprovalArgs {
+                    task_id,
+                    decision_kind,
+                }))
+            }
+        }
+    }
+
+    /// Verdict for an observed task state.
+    ///
+    /// Pure on purpose: the caller performs the lookup and this decides. That
+    /// split is what keeps this crate free of I/O while still owning the
+    /// *meaning* of the predicate — a poller that inlined the comparison could
+    /// quietly disagree with the declared arguments.
+    ///
+    /// A task that does not exist is `Pending`, never `Satisfied`: a missing
+    /// row is an unknown, and an unknown must not release a parked run.
+    pub fn task_state_verdict(
+        args: &TaskReachesStateArgs,
+        observed_state: Option<&str>,
+    ) -> PredicateVerdict {
+        match observed_state {
+            None => PredicateVerdict::Pending,
+            Some(state) => {
+                let state = state.trim().to_ascii_lowercase();
+                if args.states.iter().any(|wanted| wanted == &state) {
+                    PredicateVerdict::Satisfied
+                } else {
+                    PredicateVerdict::Pending
+                }
+            }
+        }
+    }
+
+    /// Verdict for an observed approval count.
+    ///
+    /// Fails closed on a negative count, which can only mean the caller's query
+    /// went wrong: an evaluation error reschedules, where a wrong `Satisfied`
+    /// would release the run on evidence that does not exist.
+    pub fn human_approval_verdict(approvals: i64) -> PredicateVerdict {
+        if approvals < 0 {
+            return evaluation_failed("approval count query returned a negative value");
+        }
+        if approvals > 0 {
+            PredicateVerdict::Satisfied
+        } else {
+            PredicateVerdict::Pending
+        }
+    }
+
+    pub fn kind(&self) -> WaitPredicateKind {
+        match self {
+            PredicateArgs::TaskReachesState(_) => WaitPredicateKind::TaskReachesState,
+            PredicateArgs::HttpProbe(_) => WaitPredicateKind::HttpProbe,
+            PredicateArgs::WorkspaceArtifact(_) => WaitPredicateKind::WorkspaceArtifact,
+            PredicateArgs::HumanApproval(_) => WaitPredicateKind::HumanApproval,
+        }
+    }
+}
+
+// ── Registry ─────────────────────────────────────────────────────────────────
+
+/// Build an `EvaluationFailed` verdict with a bounded reason.
+pub fn evaluation_failed(reason: impl Into<String>) -> PredicateVerdict {
+    let mut reason = reason.into();
+    if reason.len() > MAX_PREDICATE_REASON_BYTES {
+        let mut end = MAX_PREDICATE_REASON_BYTES;
+        while end > 0 && !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        reason.push_str("…[truncated]");
+    }
+    PredicateVerdict::EvaluationFailed { reason }
+}
+
+/// Evaluates one predicate kind.
+///
+/// The I/O lives in the implementation — a task-state query, an HTTP probe, a
+/// workspace stat, an approval lookup — so this crate keeps deciding without
+/// performing effects. An implementation returns a verdict; it must not resume
+/// a run, mutate task state, or write governance evidence.
+pub trait PredicateEvaluator: Send + Sync {
+    fn evaluate(&self, args: &PredicateArgs) -> PredicateVerdict;
+}
+
+/// The predicate registry a poller consults.
+///
+/// Every path out of [`PredicateRegistry::evaluate`] is a verdict, never a
+/// propagated error or an unwind: an evaluation that fails reschedules under
+/// backoff, and a run is released only on an explicit `Satisfied`.
+#[derive(Default, Clone)]
+pub struct PredicateRegistry {
+    evaluators: BTreeMap<&'static str, Arc<dyn PredicateEvaluator>>,
+}
+
+impl PredicateRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, kind: WaitPredicateKind, evaluator: Arc<dyn PredicateEvaluator>) {
+        self.evaluators.insert(kind.as_str(), evaluator);
+    }
+
+    pub fn is_registered(&self, kind: WaitPredicateKind) -> bool {
+        self.evaluators.contains_key(kind.as_str())
+    }
+
+    /// Kinds with no evaluator, so a deployment can assert its own coverage
+    /// instead of discovering a gap when a run is already parked.
+    pub fn missing_kinds(&self) -> Vec<WaitPredicateKind> {
+        [
+            WaitPredicateKind::TaskReachesState,
+            WaitPredicateKind::HttpProbe,
+            WaitPredicateKind::WorkspaceArtifact,
+            WaitPredicateKind::HumanApproval,
+        ]
+        .into_iter()
+        .filter(|kind| !self.is_registered(*kind))
+        .collect()
+    }
+
+    /// Evaluate a parked condition, failing closed at every step.
+    ///
+    /// Arguments are validated *before* an evaluator is consulted, so a
+    /// malformed condition never reaches code that performs I/O. A panicking
+    /// evaluator is contained and reported as an evaluation failure rather than
+    /// unwinding into the poller.
+    pub fn evaluate(&self, condition: &WaitCondition) -> PredicateVerdict {
+        let args = match PredicateArgs::parse(condition.predicate, &condition.args) {
+            Ok(args) => args,
+            Err(error) => {
+                return evaluation_failed(format!("invalid predicate arguments: {error}"))
+            }
+        };
+        let Some(evaluator) = self.evaluators.get(condition.predicate.as_str()) else {
+            return evaluation_failed(format!(
+                "no evaluator registered for predicate {}",
+                condition.predicate.as_str()
+            ));
+        };
+        match catch_unwind(AssertUnwindSafe(|| evaluator.evaluate(&args))) {
+            Ok(PredicateVerdict::EvaluationFailed { reason }) => evaluation_failed(reason),
+            Ok(verdict) => verdict,
+            Err(_) => evaluation_failed("predicate panicked during evaluation"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,7 +756,10 @@ mod tests {
         ] {
             assert_eq!(WaitPredicateKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(WaitPredicateKind::parse("  HTTP_PROBE "), Some(WaitPredicateKind::HttpProbe));
+        assert_eq!(
+            WaitPredicateKind::parse("  HTTP_PROBE "),
+            Some(WaitPredicateKind::HttpProbe)
+        );
     }
 
     #[test]
@@ -664,5 +1046,656 @@ mod tests {
         .expect("serialize");
         assert!(encoded.contains("expire_deadline"), "{encoded}");
         assert!(encoded.contains(WAIT_DEADLINE_EXPIRED_CODE), "{encoded}");
+    }
+
+    // ── Predicate arguments ──────────────────────────────────────────────────
+
+    fn parse(kind: WaitPredicateKind, args: serde_json::Value) -> Result<PredicateArgs, String> {
+        PredicateArgs::parse(kind, &args).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn task_state_args_require_a_task_and_a_non_empty_state_set() {
+        let ok = parse(
+            WaitPredicateKind::TaskReachesState,
+            json!({"task_id": "t-1", "states": ["Done", " closed "]}),
+        )
+        .expect("parses");
+        assert_eq!(
+            ok,
+            PredicateArgs::TaskReachesState(TaskReachesStateArgs {
+                task_id: "t-1".into(),
+                // Normalised, so a caller cannot miss a match on casing alone.
+                states: vec!["done".into(), "closed".into()],
+            })
+        );
+
+        // An empty state set is the dangerous one: it reads as vacuously true
+        // or vacuously false depending on the evaluator, so it is refused.
+        for bad in [
+            json!({"task_id": "t-1", "states": []}),
+            json!({"task_id": "t-1", "states": ["", "   "]}),
+            json!({"task_id": "t-1"}),
+            json!({"task_id": "", "states": ["done"]}),
+            json!({"states": ["done"]}),
+        ] {
+            assert!(
+                parse(WaitPredicateKind::TaskReachesState, bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workspace_artifact_predicate_cannot_escape_the_workspace() {
+        assert!(parse(
+            WaitPredicateKind::WorkspaceArtifact,
+            json!({"path": "build/report.json"})
+        )
+        .is_ok());
+
+        // Otherwise "does this artifact exist" becomes an arbitrary filesystem
+        // oracle. Both separators, because the stored argument is opaque text.
+        for traversal in [
+            "/etc/passwd",
+            "../../etc/passwd",
+            "build/../../etc/passwd",
+            "..\\..\\windows\\system32",
+            "\\\\server\\share",
+            "C:/Windows",
+            "build/\0/report.json",
+        ] {
+            assert!(
+                parse(
+                    WaitPredicateKind::WorkspaceArtifact,
+                    json!({ "path": traversal })
+                )
+                .is_err(),
+                "{traversal}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_http_probe_refuses_non_http_schemes_and_unbounded_timeouts() {
+        let ok = parse(
+            WaitPredicateKind::HttpProbe,
+            json!({"url": "https://ci.example.com/status", "expect_status": 200}),
+        )
+        .expect("parses");
+        assert_eq!(
+            ok,
+            PredicateArgs::HttpProbe(HttpProbeArgs {
+                url: "https://ci.example.com/status".into(),
+                expect_status: Some(200),
+                timeout_ms: 5_000,
+            })
+        );
+
+        for bad_url in [
+            "file:///etc/passwd",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "example.com/status",
+            "http://",
+            "https:///no-host",
+        ] {
+            assert!(
+                parse(WaitPredicateKind::HttpProbe, json!({ "url": bad_url })).is_err(),
+                "{bad_url}"
+            );
+        }
+
+        // Evaluation is bounded in time by the sensor's authority boundary, so
+        // an over-long or nonsensical timeout is refused, never clamped.
+        for bad_timeout in [0, -1, MAX_PREDICATE_TIMEOUT_MS + 1, i64::MAX] {
+            assert!(
+                parse(
+                    WaitPredicateKind::HttpProbe,
+                    json!({"url": "https://x.test/y", "timeout_ms": bad_timeout})
+                )
+                .is_err(),
+                "{bad_timeout}"
+            );
+        }
+        assert!(parse(
+            WaitPredicateKind::HttpProbe,
+            json!({"url": "https://x.test/y", "expect_status": 999})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_probe_host_is_normalised_the_way_the_egress_allowlist_stores_it() {
+        let host =
+            |url: &str| match parse(WaitPredicateKind::HttpProbe, json!({ "url": url })).unwrap() {
+                PredicateArgs::HttpProbe(args) => args.host(),
+                other => panic!("{other:?}"),
+            };
+        assert_eq!(
+            host("https://ci.example.com/status"),
+            Some("ci.example.com".into())
+        );
+        // Case, trailing dot, port and userinfo must not create a host the
+        // allowlist fails to match while the request still reaches it.
+        assert_eq!(
+            host("https://CI.Example.COM./status"),
+            Some("ci.example.com".into())
+        );
+        assert_eq!(
+            host("https://ci.example.com:8443/status"),
+            Some("ci.example.com".into())
+        );
+        assert_eq!(
+            host("https://user@ci.example.com/status"),
+            Some("ci.example.com".into())
+        );
+        assert_eq!(host("http://ci.example.com"), Some("ci.example.com".into()));
+    }
+
+    #[test]
+    fn human_approval_requires_both_the_task_and_the_decision_kind() {
+        assert!(parse(
+            WaitPredicateKind::HumanApproval,
+            json!({"task_id": "t-1", "decision_kind": "release"})
+        )
+        .is_ok());
+        assert!(parse(WaitPredicateKind::HumanApproval, json!({"task_id": "t-1"})).is_err());
+        assert!(parse(
+            WaitPredicateKind::HumanApproval,
+            json!({"decision_kind": "release"})
+        )
+        .is_err());
+    }
+
+    // ── Registry ─────────────────────────────────────────────────────────────
+
+    struct Fixed(PredicateVerdict);
+    impl PredicateEvaluator for Fixed {
+        fn evaluate(&self, _args: &PredicateArgs) -> PredicateVerdict {
+            self.0.clone()
+        }
+    }
+
+    struct Panicking;
+    impl PredicateEvaluator for Panicking {
+        fn evaluate(&self, _args: &PredicateArgs) -> PredicateVerdict {
+            panic!("evaluator exploded");
+        }
+    }
+
+    fn condition_for(kind: &str, args: serde_json::Value) -> WaitCondition {
+        WaitCondition::new(
+            kind,
+            args,
+            WaitSchedule::default(),
+            Some(NOW + 60_000),
+            NOW,
+            GEN,
+        )
+        .expect("condition")
+    }
+
+    fn registry_with(
+        kind: WaitPredicateKind,
+        evaluator: Arc<dyn PredicateEvaluator>,
+    ) -> PredicateRegistry {
+        let mut registry = PredicateRegistry::new();
+        registry.register(kind, evaluator);
+        registry
+    }
+
+    #[test]
+    fn an_unregistered_predicate_fails_closed_rather_than_resuming() {
+        let registry = PredicateRegistry::new();
+        assert_eq!(
+            registry.missing_kinds().len(),
+            4,
+            "an empty registry covers nothing"
+        );
+        let verdict = registry.evaluate(&condition_for(
+            "human_approval",
+            json!({"task_id": "t-1", "decision_kind": "release"}),
+        ));
+        assert!(matches!(verdict, PredicateVerdict::EvaluationFailed { .. }));
+        assert_ne!(verdict, PredicateVerdict::Satisfied);
+    }
+
+    #[test]
+    fn malformed_arguments_are_refused_before_any_evaluator_runs() {
+        // The evaluator panics if reached. A malformed condition must be
+        // rejected by argument validation first, so nothing that performs I/O
+        // is ever handed an unvalidated argument blob.
+        let registry = registry_with(WaitPredicateKind::WorkspaceArtifact, Arc::new(Panicking));
+        let verdict = registry.evaluate(&condition_for(
+            "workspace_artifact",
+            json!({"path": "../../etc/passwd"}),
+        ));
+        match verdict {
+            PredicateVerdict::EvaluationFailed { reason } => {
+                assert!(reason.contains("invalid predicate arguments"), "{reason}");
+                assert!(!reason.contains("panicked"), "{reason}");
+            }
+            other => panic!("expected an evaluation failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_panicking_predicate_is_contained_and_never_kills_the_poller() {
+        let registry = registry_with(WaitPredicateKind::WorkspaceArtifact, Arc::new(Panicking));
+        let verdict = registry.evaluate(&condition_for(
+            "workspace_artifact",
+            json!({"path": "build/out.json"}),
+        ));
+        match verdict {
+            PredicateVerdict::EvaluationFailed { reason } => {
+                assert!(reason.contains("panicked"), "{reason}")
+            }
+            other => panic!("expected an evaluation failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_oversized_failure_reason_is_bounded() {
+        let registry = registry_with(
+            WaitPredicateKind::WorkspaceArtifact,
+            Arc::new(Fixed(PredicateVerdict::EvaluationFailed {
+                reason: "x".repeat(MAX_PREDICATE_REASON_BYTES * 4),
+            })),
+        );
+        let verdict = registry.evaluate(&condition_for(
+            "workspace_artifact",
+            json!({"path": "build/out.json"}),
+        ));
+        match verdict {
+            PredicateVerdict::EvaluationFailed { reason } => assert!(
+                reason.len() < MAX_PREDICATE_REASON_BYTES * 2,
+                "reason was {} bytes",
+                reason.len()
+            ),
+            other => panic!("expected an evaluation failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_multibyte_reason_is_truncated_on_a_character_boundary() {
+        // Truncating mid-character would panic inside the bounding code itself.
+        let registry = registry_with(
+            WaitPredicateKind::WorkspaceArtifact,
+            Arc::new(Fixed(PredicateVerdict::EvaluationFailed {
+                reason: "é".repeat(MAX_PREDICATE_REASON_BYTES),
+            })),
+        );
+        let verdict = registry.evaluate(&condition_for(
+            "workspace_artifact",
+            json!({"path": "build/out.json"}),
+        ));
+        assert!(matches!(verdict, PredicateVerdict::EvaluationFailed { .. }));
+    }
+
+    #[test]
+    fn only_an_explicit_satisfied_verdict_releases_a_parked_run() {
+        let satisfied = registry_with(
+            WaitPredicateKind::WorkspaceArtifact,
+            Arc::new(Fixed(PredicateVerdict::Satisfied)),
+        );
+        let condition = condition_for("workspace_artifact", json!({"path": "build/out.json"}));
+        assert_eq!(satisfied.evaluate(&condition), PredicateVerdict::Satisfied);
+        assert_eq!(
+            decide(&condition, &satisfied.evaluate(&condition), NOW, GEN),
+            WaitDecision::Resume
+        );
+
+        // Every other registry outcome reschedules instead of resuming.
+        for registry in [
+            PredicateRegistry::new(),
+            registry_with(WaitPredicateKind::WorkspaceArtifact, Arc::new(Panicking)),
+            registry_with(
+                WaitPredicateKind::WorkspaceArtifact,
+                Arc::new(Fixed(PredicateVerdict::Pending)),
+            ),
+        ] {
+            let verdict = registry.evaluate(&condition);
+            assert_ne!(verdict, PredicateVerdict::Satisfied);
+            assert!(matches!(
+                decide(&condition, &verdict, NOW, GEN),
+                WaitDecision::Reschedule { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_task_state_predicate_never_releases_on_an_unknown() {
+        let args = TaskReachesStateArgs {
+            task_id: "t-1".into(),
+            states: vec!["done".into(), "closed".into()],
+        };
+        assert_eq!(
+            PredicateArgs::task_state_verdict(&args, Some("done")),
+            PredicateVerdict::Satisfied
+        );
+        // Casing and padding are normalised on both sides.
+        assert_eq!(
+            PredicateArgs::task_state_verdict(&args, Some(" CLOSED ")),
+            PredicateVerdict::Satisfied
+        );
+        assert_eq!(
+            PredicateArgs::task_state_verdict(&args, Some("in_progress")),
+            PredicateVerdict::Pending
+        );
+        // A missing task is an unknown, and an unknown must never release a
+        // parked run.
+        assert_eq!(
+            PredicateArgs::task_state_verdict(&args, None),
+            PredicateVerdict::Pending
+        );
+    }
+
+    #[test]
+    fn an_approval_predicate_fails_closed_on_an_impossible_count() {
+        assert_eq!(
+            PredicateArgs::human_approval_verdict(1),
+            PredicateVerdict::Satisfied
+        );
+        assert_eq!(
+            PredicateArgs::human_approval_verdict(0),
+            PredicateVerdict::Pending
+        );
+        // A negative count means the query went wrong. Reschedule as an
+        // evaluation failure rather than guessing either way.
+        assert!(matches!(
+            PredicateArgs::human_approval_verdict(-1),
+            PredicateVerdict::EvaluationFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn a_registered_registry_reports_no_missing_kinds() {
+        let mut registry = PredicateRegistry::new();
+        for kind in [
+            WaitPredicateKind::TaskReachesState,
+            WaitPredicateKind::HttpProbe,
+            WaitPredicateKind::WorkspaceArtifact,
+            WaitPredicateKind::HumanApproval,
+        ] {
+            registry.register(kind, Arc::new(Fixed(PredicateVerdict::Pending)));
+        }
+        assert!(registry.missing_kinds().is_empty());
+    }
+}
+
+/// Focused PostgreSQL evidence for the `deferred` run status and the
+/// `run_wait_conditions` park record (migration
+/// `20260731110000__run_wait_conditions.sql`).
+///
+/// The load-bearing case is [`a_deferred_run_cannot_reach_terminal_settlement`]:
+/// the whole reason a parked run may not reuse `waiting` is that `waiting` is
+/// routed through terminal settlement, so the new status is only safe if it is
+/// provably outside that path.
+#[cfg(test)]
+mod pg_tests {
+    use uuid::Uuid;
+
+    async fn seed_company_and_task(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
+        )
+        .bind(slug)
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'sensor','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, task_id)
+    }
+
+    async fn insert_run(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        status: &str,
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status) VALUES($1,$2,$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+    }
+
+    async fn park(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        run_id: Uuid,
+        predicate: &str,
+        args: &str,
+        offset_secs: i64,
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO run_wait_conditions
+                 (company_id, run_id, run_generation, predicate, args,
+                  next_evaluation_at, deadline_at)
+               VALUES($1,$2,0,$3,$4::jsonb,
+                      now() + ($5 || ' seconds')::interval,
+                      now() + interval '1 hour')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(predicate)
+        .bind(args)
+        .bind(offset_secs.to_string())
+        .fetch_one(pool)
+        .await
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn deferred_is_a_live_run_status_that_never_finishes(pool: sqlx::PgPool) {
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-deferred-live").await;
+        let run_id = insert_run(&pool, company_id, task_id, "deferred")
+            .await
+            .expect("deferred must be admitted by agent_runs_status_chk");
+
+        // Live work: parking must not stamp finished_at, which is precisely
+        // what reusing `waiting` would have done.
+        let finished: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT finished_at FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(finished.is_none(), "a parked run is not finished");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_deferred_run_cannot_reach_terminal_settlement(pool: sqlx::PgPool) {
+        // The adversarial case. `tasks_promote_terminal_run` promotes a run to
+        // 'success' only from 'settlement_pending'. A deferred run must sit
+        // outside that path entirely, so it can never be promoted and can never
+        // become a task's terminal run.
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-deferred-terminal").await;
+        let run_id = insert_run(&pool, company_id, task_id, "deferred")
+            .await
+            .unwrap();
+
+        sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .ok();
+
+        let (status, finished): (String, Option<chrono::DateTime<chrono::Utc>>) =
+            sqlx::query_as("SELECT status, finished_at FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "deferred", "nothing may promote a deferred run");
+        assert!(finished.is_none());
+
+        let terminal_run: Option<Uuid> =
+            sqlx::query_scalar("SELECT terminal_run_id FROM tasks WHERE id=$1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            terminal_run.is_none(),
+            "a deferred run must never become a task's terminal run"
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn parking_a_run_releases_the_canonical_running_slot(pool: sqlx::PgPool) {
+        // `agent_runs_single_canonical_running_task` rejects a second
+        // *running* run for the same task. Deferring the first must therefore
+        // let another start — this is slot release, observed at the database.
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-slot-release").await;
+        let first = insert_run(&pool, company_id, task_id, "running")
+            .await
+            .unwrap();
+
+        assert!(
+            insert_run(&pool, company_id, task_id, "running")
+                .await
+                .is_err(),
+            "two running runs for one task must be refused"
+        );
+
+        sqlx::query("UPDATE agent_runs SET status='deferred' WHERE id=$1")
+            .bind(first)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        insert_run(&pool, company_id, task_id, "running")
+            .await
+            .expect("a parked run must free the canonical running slot");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_park_record_fails_closed_on_hostile_input(pool: sqlx::PgPool) {
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-fail-closed").await;
+        let run_id = insert_run(&pool, company_id, task_id, "deferred")
+            .await
+            .unwrap();
+
+        // Unknown predicate: fails closed at the database, not only in the
+        // registry, so a direct writer cannot park on an unevaluable condition.
+        assert!(
+            park(&pool, company_id, run_id, "rm_minus_rf", "{}", 60)
+                .await
+                .is_err(),
+            "unknown predicate must be refused"
+        );
+
+        // Oversized arguments: bounded input is a precondition for bounded
+        // evaluation.
+        let huge = format!(r#"{{"blob":"{}"}}"#, "x".repeat(5000));
+        assert!(
+            park(&pool, company_id, run_id, "http_probe", &huge, 60)
+                .await
+                .is_err(),
+            "oversized args must be refused"
+        );
+
+        // A reschedule past the deadline would hang instead of expiring.
+        assert!(
+            park(&pool, company_id, run_id, "http_probe", "{}", 7_200)
+                .await
+                .is_err(),
+            "next evaluation must not overshoot the deadline"
+        );
+
+        // The valid shape still parks.
+        park(&pool, company_id, run_id, "http_probe", "{}", 60)
+            .await
+            .expect("a well-formed condition parks");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_deferred_snapshot_cannot_be_staged_into_settlement(pool: sqlx::PgPool) {
+        // Pins the predicate `stage_settlement_pending_snapshot_tx` uses: it
+        // moves a snapshot to 'settlement_pending' only FROM 'running'. A
+        // parked run is therefore unstageable, which is the snapshot-side twin
+        // of `a_deferred_run_cannot_reach_terminal_settlement`. If that WHERE
+        // clause ever widened to include 'deferred', a parked run could be
+        // settled while it was still waiting on its predicate.
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-no-settle").await;
+        let run_id = insert_run(&pool, company_id, task_id, "deferred")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO task_run_snapshots(company_id,task_id,run_id,run_status) \
+             VALUES($1,$2,$3,'deferred')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("task_run_snapshots must admit deferred");
+
+        let staged = sqlx::query(
+            "UPDATE task_run_snapshots SET run_status='settlement_pending' \
+             WHERE company_id=$1 AND task_id=$2 AND run_status='running'",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(staged, 0, "a deferred snapshot must not be stageable");
+
+        let status: String = sqlx::query_scalar(
+            "SELECT run_status FROM task_run_snapshots WHERE company_id=$1 AND task_id=$2",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "deferred");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_run_parks_once_and_its_condition_cascades(pool: sqlx::PgPool) {
+        let (company_id, task_id) = seed_company_and_task(&pool, "wait-once-cascade").await;
+        let run_id = insert_run(&pool, company_id, task_id, "deferred")
+            .await
+            .unwrap();
+
+        park(&pool, company_id, run_id, "human_approval", "{}", 60)
+            .await
+            .unwrap();
+        // Double-park would re-admit the run twice on resume.
+        assert!(
+            park(&pool, company_id, run_id, "http_probe", "{}", 60)
+                .await
+                .is_err(),
+            "a run may hold only one live wait condition"
+        );
+
+        sqlx::query("DELETE FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let orphans: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM run_wait_conditions WHERE run_id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(orphans, 0, "a condition must cascade with its run");
     }
 }

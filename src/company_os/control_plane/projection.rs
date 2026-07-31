@@ -79,7 +79,11 @@ async fn active_runs_snapshot_tx(
         r#"SELECT id,status,started_at,finished_at,meta
                FROM agent_runs
                WHERE company_id=$1 AND task_id=$2
-                 AND status IN ('running','waiting','settlement_pending')
+                 -- 'deferred' is a run parked on a sensor predicate: live work
+                 -- with no live worker slot. Omitting it would make a parked
+                 -- run invisible here and the task would project as having no
+                 -- active run at all.
+                 AND status IN ('running','waiting','deferred','settlement_pending')
                  AND external_system IN ('hsm','hsm_auto','external_adapter')
                  AND COALESCE(meta->>'task_lifecycle_authority','canonical') <> 'none'
                ORDER BY started_at,id"#,

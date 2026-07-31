@@ -88,7 +88,10 @@ pub fn derive_outcome(task_state: &str, terminal_run_status: Option<&str>) -> Pr
     if state == "cancelled" {
         return PredecessorOutcome::Cancelled;
     }
-    match terminal_run_status.map(str::trim).map(str::to_ascii_lowercase) {
+    match terminal_run_status
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+    {
         None => PredecessorOutcome::Succeeded,
         Some(status) => match status.as_str() {
             "success" => PredecessorOutcome::Succeeded,
@@ -165,9 +168,7 @@ impl TriggerRule {
     /// A step with no predecessors is admitted by every rule except
     /// [`TriggerRule::OneFailed`], which can never be satisfied and is skipped.
     pub fn evaluate(self, predecessors: &[PredecessorOutcome]) -> GateDecision {
-        let any_pending = predecessors
-            .iter()
-            .any(|outcome| !outcome.is_terminal());
+        let any_pending = predecessors.iter().any(|outcome| !outcome.is_terminal());
         let any_failed = predecessors
             .iter()
             .any(|outcome| *outcome == PredecessorOutcome::Failed);
@@ -294,7 +295,9 @@ impl BudgetState {
         match self.ceiling_micros {
             None => true,
             Some(ceiling) => {
-                self.spent_micros.saturating_add(self.projected_attempt_micros) <= ceiling
+                self.spent_micros
+                    .saturating_add(self.projected_attempt_micros)
+                    <= ceiling
             }
         }
     }
@@ -450,6 +453,164 @@ pub struct StepPolicy {
     pub retry: RetryPolicy,
 }
 
+// ── Event encoding ───────────────────────────────────────────────────────────
+
+/// Separator between a step key and its attempt number in an attempt address.
+const ATTEMPT_SEPARATOR: &str = "#attempt:";
+
+/// One attempt's stable identity in the event stream.
+///
+/// `max_attempts` travels *with* the attempt instead of being read back from
+/// the policy, because the policy is data an author can edit between attempts:
+/// a row recording only "attempt 2" would silently re-render as "2 of 5" once
+/// someone widened the ceiling. Carrying both keeps each row meaning what it
+/// meant when it was written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptRef {
+    pub step_key: String,
+    /// 1-based.
+    pub attempt: u32,
+    pub max_attempts: u32,
+}
+
+impl AttemptRef {
+    /// `attempt` is clamped to at least 1 and `max_attempts` to at least
+    /// `attempt`: "attempt 3 of 1" is not a state the stream should be able to
+    /// express.
+    pub fn new(step_key: impl Into<String>, attempt: u32, max_attempts: u32) -> Self {
+        let attempt = attempt.max(1);
+        Self {
+            step_key: step_key.into(),
+            attempt,
+            max_attempts: max_attempts.max(attempt),
+        }
+    }
+
+    /// Stable address for this attempt.
+    ///
+    /// The attempt number goes last and [`AttemptRef::parse_address`] splits on
+    /// the *final* separator, so a step key that itself contains the separator
+    /// is still addressed unambiguously rather than silently aliasing onto a
+    /// different step's attempt.
+    pub fn address(&self) -> String {
+        format!(
+            "step:{}{}{}",
+            self.step_key, ATTEMPT_SEPARATOR, self.attempt
+        )
+    }
+
+    /// Inverse of [`AttemptRef::address`], returning the step key and attempt.
+    ///
+    /// Fails closed on anything it did not produce: a missing prefix, an empty
+    /// key, a non-numeric attempt, or attempt `0`, which is not 1-based.
+    pub fn parse_address(address: &str) -> Option<(String, u32)> {
+        let body = address.strip_prefix("step:")?;
+        let (step_key, attempt) = body.rsplit_once(ATTEMPT_SEPARATOR)?;
+        let attempt: u32 = attempt.parse().ok()?;
+        if step_key.is_empty() || attempt == 0 {
+            return None;
+        }
+        Some((step_key.to_string(), attempt))
+    }
+
+    /// Operator-facing "attempt 2 of 3".
+    pub fn label(&self) -> String {
+        format!("attempt {} of {}", self.attempt, self.max_attempts)
+    }
+
+    /// Whether the policy allows no further attempt after this one.
+    pub fn is_final(&self) -> bool {
+        self.attempt >= self.max_attempts
+    }
+}
+
+/// Why a step was skipped.
+///
+/// A skip is a *decision*, not a failure, and this is what keeps the two apart
+/// in the event stream: it carries no failure class at all, and it records the
+/// rule plus the predecessor outcomes that made that rule unsatisfiable, so the
+/// row explains itself without a join back to the DAG.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkipRecord {
+    pub step_key: String,
+    pub trigger_rule: TriggerRule,
+    pub predecessors: Vec<PredecessorOutcome>,
+}
+
+impl SkipRecord {
+    /// Build the record for a step the gate actually skipped.
+    ///
+    /// Returns `None` for any other decision, so an admitted or held step
+    /// cannot be recorded as skipped: the record is derived from the rule and
+    /// its inputs rather than asserted by the caller.
+    pub fn for_decision(
+        step_key: impl Into<String>,
+        trigger_rule: TriggerRule,
+        predecessors: &[PredecessorOutcome],
+    ) -> Option<Self> {
+        match trigger_rule.evaluate(predecessors) {
+            GateDecision::Skip => Some(Self {
+                step_key: step_key.into(),
+                trigger_rule,
+                predecessors: predecessors.to_vec(),
+            }),
+            GateDecision::Admit | GateDecision::Hold => None,
+        }
+    }
+}
+
+/// What the decision layer says belongs in `run_execution_events`.
+///
+/// Tagged by `event`, so a skip can never round-trip back as a failed attempt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum StepEvent {
+    AttemptStarted {
+        attempt: AttemptRef,
+    },
+    AttemptSucceeded {
+        attempt: AttemptRef,
+    },
+    AttemptFailed {
+        attempt: AttemptRef,
+        class: FailureClass,
+        decision: AttemptDecision,
+    },
+    Skipped(SkipRecord),
+}
+
+impl StepEvent {
+    /// Stable value for the event row's `phase` column.
+    pub fn phase(&self) -> &'static str {
+        match self {
+            StepEvent::AttemptStarted { .. } => "step_attempt_started",
+            StepEvent::AttemptSucceeded { .. } => "step_attempt_succeeded",
+            StepEvent::AttemptFailed { .. } => "step_attempt_failed",
+            StepEvent::Skipped(_) => "step_skipped",
+        }
+    }
+
+    pub fn step_key(&self) -> &str {
+        match self {
+            StepEvent::AttemptStarted { attempt }
+            | StepEvent::AttemptSucceeded { attempt }
+            | StepEvent::AttemptFailed { attempt, .. } => &attempt.step_key,
+            StepEvent::Skipped(record) => &record.step_key,
+        }
+    }
+
+    /// The attempt this event addresses, or `None` for a skip — a skipped step
+    /// never ran, so it has no attempt to point at.
+    pub fn attempt_ref(&self) -> Option<&AttemptRef> {
+        match self {
+            StepEvent::AttemptStarted { attempt }
+            | StepEvent::AttemptSucceeded { attempt }
+            | StepEvent::AttemptFailed { attempt, .. } => Some(attempt),
+            StepEvent::Skipped(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,7 +619,13 @@ mod tests {
 
     #[test]
     fn unsettled_task_states_are_pending() {
-        for state in ["open", "in_progress", "blocked", "waiting_admin", "close_pending"] {
+        for state in [
+            "open",
+            "in_progress",
+            "blocked",
+            "waiting_admin",
+            "close_pending",
+        ] {
             assert_eq!(
                 derive_outcome(state, Some("success")),
                 PredecessorOutcome::Pending,
@@ -470,7 +637,10 @@ mod tests {
     #[test]
     fn settled_task_without_a_run_counts_as_success() {
         assert_eq!(derive_outcome("done", None), PredecessorOutcome::Succeeded);
-        assert_eq!(derive_outcome("closed", None), PredecessorOutcome::Succeeded);
+        assert_eq!(
+            derive_outcome("closed", None),
+            PredecessorOutcome::Succeeded
+        );
     }
 
     #[test]
@@ -479,7 +649,10 @@ mod tests {
             derive_outcome("cancelled", Some("success")),
             PredecessorOutcome::Cancelled
         );
-        assert_eq!(derive_outcome("cancelled", None), PredecessorOutcome::Cancelled);
+        assert_eq!(
+            derive_outcome("cancelled", None),
+            PredecessorOutcome::Cancelled
+        );
     }
 
     #[test]
@@ -488,7 +661,10 @@ mod tests {
             derive_outcome("done", Some("success")),
             PredecessorOutcome::Succeeded
         );
-        assert_eq!(derive_outcome("done", Some("error")), PredecessorOutcome::Failed);
+        assert_eq!(
+            derive_outcome("done", Some("error")),
+            PredecessorOutcome::Failed
+        );
         assert_eq!(
             derive_outcome("done", Some("cancelled")),
             PredecessorOutcome::Cancelled
@@ -499,7 +675,10 @@ mod tests {
     fn terminal_handoff_is_not_a_success() {
         // `waiting` is this system's terminal operator handoff. A successor
         // gated on AllSuccess must not proceed on it.
-        assert_eq!(derive_outcome("done", Some("waiting")), PredecessorOutcome::Failed);
+        assert_eq!(
+            derive_outcome("done", Some("waiting")),
+            PredecessorOutcome::Failed
+        );
     }
 
     #[test]
@@ -515,7 +694,10 @@ mod tests {
 
     #[test]
     fn state_parsing_is_case_and_whitespace_insensitive() {
-        assert_eq!(derive_outcome("  DONE ", Some(" SUCCESS ")), PredecessorOutcome::Succeeded);
+        assert_eq!(
+            derive_outcome("  DONE ", Some(" SUCCESS ")),
+            PredecessorOutcome::Succeeded
+        );
     }
 
     // ── trigger rules ────────────────────────────────────────────────────────
@@ -542,29 +724,47 @@ mod tests {
     fn all_success_skips_on_a_cancelled_predecessor() {
         // This is the behaviour change AllSuccess buys, and why it is opt-in.
         let outcomes = [PredecessorOutcome::Succeeded, PredecessorOutcome::Cancelled];
-        assert_eq!(TriggerRule::AllSuccess.evaluate(&outcomes), GateDecision::Skip);
-        assert_eq!(TriggerRule::AllDone.evaluate(&outcomes), GateDecision::Admit);
+        assert_eq!(
+            TriggerRule::AllSuccess.evaluate(&outcomes),
+            GateDecision::Skip
+        );
+        assert_eq!(
+            TriggerRule::AllDone.evaluate(&outcomes),
+            GateDecision::Admit
+        );
     }
 
     #[test]
     fn all_success_decides_early_without_waiting_for_stragglers() {
         let outcomes = [PredecessorOutcome::Failed, PredecessorOutcome::Pending];
-        assert_eq!(TriggerRule::AllSuccess.evaluate(&outcomes), GateDecision::Skip);
+        assert_eq!(
+            TriggerRule::AllSuccess.evaluate(&outcomes),
+            GateDecision::Skip
+        );
     }
 
     #[test]
     fn all_success_admits_only_when_every_predecessor_succeeded() {
         let outcomes = [PredecessorOutcome::Succeeded, PredecessorOutcome::Succeeded];
-        assert_eq!(TriggerRule::AllSuccess.evaluate(&outcomes), GateDecision::Admit);
+        assert_eq!(
+            TriggerRule::AllSuccess.evaluate(&outcomes),
+            GateDecision::Admit
+        );
     }
 
     #[test]
     fn none_failed_tolerates_cancelled_and_skipped_but_not_failed() {
         let tolerated = [PredecessorOutcome::Cancelled, PredecessorOutcome::Skipped];
-        assert_eq!(TriggerRule::NoneFailed.evaluate(&tolerated), GateDecision::Admit);
+        assert_eq!(
+            TriggerRule::NoneFailed.evaluate(&tolerated),
+            GateDecision::Admit
+        );
 
         let failed = [PredecessorOutcome::Succeeded, PredecessorOutcome::Failed];
-        assert_eq!(TriggerRule::NoneFailed.evaluate(&failed), GateDecision::Skip);
+        assert_eq!(
+            TriggerRule::NoneFailed.evaluate(&failed),
+            GateDecision::Skip
+        );
     }
 
     #[test]
@@ -614,7 +814,10 @@ mod tests {
         ] {
             assert_eq!(TriggerRule::parse(rule.as_str()), Some(rule));
         }
-        assert_eq!(TriggerRule::parse("  ALL_SUCCESS "), Some(TriggerRule::AllSuccess));
+        assert_eq!(
+            TriggerRule::parse("  ALL_SUCCESS "),
+            Some(TriggerRule::AllSuccess)
+        );
         assert_eq!(TriggerRule::parse("sometimes"), None);
     }
 
@@ -877,5 +1080,196 @@ mod tests {
             serde_json::to_string(&GateDecision::Skip).expect("serialize"),
             "\"skip\""
         );
+    }
+
+    // ── Event encoding ───────────────────────────────────────────────────────
+
+    #[test]
+    fn an_attempt_address_round_trips() {
+        let attempt = AttemptRef::new("plan.research", 2, 3);
+        assert_eq!(attempt.address(), "step:plan.research#attempt:2");
+        assert_eq!(
+            AttemptRef::parse_address(&attempt.address()),
+            Some(("plan.research".to_string(), 2))
+        );
+    }
+
+    #[test]
+    fn an_attempt_address_is_unambiguous_when_the_key_contains_the_separator() {
+        // A step key that looks like an address must not alias onto another
+        // step's attempt: splitting on the *last* separator is what prevents it.
+        let hostile = AttemptRef::new("weird#attempt:9", 2, 5);
+        let (step_key, attempt) = AttemptRef::parse_address(&hostile.address()).expect("parses");
+        assert_eq!(step_key, "weird#attempt:9");
+        assert_eq!(attempt, 2);
+    }
+
+    #[test]
+    fn parse_address_fails_closed_on_anything_it_did_not_produce() {
+        for junk in [
+            "plan.research#attempt:2", // no prefix
+            "step:plan.research",      // no attempt
+            "step:#attempt:2",         // empty key
+            "step:plan#attempt:0",     // attempts are 1-based
+            "step:plan#attempt:two",   // not a number
+            "step:plan#attempt:-1",    // not a u32
+        ] {
+            assert_eq!(AttemptRef::parse_address(junk), None, "{junk}");
+        }
+    }
+
+    #[test]
+    fn an_attempt_renders_n_of_m_for_the_operator() {
+        assert_eq!(AttemptRef::new("s", 2, 3).label(), "attempt 2 of 3");
+        assert!(!AttemptRef::new("s", 2, 3).is_final());
+        assert!(AttemptRef::new("s", 3, 3).is_final());
+    }
+
+    #[test]
+    fn an_attempt_cannot_exceed_its_own_ceiling() {
+        // "attempt 3 of 1" is not a state the event stream should express.
+        let widened = AttemptRef::new("s", 3, 1);
+        assert_eq!(widened.max_attempts, 3);
+        assert_eq!(widened.label(), "attempt 3 of 3");
+        // Nor is attempt 0: attempts are 1-based.
+        assert_eq!(AttemptRef::new("s", 0, 0).attempt, 1);
+    }
+
+    #[test]
+    fn a_skip_record_is_only_built_for_an_actual_skip() {
+        // AllSuccess with a failed predecessor is unsatisfiable -> skip.
+        let skipped =
+            SkipRecord::for_decision("s", TriggerRule::AllSuccess, &[PredecessorOutcome::Failed]);
+        assert!(skipped.is_some());
+
+        // The same predecessors under today's default rule are admitted, and an
+        // admitted step must not be recordable as skipped.
+        assert_eq!(
+            TriggerRule::AllDone.evaluate(&[PredecessorOutcome::Failed]),
+            GateDecision::Admit
+        );
+        assert_eq!(
+            SkipRecord::for_decision("s", TriggerRule::AllDone, &[PredecessorOutcome::Failed]),
+            None
+        );
+        // Nor may a step still waiting on a predecessor.
+        assert_eq!(
+            SkipRecord::for_decision("s", TriggerRule::AllSuccess, &[PredecessorOutcome::Pending]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_skip_is_distinguishable_from_a_failure_in_the_event_stream() {
+        let skip = StepEvent::Skipped(
+            SkipRecord::for_decision("s", TriggerRule::AllSuccess, &[PredecessorOutcome::Failed])
+                .expect("skip"),
+        );
+        let encoded = serde_json::to_string(&skip).expect("serialize");
+        assert!(encoded.contains("\"event\":\"skipped\""), "{encoded}");
+        // The decisive property: a skip carries no failure class at all, so it
+        // cannot be read back as a failed attempt.
+        assert!(!encoded.contains("class"), "{encoded}");
+        assert_eq!(skip.phase(), "step_skipped");
+        assert_eq!(skip.attempt_ref(), None);
+    }
+
+    #[test]
+    fn step_events_round_trip_through_json() {
+        let events = vec![
+            StepEvent::AttemptStarted {
+                attempt: AttemptRef::new("s", 1, 3),
+            },
+            StepEvent::AttemptSucceeded {
+                attempt: AttemptRef::new("s", 2, 3),
+            },
+            StepEvent::AttemptFailed {
+                attempt: AttemptRef::new("s", 2, 3),
+                class: FailureClass::Transient,
+                decision: AttemptDecision::Retry {
+                    next_attempt: 3,
+                    backoff_ms: 2_000,
+                },
+            },
+            StepEvent::Skipped(
+                SkipRecord::for_decision(
+                    "s",
+                    TriggerRule::NoneFailed,
+                    &[PredecessorOutcome::Succeeded, PredecessorOutcome::Failed],
+                )
+                .expect("skip"),
+            ),
+        ];
+        for event in events {
+            let encoded = serde_json::to_string(&event).expect("serialize");
+            let decoded: StepEvent = serde_json::from_str(&encoded).expect("deserialize");
+            assert_eq!(decoded, event, "{encoded}");
+            assert_eq!(decoded.step_key(), "s");
+        }
+    }
+
+    #[test]
+    fn event_phases_are_stable_wire_values() {
+        // These land in run_execution_events.phase; renaming one silently
+        // orphans every row already written under the old value.
+        assert_eq!(
+            StepEvent::AttemptStarted {
+                attempt: AttemptRef::new("s", 1, 1)
+            }
+            .phase(),
+            "step_attempt_started"
+        );
+        assert_eq!(
+            StepEvent::AttemptSucceeded {
+                attempt: AttemptRef::new("s", 1, 1)
+            }
+            .phase(),
+            "step_attempt_succeeded"
+        );
+        assert_eq!(
+            StepEvent::AttemptFailed {
+                attempt: AttemptRef::new("s", 1, 1),
+                class: FailureClass::Transient,
+                decision: AttemptDecision::GiveUp {
+                    reason: GiveUpReason::AttemptsExhausted
+                },
+            }
+            .phase(),
+            "step_attempt_failed"
+        );
+    }
+
+    #[test]
+    fn every_attempt_of_a_retry_sequence_is_individually_addressable() {
+        // The point of criterion "attempt N of M": drive a policy to exhaustion
+        // and confirm each attempt has its own distinct, parseable address.
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            ..RetryPolicy::default()
+        };
+        let mut addresses = Vec::new();
+        let mut attempt = 1;
+        loop {
+            addresses.push(AttemptRef::new("s", attempt, policy.max_attempts).address());
+            match policy.decide(attempt, FailureClass::Transient, None) {
+                AttemptDecision::Retry { next_attempt, .. } => attempt = next_attempt,
+                AttemptDecision::GiveUp { reason } => {
+                    assert_eq!(reason, GiveUpReason::AttemptsExhausted);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            addresses,
+            vec![
+                "step:s#attempt:1".to_string(),
+                "step:s#attempt:2".to_string(),
+                "step:s#attempt:3".to_string(),
+            ]
+        );
+        let mut unique = addresses.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), addresses.len(), "addresses must be distinct");
     }
 }
