@@ -193,7 +193,7 @@ pub use company_os_tools::{
     CompanyIntegrationImportTool, CompanyListTasksTool, CompanyMemoryAppendTool,
     CompanyMemoryIngestFileTool, CompanyMemoryIngestWebTool, CompanyMemoryListArtifactsTool,
     CompanyMemorySearchTool, CompanyOcrExtractTool, CompanyOperatingContextTool,
-    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool,
+    CompanyPersonaSidecarStatusTool, CompanyPromoteFeedbackToTaskTool, CompanySensorParkRunTool,
     CompanyRetrievalProgramRunTool, CompanyScenarioRunTool, CompanySnapshotSessionRunTool,
     CompanyTaskRequiresHumanTool, CompanyToolCallTool, CompanyToolDescribeTool,
     CompanyToolDiscoverTool, CompanyToolsBatchTool, CompanyUpdateTaskTool, CompanyWebRunTool,
@@ -478,7 +478,12 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_validation_claim"
         | "company_validation_heartbeat"
         | "company_validation_complete"
-        | "company_validation_fail" => "database_mutation",
+        | "company_validation_fail"
+        // Parks the caller's OWN run on a sensor predicate. It writes
+        // agent_runs.status and a run_wait_conditions row, so it is a database
+        // mutation; the route it posts to resolves the acting agent from the
+        // verified principal and refuses any run the caller does not own.
+        | "company_sensor_park_run" => "database_mutation",
         _ => "unclassified_mutation",
     }
 }
@@ -1280,6 +1285,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));
+    registry.register(Arc::new(CompanySensorParkRunTool::new()));
     registry.register(Arc::new(CompanyUpdateTaskTool::new()));
     registry.register(Arc::new(CompanyOperatingContextTool::new()));
     registry.register(Arc::new(CompanyListTasksTool::new()));

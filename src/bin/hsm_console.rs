@@ -152,6 +152,10 @@ async fn main() -> anyhow::Result<()> {
         );
         hyper_stigmergy::company_os::replanner::start_replanner(pool.clone());
         tracing::info!("Company OS replanner started (120-s interval; HSM_REPLANNER=0 disables)");
+        hyper_stigmergy::company_os::wait_poller::start_wait_poller(pool.clone());
+        tracing::info!(
+            "Company OS sensor poller started (15-s interval; HSM_WAIT_POLLER=0 disables)"
+        );
         let reconciliation_pool = state
             .company_db_reconciliation
             .clone()

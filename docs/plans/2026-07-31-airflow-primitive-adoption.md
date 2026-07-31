@@ -155,32 +155,55 @@ seam later across `company_os_api::worker_lane`, `worker_supervisor.rs`, and
 
 ## Workstream 3 — Declarative per-step retry and trigger rules
 
-**Blocked on a disposition decision.** `src/workflow.rs` is a 682-line
-Mastra-inspired combinator engine (`.then`, `.parallel`, `.branch`, `.do_until`,
-`.for_each`, `.suspend`, `.map`) with no consumers. It is not listed in
-`docs/company-os/RUNTIME_REMOVAL_LEDGER.md`, so `hsm-th1.7` neither retired nor
-adopted it. Adding features to it without resolving that is building on sand.
+**Disposition resolved, 2026-07-31 — `src/workflow.rs` is retired.** This
+workstream was blocked on deciding what to do with the 682-line Mastra-inspired
+combinator engine (`.then`, `.parallel`, `.branch`, `.do_until`, `.for_each`,
+`.suspend`, `.map`), which was absent from
+`docs/company-os/RUNTIME_REMOVAL_LEDGER.md` and so neither retired nor adopted by
+`hsm-th1.7`. `hsm-airflow-primitives-nwy.3` closed it as **retire**: the module
+had no callers, and three defects prove it was never exercised.
 
-The disposition bead decides one of three outcomes, with evidence:
+| Evidence | Meaning |
+|---|---|
+| `WorkflowBuilder`, `WorkflowRegistry` and `ContextValue` are reachable only through the `pub use` at `src/lib.rs:280`; no constructor exists in `src`, `crates`, `tests`, `examples` or `src/bin` | zero live callers |
+| `.for_each()` is documented but never implemented | never exercised |
+| `.parallel()` runs sequentially, with an in-code admission and no `tokio::spawn` | never exercised |
+| `resume()` re-enters at the root, so a multi-step workflow re-runs its preceding steps | never exercised |
 
-1. **Retire** — delete the module and its `pub use`, and record it in the removal
-   ledger. Retry and trigger rules then belong on the live task DAG
-   (`goal_graph.rs`, `replanner.rs`, the frontier dispatcher) instead.
-2. **Adopt** — make it the canonical in-run step engine with at least one real
-   caller, then add the declarative policy on top.
-3. **Isolate** — mark it research-only and off the canonical path, matching how
-   `hsm-th1.7` handled other superseded modules.
+The module, its `pub mod` and its `src/lib.rs` re-export are removed. The
+decision is recorded as inventory row `root-workflow-combinators` (`agent_loops`,
+decision `retire`, status `removed`) with a `Removed` row in
+`docs/company-os/RUNTIME_REMOVAL_LEDGER.md` and a git-revert rollback.
 
-Only after that does the policy work have a defined target.
+**Retarget.** Retry policy and trigger rules therefore attach to the live task
+DAG — `src/company_os/goal_graph.rs`, `replanner.rs` and the frontier dispatcher
+— with attempt-level evidence in `run_execution_events`. The acceptance criteria
+below stand as written; only the target surface changed.
 
-**Acceptance criteria (disposition).**
-- Every combinator is classified against a live caller or the absence of one.
-- The decision is recorded in `docs/company-os/RUNTIME_REMOVAL_LEDGER.md` in the
-  same form as the other 24 inventory rows.
-- If retire: the module and its `src/lib.rs` re-export are removed and the
-  ledger contract check passes.
-- If adopt or isolate: the owning surface is named and a caller exists or is
-  scheduled.
+**Correction, 2026-07-31 — the compatibility default is `all_done`, and
+`one_failed` has no task-level substrate.** Two premises stated below were wrong
+and are now encoded correctly in `crates/company-os-core/src/step_policy.rs`.
+
+First, "the default is `all_success` and matches today's behaviour" is wrong on
+both counts:
+
+| Evidence | Meaning |
+|---|---|
+| `FRONTIER_DEPENDENCY_GATE_SQL` (`crates/company-os-core/src/task_admission.rs:13`) admits a task when every predecessor is `IN ('done', 'closed', 'cancelled')` | today's rule is `all_done`, and a **cancelled** predecessor already releases its successor |
+| Six call sites share that gate — `goal_graph`, `auto_dispatch`, `http_api` (×2), `flywheel_dynamics`, `flywheel_selector` | it is the single live admission rule, so it defines "today's behaviour" |
+| `TriggerRule::AllDone` carries `#[default]` (`crates/company-os-core/src/step_policy.rs:117`) | the landed core encodes the corrected default |
+
+`AllDone` is therefore the compatibility default. `AllSuccess` is strictly
+stronger and must be opt-in, because it newly **skips** a successor whose
+predecessor was cancelled — work that is released today.
+
+Second, `one_failed` and `none_failed` have no task-level substrate to read:
+
+| Evidence | Meaning |
+|---|---|
+| The task-state allow-list at `src/company_os/http_tasks.rs:980-991` is exactly `open`, `in_progress`, `blocked`, `waiting_admin`, `close_pending`, `done`, `closed`, `cancelled` | there is no `failed` task state |
+| Failure lives on the run, as `agent_runs.status = 'error'` | the rule has to combine task state with terminal run status |
+| `derive_outcome()` fails closed to `Pending` for a settled task whose run is still live, and does not treat terminal `waiting` as a success | a handoff is not a success, and an undecided predecessor never releases a successor |
 
 **Acceptance criteria (retry and trigger rules).**
 - A step carries a declared retry policy — max attempts, backoff base and cap,
@@ -188,7 +211,7 @@ Only after that does the policy work have a defined target.
   each call site hand-rolling backoff.
 - A step carries a trigger rule over its predecessors, covering at minimum
   `all_success`, `all_done`, `one_failed`, and `none_failed`; the default is
-  `all_success` and matches today's behaviour.
+  `all_done`, which is what the frontier gate does today.
 - A step that is skipped by its trigger rule is recorded as skipped, not failed,
   and is distinguishable in `run_execution_events`.
 - Retry attempts are individually addressable in the event stream so the console
@@ -197,6 +220,21 @@ Only after that does the policy work have a defined target.
   to the operator surface.
 - Budget and spend accounting treat a retry as a new charged attempt; a retry
   storm cannot bypass the hard-stop budget.
+- Existing hand-rolled backoff call sites are either migrated to the declared
+  policy or explicitly documented as out of scope with a reason.
+
+**Hand-rolled backoff call sites — disposition, 2026-07-31.** The premise above
+names five call sites. Measured against the tree, one is not a call site at all,
+three retry a unit that is not a DAG step, and one is the genuine migration
+target.
+
+| Call site | Unit retried | Disposition | Reason |
+|---|---|---|---|
+| `src/company_os/worker_supervisor.rs:132-166` | a supervised background worker loop, after it exits or panics | **out of scope** | Supervises a long-lived daemon, not a DAG step. It deliberately has no attempt ceiling — a supervisor that gives up leaves the runtime dead — so `RetryPolicy`'s `max_attempts` and give-up decision are not merely unnecessary here but wrong. Its reset signal is `stable_run` (the loop survived ≥30s), not a step outcome. |
+| `src/llm/client.rs:1085-1145` | one provider HTTP request | **out of scope** | Below the step boundary: a single step may issue many provider calls. It floors its delay with the provider's `Retry-After` header (`effective_retry_delay`, capped at `RETRY_AFTER_CAP_MS` = 60s), and `RetryPolicy::backoff_for` models no externally-supplied floor, so migrating as-is would silently drop `Retry-After` compliance. Revisit only if the policy grows an external-hint floor. |
+| `src/tools/registry.rs:2932-2985` | one tool call | **out of scope** | Below the step boundary, and its retry *admissibility* turns on properties the step policy does not model: it retries only when the effect is `RuntimeToolEffect::ReadOnly` — a non-idempotent tool must never be replayed — **and** `transient_tool_failure(&result)` holds, all under a hard `deadline` enforced by `timeout_at`. It is also a fixed delay, not exponential backoff. |
+| `src/company_os/http_api.rs` — `HSM_TASK_MAX_ATTEMPTS` (2226, 2335) and the job ledger's `max_attempts` / `next_attempt` / `next_run_at` (2718-2768) | a queued job row | **deferred — in scope** | This is the one genuine step-adjacent retry ledger in the tree and the real migration target. Not taken in this pass: the file is under concurrent edit by the `hsm-20f` / `tbh.1.2.5.3` admission migration, and it also holds 2 of the 6 `FRONTIER_DEPENDENCY_GATE_SQL` call sites that the trigger-rule wiring must touch, so both changes want the same lines. Sequence it after that lane lands. (The fixed `sleep`s at 1500, 1535 and 1553 are poll intervals, not retry backoff, and are not in scope.) |
+| `src/company_os/self_improvement.rs` | — | **premise wrong — not a call site** | There is no production backoff in this file. Its `#[cfg(test)] mod tests` begins at line 2868, and every `tokio::time::sleep` match (3418, 3560, 3566, 3678, 3753, 3801) falls inside it. The one non-test match, line 283, is the JSON string `"Retry with bounded backoff and fallback path after timeout."` — the text of a rule, not backoff code. |
 
 ## Workstream 4 — Run Gantt and cross-run grid
 

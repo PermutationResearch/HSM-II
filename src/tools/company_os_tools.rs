@@ -6747,3 +6747,134 @@ mod company_tool_scope_tests {
         );
     }
 }
+
+// ── company_sensor_park_run ───────────────────────────────────────────────────
+
+const TOOL_SENSOR_PARK_RUN: &str = "company_sensor_park_run";
+
+/// Park the calling agent's own run on a sensor predicate, releasing its worker
+/// slot until the predicate holds.
+///
+/// The route this posts to resolves the acting agent from the verified
+/// principal and refuses any run the caller does not own, so `run_id` being a
+/// caller-supplied parameter here is safe: naming another agent's run yields a
+/// 404, not a park.
+pub struct CompanySensorParkRunTool {
+    client: Client,
+}
+
+impl CompanySensorParkRunTool {
+    pub fn new() -> Self {
+        Self {
+            client: company_client(),
+        }
+    }
+}
+
+impl Default for CompanySensorParkRunTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CompanySensorParkRunTool {
+    fn name(&self) -> &str {
+        TOOL_SENSOR_PARK_RUN
+    }
+
+    fn description(&self) -> &str {
+        "Park THIS run until a named condition holds, releasing its worker slot meanwhile. \
+         Use when the next step cannot proceed until something outside this run happens — \
+         a task reaches a state, a human approves, an artifact appears, or an endpoint \
+         responds. Prefer this over sleeping or polling in a loop: a parked run consumes no \
+         worker slot, and a poller resumes it with its context intact. \
+         `predicate` is one of task_reaches_state | human_approval | workspace_artifact | \
+         http_probe, and `args` must match it: \
+         task_reaches_state {task_id, states[]}; human_approval {task_id, decision_kind}; \
+         workspace_artifact {path} (workspace-relative); http_probe {url, expect_status?, \
+         timeout_ms?} (the host must be in the company egress allowlist). \
+         `deadline_ms` is REQUIRED and bounded — a parked run always expires rather than \
+         hanging. You may only park your OWN run. \
+         Calls POST /api/company/companies/{company_id}/agent-runs/{run_id}/park."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "company_id": { "type": "string", "description": "Company UUID (or HSM_COMPANY_ID)." },
+                "run_id": { "type": "string", "description": "The run to park. Must be your own; another agent's run returns 404." },
+                "predicate": {
+                    "type": "string",
+                    "enum": ["task_reaches_state", "human_approval", "workspace_artifact", "http_probe"],
+                    "description": "Which condition to wait on."
+                },
+                "args": { "type": "object", "description": "Predicate arguments; shape depends on `predicate` (see description)." },
+                "deadline_ms": { "type": "integer", "description": "Absolute epoch-ms deadline. Required; bounded to 7 days." }
+            },
+            "required": ["run_id", "predicate", "deadline_ms"]
+        })
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        let base = company_api_base();
+        let Some(company_id) = resolve_company_id_param(&params) else {
+            return ToolOutput::error("company_sensor_park_run: set company_id or HSM_COMPANY_ID");
+        };
+        let run_id = match params
+            .get("run_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s.to_string(),
+            None => return ToolOutput::error("company_sensor_park_run: run_id required"),
+        };
+        let predicate = match params
+            .get("predicate")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s.to_string(),
+            None => return ToolOutput::error("company_sensor_park_run: predicate required"),
+        };
+        let Some(deadline_ms) = params.get("deadline_ms").and_then(|v| v.as_i64()) else {
+            return ToolOutput::error("company_sensor_park_run: deadline_ms required");
+        };
+        let post_body = json!({
+            "predicate": predicate,
+            "args": params.get("args").cloned().unwrap_or_else(|| json!({})),
+            "deadline_ms": deadline_ms,
+        });
+
+        let url = format!("{base}/api/company/companies/{company_id}/agent-runs/{run_id}/park");
+        let req = apply_company_bearer(
+            self.client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .json(&post_body),
+        );
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = match response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES).await
+                {
+                    Ok(text) => text,
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "company_sensor_park_run response unreadable: {error}"
+                        ))
+                    }
+                };
+                if status.is_success() {
+                    ToolOutput::success(text)
+                } else {
+                    ToolOutput::error(format!("company_sensor_park_run failed ({status}): {text}"))
+                }
+            }
+            Err(e) => ToolOutput::error(format!("company_sensor_park_run request failed: {e}")),
+        }
+    }
+}

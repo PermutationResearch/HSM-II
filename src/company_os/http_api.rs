@@ -61,6 +61,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(tool_catalog::router())
         .merge(workspace_catalog::router())
         .merge(workspace_files::router())
+        .merge(wait_poller::router())
         .merge(context_repo::router())
         .merge(company_memory::router())
         .merge(memory_engine::router())
