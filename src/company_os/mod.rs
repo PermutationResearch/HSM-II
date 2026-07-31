@@ -161,6 +161,7 @@ pub mod vcs_backend;
 pub mod vcs_broker;
 mod vcs_rewind;
 pub mod vcs_workspace_ledger;
+pub mod wait_poller;
 pub mod web_run_api;
 pub mod web_run_egress;
 mod work_package_api;
@@ -174,6 +175,7 @@ mod workflow_state;
 mod workspace_catalog;
 mod workspace_files;
 pub mod workspace_hashline;
+pub mod worker_supervisor;
 
 use axum::{
     extract::{Path, Query, Request, State},

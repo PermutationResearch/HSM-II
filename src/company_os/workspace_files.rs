@@ -384,12 +384,12 @@ fn parse_rel_path(raw: &str) -> Result<PathBuf, &'static str> {
     Ok(out)
 }
 
-fn canonical_home(home: &Path) -> Result<PathBuf, std::io::Error> {
+pub(crate) fn canonical_home(home: &Path) -> Result<PathBuf, std::io::Error> {
     std::fs::canonicalize(home)
 }
 
 /// Resolve `home` + `rel` and ensure the result stays under `home_canon` (symlink-safe when path exists).
-fn resolve_under_home(home_canon: &Path, rel: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_under_home(home_canon: &Path, rel: &Path) -> Result<PathBuf, String> {
     let full = home_canon.join(rel);
     if full.exists() {
         let c = std::fs::canonicalize(&full).map_err(|e| e.to_string())?;

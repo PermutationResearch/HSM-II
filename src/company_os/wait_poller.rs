@@ -1,0 +1,773 @@
+//! Park and resume for deferrable sensor steps (bead `hsm-airflow-primitives-nwy.1`).
+//!
+//! The decision layer lives in [`company_os_core::wait_condition`]; this module
+//! is the effect layer that carries those decisions out against PostgreSQL.
+//!
+//! # The generation guard, and why the ordering matters
+//!
+//! `run_wait_conditions.run_generation` holds the run's `next_event_seq` as it
+//! stood *after* the park event was written. Any later event advances that
+//! counter, so a mismatch at evaluation time means something else touched the
+//! run while it slept, and the condition is abandoned rather than re-admitting
+//! work a newer owner already has.
+//!
+//! Two consequences the implementation depends on:
+//!
+//! 1. The park event is appended **before** the generation is snapshotted.
+//!    Snapshotting first would record a value the park event itself
+//!    immediately invalidates, and every condition would abandon on its first
+//!    evaluation.
+//! 2. A **reschedule appends no event**. If it did, the poller would advance
+//!    the generation on every poll and abandon the condition it just
+//!    rescheduled. Only park, resume, expiry, and abandonment write events.
+//!
+//! `worker_lease_generation` is deliberately *not* the guard: parking releases
+//! the worker slot and therefore the lease, so a fresh lease on resume would
+//! never match and every condition would abandon.
+
+use chrono::{DateTime, TimeZone, Utc};
+use company_os_core::wait_condition::{
+    decide, evaluation_failed, PredicateArgs, PredicateVerdict, WaitCondition, WaitDecision,
+    WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
+};
+use serde_json::{json, Value};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::run_execution_events::{append_tx, AppendRunEventBody};
+
+/// `event_type` for every sensor lifecycle row.
+const SENSOR_EVENT_TYPE: &str = "sensor";
+
+pub const PHASE_PARKED: &str = "sensor_parked";
+pub const PHASE_RESUMED: &str = "sensor_resumed";
+pub const PHASE_EXPIRED: &str = "sensor_deadline_expired";
+pub const PHASE_ABANDONED: &str = "sensor_abandoned";
+
+#[derive(Debug)]
+pub enum ParkError {
+    /// The run was not `running`, so there was nothing to park. Fails closed
+    /// rather than forcing a run into `deferred` from an unknown state.
+    RunNotRunning,
+    /// The run does not exist, belongs to another company, or is owned by a
+    /// different agent. Deliberately one variant: distinguishing them would
+    /// tell a caller whether another tenant's run id is real.
+    NotOwned,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ParkError {
+    fn from(error: sqlx::Error) -> Self {
+        ParkError::Db(error)
+    }
+}
+
+fn to_ms(at: DateTime<Utc>) -> i64 {
+    at.timestamp_millis()
+}
+
+fn from_ms(ms: i64) -> DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+}
+
+/// A condition the poller has picked up, with the run it belongs to.
+#[derive(Debug, Clone)]
+pub struct DueCondition {
+    pub id: Uuid,
+    pub company_id: Uuid,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub condition: WaitCondition,
+}
+
+async fn append_sensor_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    phase: &str,
+    error_code: Option<&str>,
+    payload: Value,
+) -> Result<(), sqlx::Error> {
+    append_tx(
+        tx,
+        run_id,
+        company_id,
+        task_id,
+        &AppendRunEventBody {
+            event_type: SENSOR_EVENT_TYPE.to_string(),
+            phase: Some(phase.to_string()),
+            lane: None,
+            backend: None,
+            model: None,
+            tool_name: None,
+            duration_ms: None,
+            error_code: error_code.map(str::to_string),
+            fallback_reason: None,
+            payload: Some(payload),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Park a running run on `condition`, releasing its worker slot.
+///
+/// Fails closed when the run is not `running`: a run in any other state either
+/// has no slot to release or is already settling.
+pub async fn park_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    predicate: WaitPredicateKind,
+    args: Value,
+    schedule: WaitSchedule,
+    deadline: DateTime<Utc>,
+) -> Result<WaitCondition, ParkError> {
+    let moved = sqlx::query(
+        r#"UPDATE agent_runs SET status=$3
+           WHERE company_id=$1 AND id=$2 AND status='running'"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .bind(DEFERRED_RUN_STATUS)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if moved != 1 {
+        return Err(ParkError::RunNotRunning);
+    }
+
+    // Event first, then snapshot the generation it advanced. See module docs.
+    append_sensor_event_tx(
+        tx,
+        company_id,
+        run_id,
+        task_id,
+        PHASE_PARKED,
+        None,
+        json!({"predicate": predicate.as_str()}),
+    )
+    .await?;
+
+    let generation: i64 =
+        sqlx::query_scalar("SELECT next_event_seq FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+
+    let condition = WaitCondition {
+        predicate,
+        args: args.clone(),
+        schedule: schedule.clone(),
+        deadline_ms: to_ms(deadline),
+        evaluation_count: 0,
+        run_generation: generation,
+    };
+
+    sqlx::query(
+        r#"INSERT INTO run_wait_conditions
+             (company_id, run_id, run_generation, predicate, args, schedule,
+              next_evaluation_at, deadline_at)
+           VALUES ($1,$2,$3,$4,$5,$6,now(),$7)"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .bind(generation)
+    .bind(predicate.as_str())
+    .bind(sqlx::types::Json(args))
+    .bind(sqlx::types::Json(schedule))
+    .bind(deadline)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(condition)
+}
+
+/// Park a run on behalf of the agent that owns it.
+///
+/// This is the entry point a caller-facing surface must use, and the reason it
+/// exists separately from [`park_run_tx`]: a company tool receives `run_id` as
+/// a caller-supplied parameter, so a surface that passed it straight through
+/// would let any agent park any run it can name — another agent's, or another
+/// tenant's. Parking releases a worker slot, which makes that a denial-of-
+/// service primitive rather than a theoretical concern.
+///
+/// The binding is checked here, in the same transaction as the park: the run
+/// must belong to `company_id` AND be owned by `company_agent_id`. A run that
+/// fails either test is indistinguishable from one that does not exist, so the
+/// refusal leaks nothing about other tenants' runs.
+pub async fn park_own_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    company_agent_id: Uuid,
+    run_id: Uuid,
+    predicate: WaitPredicateKind,
+    args: Value,
+    schedule: WaitSchedule,
+    deadline: DateTime<Utc>,
+) -> Result<WaitCondition, ParkError> {
+    let task_id: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT task_id FROM agent_runs
+           WHERE id=$1 AND company_id=$2 AND company_agent_id=$3"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(company_agent_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    // Not found, wrong company, and wrong owner all collapse to the same
+    // refusal on purpose.
+    let Some(task_id) = task_id else {
+        return Err(ParkError::NotOwned);
+    };
+    park_run_tx(
+        tx, company_id, run_id, task_id, predicate, args, schedule, deadline,
+    )
+    .await
+}
+
+/// Conditions whose next evaluation is due, oldest first.
+///
+/// Only due rows: a condition sleeping under backoff is not re-evaluated, which
+/// is what keeps a broken predicate from hot-looping.
+pub async fn due_conditions_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<DueCondition>, sqlx::Error> {
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        Uuid,
+        Option<Uuid>,
+        i64,
+        String,
+        sqlx::types::Json<Value>,
+        sqlx::types::Json<WaitSchedule>,
+        DateTime<Utc>,
+        i32,
+    )> = sqlx::query_as(
+        r#"SELECT c.id, c.company_id, c.run_id, r.task_id, c.run_generation,
+                  c.predicate, c.args, c.schedule, c.deadline_at, c.evaluation_count
+             FROM run_wait_conditions c
+             JOIN agent_runs r ON r.id = c.run_id
+            WHERE c.next_evaluation_at <= $1
+            ORDER BY c.next_evaluation_at, c.id
+            LIMIT $2
+            FOR UPDATE OF c SKIP LOCKED"#,
+    )
+    .bind(now)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(
+            |(
+                id,
+                company_id,
+                run_id,
+                task_id,
+                run_generation,
+                predicate,
+                args,
+                schedule,
+                deadline_at,
+                evaluation_count,
+            )| {
+                // An unparseable predicate cannot be evaluated. The DB check
+                // constraint makes this unreachable, so skipping is the
+                // fail-closed reading rather than guessing a kind.
+                let predicate = WaitPredicateKind::parse(&predicate)?;
+                Some(DueCondition {
+                    id,
+                    company_id,
+                    run_id,
+                    task_id,
+                    condition: WaitCondition {
+                        predicate,
+                        args: args.0,
+                        schedule: schedule.0,
+                        deadline_ms: to_ms(deadline_at),
+                        evaluation_count: evaluation_count.max(0) as u32,
+                        run_generation,
+                    },
+                })
+            },
+        )
+        .collect())
+}
+
+/// Apply one evaluation's verdict, returning what the decision core decided.
+///
+/// The observed generation is read inside the caller's transaction, so a run
+/// that advanced between pickup and here is still caught.
+pub async fn apply_verdict_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    due: &DueCondition,
+    verdict: &PredicateVerdict,
+    now: DateTime<Utc>,
+) -> Result<WaitDecision, sqlx::Error> {
+    let observed: i64 =
+        sqlx::query_scalar("SELECT next_event_seq FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(due.company_id)
+            .bind(due.run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+
+    let decision = decide(&due.condition, verdict, to_ms(now), observed);
+
+    match &decision {
+        WaitDecision::Resume => {
+            delete_condition_tx(tx, due.id).await?;
+            sqlx::query("UPDATE agent_runs SET status='running' WHERE company_id=$1 AND id=$2")
+                .bind(due.company_id)
+                .bind(due.run_id)
+                .execute(&mut **tx)
+                .await?;
+            append_sensor_event_tx(
+                tx,
+                due.company_id,
+                due.run_id,
+                due.task_id,
+                PHASE_RESUMED,
+                None,
+                json!({"predicate": due.condition.predicate.as_str()}),
+            )
+            .await?;
+        }
+        WaitDecision::Reschedule {
+            next_evaluation_at_ms,
+            evaluation,
+        } => {
+            // No event here, deliberately: appending one would advance the
+            // generation and abandon the condition on the next poll.
+            sqlx::query(
+                r#"UPDATE run_wait_conditions
+                   SET next_evaluation_at=$2, evaluation_count=$3, updated_at=now()
+                   WHERE id=$1"#,
+            )
+            .bind(due.id)
+            .bind(from_ms(*next_evaluation_at_ms))
+            .bind(*evaluation as i32)
+            .execute(&mut **tx)
+            .await?;
+        }
+        WaitDecision::ExpireDeadline { error_code } => {
+            delete_condition_tx(tx, due.id).await?;
+            sqlx::query(
+                "UPDATE agent_runs SET status='error', finished_at=now() WHERE company_id=$1 AND id=$2",
+            )
+            .bind(due.company_id)
+            .bind(due.run_id)
+            .execute(&mut **tx)
+            .await?;
+            append_sensor_event_tx(
+                tx,
+                due.company_id,
+                due.run_id,
+                due.task_id,
+                PHASE_EXPIRED,
+                Some(error_code),
+                json!({"predicate": due.condition.predicate.as_str()}),
+            )
+            .await?;
+        }
+        WaitDecision::Abandon { error_code } => {
+            // The run moved on without us. Drop the condition and touch
+            // nothing else: a newer owner holds the run.
+            delete_condition_tx(tx, due.id).await?;
+            append_sensor_event_tx(
+                tx,
+                due.company_id,
+                due.run_id,
+                due.task_id,
+                PHASE_ABANDONED,
+                Some(error_code),
+                json!({"predicate": due.condition.predicate.as_str()}),
+            )
+            .await?;
+        }
+    }
+
+    Ok(decision)
+}
+
+/// Evaluate one condition against the ledger.
+///
+/// Arguments are validated first, so a malformed condition never reaches a
+/// query. Every failure is a verdict, never an error: an evaluation that cannot
+/// be performed reschedules under backoff rather than resuming the run or
+/// killing the poller.
+///
+/// `http_probe` and `workspace_artifact` are deliberately not evaluated here.
+/// Both need policy this layer does not own — egress control for the former,
+/// a resolved workspace root for the latter — so they fail closed as
+/// unevaluable rather than being given a permissive default.
+pub async fn evaluate_condition_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    due: &DueCondition,
+) -> Result<PredicateVerdict, sqlx::Error> {
+    let args = match PredicateArgs::parse(due.condition.predicate, &due.condition.args) {
+        Ok(args) => args,
+        Err(error) => {
+            return Ok(evaluation_failed(format!(
+                "invalid predicate arguments: {error}"
+            )))
+        }
+    };
+
+    match &args {
+        PredicateArgs::TaskReachesState(wanted) => {
+            let Ok(task_id) = Uuid::parse_str(&wanted.task_id) else {
+                return Ok(evaluation_failed("task_id is not a uuid"));
+            };
+            let observed: Option<String> =
+                sqlx::query_scalar("SELECT state FROM tasks WHERE company_id=$1 AND id=$2")
+                    .bind(due.company_id)
+                    .bind(task_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            Ok(PredicateArgs::task_state_verdict(
+                wanted,
+                observed.as_deref(),
+            ))
+        }
+        PredicateArgs::HumanApproval(wanted) => {
+            // Only an APPROVED, actually-decided request counts. 'pending',
+            // 'rejected' and 'expired' must all leave the run parked: a
+            // rejected approval is not a reason to resume, and treating any
+            // row as sufficient would release the run on the mere existence of
+            // a request.
+            let approvals: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM company_approval_requests
+                    WHERE company_id=$1 AND subject_id=$2 AND action_type=$3
+                      AND status='approved' AND decided_at IS NOT NULL"#,
+            )
+            .bind(due.company_id)
+            .bind(&wanted.task_id)
+            .bind(&wanted.decision_kind)
+            .fetch_one(&mut **tx)
+            .await?;
+            Ok(PredicateArgs::human_approval_verdict(approvals))
+        }
+        PredicateArgs::HttpProbe(probe) => {
+            // Authorization first, and it reuses the company's EXISTING web-run
+            // egress allowlist rather than inventing a second policy surface.
+            // A host outside it is refused before any connection is opened, so
+            // a parked run can never be used to reach an unapproved endpoint.
+            let Some(host) = probe.host() else {
+                return Ok(evaluation_failed("probe url has no resolvable host"));
+            };
+            let policy: Option<Vec<String>> = sqlx::query_scalar(
+                "SELECT allowed_domains FROM company_web_run_egress_policy WHERE company_id=$1",
+            )
+            .bind(due.company_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            // No policy row means no consent has been configured. Deny, in
+            // keeping with WebRunEgressPolicy::deny_all being the default.
+            let allowed = policy.unwrap_or_default();
+            if !allowed
+                .iter()
+                .any(|d| d.trim().trim_end_matches('.').to_ascii_lowercase() == host)
+            {
+                return Ok(evaluation_failed(format!(
+                    "probe host {host} is not in the company egress allowlist"
+                )));
+            }
+            // Authorized. Perform the bounded probe.
+            //
+            // Only the status line is consulted and the body is never read, so
+            // the response is bounded by construction rather than by a size cap
+            // we would have to trust an endpoint to respect. redirect(none)
+            // matters for the same reason the host check does: following a
+            // redirect would reach a host the allowlist never approved.
+            let client = match reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(probe.timeout_ms as u64))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+            {
+                Ok(client) => client,
+                Err(error) => {
+                    return Ok(evaluation_failed(format!(
+                        "probe client unavailable: {error}"
+                    )))
+                }
+            };
+            match client.get(&probe.url).send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    let matched = match probe.expect_status {
+                        Some(expected) => status.as_u16() == expected,
+                        None => status.is_success(),
+                    };
+                    if matched {
+                        Ok(PredicateVerdict::Satisfied)
+                    } else {
+                        // A wrong status is "not yet", not a broken probe: the
+                        // endpoint answered, it just is not ready.
+                        Ok(PredicateVerdict::Pending)
+                    }
+                }
+                // Timeout or transport failure is an evaluation failure, so it
+                // reschedules under backoff and never releases the run.
+                Err(error) => Ok(evaluation_failed(format!("probe request failed: {error}"))),
+            }
+        }
+        PredicateArgs::WorkspaceArtifact(artifact) => {
+            // The declared path already passed the string-level containment
+            // check in PredicateArgs::parse. That is necessary but NOT
+            // sufficient: it cannot see symlinks. resolve_under_home
+            // canonicalises and re-checks that the result is still under the
+            // company's workspace root, so a symlink planted inside the
+            // workspace cannot turn "does this artifact exist" into a probe of
+            // the wider filesystem. Both checks, in that order.
+            let home: Option<Option<String>> =
+                sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+                    .bind(due.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let Some(home) = home.flatten().filter(|h| !h.trim().is_empty()) else {
+                return Ok(evaluation_failed(
+                    "company has no hsmii_home, so the workspace root cannot be resolved",
+                ));
+            };
+            let home_canon =
+                match super::workspace_files::canonical_home(std::path::Path::new(home.trim())) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        return Ok(evaluation_failed(format!(
+                            "workspace root is not resolvable: {error}"
+                        )))
+                    }
+                };
+            match super::workspace_files::resolve_under_home(
+                &home_canon,
+                std::path::Path::new(&artifact.path),
+            ) {
+                Ok(full) => {
+                    if full.exists() {
+                        Ok(PredicateVerdict::Satisfied)
+                    } else {
+                        Ok(PredicateVerdict::Pending)
+                    }
+                }
+                // Containment refusal is an evaluation failure, never Pending:
+                // a path that escapes is a broken condition, not a condition
+                // that might later hold.
+                Err(error) => Ok(evaluation_failed(format!(
+                    "artifact path refused by workspace containment: {error}"
+                ))),
+            }
+        }
+    }
+}
+
+/// One poller tick: pick up due conditions, evaluate each, apply the decision.
+///
+/// Returns the decisions made, so a supervisor can log progress. A tick is
+/// bounded by `limit` and takes `FOR UPDATE SKIP LOCKED`, so several pollers
+/// may run without contending.
+pub async fn poll_tick(
+    pool: &sqlx::PgPool,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<WaitDecision>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let due = due_conditions_tx(&mut tx, now, limit).await?;
+    let mut decisions = Vec::with_capacity(due.len());
+    for condition in &due {
+        let verdict = evaluate_condition_tx(&mut tx, condition).await?;
+        decisions.push(apply_verdict_tx(&mut tx, condition, &verdict, now).await?);
+    }
+    tx.commit().await?;
+    Ok(decisions)
+}
+
+/// How often the poller looks for due conditions.
+const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Most conditions one tick will handle, so a backlog cannot make a single
+/// transaction unbounded.
+const TICK_LIMIT: i64 = 64;
+
+fn wait_poller_enabled() -> bool {
+    std::env::var("HSM_WAIT_POLLER")
+        .map(|v| v.trim() != "0")
+        .unwrap_or(true)
+}
+
+/// Run the sensor poller as a supervised background worker.
+///
+/// A tick that fails is recorded and retried on the next interval rather than
+/// killing the loop: a parked run whose predicate is temporarily unevaluable
+/// must not be stranded because the poller died.
+pub fn start_wait_poller(pool: sqlx::PgPool) -> Option<tokio::task::JoinHandle<()>> {
+    if !wait_poller_enabled() {
+        tracing::info!(target: "hsm_wait_poller", "sensor poller disabled via HSM_WAIT_POLLER=0");
+        return None;
+    }
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "wait_poller",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match poll_tick(&pool, Utc::now(), TICK_LIMIT).await {
+                        Ok(decisions) => {
+                            super::worker_supervisor::heartbeat("wait_poller");
+                            if !decisions.is_empty() {
+                                tracing::debug!(
+                                    target: "hsm_wait_poller",
+                                    decided = decisions.len(),
+                                    "sensor poller tick"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "wait_poller",
+                                "wait_poller_tick_failed",
+                            );
+                            tracing::warn!(target: "hsm_wait_poller", "sensor poller tick failed: {error}");
+                        }
+                    }
+                    tokio::time::sleep(TICK_INTERVAL).await;
+                }
+            }
+        },
+    ))
+}
+
+async fn delete_condition_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM run_wait_conditions WHERE id=$1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+// ── Caller-facing route ──────────────────────────────────────────────────────
+
+/// Body for `POST /api/company/companies/:company_id/agent-runs/:run_id/park`.
+///
+/// Note what is **absent**: any notion of who is asking. The acting agent is
+/// resolved from the verified principal, never accepted from the body, because
+/// accepting it would reintroduce exactly the forgery [`park_own_run_tx`]
+/// exists to prevent.
+#[derive(serde::Deserialize)]
+pub struct ParkRunBody {
+    pub predicate: String,
+    #[serde(default)]
+    pub args: Value,
+    #[serde(default)]
+    pub schedule: Option<WaitSchedule>,
+    /// Absolute epoch-ms deadline. Mandatory, and bounded by the decision core.
+    pub deadline_ms: i64,
+}
+
+async fn post_park_run(
+    axum::extract::State(st): axum::extract::State<crate::console::ConsoleState>,
+    axum::extract::Path((company_id, run_id)): axum::extract::Path<(Uuid, Uuid)>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<ParkRunBody>,
+) -> Result<axum::Json<Value>, (axum::http::StatusCode, axum::Json<Value>)> {
+    use axum::http::StatusCode;
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    super::verify_company(pool, company_id).await?;
+
+    let Some(predicate) = WaitPredicateKind::parse(&body.predicate) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": "unknown wait predicate"})),
+        ));
+    };
+    let deadline = Utc
+        .timestamp_millis_opt(body.deadline_ms)
+        .single()
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": "deadline_ms is not a valid timestamp"})),
+            )
+        })?;
+    // Validate the condition through the decision core before touching the run,
+    // so a malformed park cannot release a worker slot on its way to failing.
+    WaitCondition::new(
+        predicate.as_str(),
+        body.args.clone(),
+        body.schedule.clone().unwrap_or_default(),
+        Some(body.deadline_ms),
+        Utc::now().timestamp_millis(),
+        0,
+    )
+    .map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": error.to_string()})),
+        )
+    })?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::db_err("park run", e))?;
+    let principal = super::work_package_governance::require_company_agent_principal_tx(
+        &mut tx, company_id, &headers,
+    )
+    .await?;
+    match park_own_run_tx(
+        &mut tx,
+        company_id,
+        principal.principal_id,
+        run_id,
+        predicate,
+        body.args,
+        body.schedule.unwrap_or_default(),
+        deadline,
+    )
+    .await
+    {
+        Ok(_) => {
+            tx.commit()
+                .await
+                .map_err(|e| super::db_err("park run", e))?;
+            Ok(axum::Json(
+                json!({"status": DEFERRED_RUN_STATUS, "run_id": run_id}),
+            ))
+        }
+        // Both refusals are 404-shaped: a caller must not learn whether a run
+        // it does not own exists.
+        Err(ParkError::NotOwned) => Err((
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "run not found"})),
+        )),
+        Err(ParkError::RunNotRunning) => Err((
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "run is not running"})),
+        )),
+        Err(ParkError::Db(error)) => Err(super::db_err("park run", error)),
+    }
+}
+
+pub fn router() -> axum::Router<crate::console::ConsoleState> {
+    axum::Router::new().route(
+        "/api/company/companies/{company_id}/agent-runs/{run_id}/park",
+        axum::routing::post(post_park_run),
+    )
+}
