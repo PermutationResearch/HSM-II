@@ -21,6 +21,16 @@ pub use workspace_clone::{
     provision_governed_workspace_clone, VcsBrokerCloneReceipt, VcsBrokerCloneRequest,
     WorkspaceCloneBackend,
 };
+// The reconcile half of the clone lifecycle (bead `hsm-cow-workspace-isolation-y5x`,
+// slices 8-10). Exported for the same reason provision/deprovision are: this is a
+// private module, so a `pub fn` nobody outside can name is unreachable capability
+// rather than API. Both are covered by the suite in `workspace_clone::tests`; what
+// was missing was any way for a consumer to call them, which is what the acceptance
+// clause "a clone can be diffed and reconciled through the broker" actually requires.
+pub use workspace_clone::{
+    apply_governed_workspace_clone_reconciliation, reconcile_governed_workspace_clone,
+    WorkspaceCloneApplyOutcome, WorkspaceCloneDiff,
+};
 
 const VCS_BROKER_PROTOCOL_VERSION: u16 = 2;
 const VCS_BROKER_MAX_FRAME_BYTES: usize = 16 * 1024;
