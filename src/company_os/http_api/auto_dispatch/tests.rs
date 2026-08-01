@@ -6,6 +6,20 @@ use tower::ServiceExt;
 #[path = "tests/mixed_dependency_deadlock.rs"]
 mod mixed_dependency_deadlock;
 
+/// Principal token these tests present on `POST .../flywheel/selection-decisions`.
+///
+/// `record_selection` calls `authenticated_selection_author_tx`, which requires
+/// `x-hsm-principal-token` to resolve to an active `company_principal_tokens`
+/// row whose `principal_kind` is `company_agent` or `agent_binding` with a
+/// non-null `principal_id`. Without it the handler returns 401 before any of
+/// the clock/lock behaviour these tests exist to pin is reached.
+///
+/// Note this is a *principal* requirement, not the company API transport
+/// bearer: `flywheel_selector::router()` attaches no `require_company_api_auth`
+/// layer, so the transport check never runs on this sub-router and no
+/// `Authorization` header is needed.
+const TEST_SELECTION_PRINCIPAL_TOKEN: &str = "hsmp_auto_dispatch_selection_author";
+
 async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     let company_id: Uuid =
         sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
@@ -51,6 +65,28 @@ async fn prepare_guided_claim(
     .execute(pool)
     .await
     .unwrap();
+    // The selection-decisions route records an authenticated author, so mint a
+    // principal token bound to the agent seeded above and present it below.
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='operator'")
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,status,created_by,principal_kind,principal_id)
+           VALUES($1,'operator',$2,'active','test','company_agent',$3)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::hash_principal_token(
+        TEST_SELECTION_PRINCIPAL_TOKEN,
+    ))
+    .bind(operator_id)
+    .execute(pool)
+    .await
+    .unwrap();
     let response = crate::company_os::flywheel_selector::router()
         .with_state(crate::console::ConsoleState::new(
             format!("/tmp/{key}").into(),
@@ -63,6 +99,10 @@ async fn prepare_guided_claim(
                     "/api/company/companies/{company_id}/flywheel/selection-decisions"
                 ))
                 .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    TEST_SELECTION_PRINCIPAL_TOKEN,
+                )
                 .body(Body::from(
                     json!({"task_id":task_id,"idempotency_key":key}).to_string(),
                 ))
