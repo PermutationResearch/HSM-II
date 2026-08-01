@@ -1129,7 +1129,11 @@ pub async fn acknowledge(
             "message not found in this company".into(),
         ));
     };
-    require_channel_access(pool, company_id, channel_id, principal).await?;
+    // The tx-bound variant, not the pool one: this runs while `tx` is open, so a
+    // pool call here takes a SECOND connection while holding the first. Under a
+    // bounded pool that is the starvation shape hsm-20f exists to remove. The
+    // other six call sites in this file are pool-only and correctly unchanged.
+    require_channel_access_tx(&mut tx, company_id, channel_id, principal).await?;
 
     let receipt_id = insert_receipt_tx(
         &mut tx,
@@ -2005,6 +2009,72 @@ mod tests {
             .await
             .expect("clamp list lower bound");
         assert_eq!(clamped.len(), 1);
+    }
+
+    /// `acknowledge` runs its membership check while its own transaction is open.
+    /// Using the pool-bound `require_channel_access` there takes a SECOND
+    /// connection while holding the first, so on a one-connection pool it waits
+    /// for a connection only it could release. That is the starvation shape
+    /// hsm-20f exists to remove, and it is invisible on a default pool.
+    ///
+    /// Non-vacuous by construction: swap `require_channel_access_tx` back for
+    /// `require_channel_access` in `acknowledge` and this test hangs until the
+    /// acquire timeout instead of passing.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn acknowledging_on_a_single_connection_pool_does_not_starve(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "alice".into(),
+                b: "bob".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap();
+        let (message, _) = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "legit",
+            "hello",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .unwrap();
+
+        let acked = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            acknowledge(&pool, company_id, message.id, "bob"),
+        )
+        .await
+        .expect("acknowledge must not starve a one-connection pool")
+        .expect("acknowledge must succeed");
+        assert!(acked, "the first ack must be recorded");
+
+        // And it really committed, rather than passing by doing nothing.
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_channel_acks WHERE company_id=$1 AND message_id=$2",
+        )
+        .bind(company_id)
+        .bind(message.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]
