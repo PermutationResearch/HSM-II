@@ -232,3 +232,21 @@ docs/e2e-snapshots/
 # committed evidence: updates to it are deliberate, reviewed actions.
 .bv/*
 !.bv/baseline.json
+
+# Local credentials and machine-local agent config. `company-os-api.bearer`
+# is a live bearer token — it was untracked but NOT ignored, so any blanket
+# `git add -A` would have published it.
+/company-os-api.bearer
+*.bearer
+/.mcp.json
+/.env.br-bv.local.sync.lock
+
+# Upstream repositories cloned for reference and benchmarking. Each carries
+# its own .git, so they are working copies rather than vendored source, and
+# committing them would add ~541 MB of foreign history to this tree. Vendored
+# code that IS ours lives under crates/ (see scripts/check-vendored-nanocodex.sh).
+/external/
+
+# Generated run artifacts and local daemon state.
+/artifacts/
+/.hermes/
