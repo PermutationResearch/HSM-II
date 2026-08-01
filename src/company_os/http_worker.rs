@@ -3,6 +3,7 @@
 //! NIF contract: `run_skill/2` → `native_api::run_skill` → `execute_worker_inner`
 //! `#[rustler::nif(schedule = "DirtyCpu")]`
 
+use super::run_status::RunStatus;
 use super::*;
 use crate::console::ConsoleState;
 use hsm_agent_runtime::RuntimeSurface;
@@ -133,10 +134,13 @@ const NATIVE_WORKER_SNAPSHOT_START_SQL: &str = r#"INSERT INTO task_run_snapshots
          dispatch_generation=EXCLUDED.dispatch_generation,
          updated_at=now()"#;
 
+// `finished_at` is decided by `RunStatus::is_finished` and bound as $7. The SQL
+// deliberately does not know which statuses are terminal — restating that rule
+// here is how the four copies of it drifted apart.
 const NATIVE_WORKER_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
        SET status=$5,
            summary=$6,
-           finished_at=CASE WHEN $5='settlement_pending' THEN NULL ELSE now() END
+           finished_at=CASE WHEN $7::boolean THEN now() ELSE NULL END
        WHERE id=$1
          AND task_id=$2
          AND company_id=$3
@@ -714,7 +718,17 @@ async fn settle_native_worker_run(
     } else {
         terminal.status
     };
-    let projected_finished = projected_run_status != "settlement_pending";
+    // Terminality comes from `RunStatus::is_finished`, not from a second
+    // spelling of the rule. An unnameable status is treated as not-finished:
+    // leaving a run open is recoverable, stamping `finished_at` on live work is
+    // not. The domain here is closed (`NativeWorkerTerminal::status` is
+    // `"success"` or `"error"`), so the debug assert catches a widening.
+    let projected_status = RunStatus::parse(projected_run_status);
+    debug_assert!(
+        projected_status.is_some(),
+        "unknown projected run status: {projected_run_status}"
+    );
+    let projected_finished = projected_status.is_some_and(RunStatus::is_finished);
     let existing: Option<(String, Option<String>, bool)> =
         sqlx::query_as(NATIVE_WORKER_TERMINAL_RUN_LOCK_SQL)
             .bind(identity.run_id)
@@ -780,6 +794,7 @@ async fn settle_native_worker_run(
         .bind(identity.dispatch_generation.to_string())
         .bind(projected_run_status)
         .bind(terminal.summary.as_deref())
+        .bind(projected_finished)
         .fetch_optional(&mut *tx)
         .await?;
     if updated != Some(identity.run_id) {
@@ -1114,33 +1129,20 @@ pub(crate) struct PostRunTelemetryBody {
     pub(crate) clear_log: Option<bool>,
 }
 
+/// Admission for `task_run_snapshots.run_status`. The vocabulary and the meaning
+/// of each value live in [`RunStatus`]; this is only the surface wrapper that
+/// keeps the `&'static str` shape callers expect.
 fn normalize_task_run_status(status: &str) -> Result<&'static str, &'static str> {
-    match status {
-        "idle" => Ok("idle"),
-        "running" => Ok("running"),
-        "waiting" => Ok("waiting"),
-        // Live, non-terminal: parked on a sensor predicate. Never stamps
-        // finished_at; see `run_status_is_finished`.
-        "deferred" => Ok("deferred"),
-        "settlement_pending" => Ok("settlement_pending"),
-        "success" => Ok("success"),
-        "error" => Ok("error"),
-        _ => {
-            Err("run_status must be idle|running|waiting|deferred|settlement_pending|success|error")
-        }
-    }
+    RunStatus::parse_task_run(status).map(RunStatus::as_str)
 }
 
 /// Whether a run status means the run is over, and so stamps `finished_at`.
 ///
-/// `waiting` is here because it is this system's TERMINAL operator handoff.
-/// `deferred` is deliberately NOT: it is a run parked on a sensor predicate
-/// that intends to continue, so stamping `finished_at` on it would record live
-/// work as finished and let it reach terminal settlement. That distinction is
-/// the entire reason `deferred` exists as a separate status rather than reusing
-/// `waiting`; see `company_os_core::wait_condition`.
+/// Delegates to [`RunStatus::is_finished`], which is the authority — the
+/// rationale for each variant lives there. An unrecognized status is not
+/// finished, so a status this lane cannot name never stamps `finished_at`.
 fn run_status_is_finished(status: &str) -> bool {
-    matches!(status, "waiting" | "success" | "error")
+    RunStatus::parse(status).is_some_and(RunStatus::is_finished)
 }
 
 pub use company_os_api::tasks::ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody;

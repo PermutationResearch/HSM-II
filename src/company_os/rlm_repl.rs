@@ -17,14 +17,17 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 
 use super::execution_log;
+use super::run_status::RunStatus;
 use super::{post_task_run_telemetry, PostRunTelemetryBody};
 use axum::extract::{Path, State};
 use axum::Json;
 
+// `finished_at` is decided by `RunStatus::is_finished` and bound as $7. The SQL
+// deliberately does not know which statuses are terminal.
 const RLM_TERMINAL_UPDATE_SQL: &str = r#"UPDATE agent_runs
        SET status=$5,
            summary=$6,
-           finished_at=CASE WHEN $5='settlement_pending' THEN NULL ELSE now() END
+           finished_at=CASE WHEN $7::boolean THEN now() ELSE NULL END
        WHERE id=$1
          AND task_id=$2
          AND company_id=$3
@@ -307,7 +310,10 @@ async fn settle_rlm_worker_run(
     } else {
         status
     };
-    let projected_finished = projected_status != "settlement_pending";
+    // Terminality comes from `RunStatus::is_finished`, not from a second
+    // spelling of the rule. Unnameable statuses are not finished, so a status
+    // this lane cannot name never stamps `finished_at`.
+    let projected_finished = RunStatus::parse(projected_status).is_some_and(RunStatus::is_finished);
     let event_type = if waiting {
         "execution_waiting"
     } else if projected_status == "settlement_pending" {
@@ -376,6 +382,7 @@ async fn settle_rlm_worker_run(
         .bind(dispatch_generation.to_string())
         .bind(projected_status)
         .bind(&summary)
+        .bind(projected_finished)
         .fetch_optional(&mut *tx)
         .await?;
     if updated != Some(run_id) {

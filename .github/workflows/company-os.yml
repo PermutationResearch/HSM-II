@@ -47,6 +47,8 @@ jobs:
           cache-dependency-path: web/company-console/package-lock.json
       - name: Vendored upstream integrity
         run: bash scripts/check-vendored-nanocodex.sh
+      - name: Run-status terminality authority
+        run: bash scripts/check-run-status-authority.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
       - name: Truth manifest

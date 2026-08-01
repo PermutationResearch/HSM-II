@@ -16,6 +16,7 @@ use crate::console::ConsoleState;
 
 use super::next_task_display_number_tx;
 use super::no_db;
+use super::run_status::RunStatus;
 
 pub(super) mod feedback_learning;
 use super::normalize_capability_refs;
@@ -168,22 +169,12 @@ struct PromoteBody {
     capability_refs: Option<Vec<Value>>,
 }
 
+/// Admission for `agent_runs.status`. The vocabulary and the meaning of each
+/// value — including which are terminal — live in
+/// [`super::run_status::RunStatus`]; this is only the surface wrapper that keeps
+/// the `&'static str` shape callers expect.
 fn normalize_run_status(s: &str) -> Result<&'static str, &'static str> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "running" => Ok("running"),
-        "waiting" => Ok("waiting"),
-        // Live, non-terminal: a run parked on a sensor predicate. Distinct from
-        // `waiting`, which is the TERMINAL operator handoff. See
-        // `company_os_core::wait_condition` for why the two cannot be merged.
-        "deferred" => Ok("deferred"),
-        "settlement_pending" => Ok("settlement_pending"),
-        "success" => Ok("success"),
-        "error" => Ok("error"),
-        "cancelled" => Ok("cancelled"),
-        _ => Err(
-            "status must be running|waiting|deferred|settlement_pending|success|error|cancelled",
-        ),
-    }
+    RunStatus::parse_agent_run(s).map(RunStatus::as_str)
 }
 
 fn normalize_public_run_mutation_status(s: &str) -> Result<&'static str, &'static str> {

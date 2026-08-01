@@ -1553,9 +1553,16 @@ async fn update_owned_harness_run_status_tx(
     owner_id: Uuid,
     status: &str,
 ) -> Result<(), sqlx::Error> {
+    // This lane takes its status from the caller, so it cannot assume the write
+    // is terminal. `finished_at` is decided by `RunStatus::is_finished` and bound
+    // as $7; an unnameable status is not finished, so a status this lane cannot
+    // name never stamps `finished_at` on live work. Callers pass `success` or
+    // `error` today — the derivation is what keeps that true if that widens.
+    use super::run_status::RunStatus;
+    let finished = RunStatus::parse(status).is_some_and(RunStatus::is_finished);
     let updated = sqlx::query(
         r#"UPDATE agent_runs
-           SET status = $4, finished_at = now()
+           SET status = $4, finished_at = CASE WHEN $7::boolean THEN now() ELSE NULL END
            WHERE id=$1 AND task_id=$2 AND company_id=$3 AND status='running'
              AND external_system=$5
              AND meta->>'harness_owner_id'=$6"#,
@@ -1566,6 +1573,7 @@ async fn update_owned_harness_run_status_tx(
     .bind(status)
     .bind(backend)
     .bind(owner_id.to_string())
+    .bind(finished)
     .execute(&mut **tx)
     .await?;
     if updated.rows_affected() != 1 {

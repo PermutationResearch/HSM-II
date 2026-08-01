@@ -21,6 +21,7 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 use super::run_execution_events::{self, AppendRunEventBody};
+use super::run_status::RunStatus;
 
 mod snapshot_lane;
 
@@ -2520,6 +2521,10 @@ async fn apply_runner_event(
     } else {
         status.as_str()
     };
+    // Terminality comes from `RunStatus::is_finished`, not from a second
+    // spelling of the rule. Unnameable statuses are not finished, so a status
+    // this lane cannot name never stamps `finished_at`.
+    let projected_finished = RunStatus::parse(projected_status).is_some_and(RunStatus::is_finished);
     if has_linked_bead {
         if let Some(patch) = meta_patch.as_object_mut() {
             patch.insert("terminal_status".to_string(), json!("settlement_pending"));
@@ -2545,10 +2550,12 @@ async fn apply_runner_event(
     let meta = mark_external_meta(run.meta.0.clone(), meta_patch);
     let updated = if finished {
         sqlx::query_as::<_, ExternalRunRow>(
+            // `finished_at` is decided by `RunStatus::is_finished` and bound as
+            // $6. The SQL deliberately does not know which statuses are terminal.
             r#"UPDATE agent_runs
                SET status = $3,
                    summary = COALESCE($4, summary),
-                   finished_at = CASE WHEN $3='settlement_pending' THEN NULL ELSE now() END,
+                   finished_at = CASE WHEN $6::boolean THEN now() ELSE NULL END,
                    meta = $5
                WHERE id = $1
                  AND company_id = $2
@@ -2562,6 +2569,7 @@ async fn apply_runner_event(
         .bind(projected_status)
         .bind(summary)
         .bind(SqlxJson(meta))
+        .bind(projected_finished)
         .fetch_optional(&mut *tx)
         .await?
     } else {

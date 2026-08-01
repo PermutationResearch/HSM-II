@@ -40,6 +40,10 @@ pub mod mcp_discovery;
 pub mod mcp_transport;
 pub mod run_advisor;
 pub mod run_fork;
+// The single authority for run-status terminality. Every Rust and SQL site that
+// decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
+// (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
+pub mod run_status;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).

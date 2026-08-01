@@ -707,10 +707,17 @@ async fn finalize_auto_dispatch(
     } else {
         "error"
     };
+    // Terminality comes from `RunStatus::is_finished`, not from a second
+    // spelling of the rule. Unnameable statuses are not finished, so a status
+    // this lane cannot name never stamps `finished_at`.
+    use super::run_status::RunStatus;
+    let run_finished = RunStatus::parse(run_status).is_some_and(RunStatus::is_finished);
     let run_rows = sqlx::query(
+        // `finished_at` is decided by `RunStatus::is_finished` and bound as $5.
+        // The SQL deliberately does not know which statuses are terminal.
         r#"UPDATE agent_runs
            SET status=$1,
-               finished_at=CASE WHEN $1='settlement_pending' THEN NULL ELSE now() END
+               finished_at=CASE WHEN $5::boolean THEN now() ELSE NULL END
            WHERE id=$2 AND task_id=$3 AND company_id=$4
              AND external_system='hsm_auto' AND status='running'"#,
     )
@@ -718,6 +725,7 @@ async fn finalize_auto_dispatch(
     .bind(run_id)
     .bind(task_id)
     .bind(company_id)
+    .bind(run_finished)
     .execute(&mut *tx)
     .await?
     .rows_affected();
