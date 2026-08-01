@@ -6,6 +6,7 @@
 //! concrete worker transports, and the root `hyper-stigmergy` composition
 //! crate.
 
+pub mod acp_session;
 pub mod database;
 pub mod identity;
 pub mod run_advisor;
