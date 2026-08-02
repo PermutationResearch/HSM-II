@@ -37,6 +37,7 @@ pub const SCOPE_HALO: &str = "work_packages:halo";
 pub const SCOPE_CONTEXT: &str = "work_packages:context_canvas";
 pub const SCOPE_TASKS: &str = "company_os:tasks";
 pub const SCOPE_MEMORY: &str = "company_os:memory";
+pub const SCOPE_CUSTOMERS: &str = "company_os:customers";
 pub const SCOPE_TRACE_PROMOTION: &str = "company_os:trace_promotion";
 pub const SCOPE_CONNECTORS: &str = "company_os:connectors";
 pub const SCOPE_TOOLS: &str = "company_os:tools";
@@ -48,7 +49,7 @@ pub const SCOPE_SELF_IMPROVEMENT: &str = "company_os:self_improvement";
 pub const SCOPE_VALIDATION: &str = "company_os:validation";
 pub const SCOPE_ANY: &str = "*";
 
-pub fn known_scopes() -> [&'static str; 16] {
+pub fn known_scopes() -> [&'static str; 17] {
     [
         SCOPE_DAEMON,
         SCOPE_WORKFLOW,
@@ -56,6 +57,7 @@ pub fn known_scopes() -> [&'static str; 16] {
         SCOPE_CONTEXT,
         SCOPE_TASKS,
         SCOPE_MEMORY,
+        SCOPE_CUSTOMERS,
         SCOPE_TRACE_PROMOTION,
         SCOPE_CONNECTORS,
         SCOPE_TOOLS,
@@ -382,7 +384,17 @@ async fn delegation_for_scope_tx(
     actor: &str,
     scope: &str,
 ) -> Result<Value, sqlx::Error> {
-    let row = sqlx::query(
+    delegation_for_scope_with_lock_tx(tx, company_id, actor, scope, true).await
+}
+
+async fn delegation_for_scope_with_lock_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    scope: &str,
+    lock: bool,
+) -> Result<Value, sqlx::Error> {
+    let sql = if lock {
         r#"SELECT d.id, d.grantor, d.action_scope, d.expires_at::text AS expires_at
            FROM company_delegations d
            WHERE d.company_id = $1
@@ -401,13 +413,33 @@ async fn delegation_for_scope_tx(
              )
            ORDER BY d.created_at DESC
            LIMIT 1
-           FOR SHARE OF d"#,
-    )
-    .bind(company_id)
-    .bind(actor)
-    .bind(scope)
-    .fetch_optional(&mut **tx)
-    .await?;
+           FOR SHARE OF d"#
+    } else {
+        r#"SELECT d.id, d.grantor, d.action_scope, d.expires_at::text AS expires_at
+           FROM company_delegations d
+           WHERE d.company_id = $1
+             AND action_scope IN ($3, '*')
+             AND d.status = 'active'
+             AND d.expires_at > clock_timestamp()
+             AND (
+               (d.grantor_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a
+                  WHERE a.company_id=$1 AND a.id=d.grantor_id AND a.status='active' AND lower(a.role) IN ('owner','admin')))
+             )
+             AND (
+               (d.grantee_kind='company_agent' AND EXISTS (SELECT 1 FROM company_agents a
+                  WHERE a.company_id=$1 AND a.id=d.grantee_id AND a.name=$2 AND a.status='active'))
+               OR (d.grantee_kind='agent_binding' AND EXISTS (SELECT 1 FROM agent_bindings b
+                  WHERE b.company_id=$1 AND b.id=d.grantee_id AND b.label=$2 AND b.status='active'))
+             )
+           ORDER BY d.created_at DESC
+           LIMIT 1"#
+    };
+    let row = sqlx::query(sql)
+        .bind(company_id)
+        .bind(actor)
+        .bind(scope)
+        .fetch_optional(&mut **tx)
+        .await?;
     Ok(match row {
         Some(row) => json!({
             "mode": "delegated",
@@ -434,6 +466,36 @@ pub async fn governance_context_tx(
 ) -> Result<Value, sqlx::Error> {
     let identity = classify_actor_tx(tx, company_id, actor).await?;
     let delegation = delegation_for_scope_tx(tx, company_id, actor, scope).await?;
+    let auth = auth_override
+        .cloned()
+        .unwrap_or_else(|| json!({ "auth_mode": auth_mode() }));
+    let mut ctx = json!({
+        "identity": identity,
+        "delegation": delegation,
+        "scope": scope,
+        "model_id": model_id_hint(),
+    });
+    if let (Some(ctx_map), Some(auth_map)) = (ctx.as_object_mut(), auth.as_object()) {
+        for (k, v) in auth_map {
+            ctx_map.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(ctx)
+}
+
+/// Read-only governance projection for the HTTP preflight guard. The caller
+/// must hold the company mutation advisory lock for the full downstream
+/// request; handler-owned mutation transactions use [`governance_context_tx`]
+/// and retain row-level delegation locking for their atomic receipts.
+pub async fn governance_context_preflight_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    scope: &str,
+    auth_override: Option<&Value>,
+) -> Result<Value, sqlx::Error> {
+    let identity = classify_actor_tx(tx, company_id, actor).await?;
+    let delegation = delegation_for_scope_with_lock_tx(tx, company_id, actor, scope, false).await?;
     let auth = auth_override
         .cloned()
         .unwrap_or_else(|| json!({ "auth_mode": auth_mode() }));

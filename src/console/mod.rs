@@ -3,6 +3,7 @@
 use axum::{
     extract::{DefaultBodyLimit, Query, State},
     http::{Method, StatusCode},
+    middleware::from_fn_with_state,
     response::Html,
     routing::{get, post},
     Json, Router,
@@ -287,6 +288,10 @@ pub fn console_router(state: ConsoleState) -> Router {
             post(post_council_socratic).layer(DefaultBodyLimit::max(COUNCIL_SOCRATIC_MAX_BYTES)),
         )
         .merge(crate::company_os::router())
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::company_os::require_company_mutation_admission,
+        ))
         .layer(console_cors_layer())
         .with_state(state)
 }

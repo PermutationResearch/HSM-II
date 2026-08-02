@@ -3,6 +3,8 @@ use super::http_worker::{
     company_worker_exec_identity_markdown, truncate_worker_log,
 };
 use super::*;
+use axum::http::Method;
+use sqlx::Row;
 
 mod auto_dispatch;
 use auto_dispatch::claim_auto_dispatch;
@@ -269,7 +271,20 @@ fn hash_bearer_for_audit(headers: &HeaderMap) -> Option<String> {
     Some(format!("{:x}", hasher.finalize()))
 }
 
-async fn require_company_api_auth(request: Request, next: Next) -> Result<Response, StatusCode> {
+fn configured_company_api_transport_token() -> Option<String> {
+    std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("HSM_COMPANY_API_TOKEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), StatusCode> {
     let insecure_bypass = std::env::var("HSM_COMPANY_API_ALLOW_NO_AUTH")
         .ok()
         .map(|v| {
@@ -277,32 +292,16 @@ async fn require_company_api_auth(request: Request, next: Next) -> Result<Respon
             s == "1" || s == "true" || s == "yes" || s == "on"
         })
         .unwrap_or(false);
-    let Some(expected) = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            std::env::var("HSM_COMPANY_API_TOKEN")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-    else {
+    let Some(expected) = configured_company_api_transport_token() else {
         if insecure_bypass {
-            return Ok(next.run(request).await);
+            return Ok(());
         }
         return Err(StatusCode::UNAUTHORIZED);
     };
-    if request.uri().path() == "/api/company/health"
-        || request
-            .uri()
-            .path()
-            .starts_with("/api/company/webhooks/triggers/")
-    {
-        return Ok(next.run(request).await);
+    if path == "/api/company/health" || path.starts_with("/api/company/webhooks/triggers/") {
+        return Ok(());
     }
-    let token = request
-        .headers()
+    let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
@@ -312,13 +311,900 @@ async fn require_company_api_auth(request: Request, next: Next) -> Result<Respon
     if !constant_time_eq_bytes(token.as_bytes(), expected.as_bytes()) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    Ok(())
+}
+
+async fn require_company_api_auth(request: Request, next: Next) -> Result<Response, StatusCode> {
+    require_company_api_transport(request.headers(), request.uri().path())?;
     Ok(next.run(request).await)
+}
+
+pub(crate) const PRINCIPAL_COMPANY_HEADER: &str = "x-hsm-principal-company-id";
+const PLATFORM_PRINCIPAL_TOKEN_ENV: &str = "HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN";
+const PLATFORM_PRINCIPAL_ENV: &str = "HSM_COMPANY_OS_PLATFORM_PRINCIPAL";
+
+fn verified_platform_principal(headers: &HeaderMap) -> Option<String> {
+    let expected = std::env::var(PLATFORM_PRINCIPAL_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    if expected.len() < 32 {
+        return None;
+    }
+    if configured_company_api_transport_token()
+        .is_some_and(|transport| constant_time_eq_bytes(expected.as_bytes(), transport.as_bytes()))
+    {
+        return None;
+    }
+    let principal = std::env::var(PLATFORM_PRINCIPAL_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    let presented = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    constant_time_eq_bytes(presented.as_bytes(), expected.as_bytes()).then_some(principal)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedMutationAdmission {
+    pub company_id: Uuid,
+    pub actor: String,
+    pub platform_authority: bool,
+}
+
+impl VerifiedMutationAdmission {
+    pub(crate) fn require_company(
+        &self,
+        target_company_id: Uuid,
+    ) -> Result<(), (StatusCode, Json<Value>)> {
+        if self.company_id == target_company_id {
+            Ok(())
+        } else {
+            Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "mutation target belongs to a different company" })),
+            ))
+        }
+    }
+}
+
+pub(crate) async fn revalidate_mutation_admission_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    if admission.platform_authority {
+        if scope != super::work_package_governance::SCOPE_ANY {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"platform authority is valid only for global scope"})),
+            ));
+        }
+        let actor = verified_platform_principal(headers).ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"configured platform principal token required"})),
+            )
+        })?;
+        if actor != admission.actor {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"platform principal identity changed after admission"})),
+            ));
+        }
+        return Ok((
+            actor.clone(),
+            json!({
+                "identity": {"kind":"platform_principal","actor":actor,"verified":true},
+                "delegation": {"mode":"platform_authority"},
+                "scope": scope,
+                "auth_mode": "platform_principal_token",
+                "authenticated_principal": actor,
+            }),
+        ));
+    }
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+        tx,
+        admission.company_id,
+        headers,
+        scope,
+    )
+    .await?;
+    if actor != admission.actor {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"principal identity changed after admission"})),
+        ));
+    }
+    Ok((actor, governance))
+}
+
+fn is_company_mutation(method: &Method, path: &str) -> bool {
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && (path.starts_with("/api/company/")
+        || path == company_os_api::http::COMPANY_RUNTIME_CHAT_PATH)
+}
+
+fn specialized_or_bootstrap_mutation(path: &str) -> bool {
+    path == "/api/company/companies"
+        || path == "/api/company/import"
+        || path == "/api/company/onboarding/apply"
+        || path == "/api/company/task-handoffs/actions/verify"
+        || path.starts_with("/api/company/webhooks/triggers/")
+        || (path.contains("/runtime/daemons/")
+            && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))
+        || path.ends_with("/runtime/daemons/register")
+        || (path.contains("/beads/outbox/")
+            && (path.ends_with("/begin")
+                || path.ends_with("/observe")
+                || path.ends_with("/reconcile")))
+}
+
+#[derive(Clone, Copy)]
+enum MutationRouteMatch {
+    Exact,
+    Prefix,
+    Contains,
+    CompanyRoot,
+}
+
+#[derive(Clone, Copy)]
+struct MutationScopeRule {
+    route_match: MutationRouteMatch,
+    pattern: &'static str,
+    scope: &'static str,
+}
+
+impl MutationScopeRule {
+    const fn exact(pattern: &'static str, scope: &'static str) -> Self {
+        Self {
+            route_match: MutationRouteMatch::Exact,
+            pattern,
+            scope,
+        }
+    }
+
+    const fn prefix(pattern: &'static str, scope: &'static str) -> Self {
+        Self {
+            route_match: MutationRouteMatch::Prefix,
+            pattern,
+            scope,
+        }
+    }
+
+    const fn contains(pattern: &'static str, scope: &'static str) -> Self {
+        Self {
+            route_match: MutationRouteMatch::Contains,
+            pattern,
+            scope,
+        }
+    }
+
+    const fn company_root(scope: &'static str) -> Self {
+        Self {
+            route_match: MutationRouteMatch::CompanyRoot,
+            pattern: "/api/company/companies/",
+            scope,
+        }
+    }
+
+    fn matches(self, path: &str) -> bool {
+        match self.route_match {
+            MutationRouteMatch::Exact => path == self.pattern,
+            MutationRouteMatch::Prefix => path.starts_with(self.pattern),
+            MutationRouteMatch::Contains => path.contains(self.pattern),
+            MutationRouteMatch::CompanyRoot => path
+                .strip_prefix(self.pattern)
+                .is_some_and(|company_id| !company_id.is_empty() && !company_id.contains('/')),
+        }
+    }
+}
+
+use super::work_package_governance::{
+    SCOPE_ANY, SCOPE_CONNECTORS, SCOPE_CONTEXT, SCOPE_CUSTOMERS, SCOPE_DAEMON, SCOPE_HALO,
+    SCOPE_MEMORY, SCOPE_POLICY, SCOPE_SCENARIO, SCOPE_SELF_IMPROVEMENT, SCOPE_TASKS, SCOPE_TOOLS,
+    SCOPE_TRACE_PROMOTION, SCOPE_VALIDATION, SCOPE_WORKFLOW, SCOPE_WORKSPACE_FILES,
+};
+
+const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
+    MutationScopeRule::exact("/api/company/connectors/presets", SCOPE_ANY),
+    MutationScopeRule::prefix("/api/company/contracts/versions", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/self-improvement/weekly-nudge", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/companies", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/import", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/onboarding/apply", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/onboarding/contracts/validate", SCOPE_ANY),
+    MutationScopeRule::exact("/api/company/onboarding/draft", SCOPE_ANY),
+    MutationScopeRule::prefix("/api/company/webhooks/triggers/", SCOPE_CONNECTORS),
+    MutationScopeRule::exact(company_os_api::http::COMPANY_RUNTIME_CHAT_PATH, SCOPE_TOOLS),
+    MutationScopeRule::contains("/customers", SCOPE_CUSTOMERS),
+    MutationScopeRule::contains("/customer-requests", SCOPE_CUSTOMERS),
+    MutationScopeRule::contains("/memory", SCOPE_MEMORY),
+    MutationScopeRule::contains("/connectors", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/email", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/external-adapter", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("paperclip", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/connector-", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/credentials", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/trigger-subscriptions", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/agent-chat", SCOPE_TOOLS),
+    MutationScopeRule::contains("/tools", SCOPE_TOOLS),
+    MutationScopeRule::contains("/models", SCOPE_TOOLS),
+    MutationScopeRule::contains("/mcp-servers", SCOPE_TOOLS),
+    MutationScopeRule::contains("/sandbox-providers", SCOPE_TOOLS),
+    MutationScopeRule::contains("/skills-store", SCOPE_TOOLS),
+    MutationScopeRule::contains("/schema-catalog", SCOPE_TOOLS),
+    MutationScopeRule::contains("/rlm-tools", SCOPE_TOOLS),
+    MutationScopeRule::contains("/openapi/", SCOPE_TOOLS),
+    MutationScopeRule::contains("/tool-sources", SCOPE_TOOLS),
+    MutationScopeRule::contains("/web-run", SCOPE_TOOLS),
+    MutationScopeRule::contains("/dialogue/", SCOPE_TOOLS),
+    MutationScopeRule::contains("/hitl", SCOPE_POLICY),
+    MutationScopeRule::contains("/policies", SCOPE_POLICY),
+    MutationScopeRule::contains("/policy", SCOPE_POLICY),
+    MutationScopeRule::contains("/admission-control", SCOPE_POLICY),
+    MutationScopeRule::contains("/context-policies", SCOPE_POLICY),
+    MutationScopeRule::contains("/go-live-checklist", SCOPE_POLICY),
+    MutationScopeRule::contains("/runtime-policy", SCOPE_POLICY),
+    MutationScopeRule::contains("/profile", SCOPE_POLICY),
+    MutationScopeRule::contains("/governance/", SCOPE_POLICY),
+    MutationScopeRule::contains("/work-packages/delegations", SCOPE_POLICY),
+    MutationScopeRule::contains("/work-packages/principal-tokens", SCOPE_POLICY),
+    MutationScopeRule::contains("/scenarios", SCOPE_SCENARIO),
+    MutationScopeRule::contains("/workspace/", SCOPE_WORKSPACE_FILES),
+    MutationScopeRule::contains("/context-repo/", SCOPE_WORKSPACE_FILES),
+    MutationScopeRule::contains("/snapshots", SCOPE_WORKSPACE_FILES),
+    MutationScopeRule::contains("/rewind-points", SCOPE_WORKSPACE_FILES),
+    MutationScopeRule::contains("/thread-sessions", SCOPE_WORKSPACE_FILES),
+    MutationScopeRule::contains("/self-improvement", SCOPE_SELF_IMPROVEMENT),
+    MutationScopeRule::contains("/improvement-runs", SCOPE_SELF_IMPROVEMENT),
+    MutationScopeRule::contains("/failure-classes", SCOPE_SELF_IMPROVEMENT),
+    MutationScopeRule::contains("/trace-router", SCOPE_TRACE_PROMOTION),
+    MutationScopeRule::contains("/trace-skill", SCOPE_TRACE_PROMOTION),
+    MutationScopeRule::contains("/traces/", SCOPE_TRACE_PROMOTION),
+    MutationScopeRule::contains("/eval-pack", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/kill-criteria", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/promotion", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/promote/", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/flywheel", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/sentinel", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/validation/", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/workflows", SCOPE_WORKFLOW),
+    MutationScopeRule::contains("/routines", SCOPE_WORKFLOW),
+    MutationScopeRule::contains("/runtime/daemons", SCOPE_DAEMON),
+    MutationScopeRule::contains("/tasks", SCOPE_TASKS),
+    MutationScopeRule::contains("/goals", SCOPE_TASKS),
+    MutationScopeRule::contains("/projects", SCOPE_TASKS),
+    // Workforce identity and role changes are authority-policy mutations, not
+    // ordinary task operations. Keeping these under SCOPE_TASKS lets a
+    // tasks-only principal create or patch itself into an owner/admin role.
+    MutationScopeRule::contains("/agents", SCOPE_POLICY),
+    MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
+    MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
+    MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
+    MutationScopeRule::contains("/squads", SCOPE_TASKS),
+    MutationScopeRule::contains("/beads/", SCOPE_TASKS),
+    MutationScopeRule::contains("/execution-events", SCOPE_TASKS),
+    MutationScopeRule::contains("/dead-star", SCOPE_TASKS),
+    MutationScopeRule::contains("/review-annotations", SCOPE_TASKS),
+    MutationScopeRule::contains("/agent-channel", SCOPE_TASKS),
+    MutationScopeRule::contains("/spawn-rules", SCOPE_TASKS),
+    MutationScopeRule::contains("/task-handoffs", SCOPE_TASKS),
+    MutationScopeRule::contains("/plan/materialize", SCOPE_TASKS),
+    MutationScopeRule::contains("/control/v2/", SCOPE_TASKS),
+    MutationScopeRule::contains("/context-map", SCOPE_CONTEXT),
+    MutationScopeRule::contains("/context-canvas", SCOPE_CONTEXT),
+    MutationScopeRule::contains("/blob-store", SCOPE_MEMORY),
+    MutationScopeRule::contains("/work-packages/daemon", SCOPE_DAEMON),
+    MutationScopeRule::contains("/work-packages/halo", SCOPE_HALO),
+    MutationScopeRule::contains("/work-packages/workflow", SCOPE_WORKFLOW),
+    MutationScopeRule::company_root(SCOPE_ANY),
+];
+
+fn mutation_scope(path: &str) -> &'static str {
+    MUTATION_SCOPE_RULES
+        .iter()
+        .copied()
+        .find(|rule| rule.matches(path))
+        .map(|rule| rule.scope)
+        .unwrap_or(SCOPE_ANY)
+}
+
+/// Route families whose handlers revalidate verified identity, scope, and delegation *and* take
+/// the canonical authority locks inside the same transaction that performs their DML.
+///
+/// For these the central guard releases its connection before `next.run`, because a guard that
+/// stays checked out while the handler asks the same pool for another connection deadlocks under
+/// a bounded pool. Serialization is not lost: it moves into the handler transaction, where it is
+/// strictly tighter, since revalidation and the mutation now commit atomically.
+///
+/// Only add a route here once its handler calls [`lock_mutation_authority_tx`] before
+/// [`revalidate_mutation_admission_tx`] and commits its DML in that same transaction. Anything
+/// not listed keeps the guard and its existing behaviour.
+const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    MutationRoutePattern::template("/api/company/companies/*/work-packages/daemon/install"),
+    MutationRoutePattern::template("/api/company/companies/*/work-packages/daemon/wake"),
+    MutationRoutePattern::template("/api/company/companies/*/work-packages/workflow/trigger"),
+    MutationRoutePattern::template("/api/company/companies/*/work-packages/halo/report"),
+    MutationRoutePattern::template("/api/company/companies/*/context-canvas/branches"),
+];
+
+/// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
+/// broad so no route escapes a scope; this registry must be narrow, because a pattern that is too
+/// wide silently removes the guard from a handler that never took over the responsibility.
+#[derive(Clone, Copy)]
+enum HandlerOwnedRouteMatch {
+    Exact,
+    /// Segment-wise route template where `*` matches exactly one path segment. Preferred over a
+    /// suffix or substring, both of which silently capture unrelated handlers: five different
+    /// routes end in `/rollback`, and only one of them owns its admission.
+    Template,
+}
+
+#[derive(Clone, Copy)]
+struct MutationRoutePattern {
+    route_match: HandlerOwnedRouteMatch,
+    pattern: &'static str,
+}
+
+impl MutationRoutePattern {
+    const fn exact(pattern: &'static str) -> Self {
+        Self {
+            route_match: HandlerOwnedRouteMatch::Exact,
+            pattern,
+        }
+    }
+
+    const fn template(pattern: &'static str) -> Self {
+        Self {
+            route_match: HandlerOwnedRouteMatch::Template,
+            pattern,
+        }
+    }
+
+    fn matches(self, path: &str) -> bool {
+        match self.route_match {
+            HandlerOwnedRouteMatch::Exact => path == self.pattern,
+            HandlerOwnedRouteMatch::Template => {
+                let mut expected = self.pattern.split('/');
+                let mut actual = path.split('/');
+                loop {
+                    match (expected.next(), actual.next()) {
+                        (None, None) => return true,
+                        (Some(want), Some(got)) => {
+                            // `*` stands for one concrete segment, so it must not match an empty
+                            // one and cannot span a `/`.
+                            if want == "*" {
+                                if got.is_empty() {
+                                    return false;
+                                }
+                            } else if want != got {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handler_owns_admission(path: &str) -> bool {
+    HANDLER_OWNED_ADMISSION_ROUTES
+        .iter()
+        .copied()
+        .any(|rule| rule.matches(path))
+}
+
+/// Route families whose central guard releases its connection before `next.run` even though the
+/// handler never takes the authority lock, because the route performs no database mutation for
+/// that lock to serialize.
+///
+/// Holding the guard across such a handler buys nothing and costs the deadlock this migration
+/// exists to remove: the guard keeps one pooled connection and the company advisory lock while
+/// the handler asks the same bounded pool for another.
+///
+/// Membership is not a judgement call. Every route here must carry the `read_only_operation` or
+/// `external_effect_no_db_mutation` classification, whose premise the mutation-auth inventory
+/// already enforces by failing closed the moment the handler contains DML; the inventory also
+/// checks that each pattern below resolves to a route holding one of those two classifications.
+/// A route that starts writing therefore breaks the gate before it can silently lose
+/// serialization.
+const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[];
+
+fn route_performs_no_mutation(path: &str) -> bool {
+    NON_MUTATING_ADMISSION_ROUTES
+        .iter()
+        .copied()
+        .any(|rule| rule.matches(path))
+}
+
+/// Canonical transaction-local authority lock for handler-owned mutation transactions.
+///
+/// Takes the company lock first and only then the global lock, which is the same order the
+/// central guard uses. A single order across both paths is what keeps a handler-owned
+/// transaction and a still-guarded one from deadlocking against each other during the migration.
+pub(crate) async fn lock_mutation_authority_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    scope: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| db_err("mutation authority lock", error))?;
+    if scope == super::work_package_governance::SCOPE_ANY {
+        sqlx::query("SELECT pg_advisory_xact_lock(-7046029254386353131)")
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| db_err("global mutation authority lock", error))?;
+    }
+    Ok(())
+}
+
+fn explicit_company_id(path: &str) -> Result<Option<Uuid>, (StatusCode, Json<Value>)> {
+    let raw = path
+        .strip_prefix("/api/company/companies/")
+        .or_else(|| path.strip_prefix("/api/company/scenarios/"));
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let raw = raw.split('/').next().unwrap_or_default();
+    Uuid::parse_str(raw).map(Some).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid company id in mutation path" })),
+        )
+    })
+}
+
+async fn admit_company_mutation_guard(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Result<
+    Option<(
+        VerifiedMutationAdmission,
+        sqlx::Transaction<'static, sqlx::Postgres>,
+    )>,
+    (StatusCode, Json<Value>),
+> {
+    if !is_company_mutation(method, path) || specialized_or_bootstrap_mutation(path) {
+        return Ok(None);
+    }
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "principal token required for Company OS mutation" })),
+            )
+        })?;
+    let token_hash = super::work_package_governance::hash_principal_token(token);
+    let scope = mutation_scope(path);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("mutation admission", error))?;
+    if scope == super::work_package_governance::SCOPE_ANY {
+        if let Some(actor) = verified_platform_principal(headers) {
+            let company_id = headers
+                .get(PRINCIPAL_COMPANY_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(
+                            json!({"error":"platform mutations require an audit company binding"}),
+                        ),
+                    )
+                })?;
+            let company_id = Uuid::parse_str(company_id).map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid platform audit company binding"})),
+                )
+            })?;
+            let company_exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id=$1)")
+                    .bind(company_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|error| db_err("platform mutation admission", error))?;
+            if !company_exists {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"platform audit company not found"})),
+                ));
+            }
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))",
+            )
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| db_err("platform mutation admission", error))?;
+            sqlx::query("SELECT pg_advisory_xact_lock(-7046029254386353131)")
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| db_err("global mutation admission", error))?;
+            return Ok(Some((
+                VerifiedMutationAdmission {
+                    company_id,
+                    actor,
+                    platform_authority: true,
+                },
+                tx,
+            )));
+        }
+    }
+    let candidates = sqlx::query(
+        r#"SELECT t.company_id,t.id AS token_id,t.principal
+           FROM company_principal_tokens t
+           WHERE t.token_hash=$1 AND t.status='active'
+             AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
+             AND (
+               (t.principal_kind='company_agent' AND EXISTS (
+                 SELECT 1 FROM company_agents a WHERE a.company_id=t.company_id
+                   AND a.id=t.principal_id AND a.name=t.principal AND a.status='active'))
+               OR (t.principal_kind='agent_binding' AND EXISTS (
+                 SELECT 1 FROM agent_bindings b WHERE b.company_id=t.company_id
+                   AND b.id=t.principal_id AND b.label=t.principal AND b.status='active'))
+             )
+           LIMIT 2"#,
+    )
+    .bind(token_hash)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| db_err("mutation admission", error))?;
+    if candidates.len() != 1 {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(
+                json!({ "error": "invalid, expired, revoked, inactive, or ambiguous principal token" }),
+            ),
+        ));
+    }
+    let company_id = candidates[0].get::<Uuid, _>("company_id");
+    let principal_token_id = candidates[0].get::<Uuid, _>("token_id");
+    let actor = candidates[0].get::<String, _>("principal");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7046029254386353131))")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("mutation admission", error))?;
+    if scope == super::work_package_governance::SCOPE_ANY {
+        sqlx::query("SELECT pg_advisory_xact_lock(-7046029254386353131)")
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| db_err("global mutation admission", error))?;
+    }
+    if explicit_company_id(path)?.is_some_and(|path_company| path_company != company_id) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "principal token is bound to a different company" })),
+        ));
+    }
+    if let Some(binding) = headers
+        .get(PRINCIPAL_COMPANY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let binding = Uuid::parse_str(binding).map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid principal company binding header" })),
+            )
+        })?;
+        if binding != company_id {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "principal company binding does not match the token" })),
+            ));
+        }
+    }
+
+    let Some((verified_id, verified_actor)) =
+        super::work_package_governance::verify_principal_token_read_only_tx(
+            &mut tx, company_id, token,
+        )
+        .await
+        .map_err(|error| db_err("mutation admission", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "principal token became invalid during admission" })),
+        ));
+    };
+    if verified_id != principal_token_id || verified_actor != actor {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "principal token identity changed during admission" })),
+        ));
+    }
+    let governance = super::work_package_governance::governance_context_preflight_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        scope,
+        Some(&json!({
+            "auth_mode": "principal_token",
+            "principal_token_id": principal_token_id,
+            "authenticated_principal": actor,
+        })),
+    )
+    .await
+    .map_err(|error| db_err("mutation admission", error))?;
+    let is_owner_or_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("mutation admission", error))?;
+    let delegated = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("delegated");
+    if scope == super::work_package_governance::SCOPE_ANY {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"configured platform authority required for global mutation"})),
+        ));
+    }
+    if super::work_package_governance::delegation_enforced_tx(&mut tx, company_id)
+        .await
+        .map_err(|error| db_err("mutation admission", error))?
+        && !delegated
+        && !is_owner_or_admin
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": format!("delegation required for {scope}") })),
+        ));
+    }
+    Ok(Some((
+        VerifiedMutationAdmission {
+            company_id,
+            actor,
+            platform_authority: false,
+        },
+        tx,
+    )))
+}
+
+#[cfg(test)]
+async fn admit_company_mutation(
+    state: &ConsoleState,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Result<Option<VerifiedMutationAdmission>, (StatusCode, Json<Value>)> {
+    let Some((admission, guard)) =
+        admit_company_mutation_guard(state, headers, method, path).await?
+    else {
+        return Ok(None);
+    };
+    guard
+        .commit()
+        .await
+        .map_err(|error| db_err("mutation admission", error))?;
+    Ok(Some(admission))
+}
+
+pub(crate) async fn require_company_mutation_admission(
+    State(state): State<ConsoleState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    if is_company_mutation(request.method(), request.uri().path()) {
+        require_company_api_transport(request.headers(), request.uri().path()).map_err(
+            |status| {
+                (
+                    status,
+                    Json(json!({ "error": "valid Company OS transport bearer required" })),
+                )
+            },
+        )?;
+    }
+    // Incremental rollout: routes enter centralized principal admission only when their
+    // handler transaction and exact route pattern land together. Unregistered routes
+    // retain HEAD behavior until their Bead-scoped migration commit.
+    if !handler_owns_admission(request.uri().path()) {
+        return Ok(next.run(request).await);
+    }
+    let guarded_admission = admit_company_mutation_guard(
+        &state,
+        request.headers(),
+        request.method(),
+        request.uri().path(),
+    )
+    .await?;
+    let mut guard = None;
+    if let Some((admission, admission_guard)) = guarded_admission {
+        let path = request.uri().path();
+        // Two independent reasons to hand the connection back before the handler runs, and the
+        // serialization argument differs: a handler-owned route re-takes the authority lock in
+        // its own transaction, so serialization moves and tightens; a non-mutating route has no
+        // mutation for the lock to serialize in the first place.
+        let releases_early = handler_owns_admission(path) || route_performs_no_mutation(path);
+        request.extensions_mut().insert(admission);
+        if releases_early {
+            // Release the admission connection before the handler runs. Holding it only starves
+            // the pool of the connection that handler needs.
+            admission_guard
+                .commit()
+                .await
+                .map_err(|error| db_err("mutation admission release", error))?;
+        } else {
+            guard = Some(admission_guard);
+        }
+    }
+    let response = next.run(request).await;
+    if let Some(admission_guard) = guard {
+        admission_guard
+            .commit()
+            .await
+            .map_err(|error| db_err("mutation admission guard", error))?;
+    }
+    Ok(response)
 }
 
 fn hash_idem_payload(v: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(v.to_string().as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod minimal_handler_owned_admission_tests {
+    use super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER;
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    const TEST_TRANSPORT_BEARER: &str = "minimal-p0-transport-bearer";
+    const TEST_DAEMON: &str = r#"---
+id: bounded-pool-admission
+purpose: Prove handler-owned admission releases the central connection.
+watch:
+  - A bounded-pool test event arrives.
+routines:
+  - Record an install receipt.
+deny:
+  - Do not act without a receipt.
+---
+# Bounded Pool Admission
+"#;
+
+    async fn seed_company(pool: &PgPool) -> (Uuid, String) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('minimal-p0-admission','Minimal P0 Admission') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("seed company");
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap owner principal");
+        let token = bootstrap["principal_token"]
+            .as_str()
+            .expect("show-once owner token")
+            .to_string();
+        (company_id, token)
+    }
+
+    #[test]
+    fn minimal_registry_matches_only_the_enrolled_route_shape() {
+        let company = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        assert!(handler_owns_admission(&format!(
+            "/api/company/companies/{company}/work-packages/daemon/install"
+        )));
+        assert!(!handler_owns_admission(&format!(
+            "/api/company/companies/{company}/work-packages/daemon/install/extra"
+        )));
+        assert!(!handler_owns_admission(&format!(
+            "/api/company/companies/{company}/unrelated/daemon/install"
+        )));
+        assert!(!handler_owns_admission(
+            "/api/company/companies//work-packages/daemon/install"
+        ));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enrolled_work_package_route_releases_guard_before_handler_transaction(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        let pool = pool_options
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(connect_options)
+            .await
+            .expect("bounded pool");
+        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+        let (company_id, owner_token) = seed_company(&pool).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/minimal-p0-admission"),
+            Some(pool.clone()),
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/work-packages/daemon/install"
+                ))
+                .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
+                .header(PRINCIPAL_TOKEN_HEADER, &owner_token)
+                .header(PRINCIPAL_COMPANY_HEADER, company_id.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "content": TEST_DAEMON,
+                        "source": "bounded-pool-regression",
+                        "actor": "owner"
+                    })
+                    .to_string(),
+                ))
+                .expect("request")
+        };
+        let first = tokio::spawn(crate::console::console_router(state.clone()).oneshot(request()));
+        let second = tokio::spawn(crate::console::console_router(state).oneshot(request()));
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            (
+                first.await.expect("first task"),
+                second.await.expect("second task"),
+            )
+        })
+        .await
+        .expect("both requests finish without pool starvation");
+        for response in [
+            first.expect("first response"),
+            second.expect("second response"),
+        ] {
+            assert!(
+                response.status().is_success(),
+                "bounded-pool mutation returned {}",
+                response.status(),
+            );
+        }
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='authored_daemon_install'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("receipt count");
+        assert_eq!(
+            receipts, 2,
+            "both handler transactions commit their receipts"
+        );
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        drop(env_guard);
+    }
 }
 
 pub(crate) async fn register_idempotency(

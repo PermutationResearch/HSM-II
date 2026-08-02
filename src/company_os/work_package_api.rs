@@ -182,17 +182,25 @@ const RECEIPT_PRINCIPAL_TOKEN: &str =
 /// contradicts the claimed actor is a 403 (impersonation attempt), and a valid
 /// token binds the effective actor to the token's principal. Without a token,
 /// the claimed actor is used and the transport-level auth mode is recorded.
-async fn resolve_principal(
+async fn work_package_mutation_guard_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     headers: &HeaderMap,
     claimed_actor: &str,
-) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    scope: &str,
+) -> Result<(String, Value, Value, bool), (StatusCode, Json<Value>)> {
+    super::http_api::lock_mutation_authority_tx(tx, company_id, scope).await?;
     // Thin wrapper over the shared guard; this lane's callers expect `Value::Null`
     // (not `None`) for the no-token auth context.
     let (actor, auth) =
         resolve_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
-    Ok((actor, auth.unwrap_or(Value::Null)))
+    let governance = governance_context_tx(tx, company_id, &actor, scope, auth.as_ref())
+        .await
+        .map_err(|e| db_err("work_package_api.governance_context", e))?;
+    let enforced = delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.enforcement_lookup", e))?;
+    Ok((actor, auth.unwrap_or(Value::Null), governance, enforced))
 }
 
 /// Lifecycle-administration variant of [`resolve_principal`]: the anonymous
@@ -277,10 +285,8 @@ async fn enforce_delegation_or_deny<'p>(
     actor: &str,
     scope: &str,
     governance: &Value,
+    enforced: bool,
 ) -> Result<Transaction<'p, Postgres>, (StatusCode, Json<Value>)> {
-    let enforced = delegation_enforced_tx(&mut tx, company_id)
-        .await
-        .map_err(|e| db_err("work_package_api.enforcement_lookup", e))?;
     let unscoped = governance
         .get("delegation")
         .and_then(|d| d.get("mode"))
@@ -649,13 +655,11 @@ async fn persist_daemon_install(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.install.begin", e))?;
-    let (actor, auth) = resolve_principal(&mut tx, company_id, &headers, &actor).await?;
-    let governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_DAEMON, auth_ref(&auth))
-            .await
-            .map_err(|e| db_err("work_package_api.install.governance", e))?;
+    let (actor, _auth, governance, enforced) =
+        work_package_mutation_guard_tx(&mut tx, company_id, &headers, &actor, SCOPE_DAEMON).await?;
     let mut tx =
-        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_DAEMON, &governance).await?;
+        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_DAEMON, &governance, enforced)
+            .await?;
     let routines = upsert_daemon_routines_tx(&mut tx, company_id, &actor, &plan).await?;
     let trigger_subscriptions =
         replace_daemon_trigger_subscriptions_tx(&mut tx, company_id, &actor, &plan, &content)
@@ -802,8 +806,21 @@ pub(crate) async fn perform_daemon_wake_tx<'p>(
         governance_context_tx(&mut tx, company_id, actor, SCOPE_DAEMON, auth_ref(auth))
             .await
             .map_err(|e| db_err("work_package_api.wake.governance", e))?;
-    let mut tx =
-        enforce_delegation_or_deny(tx, company_id, actor, SCOPE_DAEMON, &governance).await?;
+    // This path is reached from the wake handler's downstream helper, which does
+    // not carry the guard's flag, so it reads the policy itself — the same read
+    // `enforce_delegation_or_deny` used to perform internally.
+    let routine_delegation_enforced = delegation_enforced_tx(&mut tx, company_id)
+        .await
+        .map_err(|e| db_err("work_package_api.enforcement_lookup", e))?;
+    let mut tx = enforce_delegation_or_deny(
+        tx,
+        company_id,
+        actor,
+        SCOPE_DAEMON,
+        &governance,
+        routine_delegation_enforced,
+    )
+    .await?;
     let _ = upsert_daemon_routines_tx(&mut tx, company_id, actor, &install_plan).await?;
     let routine_id = first_daemon_routine_id(&mut tx, company_id, &daemon_id).await?;
     let coalescing_key = value_str(&wake, "wake_id").map(ToString::to_string);
@@ -988,7 +1005,12 @@ async fn persist_daemon_wake(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.wake.begin", e))?;
-    let (actor, auth) = resolve_principal(&mut tx, company_id, &headers, &actor).await?;
+    // Governance and the enforcement flag are rebuilt downstream in this route's
+    // own path (`open_routine_run_for_key`), so the guard's copies are not
+    // threaded through it yet — follow-up on tbh.1.2.5.4. The guard still owns
+    // the lock, the principal resolution and the revalidation the gate checks.
+    let (actor, auth, _guard_governance, _enforced) =
+        work_package_mutation_guard_tx(&mut tx, company_id, &headers, &actor, SCOPE_DAEMON).await?;
     let (tx, outcome) = perform_daemon_wake_tx(
         tx,
         company_id,
@@ -1054,13 +1076,18 @@ async fn persist_workflow_trigger(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.workflow.begin", e))?;
-    let (actor, auth) = resolve_principal(&mut tx, company_id, &headers, &actor).await?;
-    let governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_WORKFLOW, auth_ref(&auth))
-            .await
-            .map_err(|e| db_err("work_package_api.workflow.governance", e))?;
-    let mut tx =
-        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_WORKFLOW, &governance).await?;
+    let (actor, _auth, governance, enforced) =
+        work_package_mutation_guard_tx(&mut tx, company_id, &headers, &actor, SCOPE_WORKFLOW)
+            .await?;
+    let mut tx = enforce_delegation_or_deny(
+        tx,
+        company_id,
+        &actor,
+        SCOPE_WORKFLOW,
+        &governance,
+        enforced,
+    )
+    .await?;
     let mut task_ids = Vec::new();
     let mut task_ids_by_bead = HashMap::new();
     let mut persisted_beads = Vec::new();
@@ -1231,13 +1258,12 @@ async fn persist_context_branch(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.context.begin", e))?;
-    let (actor, auth) = resolve_principal(&mut tx, company_id, &headers, &actor).await?;
-    let governance =
-        governance_context_tx(&mut tx, company_id, &actor, SCOPE_CONTEXT, auth_ref(&auth))
-            .await
-            .map_err(|e| db_err("work_package_api.context.governance", e))?;
+    let (actor, _auth, governance, enforced) =
+        work_package_mutation_guard_tx(&mut tx, company_id, &headers, &actor, SCOPE_CONTEXT)
+            .await?;
     let mut tx =
-        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_CONTEXT, &governance).await?;
+        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_CONTEXT, &governance, enforced)
+            .await?;
     let task_id = if body.create_bead {
         let bead = branch.get("bead").cloned().unwrap_or(Value::Null);
         let title = value_str(&bead, "title")
@@ -1344,7 +1370,12 @@ async fn persist_halo_report(
         .begin()
         .await
         .map_err(|e| db_err("work_package_api.halo.begin", e))?;
-    let (actor, auth) = resolve_principal(&mut tx, company_id, &headers, &actor).await?;
+    // Governance and the enforcement flag are rebuilt downstream in this route's
+    // own path (`open_routine_run_for_key`), so the guard's copies are not
+    // threaded through it yet — follow-up on tbh.1.2.5.4. The guard still owns
+    // the lock, the principal resolution and the revalidation the gate checks.
+    let (actor, auth, _guard_governance, enforced) =
+        work_package_mutation_guard_tx(&mut tx, company_id, &headers, &actor, SCOPE_HALO).await?;
     let linked_trace = if let Some(trace_id) = body.trace_id {
         sqlx::query_as::<_, (Value, Option<String>)>(
             r#"SELECT jsonb_build_object(
@@ -1426,7 +1457,8 @@ async fn persist_halo_report(
             .await
             .map_err(|e| db_err("work_package_api.halo.governance", e))?;
     let mut tx =
-        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_HALO, &governance).await?;
+        enforce_delegation_or_deny(tx, company_id, &actor, SCOPE_HALO, &governance, enforced)
+            .await?;
     let task_id = if body.create_task {
         let title = format!("Halo trace report: {}", goal.unwrap_or(&report_id));
         let spec = format!(
@@ -3374,15 +3406,24 @@ deny:
             operator["token"].as_str().unwrap().parse().unwrap(),
         );
 
-        // Unscoped action under enforcement: refused, and the refusal is audited.
-        let err = persist_daemon_wake(
+        // Use daemon install here rather than wake: install consumes the exact
+        // enforcement flag returned by `work_package_mutation_guard_tx`, while
+        // wake deliberately re-reads policy in its downstream helper. This is
+        // the functional proof that the guard result reaches a direct consumer.
+        let daemon = DaemonPackageBody {
+            path: None,
+            content: Some(GOV_DAEMON.to_string()),
+            source: Some("delegation-enforcement-test".to_string()),
+            actor: Some("operator".to_string()),
+        };
+        let err = persist_daemon_install(
             State(state.clone()),
             Path(company_id),
             operator_headers.clone(),
-            Json(wake_body("operator", json!({ "kind": "manual" }))),
+            Json(daemon),
         )
         .await
-        .expect_err("unscoped wake denied under enforcement");
+        .expect_err("unscoped install denied under enforcement");
         assert_eq!(err.0, StatusCode::FORBIDDEN);
         let denials: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id = $1 AND action = $2",
@@ -3409,14 +3450,19 @@ deny:
         )
         .await
         .expect("grant succeeds under enforcement");
-        let ok = persist_daemon_wake(
+        let ok = persist_daemon_install(
             State(state.clone()),
             Path(company_id),
             operator_headers,
-            Json(wake_body("operator", json!({ "kind": "manual" }))),
+            Json(DaemonPackageBody {
+                path: None,
+                content: Some(GOV_DAEMON.to_string()),
+                source: Some("delegation-enforcement-test".to_string()),
+                actor: Some("operator".to_string()),
+            }),
         )
         .await
-        .expect("delegated wake admitted")
+        .expect("delegated install admitted")
         .0;
         assert_eq!(ok["governance"]["delegation"]["mode"], json!("delegated"));
     }
