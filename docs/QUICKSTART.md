@@ -67,10 +67,18 @@ Runtime provider order still respects `HSM_LLM_PROVIDER_ORDER` when set; credent
 ```bash
 export HSM_API_BASE=http://127.0.0.1:3847
 export HSM_COMPANY_ID=<your-company-uuid>
+export HSM_DAEMON_DEVICE_ID=<stable-device-id>
 export HSM_DAEMON_AGENT_REF=eng-lead
-export HSM_DAEMON_AUTH_TOKEN=<daemon-token-from-bootstrap>
+export HSM_COMPANY_API_BEARER_TOKEN=<transport-token-from-bootstrap>
+export HSM_DAEMON_CREDENTIAL="$(cargo run --quiet --bin hsm_daemon_credential -- \
+  mint "$HSM_COMPANY_ID" "$HSM_DAEMON_DEVICE_ID" "$HSM_DAEMON_AGENT_REF")"
 cargo run --bin hsm_daemon
 ```
+
+The daemon credential is a show-once secret bound to exactly the three identity
+fields passed to `mint`. Store it in your secret manager before closing the
+terminal. The Company API bearer remains a separate transport credential; using
+either token in the other's header fails with `401`.
 
 4. Watch **Trace** (`/workspace/trace`) for the durable execution log (`seq`, catch-up, fork).
 
@@ -83,7 +91,7 @@ Open **Costs** (`/workspace/costs`) for recorded LLM spend, 7-day burn, projecte
 | Symptom | Fix |
 |--------|-----|
 | `401` on API calls | Set `Authorization: Bearer <HSM_COMPANY_API_BEARER_TOKEN>` |
-| Daemon register `401` | Export `HSM_DAEMON_AUTH_TOKEN` (same as bootstrap output) |
+| Daemon register `401` | Export the transport bearer and an identity-bound `HSM_DAEMON_CREDENTIAL`; mint/rotate it with `hsm_daemon_credential` and ensure company/device/agent match |
 | No LLM response | Add a key on **Models** or start Ollama (`ollama serve`) |
 | Postgres connection failed | `bash scripts/company_os_postgres.sh up` and check `.env` URL |
 

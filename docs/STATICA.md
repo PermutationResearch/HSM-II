@@ -84,10 +84,25 @@ POST  /api/company/dead-star/royalty-events/:event_id/settle
 ```bash
 HSM_API_BASE=http://localhost:3847 \
 HSM_COMPANY_ID=<uuid> \
+HSM_DAEMON_DEVICE_ID=<stable-device-id> \
 HSM_DAEMON_AGENT_REF=eng-lead \
+HSM_COMPANY_API_BEARER_TOKEN=<transport-bearer> \
+HSM_DAEMON_CREDENTIAL=<identity-bound-daemon-credential> \
 HSM_DAEMON_CLI=claude \
   cargo run --bin hsm_daemon
 ```
+
+Mint the show-once daemon credential before launch (the database URL must be
+configured):
+
+```bash
+cargo run --bin hsm_daemon_credential -- \
+  mint <company-uuid> <stable-device-id> eng-lead
+```
+
+The transport bearer is sent in `Authorization`; the daemon credential is sent
+separately in `x-hsm-daemon-credential`. The server derives company, device,
+and agent identity from the credential and rejects mismatched request fields.
 
 The daemon will:
 
@@ -104,6 +119,8 @@ The daemon will:
 |----------|---------|-------|
 | `HSM_API_BASE` | (required) | Base URL of the Company OS HTTP server |
 | `HSM_COMPANY_ID` | (required) | UUID of the company to watch |
+| `HSM_COMPANY_API_BEARER_TOKEN` | required unless transport auth is explicitly disabled | Company API transport bearer; not daemon identity |
+| `HSM_DAEMON_CREDENTIAL` | (required) | Show-once service credential bound to company/device/agent |
 | `HSM_DAEMON_AGENT_REF` | (required) | `owner_persona` to claim tasks for |
 | `HSM_DAEMON_CLI` | `claude` | CLI binary to dispatch to |
 | `HSM_DAEMON_POLL_INTERVAL` | `5` | Seconds between polls |

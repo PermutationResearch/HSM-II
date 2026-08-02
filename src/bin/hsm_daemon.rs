@@ -32,6 +32,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
+use hyper_stigmergy::company_os::daemon_auth::DAEMON_CREDENTIAL_HEADER;
+
 use hsm_api_contract::{
     CheckoutTaskRequest, DeregisterDaemonRequest, HeartbeatDaemonRequest, PatchTaskStateRequest,
     RegisterDaemonRequest, ReleaseTaskRequest, StigmergicNoteRequest,
@@ -56,13 +58,33 @@ fn with_api_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::
     }
 }
 
+/// Daemon registry lifecycle (register / heartbeat / deregister) carries BOTH
+/// credentials, because two independent gates apply and they are not the same
+/// check.
+///
+/// `Authorization` still carries the Company API transport bearer: every
+/// `/api/company/*` route is wrapped by `require_company_api_transport`, which
+/// compares that header against the configured transport token. The daemon
+/// service credential travels separately in `DAEMON_CREDENTIAL_HEADER`, and it
+/// is what the server derives the authoritative (company_id, device_id,
+/// agent_ref) from — refusing any request whose body claims a different
+/// identity. Putting the credential in `Authorization` instead makes the lane
+/// unreachable: the two gates then demand different values from one header.
+fn with_daemon_auth<'a>(cfg: &'a Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    with_api_auth(cfg, req).header(DAEMON_CREDENTIAL_HEADER, &cfg.daemon_credential)
+}
+
 // ── Config ────────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct Config {
     api_base: String,
-    /// Bearer for Company OS + daemon registry (`HSM_DAEMON_AUTH_TOKEN` or API token).
+    /// Transport bearer for the governed Company OS task lanes (checkout / state
+    /// / release / health). NOT accepted for daemon registry lifecycle.
     api_bearer: Option<String>,
+    /// Company-bound daemon service credential, minted by `hsm_daemon_credential`.
+    /// Required: the daemon cannot register without an identity to register as.
+    daemon_credential: String,
     company_id: String,
     agent_ref: String,
     cli: String,
@@ -123,12 +145,33 @@ impl Config {
     fn from_env() -> Result<Self> {
         let api_base = std::env::var("HSM_API_BASE")
             .context("HSM_API_BASE is required (e.g. http://localhost:3847)")?;
-        let api_bearer = std::env::var("HSM_DAEMON_AUTH_TOKEN")
+        // Transport bearer for the task lanes only. HSM_DAEMON_AUTH_TOKEN is no
+        // longer read here: conflating it with the daemon credential is exactly
+        // how a shared transport bearer came to authorize daemon lifecycle.
+        let api_bearer = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
             .ok()
-            .or_else(|| std::env::var("HSM_COMPANY_API_BEARER_TOKEN").ok())
             .or_else(|| std::env::var("HSM_COMPANY_API_TOKEN").ok())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // Daemon capability credential. Fail closed at startup with an actionable
+        // message rather than letting every register/heartbeat/deregister 401 —
+        // the server refuses anything that is not a real daemon credential, so a
+        // daemon without one can never do useful work.
+        let daemon_credential = std::env::var("HSM_DAEMON_CREDENTIAL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .context(
+                "HSM_DAEMON_CREDENTIAL is required: daemon lifecycle authenticates on a \
+                 company-bound daemon service credential, not the Company API bearer. \
+                 Mint one with:\n  \
+                 cargo run --bin hsm_daemon_credential -- mint <company-uuid> <device-id> \
+                 <agent-ref>\n\
+                 The token is printed once and only its digest is stored; put it in \
+                 HSM_DAEMON_CREDENTIAL. It must name this daemon's own device_id and \
+                 agent_ref, because the server derives identity from the credential and \
+                 rejects a request that claims a different one.",
+            )?;
         let company_id =
             std::env::var("HSM_COMPANY_ID").context("HSM_COMPANY_ID is required (UUID)")?;
         let agent_ref = std::env::var("HSM_DAEMON_AGENT_REF")
@@ -163,6 +206,7 @@ impl Config {
         Ok(Self {
             api_base: api_base.trim_end_matches('/').to_string(),
             api_bearer,
+            daemon_credential,
             company_id,
             agent_ref,
             cli,
@@ -323,7 +367,7 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
             .ok()
             .filter(|s| !s.is_empty()),
     };
-    let resp = with_api_auth(cfg, client.post(&url).json(&body))
+    let resp = with_daemon_auth(cfg, client.post(&url).json(&body))
         .send()
         .await
         .context("register")?;
@@ -350,9 +394,23 @@ async fn send_heartbeat(client: &Client, cfg: &Config, in_flight: usize) -> Resu
         status: Some(status.to_string()),
         metadata: json!({ "in_flight": in_flight }),
     };
-    let _ = with_api_auth(cfg, client.post(&url).json(&body))
+    // A rejected heartbeat used to be discarded, so a revoked or expired daemon
+    // credential looked identical to a healthy daemon while the registry quietly
+    // aged the row out. Surface it.
+    match with_daemon_auth(cfg, client.post(&url).json(&body))
         .send()
-        .await;
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => {
+            let status = resp.status();
+            let text = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
+                .await
+                .unwrap_or_default();
+            warn!(%status, "daemon heartbeat rejected: {text}");
+        }
+        Err(error) => warn!("daemon heartbeat failed to send: {error}"),
+    }
     Ok(())
 }
 
@@ -366,9 +424,16 @@ async fn deregister(client: &Client, cfg: &Config) {
     let body = DeregisterDaemonRequest {
         agent_ref: cfg.agent_ref.clone(),
     };
-    let _ = with_api_auth(cfg, client.post(&url).json(&body))
+    // Best-effort on shutdown, but a rejection still gets logged: a daemon that
+    // cannot deregister leaves a stale row the reclaimer has to time out.
+    match with_daemon_auth(cfg, client.post(&url).json(&body))
         .send()
-        .await;
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => warn!(status = %resp.status(), "daemon deregister rejected"),
+        Err(error) => warn!("daemon deregister failed to send: {error}"),
+    }
 }
 
 // ── Task execution ────────────────────────────────────────────────────────────

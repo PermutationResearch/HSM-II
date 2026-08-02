@@ -29,6 +29,64 @@ use super::no_db;
 
 const DAEMON_OFFLINE_AFTER_SECS: i64 = 60;
 
+/// Records an authenticated daemon mutation against the credential that
+/// authorized it.
+///
+/// The actor is the credential's identity, not anything the request said, so
+/// the receipt cannot attribute a mutation to a daemon that did not make it.
+/// A receipt failure fails the mutation: an unrecorded daemon lifecycle change
+/// is exactly the gap this bead exists to close.
+async fn record_daemon_receipt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    identity: &super::daemon_auth::DaemonIdentity,
+    action: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+               (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, $3, 'runtime_daemon', $4, $5, 'info', 'system')"#,
+    )
+    .bind(identity.company_id)
+    .bind(&identity.agent_ref)
+    .bind(action)
+    .bind(&identity.device_id)
+    .bind(json!({
+        "credential_id": identity.credential_id,
+        "device_id": identity.device_id,
+        "agent_ref": identity.agent_ref,
+    }))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("daemon receipt failed: {error}") })),
+        )
+    })
+}
+
+fn daemon_db_error(label: &str, error: sqlx::Error) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": format!("{label}: {error}") })),
+    )
+}
+
+/// The credential authenticated, but it named a different daemon than the
+/// request did.
+///
+/// 403 rather than 401: the caller *is* authenticated, it just is not the
+/// daemon it claims to be.
+fn forged_identity() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "daemon credential does not match the requested device_id/agent_ref"
+        })),
+    )
+}
+
 #[derive(sqlx::FromRow, Serialize)]
 struct DaemonRow {
     id: Uuid,
@@ -86,7 +144,6 @@ async fn register_daemon(
     headers: HeaderMap,
     Json(body): Json<RegisterBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    super::daemon_auth::verify_daemon_bearer(&headers, company_id, &st).await?;
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -97,13 +154,25 @@ async fn register_daemon(
             Json(json!({ "error": "device_id and agent_ref are required" })),
         ));
     }
-
     let detected_json = serde_json::to_value(&body.detected_clis).unwrap_or_else(|_| json!([]));
     let metadata = if body.metadata.is_null() {
         json!({})
     } else {
         body.metadata
     };
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| daemon_db_error("daemon register begin failed", error))?;
+    let identity =
+        super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;
+    // The credential names the daemon; the body only echoes it. A mismatch is a
+    // forged identity, so refuse rather than quietly registering under the true
+    // one — a caller that thinks it is another daemon should be told it is not.
+    if !identity.matches_request(&body.device_id, &body.agent_ref) {
+        return Err(forged_identity());
+    }
 
     let row = sqlx::query_as::<_, DaemonRow>(
         r#"INSERT INTO runtime_daemons
@@ -139,14 +208,14 @@ async fn register_daemon(
     .bind(&metadata)
     .bind(body.execution_backend)
     .bind(body.execution_endpoint)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| daemon_db_error("daemon register failed", error))?;
+
+    record_daemon_receipt(&mut tx, &identity, "runtime_daemon_registered").await?;
+    tx.commit()
+        .await
+        .map_err(|error| daemon_db_error("daemon register commit failed", error))?;
 
     Ok(Json(json!({
         "daemon": daemon_to_json(&row, chrono::Utc::now()),
@@ -171,10 +240,20 @@ async fn heartbeat_daemon(
     headers: HeaderMap,
     Json(body): Json<HeartbeatBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    super::daemon_auth::verify_daemon_bearer(&headers, company_id, &st).await?;
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| daemon_db_error("daemon heartbeat begin failed", error))?;
+    let identity =
+        super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;
+    // Both the path device_id and the body agent_ref are caller-supplied; the
+    // credential is what actually says which daemon this is.
+    if !identity.matches_request(&device_id, &body.agent_ref) {
+        return Err(forged_identity());
+    }
     let status = body.status.as_deref().unwrap_or("online");
     if !["online", "idle", "offline", "error"].contains(&status) {
         return Err((
@@ -200,14 +279,9 @@ async fn heartbeat_daemon(
     } else {
         body.metadata
     })
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| daemon_db_error("daemon heartbeat failed", error))?;
 
     if updated.is_none() {
         return Err((
@@ -215,6 +289,11 @@ async fn heartbeat_daemon(
             Json(json!({ "error": "daemon not registered — POST /register first" })),
         ));
     }
+
+    record_daemon_receipt(&mut tx, &identity, "runtime_daemon_heartbeat").await?;
+    tx.commit()
+        .await
+        .map_err(|error| daemon_db_error("daemon heartbeat commit failed", error))?;
 
     Ok(Json(json!({ "ok": true })))
 }
@@ -303,10 +382,20 @@ async fn deregister_daemon(
     headers: HeaderMap,
     Json(body): Json<DeregisterBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    super::daemon_auth::verify_daemon_bearer(&headers, company_id, &st).await?;
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| daemon_db_error("daemon deregister begin failed", error))?;
+    let identity =
+        super::daemon_auth::authenticate_daemon_tx(&mut tx, &headers, company_id).await?;
+    // Deregistration retires a runtime identity, so a forged agent_ref here
+    // would let one daemon take another offline.
+    if !identity.matches_request(&device_id, &body.agent_ref) {
+        return Err(forged_identity());
+    }
 
     sqlx::query(
         r#"UPDATE runtime_daemons SET status = 'offline', last_heartbeat_at = now()
@@ -315,14 +404,14 @@ async fn deregister_daemon(
     .bind(company_id)
     .bind(&device_id)
     .bind(&body.agent_ref)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(|error| daemon_db_error("daemon deregister failed", error))?;
+
+    record_daemon_receipt(&mut tx, &identity, "runtime_daemon_deregistered").await?;
+    tx.commit()
+        .await
+        .map_err(|error| daemon_db_error("daemon deregister commit failed", error))?;
 
     Ok(Json(json!({ "ok": true })))
 }
@@ -380,4 +469,286 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/runtime/daemons/:device_id/deregister",
             post(deregister_daemon),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    const TRANSPORT_TOKEN: &str = "daemon-router-transport-token";
+
+    async fn seed_company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    fn lifecycle_request(
+        uri: String,
+        authorization_token: &str,
+        daemon_credential: Option<&str>,
+        body: Value,
+    ) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("authorization", format!("Bearer {authorization_token}"))
+            .header("content-type", "application/json");
+        if let Some(credential) = daemon_credential {
+            builder = builder.header(
+                super::super::daemon_auth::DAEMON_CREDENTIAL_HEADER,
+                credential,
+            );
+        }
+        builder
+            .body(Body::from(body.to_string()))
+            .expect("lifecycle request")
+    }
+
+    fn register_body(device_id: &str, agent_ref: &str) -> Value {
+        json!({
+            "device_id": device_id,
+            "agent_ref": agent_ref,
+            "host": "daemon-router-test",
+            "platform": "test",
+            "detected_clis": ["codex"],
+            "poll_interval_secs": 5,
+            "metadata": {"proof": "full-router"}
+        })
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn full_router_requires_transport_plus_bound_daemon_identity(pool: sqlx::PgPool) {
+        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+
+        let company_id = seed_company(&pool, "daemon-full-router").await;
+        let minted = super::super::daemon_auth::mint_daemon_credential(
+            &pool,
+            company_id,
+            "device-real",
+            "agent-real",
+            None,
+            false,
+        )
+        .await
+        .expect("mint daemon credential");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/daemon-full-router"),
+            Some(pool.clone()),
+        );
+        let router = crate::console::console_router(state);
+        let register_uri = format!("/api/company/companies/{company_id}/runtime/daemons/register");
+
+        let transport_only = router
+            .clone()
+            .oneshot(lifecycle_request(
+                register_uri.clone(),
+                TRANSPORT_TOKEN,
+                None,
+                register_body("device-real", "agent-real"),
+            ))
+            .await
+            .expect("transport-only response");
+        assert_eq!(transport_only.status(), StatusCode::UNAUTHORIZED);
+
+        let credential_in_authorization = router
+            .clone()
+            .oneshot(lifecycle_request(
+                register_uri.clone(),
+                &minted.token,
+                None,
+                register_body("device-real", "agent-real"),
+            ))
+            .await
+            .expect("credential-in-authorization response");
+        assert_eq!(
+            credential_in_authorization.status(),
+            StatusCode::UNAUTHORIZED,
+            "daemon credential cannot replace the transport bearer"
+        );
+
+        let forged_agent = router
+            .clone()
+            .oneshot(lifecycle_request(
+                register_uri.clone(),
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                register_body("device-real", "agent-forged"),
+            ))
+            .await
+            .expect("forged-agent response");
+        assert_eq!(forged_agent.status(), StatusCode::FORBIDDEN);
+
+        let registered = router
+            .clone()
+            .oneshot(lifecycle_request(
+                register_uri,
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                register_body("device-real", "agent-real"),
+            ))
+            .await
+            .expect("register response");
+        assert!(registered.status().is_success());
+
+        let forged_device = router
+            .clone()
+            .oneshot(lifecycle_request(
+                format!(
+                    "/api/company/companies/{company_id}/runtime/daemons/device-forged/heartbeat"
+                ),
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                json!({"agent_ref":"agent-real","status":"idle","metadata":{}}),
+            ))
+            .await
+            .expect("forged-device response");
+        assert_eq!(forged_device.status(), StatusCode::FORBIDDEN);
+
+        let heartbeat = router
+            .clone()
+            .oneshot(lifecycle_request(
+                format!(
+                    "/api/company/companies/{company_id}/runtime/daemons/device-real/heartbeat"
+                ),
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                json!({"agent_ref":"agent-real","status":"idle","metadata":{"tick":1}}),
+            ))
+            .await
+            .expect("heartbeat response");
+        assert!(heartbeat.status().is_success());
+
+        let deregistered = router
+            .oneshot(lifecycle_request(
+                format!(
+                    "/api/company/companies/{company_id}/runtime/daemons/device-real/deregister"
+                ),
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                json!({"agent_ref":"agent-real"}),
+            ))
+            .await
+            .expect("deregister response");
+        assert!(deregistered.status().is_success());
+
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM runtime_daemons WHERE company_id=$1 AND device_id='device-real'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("daemon status");
+        assert_eq!(status, "offline");
+        let receipts: Vec<(String, i64)> = sqlx::query_as(
+            r#"SELECT action, count(*)
+                 FROM governance_events
+                WHERE company_id=$1 AND action LIKE 'runtime_daemon_%'
+                GROUP BY action ORDER BY action"#,
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("daemon receipts");
+        assert_eq!(
+            receipts,
+            vec![
+                ("runtime_daemon_deregistered".to_string(), 1),
+                ("runtime_daemon_heartbeat".to_string(), 1),
+                ("runtime_daemon_registered".to_string(), 1),
+            ]
+        );
+
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        drop(env_guard);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn receipt_failure_rolls_back_daemon_dml_and_credential_stamp(pool: sqlx::PgPool) {
+        let env_guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests();
+        std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
+        std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
+
+        let company_id = seed_company(&pool, "daemon-receipt-rollback").await;
+        let minted = super::super::daemon_auth::mint_daemon_credential(
+            &pool,
+            company_id,
+            "device-atomic",
+            "agent-atomic",
+            None,
+            false,
+        )
+        .await
+        .expect("mint daemon credential");
+        let receipt_table = sqlx::query_scalar::<_, String>(
+            r#"SELECT CASE
+                 WHEN to_regclass('public.governance_events_stored') IS NOT NULL
+                   THEN 'governance_events_stored'
+                 ELSE 'governance_events'
+               END"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("resolve physical receipt table");
+        let failure_fixture = format!(
+            r#"CREATE FUNCTION fail_daemon_receipt_for_test() RETURNS trigger
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW.action = 'runtime_daemon_registered' THEN
+                   RAISE EXCEPTION 'forced daemon receipt failure';
+                 END IF;
+                 RETURN NEW;
+               END;
+               $$;
+               CREATE TRIGGER fail_daemon_receipt_for_test
+               BEFORE INSERT ON {receipt_table}
+               FOR EACH ROW EXECUTE FUNCTION fail_daemon_receipt_for_test();"#
+        );
+        sqlx::raw_sql(&failure_fixture)
+            .execute(&pool)
+            .await
+            .expect("install receipt failure trigger");
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/daemon-receipt-rollback"),
+            Some(pool.clone()),
+        );
+        let response = crate::console::console_router(state)
+            .oneshot(lifecycle_request(
+                format!("/api/company/companies/{company_id}/runtime/daemons/register"),
+                TRANSPORT_TOKEN,
+                Some(&minted.token),
+                register_body("device-atomic", "agent-atomic"),
+            ))
+            .await
+            .expect("register response");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let daemon_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM runtime_daemons WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("daemon row count");
+        assert_eq!(daemon_rows, 0, "receipt failure must roll back daemon DML");
+        let last_used: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT last_used_at FROM runtime_daemon_credentials WHERE id=$1")
+                .bind(minted.credential_id)
+                .fetch_one(&pool)
+                .await
+                .expect("credential stamp");
+        assert!(
+            last_used.is_none(),
+            "credential stamp belongs to the same rolled-back transaction"
+        );
+
+        std::env::remove_var("HSM_COMPANY_API_BEARER_TOKEN");
+        drop(env_guard);
+    }
 }

@@ -60,12 +60,8 @@ fi
 
 # ── Tokens / .env ────────────────────────────────────────────────────────────
 API_TOKEN="${HSM_COMPANY_API_BEARER_TOKEN:-${HSM_COMPANY_API_TOKEN:-}}"
-DAEMON_TOKEN="${HSM_DAEMON_AUTH_TOKEN:-}"
 if [[ -z "$API_TOKEN" ]]; then
   API_TOKEN="$(gen_token)"
-fi
-if [[ -z "$DAEMON_TOKEN" ]]; then
-  DAEMON_TOKEN="$(gen_token)"
 fi
 
 ENV_FILE="$ROOT/.env"
@@ -85,7 +81,6 @@ upsert_env() {
 
 upsert_env HSM_COMPANY_OS_DATABASE_URL "$HSM_COMPANY_OS_DATABASE_URL"
 upsert_env HSM_COMPANY_API_BEARER_TOKEN "$API_TOKEN"
-upsert_env HSM_DAEMON_AUTH_TOKEN "$DAEMON_TOKEN"
 upsert_env HSM_CONSOLE_PORT "$HSM_CONSOLE_PORT"
 upsert_env HSM_COMPANY_CONSOLE_PORT "$HSM_COMPANY_CONSOLE_PORT"
 
@@ -94,7 +89,7 @@ set -a
 source "$ENV_FILE"
 set +a
 
-echo "→ Wrote tokens to .env (HSM_COMPANY_API_BEARER_TOKEN, HSM_DAEMON_AUTH_TOKEN)"
+echo "→ Wrote the Company API transport token to .env"
 
 # ── Build console API ────────────────────────────────────────────────────────
 if [[ "$SKIP_CONSOLE" -eq 0 ]]; then
@@ -150,12 +145,15 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo ""
 echo "  API:        ${CONSOLE_ORIGIN}"
 echo "  API token:  ${API_TOKEN}"
-echo "  Daemon tok: ${DAEMON_TOKEN}"
 if [[ -n "$COMPANY_ID" ]]; then
   echo "  company_id: ${COMPANY_ID}"
   echo ""
   echo "  Console URL (set company in header or query):"
   echo "    http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}/workspace?company=${COMPANY_ID}"
+  echo ""
+  echo "  Before starting hsm_daemon, mint its identity-bound credential:"
+  echo "    cargo run --bin hsm_daemon_credential -- mint ${COMPANY_ID} <device-id> <agent-ref>"
+  echo "    # Store the show-once token as HSM_DAEMON_CREDENTIAL."
 else
   echo "  company_id: (create via console or POST /api/company/companies)"
 fi

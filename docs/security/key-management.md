@@ -115,19 +115,14 @@ These are real and worth a maintainer's attention:
    per-tenant keys with the master as input is a one-week task and is the
    right enterprise posture.
 
-3. **Daemon-to-console auth is open.** Any process that can reach
-   `/api/company/companies/:id/runtime/daemons/register` can claim to be a
-   daemon. Token-gate the runtime registry endpoints with the same shape as
-   the OpenAI v1 passthrough.
-
-4. **No envelope-encryption story for `recorded_fixtures`.** Eval-pack
+3. **No envelope-encryption story for `recorded_fixtures`.** Eval-pack
    fixtures are stored unencrypted in `company_eval_packs.recorded_fixtures`.
    For most workloads that's fine (prompts and synthetic responses), but a
    fixture set that exercised real customer prompts would leak. Document the
    "don't put real customer data in fixtures" rule explicitly in the pack
    creation flow.
 
-5. **TLS-to-Postgres is not enforced.** `sslmode=disable` is accepted by the
+4. **TLS-to-Postgres is not enforced.** `sslmode=disable` is accepted by the
    connection URL parser. Add a startup check that refuses to boot in
    production (`APP_ENV=production`) when the URL is sslmode=disable.
 
