@@ -1397,6 +1397,7 @@ mod security_tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn credential_resolution_never_reads_process_environment(pool: sqlx::PgPool) {
+        let _env = super::super::workspace_catalog::credential_env_lock();
         let company_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO companies (slug, display_name) VALUES ('openapi-env-isolation', 'OpenAPI env isolation') RETURNING id",
         )
