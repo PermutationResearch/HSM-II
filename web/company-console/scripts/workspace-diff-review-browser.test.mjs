@@ -158,6 +158,11 @@ test("browser smoke: governed review loads proof, refuses unsupported selection,
     assert.equal(await page.getByText("Prepare canonical delivery").count(), 1);
     assert.equal(await page.getByText(/No durable annotations/).count(), 0);
     assert.equal(await page.getByText(/sk_live_/).count(), 0);
+    assert.equal(
+      await page.getByRole("link", { name: "Open governed approvals" }).getAttribute("href"),
+      `/workspace/approvals?focus=${IDS.task}`,
+      "approval/reject must re-enter governance correlated to the reviewed artifact task",
+    );
 
     await page.getByRole("tab", { name: "Split" }).click();
     assert.ok(await page.getByLabel("Split broker patch preview").count());

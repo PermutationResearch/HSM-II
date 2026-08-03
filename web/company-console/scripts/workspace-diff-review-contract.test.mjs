@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 
 const panelPath = new URL("../app/components/workspace/WorkspaceDiffReviewPanel.tsx", import.meta.url);
 const modelPath = new URL("../app/components/workspace/workspace-diff-review-model.ts", import.meta.url);
+const approvalsPath = new URL("../app/workspace/approvals/page.tsx", import.meta.url);
 
 test("workspace diff review consumes broker proof and preserves governance boundaries", async () => {
   const [source, model] = await Promise.all([readFile(panelPath, "utf8"), readFile(modelPath, "utf8")]);
@@ -40,4 +41,18 @@ test("workspace diff review consumes broker proof and preserves governance bound
   assert.match(model, /state: "delivered" \| "acknowledged"/);
   assert.doesNotMatch(source + model, /x-hsm-principal-token/i, "browser code must not handle the principal bearer");
   assert.doesNotMatch(source + model, /https?:\/\//);
+});
+
+test("review decisions re-enter the canonical task approval policy with exact task correlation", async () => {
+  const [panel, approvals] = await Promise.all([readFile(panelPath, "utf8"), readFile(approvalsPath, "utf8")]);
+
+  assert.match(panel, /\/workspace\/approvals\?focus=\$\{encodeURIComponent\(artifact\.task_id\)\}/);
+  assert.match(approvals, /new URLSearchParams\(window\.location\.search\)\.get\("focus"\)/);
+  assert.match(approvals, /taskItems\.find\(\(item\) => String\(item\.id\) === focusTaskId\)/);
+  assert.match(approvals, /\/api\/company\/tasks\/\$\{taskId\}\/decision/);
+  assert.match(approvals, /decision_mode: "auto" \| "blocked"/);
+  assert.match(approvals, /actor: "approvals_ui"/);
+  assert.match(approvals, /"approved_in_ui" : "rejected_in_ui"/);
+  assert.match(approvals, /taskId: String\(task\.id\), decision_mode: "auto"/);
+  assert.match(approvals, /taskId: String\(task\.id\), decision_mode: "blocked"/);
 });
