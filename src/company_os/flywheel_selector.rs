@@ -36,6 +36,21 @@ const MAX_RECOMMENDATIONS: i64 = 50;
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_BEAD_EVIDENCE_BYTES: usize = 32 * 1024;
 
+fn valid_beads_source_revision(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("beads-snapshot-sha256:") else {
+        return false;
+    };
+    let Some((snapshot_digest, epoch_digest)) = rest.split_once(";epoch-sha256:") else {
+        return false;
+    };
+    [snapshot_digest, epoch_digest].iter().all(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct RecommendationQuery {
     #[serde(default)]
@@ -58,6 +73,7 @@ struct RecordSelectionBody {
 struct RecordBeadEvidenceBody {
     bead_id: String,
     task_id: Uuid,
+    canonical_status: String,
     captured_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     gate_summary: Value,
@@ -87,6 +103,7 @@ struct BeadEvidenceRow {
     company_id: Uuid,
     bead_id: String,
     task_id: Uuid,
+    canonical_status: String,
     snapshot_digest: String,
     captured_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
@@ -95,6 +112,30 @@ struct BeadEvidenceRow {
     source_revision: String,
     recorded_by: String,
     receipt_id: Uuid,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordProjectionReconciliationEventBody {
+    reconciliation_id: Uuid,
+    event_type: String,
+    #[serde(default)]
+    source_revision: Option<String>,
+    #[serde(default)]
+    summary: Value,
+    #[serde(default)]
+    error_class: Option<String>,
+}
+
+#[derive(Debug, FromRow, Serialize)]
+struct ProjectionReconciliationEventRow {
+    id: Uuid,
+    company_id: Uuid,
+    reconciliation_id: Uuid,
+    event_type: String,
+    source_revision: Option<String>,
+    summary: SqlxJson<Value>,
+    error_class: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -1325,21 +1366,17 @@ async fn record_bead_evidence(
     headers: HeaderMap,
     Json(body): Json<RecordBeadEvidenceBody>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    if !super::bead_outbox::trusted_executor(&headers) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"trusted Beads executor credential required"})),
-        ));
-    }
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
     let bead_id = body.bead_id.trim();
+    let canonical_status = body.canonical_status.trim();
     let source_revision = body.source_revision.trim();
     let now = Utc::now();
     let evidence_bytes = serde_json::to_vec(&json!({
         "gate_summary": &body.gate_summary,
         "capacity_summary": &body.capacity_summary,
+        "canonical_status": canonical_status,
     }))
     .map_err(|error| {
         (
@@ -1351,6 +1388,11 @@ async fn record_bead_evidence(
         || bead_id.len() > 128
         || source_revision.is_empty()
         || source_revision.len() > 256
+        || !matches!(
+            canonical_status,
+            "open" | "in_progress" | "blocked" | "deferred" | "closed" | "tombstone"
+        )
+        || !valid_beads_source_revision(source_revision)
         || !body.gate_summary.is_object()
         || !body.capacity_summary.is_object()
         || evidence_bytes.len() > MAX_BEAD_EVIDENCE_BYTES
@@ -1369,6 +1411,7 @@ async fn record_bead_evidence(
         company_id,
         bead_id,
         body.task_id,
+        canonical_status,
         body.captured_at,
         body.expires_at,
         body.gate_summary,
@@ -1384,6 +1427,8 @@ async fn record_bead_evidence(
                 Json(json!({"error":error.to_string()})),
             )
         })?;
+    let executor =
+        super::bead_outbox::authenticate_executor_tx(&mut tx, company_id, &headers).await?;
     let task_exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR KEY SHARE")
             .bind(company_id)
@@ -1429,28 +1474,28 @@ async fn record_bead_evidence(
             )
         })?;
     if let Some(existing) = sqlx::query_as::<_, BeadEvidenceRow>(
-        "SELECT id,company_id,bead_id,task_id,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id,created_at FROM company_flywheel_bead_evidence WHERE company_id=$1 AND bead_id=$2 AND snapshot_digest=$3",
+        "SELECT id,company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id,created_at FROM company_flywheel_bead_evidence WHERE company_id=$1 AND bead_id=$2 AND snapshot_digest=$3",
     )
     .bind(company_id).bind(bead_id).bind(&digest).fetch_optional(&mut *tx).await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))? {
         tx.commit().await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
         return Ok((StatusCode::OK, Json(json!({"evidence":existing,"created":false}))));
     }
-    let recorded_by = "beads-evidence-executor";
+    let recorded_by = executor.actor;
     let receipt_id: Uuid = sqlx::query_scalar(
         "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'authored_flywheel_bead_evidence_recorded','bead',$3,$4,'info','system') RETURNING id",
     )
-    .bind(company_id).bind(recorded_by).bind(bead_id)
-    .bind(SqlxJson(json!({"schema":"hsm.flywheel.bead_evidence.v1","task_id":body.task_id,"snapshot_digest":digest,"captured_at":body.captured_at,"expires_at":body.expires_at,"source_revision":source_revision})))
+    .bind(company_id).bind(&recorded_by).bind(bead_id)
+    .bind(SqlxJson(json!({"schema":"hsm.flywheel.bead_evidence.v1","task_id":body.task_id,"canonical_status":canonical_status,"snapshot_digest":digest,"captured_at":body.captured_at,"expires_at":body.expires_at,"source_revision":source_revision})))
     .fetch_one(&mut *tx).await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
     let evidence = sqlx::query_as::<_, BeadEvidenceRow>(
-        r#"INSERT INTO company_flywheel_bead_evidence(company_id,bead_id,task_id,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-           RETURNING id,company_id,bead_id,task_id,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id,created_at"#,
+        r#"INSERT INTO company_flywheel_bead_evidence(company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           RETURNING id,company_id,bead_id,task_id,canonical_status,snapshot_digest,captured_at,expires_at,gate_summary,capacity_summary,source_revision,recorded_by,receipt_id,created_at"#,
     )
-    .bind(company_id).bind(bead_id).bind(body.task_id).bind(&digest).bind(body.captured_at).bind(body.expires_at)
-    .bind(SqlxJson(body.gate_summary)).bind(SqlxJson(body.capacity_summary)).bind(source_revision).bind(recorded_by).bind(receipt_id)
+    .bind(company_id).bind(bead_id).bind(body.task_id).bind(canonical_status).bind(&digest).bind(body.captured_at).bind(body.expires_at)
+    .bind(SqlxJson(body.gate_summary)).bind(SqlxJson(body.capacity_summary)).bind(source_revision).bind(&recorded_by).bind(receipt_id)
     .fetch_one(&mut *tx).await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
     tx.commit().await.map_err(|error| {
@@ -1463,6 +1508,196 @@ async fn record_bead_evidence(
         StatusCode::CREATED,
         Json(json!({"evidence":evidence,"created":true})),
     ))
+}
+
+async fn record_projection_reconciliation_event(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(mut body): Json<RecordProjectionReconciliationEventBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    let event_type = body.event_type.trim();
+    if body.summary.is_null() {
+        body.summary = json!({});
+    }
+    let source_revision = body
+        .source_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let error_class = body
+        .error_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let valid = matches!(event_type, "started" | "succeeded" | "failed")
+        && body.summary.is_object()
+        && serde_json::to_vec(&body.summary).is_ok_and(|bytes| bytes.len() <= 32 * 1024)
+        && source_revision.is_none_or(|value| value.len() <= 512)
+        && match event_type {
+            "succeeded" => {
+                source_revision.is_some_and(valid_beads_source_revision)
+                    && body.summary["unresolvedProjectionDrift"].as_u64() == Some(0)
+            }
+            _ => true,
+        }
+        && match event_type {
+            "failed" => error_class.is_some_and(|value| value.len() <= 128),
+            _ => error_class.is_none(),
+        };
+    if !valid {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"bounded projection reconciliation event required"})),
+        ));
+    }
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("begin projection reconciliation event", error))?;
+    let executor =
+        super::bead_outbox::authenticate_executor_tx(&mut tx, company_id, &headers).await?;
+    let inserted = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
+        r#"INSERT INTO company_beads_projection_reconciliation_events
+           (company_id,reconciliation_id,event_type,source_revision,summary,error_class)
+           VALUES($1,$2,$3,$4,$5,$6)
+           ON CONFLICT(company_id,reconciliation_id,event_type) DO NOTHING
+           RETURNING id,company_id,reconciliation_id,event_type,source_revision,summary,error_class,created_at"#,
+    )
+    .bind(company_id)
+    .bind(body.reconciliation_id)
+    .bind(event_type)
+    .bind(source_revision)
+    .bind(SqlxJson(body.summary.clone()))
+    .bind(error_class)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("record projection reconciliation event", error))?;
+    let (event, created) = if let Some(event) = inserted {
+        (event, true)
+    } else {
+        let event = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
+            r#"SELECT id,company_id,reconciliation_id,event_type,source_revision,summary,error_class,created_at
+               FROM company_beads_projection_reconciliation_events
+               WHERE company_id=$1 AND reconciliation_id=$2 AND event_type=$3"#,
+        )
+        .bind(company_id)
+        .bind(body.reconciliation_id)
+        .bind(event_type)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("read projection reconciliation replay", error))?;
+        if event.source_revision.as_deref() != source_revision
+            || event.summary.0 != body.summary
+            || event.error_class.as_deref() != error_class
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"reconciliation event replay payload mismatch"})),
+            ));
+        }
+        (event, false)
+    };
+    if created {
+        sqlx::query(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,$2,'beads_projection_reconciliation_event_recorded',
+                        'beads_projection_reconciliation',$3,$4,'info','system')"#,
+        )
+        .bind(company_id)
+        .bind(&executor.actor)
+        .bind(body.reconciliation_id.to_string())
+        .bind(SqlxJson(json!({
+            "schema":"hsm.beads_projection_reconciliation_identity.v1",
+            "event_id":event.id,
+            "event_type":event.event_type,
+            "source_revision":event.source_revision,
+            "principal_token_id":executor.principal_token_id,
+            "principal_id":executor.principal_id,
+        })))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("record projection reconciliation executor identity", error))?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| db_err("commit projection reconciliation event", error))?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({"event":event,"created":created})),
+    ))
+}
+
+async fn projection_reconciliation_health(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let latest = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
+        r#"SELECT id,company_id,reconciliation_id,event_type,source_revision,summary,error_class,created_at
+           FROM company_beads_projection_reconciliation_events
+           WHERE company_id=$1
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| db_err("read projection reconciliation health", error))?;
+    let last_success = sqlx::query_as::<_, ProjectionReconciliationEventRow>(
+        r#"SELECT id,company_id,reconciliation_id,event_type,source_revision,summary,error_class,created_at
+           FROM company_beads_projection_reconciliation_events
+           WHERE company_id=$1
+             AND event_type='succeeded'
+             AND summary->'unresolvedProjectionDrift' = '0'::jsonb
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| db_err("read last successful projection reconciliation", error))?;
+    let now = Utc::now();
+    let status = match latest.as_ref() {
+        None => "never_run",
+        Some(event) if event.event_type == "failed" => "failed",
+        Some(event)
+            if event.event_type == "started"
+                && now.signed_duration_since(event.created_at) > chrono::Duration::minutes(10) =>
+        {
+            "stalled"
+        }
+        Some(event) if event.event_type == "started" => "running",
+        Some(event)
+            if event.event_type == "succeeded"
+                && event.summary.0["unresolvedProjectionDrift"].as_u64() != Some(0) =>
+        {
+            "drifted"
+        }
+        Some(event)
+            if now.signed_duration_since(event.created_at) > chrono::Duration::minutes(10) =>
+        {
+            "stale"
+        }
+        Some(_) => "healthy",
+    };
+    Ok(Json(json!({
+        "schema":"hsm.beads_projection.health.v1",
+        "company_id":company_id,
+        "status":status,
+        "healthy":status == "healthy",
+        "latest_event":latest,
+        "last_success":last_success,
+    })))
 }
 
 fn claim_preparation_error(
@@ -1721,6 +1956,14 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/flywheel/bead-evidence",
             post(record_bead_evidence),
+        )
+        .route(
+            "/api/company/companies/:company_id/flywheel/projection-reconciliation-events",
+            post(record_projection_reconciliation_event),
+        )
+        .route(
+            "/api/company/companies/:company_id/flywheel/projection-health",
+            get(projection_reconciliation_health),
         )
         .route(
             "/api/company/companies/:company_id/flywheel/selection-decisions/:decision_id/prepare-claim",

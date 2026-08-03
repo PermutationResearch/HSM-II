@@ -5,6 +5,27 @@ use axum::{
 };
 use tower::ServiceExt;
 
+#[test]
+fn beads_source_revision_requires_two_exact_lowercase_sha256_digests() {
+    let valid = format!(
+        "beads-snapshot-sha256:{};epoch-sha256:{}",
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    assert!(valid_beads_source_revision(&valid));
+    assert!(!valid_beads_source_revision("git:abc;beads:snapshot"));
+    assert!(!valid_beads_source_revision(&format!(
+        "beads-snapshot-sha256:{};epoch-sha256:{}",
+        "A".repeat(64),
+        "b".repeat(64)
+    )));
+    assert!(!valid_beads_source_revision(&format!(
+        "beads-snapshot-sha256:{};epoch-sha256:{};extra",
+        "a".repeat(64),
+        "b".repeat(64)
+    )));
+}
+
 pub(crate) struct SelectionTestAuthor {
     pub(crate) principal_id: Uuid,
     pub(crate) principal_token_id: Uuid,
@@ -120,7 +141,17 @@ pub(super) async fn bead_evidence_request(
         ))
         .header("content-type", "application/json");
     if authenticated {
-        request = request.header("x-hsm-beads-outbox-executor", "test-beads-executor");
+        let pool = state
+            .company_db
+            .as_ref()
+            .expect("bead evidence tests require Company OS PostgreSQL");
+        let executor = seed_selection_test_author(pool, company_id).await;
+        request = request
+            .header("x-hsm-beads-outbox-executor", "test-beads-executor")
+            .header(
+                crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                executor.token,
+            );
     }
     let response = router()
         .with_state(state)
@@ -130,6 +161,58 @@ pub(super) async fn bead_evidence_request(
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn projection_event_request(
+    state: ConsoleState,
+    company_id: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    let pool = state
+        .company_db
+        .as_ref()
+        .expect("projection event tests require Company OS PostgreSQL");
+    let executor = seed_selection_test_author(pool, company_id).await;
+    let response = router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/company/companies/{company_id}/flywheel/projection-reconciliation-events"
+                ))
+                .header("content-type", "application/json")
+                .header("x-hsm-beads-outbox-executor", "test-beads-executor")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    executor.token,
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn projection_health_request(state: ConsoleState, company_id: Uuid) -> Value {
+    let response = router()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/company/companies/{company_id}/flywheel/projection-health"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 pub(super) async fn claim_request(
@@ -555,11 +638,12 @@ async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool
     let body = json!({
         "bead_id":"hsm-selector-evidence",
         "task_id":task_id,
+        "canonical_status":"in_progress",
         "captured_at":now,
         "expires_at":now + chrono::Duration::hours(1),
         "gate_summary":{"all_required_passed":true,"bv_drift":"pass","critical":0,"warning":1},
         "capacity_summary":{"agents":2,"estimated_days":1.5},
-        "source_revision":"beads-history:abc123"
+        "source_revision":format!("beads-snapshot-sha256:{};epoch-sha256:{}", "a".repeat(64), "b".repeat(64))
     });
     let (unauthorized, _) =
         bead_evidence_request(state.clone(), company_id, body.clone(), false).await;
@@ -581,6 +665,7 @@ async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool
         bead_evidence_request(state.clone(), company_id, body.clone(), true).await;
     assert_eq!(created, StatusCode::CREATED, "{first}");
     assert_eq!(first["created"], true);
+    assert_eq!(first["evidence"]["canonical_status"], "in_progress");
     let evidence_id: Uuid = serde_json::from_value(first["evidence"]["id"].clone()).unwrap();
     let digest = first["evidence"]["snapshot_digest"].as_str().unwrap();
     assert_eq!(digest.len(), 64);
@@ -620,6 +705,119 @@ async fn bead_evidence_is_executor_attested_bounded_current_and_append_only(pool
             .await
             .is_err()
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: PgPool) {
+    let company_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO companies(slug,display_name) VALUES('projection-health','Projection Health') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let state = ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-projection-health"),
+        Some(pool.clone()),
+    );
+    let failed_reconciliation = Uuid::new_v4();
+    let (started, _) = projection_event_request(
+        state.clone(),
+        company_id,
+        json!({
+            "reconciliation_id":failed_reconciliation,
+            "event_type":"started",
+            "summary":{"trigger":"test"},
+        }),
+    )
+    .await;
+    assert_eq!(started, StatusCode::CREATED);
+    assert_eq!(
+        projection_health_request(state.clone(), company_id).await["status"],
+        "running"
+    );
+
+    let (failed, _) = projection_event_request(
+        state.clone(),
+        company_id,
+        json!({
+            "reconciliation_id":failed_reconciliation,
+            "event_type":"failed",
+            "summary":{"retryable":true},
+            "error_class":"SnapshotUnavailable",
+        }),
+    )
+    .await;
+    assert_eq!(failed, StatusCode::CREATED);
+    assert_eq!(
+        projection_health_request(state.clone(), company_id).await["status"],
+        "failed"
+    );
+
+    let (drift_refused, _) = projection_event_request(
+        state.clone(),
+        company_id,
+        json!({
+            "reconciliation_id":Uuid::new_v4(),
+            "event_type":"succeeded",
+            "source_revision":format!("beads-snapshot-sha256:{};epoch-sha256:{}", "a".repeat(64), "b".repeat(64)),
+            "summary":{"canonicalBeads":2,"linkedProjections":1,"unresolvedProjectionDrift":1},
+        }),
+    )
+    .await;
+    assert_eq!(drift_refused, StatusCode::BAD_REQUEST);
+
+    sqlx::query(
+        r#"INSERT INTO company_beads_projection_reconciliation_events
+           (company_id,reconciliation_id,event_type,source_revision,summary)
+           VALUES($1,$2,'succeeded',$3,$4)"#,
+    )
+    .bind(company_id)
+    .bind(Uuid::new_v4())
+    .bind(format!(
+        "beads-snapshot-sha256:{};epoch-sha256:{}",
+        "c".repeat(64),
+        "d".repeat(64)
+    ))
+    .bind(SqlxJson(json!({"unresolvedProjectionDrift":2})))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        projection_health_request(state.clone(), company_id).await["status"],
+        "drifted"
+    );
+
+    let recovered_reconciliation = Uuid::new_v4();
+    for body in [
+        json!({
+            "reconciliation_id":recovered_reconciliation,
+            "event_type":"started",
+            "summary":{"trigger":"retry"},
+        }),
+        json!({
+            "reconciliation_id":recovered_reconciliation,
+            "event_type":"succeeded",
+            "source_revision":format!("beads-snapshot-sha256:{};epoch-sha256:{}", "e".repeat(64), "f".repeat(64)),
+            "summary":{"canonicalBeads":2,"linkedProjections":3,"unresolvedProjectionDrift":0},
+        }),
+    ] {
+        let (status, _) = projection_event_request(state.clone(), company_id, body).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let health = projection_health_request(state, company_id).await;
+    assert_eq!(health["status"], "healthy");
+    assert_eq!(
+        health["last_success"]["summary"]["unresolvedProjectionDrift"],
+        0
+    );
+
+    assert!(sqlx::query(
+        "UPDATE company_beads_projection_reconciliation_events SET error_class='forged' WHERE company_id=$1"
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .is_err());
 }
 
 #[sqlx::test(migrations = "./migrations")]
