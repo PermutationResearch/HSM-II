@@ -52,6 +52,7 @@ This root `AGENTS.md` is the canonical project instruction file for Codex, Claud
 - Market-readiness gate: `bash scripts/company-os-market-readiness.sh`
 - Post-edit drift guard: `bash scripts/agent-red-squigglies.sh`
 - Open the live project `br`/`bv` tldraw map: `bash scripts/open-br-bv-tldraw.sh`. When the user says “open the tldraw” without naming another canvas, run this command.
+- Beads mutations: `node scripts/br-governed.mjs <br args>`. Closed dependency targets remain satisfied historical prerequisites; `repair --json` preserves them while refreshing the merge anchor. Use `node scripts/verify-beads-ranking-consistency.mjs` for corrected doctor/ranking diagnostics; raw `br` is read-only only.
 - Beads drift gate (fails on critical drift vs the committed `.bv/baseline.json`; baseline updates are deliberate, reviewed actions via `bv -save-baseline`): `node scripts/beads-verification-gates.mjs drift <bead-id>`
 - Beads evidence gates (suite results, review verdicts, capacity projections, as-of claim-integrity — recorded as `br gate` results so closeability is a ledger query, not prose): `node scripts/beads-verification-gates.mjs record|capacity|claim-check …`. The governed Console close action refuses to close a bead whose latest gate verdict is failing (409) unless forced.
 

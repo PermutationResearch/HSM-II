@@ -5,7 +5,9 @@
 
 # Lock files
 *.lock
+.write.lock
 
 # Temporary
 last-touched
 *.tmp
+beads.base.jsonl
