@@ -37,6 +37,7 @@ const VCS_BROKER_MAX_FRAME_BYTES: usize = 16 * 1024;
 const VCS_BROKER_MAX_CONTENT_ENTRIES: usize = 100_000;
 const VCS_BROKER_MAX_CONTENT_BYTES: u64 = 1024 * 1024 * 1024;
 const VCS_BROKER_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const VCS_BROKER_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 const VCS_BROKER_COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
 const VCS_BROKER_VAULT_CHILDREN: [&str; 5] = [
     "repositories",
@@ -496,14 +497,14 @@ impl VcsBrokerClient {
     }
 
     pub fn read_response(&mut self) -> Result<VcsBrokerResponse, String> {
-        self.read_response_with_timeout(std::time::Duration::from_secs(5))
+        self.read_response_with_timeout(VCS_BROKER_RESPONSE_TIMEOUT)
     }
 
     pub fn read_response_with_timeout(
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<VcsBrokerResponse, String> {
-        if timeout.is_zero() || timeout > std::time::Duration::from_secs(180) {
+        if timeout.is_zero() || timeout > VCS_BROKER_RESPONSE_TIMEOUT {
             return Err("VCS broker response deadline is outside the bounded range".to_string());
         }
         let stream = self.response_stream.as_mut().ok_or_else(|| {
